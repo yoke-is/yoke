@@ -60,7 +60,7 @@ export function openLive(p: Project, cook: string) {
     h(
       "section",
       // Re-renders move this element; only opening slides it in.
-      { class: "live entering", "aria-label": `Live view of ${cook}` },
+      { class: "live-view entering", "aria-label": `Live view of ${cook}` },
       h("header", {}, title, button("×", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
