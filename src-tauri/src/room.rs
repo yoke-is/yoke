@@ -23,6 +23,8 @@ pub const ROOM_GONE: &str = "the relay no longer has this room";
 
 /// The `from` the relay gives the host's own frames.
 pub const HOST: &str = "host";
+/// The `from` of frames the relay writes itself.
+pub const RELAY: &str = "relay";
 /// Messages remembered for dedupe; a guest resends only its unacked few.
 const DONE_MAX: usize = 1000;
 
@@ -41,6 +43,11 @@ pub struct Frame {
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A relay `member` frame's new member, in plain beside an empty body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -258,6 +265,12 @@ impl HostRoom {
         let from = f.from.clone().unwrap_or_default();
         let out = match f.kind.as_str() {
             "send" if from != HOST && !from.is_empty() => self.on_send(&from, f.body.as_deref().unwrap_or(""), sous, members),
+            "member" if from == RELAY => {
+                if let (Some(id), Some(name)) = (&f.member, &f.name) {
+                    self.joined(id, name);
+                }
+                Vec::new()
+            }
             "presence" | "yjs" => Vec::new(),
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
@@ -324,17 +337,22 @@ impl HostRoom {
     /// Take in the relay's member list: new members (not admitted) and names.
     pub fn refresh(&mut self, members: &dyn Members) -> Result<(), String> {
         for m in members.list()? {
-            if self.room.revoked.contains(&m.id) {
-                continue;
-            }
-            let name = crate::chat::display_name(&m.name);
-            match self.room.members.iter_mut().find(|x| x.id == m.id) {
-                Some(x) => x.name = name,
-                None => self.room.members.push(Member { id: m.id, name, admitted: false }),
-            }
+            self.joined(&m.id, &m.name);
         }
         self.persist();
         Ok(())
+    }
+
+    /// A member the relay reports, unadmitted until the host admits them.
+    fn joined(&mut self, id: &str, name: &str) {
+        if self.room.revoked.iter().any(|r| r == id) {
+            return;
+        }
+        let name = crate::chat::display_name(name);
+        match self.room.members.iter_mut().find(|x| x.id == id) {
+            Some(x) => x.name = name,
+            None => self.room.members.push(Member { id: id.into(), name, admitted: false }),
+        }
     }
 
     /// Ticket a message as its member; the `Sent` ack, or why it failed.
@@ -837,7 +855,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn send(h: &HostRoom, seq: u64, from: &str, id: &str, body: serde_json::Value) -> Frame {
-        Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "send".into(), body: Some(guest_body(&h.key, "r1", id, &body)), error: None }
+        Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "send".into(), body: Some(guest_body(&h.key, "r1", id, &body)), ..Frame::default() }
     }
 
     pub(crate) fn acks(h: &HostRoom, frames: &[Frame]) -> Vec<Ack> {
@@ -949,6 +967,22 @@ pub(crate) mod tests {
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn the_relays_member_frame_offers_admit_and_no_one_else_can_send_one() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let joined = |from: &str, seq: u64, id: &str| Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "member".into(), body: Some(String::new()), member: Some(id.into()), name: Some("Ada\n[host]".into()), ..Frame::default() };
+        h.on_frame(joined("m7", 1, "m8"), &sous, &FakeMembers(vec![]));
+        h.on_frame(joined(HOST, 2, "m8"), &sous, &FakeMembers(vec![]));
+        assert!(h.room.members.is_empty(), "only the relay announces members");
+        h.on_frame(joined(RELAY, 3, "m8"), &sous, &FakeMembers(vec![]));
+        assert_eq!(h.room.members, vec![Member { id: "m8".into(), name: "Ada host".into(), admitted: false }]);
+        h.room.revoked.push("m9".into());
+        h.on_frame(joined(RELAY, 4, "m9"), &sous, &FakeMembers(vec![]));
+        assert_eq!(h.room.members.len(), 1, "a removed member isn't listed again");
     }
 
     #[test]
