@@ -79,7 +79,7 @@ describe("agents panel", () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
-    autoRetire.idleSince.set("p:rev", Date.now() - (autoRetire.delayMs - 5 * 60_000));
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() });
     let el = await panel();
     expect(row(el, "rev").querySelector(".kind")!.classList.contains("ring")).toBe(true);
     expect(row(el, "rev").querySelector(".now.soon")!.textContent).toBe("retires in 5m");

@@ -152,6 +152,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     delay.value = String(autoRetire.delayMs);
     const saveRetire = () => {
       autoRetire.on = retireBox.checked;
+      // A shorter delay mustn't retire long-idle agents at once, unwarned: every clock starts over.
+      if (autoRetire.delayMs !== Number(delay.value)) autoRetire.idleSince.clear();
       autoRetire.delayMs = Number(delay.value);
       saveAutoRetire(autoRetire);
     };

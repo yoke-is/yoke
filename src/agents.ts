@@ -1,8 +1,8 @@
 // Agent state beyond `kitchen status`: display names given in Yoke, and the
 // per-project brief (active tickets' first lines, each cook's last report).
 
-import { call, refreshProject, render, state } from "./app";
-import { clockKey, loadAutoRetire, observe, saveAutoRetire } from "./autoRetire";
+import { call, refreshProject, render, showNotice, state } from "./app";
+import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import { unknownTickets } from "./agentLogic";
 import type { AgentState, KitchenStatus, UiError } from "./logic";
 
@@ -64,22 +64,27 @@ export function keepAgent(project: string, cook: string, keep: boolean) {
 }
 
 let sweeping = false;
-/** Every minute, read each project's agents and retire the ones idle past the delay (host only). */
-export function startAutoRetire() {
-  window.setInterval(async () => {
-    if (sweeping || state.role !== "host") return;
-    sweeping = true;
-    await Promise.allSettled(
-      state.projects.map(async (p) => {
-        const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
-        state.status.set(p.id, st);
+/** Read each project's agents and retire the ones idle past the delay (host only). */
+export async function sweepIdle(now = Date.now()) {
+  if (sweeping || state.role !== "host") return;
+  sweeping = true;
+  await Promise.allSettled(
+    state.projects.map(async (p) => {
+      const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+      for (const cook of observe(autoRetire, p.id, st.agents, now)) {
+        // Keep or the switch may have changed while an earlier retire ran.
+        if (!autoRetire.on || autoRetire.kept.has(clockKey(p.id, cook))) continue;
         // Not warned: the backend refuses one that picked up work since this read.
-        for (const cook of observe(autoRetire, p.id, st.agents, Date.now())) await retireAgent(p.id, cook, false);
-      }),
-    );
-    sweeping = false;
-    render();
-  }, 60_000);
+        const err = await retireAgent(p.id, cook, false);
+        showNotice(err ? `Couldn't auto-retire ${cook}: ${err.message}` : `Retired ${cook} in ${p.name}: idle ${shortTime(autoRetire.delayMs)}.`);
+      }
+    }),
+  );
+  sweeping = false;
+}
+
+export function startAutoRetire() {
+  window.setInterval(() => void sweepIdle(), 60_000);
 }
 
 const briefing = new Set<string>();
