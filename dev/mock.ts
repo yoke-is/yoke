@@ -62,8 +62,11 @@ const status: KitchenStatus = {
     { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, backend: "claude" },
     { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
+    { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" } },
   ],
 };
+/** Cooks `agent_retire` clocked out; they leave the mock's status. */
+const retired = new Set<string>();
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
@@ -127,6 +130,11 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd === "agent_retire") {
+    if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
+    retired.add(a.cook);
+    return null;
+  }
   if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
     case "list_projects": {
@@ -140,7 +148,7 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "rename_project": {
-      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name } : p)));
+      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
       return find(a.id);
     }
     case "remove_project":
@@ -154,7 +162,7 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      return status;
+      return { ...status, agents: status.agents.filter((x) => !retired.has(x.name)) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";

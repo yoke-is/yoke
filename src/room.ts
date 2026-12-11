@@ -136,7 +136,7 @@ export function roomFacts(p: Project): HTMLElement {
         {},
         m.admitted ? m.name : `${m.name} is waiting · `,
         m.admitted ? " · " : null,
-        m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the sous`),
+        m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
         m.admitted ? null : " · ",
         button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
       ),

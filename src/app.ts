@@ -17,7 +17,6 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "confirm-remove"; id: string }
   | { kind: "settings" };
 
 /** A guest's joined room, as the backend reports it. */
@@ -143,9 +142,9 @@ export function select(id: string) {
   ensureBeadIds(id);
 }
 
-export async function renameProject(id: string, name: string) {
+export async function renameProject(id: string, name: string, subtitle: string) {
   try {
-    await call("rename_project", { id, name });
+    await call("rename_project", { id, name, subtitle });
   } catch (e) {
     state.notice = (e as UiError).message;
   }

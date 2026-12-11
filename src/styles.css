@@ -63,10 +63,6 @@ input, select { font: inherit; color: inherit; }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
 .modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .actions { display: flex; align-items: center; gap: 6px; }
-.bar .actions button { padding: 4px 10px; border-radius: 6px; color: var(--muted); font-weight: 500; }
-.bar .actions button:hover { background: rgba(21, 20, 15, 0.06); }
-.bar .actions .danger { color: var(--danger); }
-.confirm { color: var(--muted); font-size: 12px; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
@@ -133,8 +129,6 @@ button.link { text-decoration: underline; font-weight: 500; }
 .agent .now { grid-column: 2; color: var(--muted); font-size: 12px; }
 .agent.idle .who { color: var(--faint); font-style: italic; }
 .agent.idle .who b { font-weight: 500; }
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.dot.busy { background: var(--amber); }
 .note { color: var(--faint); font-size: 12px; margin: 0; }
 
 /* Board view: board.css draws the board itself (mockup C) */

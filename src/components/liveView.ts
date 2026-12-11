@@ -1,11 +1,11 @@
-// The live view of one agent: its screen (`kitchen peek --full`, every ~2 s,
-// read-only) under one plain-English line, and an off-by-default Take control
-// that types a line into it. One element lives across renders so the scroll
-// position, the toggle and a half-typed line survive them.
+// The live view of one agent: its screen (`kitchen peek --full`, every ~2 s)
+// under one plain-English line, and a box whose line is typed into the agent
+// on Enter; a pasted image goes in as a file path. One element lives across
+// renders so the scroll position and a half-typed line survive them.
 
 import { call, refreshProject, render, state } from "../app";
 import { agents, refreshBrief } from "../agents";
-import { enterFailed, typedOutcome, type Typed, clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { enterFailed, typedOutcome, type Typed, agentName, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
@@ -32,6 +32,10 @@ interface Live {
   briefTimer: number;
   peeking: boolean;
   lastState: string | null;
+  /** Stay at the end of the screen: true until the reader scrolls up. */
+  follow: boolean;
+  /** Where the reader left the screen, put back after a render moves it. */
+  top: number;
   /** True once this view's own status read is in, so `active_seconds` is fresh. */
   fresh: boolean;
   clock: Clock | null;
@@ -50,23 +54,31 @@ export function openLive(p: Project, cook: string) {
     return;
   }
   closeLive();
-  const screen = h("pre", { class: "screen", "aria-label": `${cook}'s screen`, tabindex: "0" });
+  const st = state.status.get(p.id);
+  const who = agentName(p, (st && typeof st === "object" && "agents" in st && st.agents.find((a) => a.name === cook)) || { name: cook }, agents.aliases[p.id]);
+  const screen = h("pre", { class: "screen", "aria-label": `${who}'s screen`, tabindex: "0" });
+  screen.addEventListener("scroll", () => {
+    // A render detaches the screen, and the browser resets a detached box's scroll.
+    if (!live || live.screen !== screen || !screen.isConnected) return;
+    live.top = screen.scrollTop;
+    live.follow = shouldFollow(screen.scrollTop, screen.clientHeight, screen.scrollHeight);
+  });
   screen.textContent = "Reading the screen…";
   const header = h("p", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
-  const control = takeControl(p, cook);
+  const control = typeBox(p, cook, who);
   const el = withContext(
     h(
       "section",
       // Re-renders move this element; only opening slides it in.
-      { class: "live-view entering", "aria-label": `Live view of ${cook}` },
+      { class: "live-view entering", "aria-label": `Live view of ${who}` },
       h("header", {}, title, button("×", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       control,
     ),
-    controlContext(`Live view of ${cook}'s screen, read-only unless Take control is on`, p),
+    controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
   el.addEventListener("keydown", (ev) => {
@@ -76,7 +88,7 @@ export function openLive(p: Project, cook: string) {
     closeLive();
     render();
   });
-  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -111,7 +123,13 @@ export function liveOverlay(): HTMLElement | null {
     return null;
   }
   paint();
+  const l = live;
+  queueMicrotask(() => restoreScroll(l));
   return live.el;
+}
+
+function restoreScroll(l: Live) {
+  if (live === l) l.screen.scrollTop = l.follow ? l.screen.scrollHeight : l.top;
 }
 
 function agentOf(l: Live): AgentState | undefined {
@@ -124,7 +142,7 @@ function paint() {
   if (!live) return;
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", {}, displayName(live.cook, agents.aliases[live.project.id])));
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", {}, agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id])));
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
@@ -140,10 +158,9 @@ async function peek() {
   try {
     const s = await call<Screen>("agent_peek", { id: l.project.id, cook: l.cook, full: true });
     if (live !== l) return;
-    const follow = shouldFollow(l.screen.scrollTop, l.screen.clientHeight, l.screen.scrollHeight) || l.screen.textContent === "Reading the screen…";
     const text = trimBlankTail(s.lines).join("\n");
     if (l.screen.textContent !== text) l.screen.textContent = text;
-    if (follow) l.screen.scrollTop = l.screen.scrollHeight;
+    restoreScroll(l);
     if (l.lastState !== null && l.lastState !== s.state) {
       // Started or finished a ticket: pick up what it's on now.
       void freshStatus(l);
@@ -153,7 +170,7 @@ async function peek() {
     l.error.textContent = "";
   } catch (e) {
     if (live !== l) return;
-    l.error.textContent = `Can't read ${l.cook}'s screen: ${(e as UiError).message}`;
+    l.error.textContent = `Can't read ${l.title.textContent || l.cook}'s screen: ${(e as UiError).message}`;
   } finally {
     l.peeking = false;
     if (live === l) paint();
@@ -167,15 +184,15 @@ function trimBlankTail(lines: string[]): string[] {
 }
 
 /**
- * Off by default; on, a one-line input that types into the agent and presses
- * Enter. Its own notice line (peek errors use the other one) carries a Press
- * Enter button when the Enter after typing failed. One action at a time.
+ * A one-line box: Enter types the line into the agent and presses Enter. A
+ * pasted image is saved where the agent runs and its path goes into the line.
+ * Its own notice line (peek errors use the other one) carries a Press Enter
+ * button when the Enter after typing failed. One action at a time.
  */
-function takeControl(p: Project, cook: string): HTMLElement {
-  const toggle = h("input", { type: "checkbox", role: "switch", "aria-label": "Take control" });
-  const input = h("input", { class: "live-input", placeholder: `Type a line for ${cook}, then Enter`, "aria-label": `Line to type into ${cook}` });
+function typeBox(p: Project, cook: string, who: string): HTMLElement {
+  const input = h("input", { class: "live-input", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
   const send = h("button", { type: "submit", class: "btn" }, "Send");
-  const form = h("form", { class: "live-type", hidden: "" }, input, send);
+  const form = h("form", { class: "live-type" }, input, send);
   const text = h("span", {});
   const press = h("button", { type: "button", class: "btn live-press", hidden: "" }, "Press Enter");
   const note = h("p", { class: "live-note", role: "status" }, text, press);
@@ -198,14 +215,20 @@ function takeControl(p: Project, cook: string): HTMLElement {
     text.textContent = msg;
     press.hidden = !offerEnter;
   };
-  toggle.addEventListener("change", () => {
-    form.hidden = !toggle.checked;
-    if (toggle.checked) input.focus();
-    else {
-      // Off means no way to send anything, a leftover Press Enter included.
-      unsent = "";
-      say("", false);
-    }
+  input.addEventListener("paste", (ev) => {
+    const file = [...(ev.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    ev.preventDefault();
+    void act(async () => {
+      say("Saving the image…", false);
+      try {
+        const path = await call<string>("agent_paste_image", { id: p.id, cook, base64: await base64Of(file), ext: file.type.slice(6).replace("jpeg", "jpg") });
+        insertAtCaret(input, path);
+        say("", false);
+      } catch (e) {
+        say(`Couldn't paste the image: ${(e as UiError).message}`, false);
+      }
+    });
   });
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -216,7 +239,7 @@ function takeControl(p: Project, cook: string): HTMLElement {
         const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
-        const o = typedOutcome(cook, t);
+        const o = typedOutcome(who, t);
         unsent = o.retry ? line : "";
         say(o.text, o.retry);
       } catch (e) {
@@ -238,5 +261,24 @@ function takeControl(p: Project, cook: string): HTMLElement {
       }
     }),
   );
-  return h("footer", {}, note, h("label", { class: "switch" }, toggle, h("span", {}, "Take control")), form);
+  return h("footer", {}, note, form);
+}
+
+async function base64Of(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Put `text` at the caret, with a space on each side where it meets other words. */
+function insertAtCaret(input: HTMLInputElement, text: string) {
+  const v = input.value;
+  const at = input.selectionStart ?? v.length;
+  const end = input.selectionEnd ?? at;
+  const before = v.slice(0, at);
+  const piece = `${before && !before.endsWith(" ") ? " " : ""}${text} `;
+  input.value = before + piece + v.slice(end).replace(/^ /, "");
+  input.setSelectionRange(at + piece.length, at + piece.length);
+  input.focus();
 }
