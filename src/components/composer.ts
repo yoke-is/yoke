@@ -9,7 +9,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
-import { toVoiceError } from "../voice/backend";
+import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -117,13 +117,13 @@ function build(): Built {
         if (failed) console.error("send failed", failed.error);
         if (state.projects.some((x) => x.id === p.id)) {
           drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, "It didn't send.").message);
+          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, SEND_FAILED).message);
         }
         render();
         return;
       }
       if (failed) throw failed.error;
-      const message = chat.sendError.get(p.id) ?? "It didn't send.";
+      const message = chat.sendError.get(p.id) ?? SEND_FAILED;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
       render();

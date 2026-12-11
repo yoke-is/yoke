@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toVoiceError } from "./backend";
+import { SEND_FAILED, toVoiceError } from "./backend";
 
 describe("toVoiceError", () => {
   it("keeps a voice error, an Error's message and a plain string", () => {
@@ -13,6 +13,8 @@ describe("toVoiceError", () => {
     for (const e of [undefined, null, "", "  ", new Error(""), { kind: "x", message: "" }]) {
       expect(toVoiceError(e).message).toBe("It didn't work.");
     }
-    expect(toVoiceError(undefined, "It didn't send.").message).toBe("It didn't send.");
+    for (const e of [undefined, "  ", new Error(""), { message: "" }, { message: 42 }]) {
+      expect(toVoiceError(e, SEND_FAILED)).toEqual({ kind: "failed", message: SEND_FAILED });
+    }
   });
 });

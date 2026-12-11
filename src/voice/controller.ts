@@ -19,7 +19,7 @@ import {
   setArmed,
   type AutoSendState,
 } from "./upstream/autoSendTimer";
-import { toVoiceError, type MicAuth, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
+import { SEND_FAILED, toVoiceError, type MicAuth, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
 
 export type Mode = "send" | "ptt" | "speak";
 export const MODES: Mode[] = ["send", "ptt", "speak"];
@@ -519,7 +519,7 @@ export class VoiceController {
       this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
       this.o.onDraftReplaced?.(this.s.draft);
-      this.s.problem = { kind: "send", message: toVoiceError(e, "It didn't send.").message };
+      this.s.problem = { kind: "send", message: toVoiceError(e, SEND_FAILED).message };
       this.changed();
     } finally {
       this.sending = false;

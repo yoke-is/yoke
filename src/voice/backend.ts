@@ -45,6 +45,9 @@ export interface VoiceBackend {
 
 export const VOICE_EVENT = "voice://event";
 
+/** What a failed send says when the error itself has nothing readable. */
+export const SEND_FAILED = "It didn't send.";
+
 /** Any thrown value as a voice error with something readable to show. */
 export function toVoiceError(e: unknown, fallback = "It didn't work."): VoiceError {
   const shown = (m: unknown) => (typeof m === "string" && m.trim() ? m : fallback);
