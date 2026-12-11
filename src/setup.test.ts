@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { installAll, needsSetup, resumeSetup, setupView } = await import("./setup");
+const { installAll, resumeSetup, setupView, startSetup } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
@@ -19,7 +19,7 @@ describe("host setup", () => {
       if (cmd === "setup_install") installed.push(args!.step);
       return cmd === "setup_status" ? steps({ bd: true }) : null;
     });
-    expect(await needsSetup()).toBe(true);
+    await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen", "claude", "tmux"]);
   });
@@ -33,31 +33,32 @@ describe("host setup", () => {
       }
       return cmd === "setup_status" ? steps({}) : null;
     });
-    await needsSetup();
+    await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen"]);
     expect(setupView().textContent).toContain("kitchen: SHA256SUMS isn't signed");
   });
 
-  it("is not needed once every step is done, and shows when the check itself fails", async () => {
-    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
-    expect(await needsSetup()).toBe(false);
-    app.call.mockRejectedValue({ kind: "failed", message: "boom" });
-    expect(await needsSetup()).toBe(true);
+  it("is pending from the moment hosting is chosen, before the check returns", async () => {
+    stored.clear();
+    let answer!: (v: unknown) => void;
+    app.call.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const started = startSetup();
+    expect(stored.get("yoke.setupPending")).toBe("1");
+    expect(setupView().textContent).toContain("Checking this Mac…");
+    answer(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    await started;
+    // Every tool there: still shown, to open a first folder.
+    expect(setupView().textContent).toContain("Choose a folder and open its sous");
   });
 
-  it("comes back at launch only while unfinished, and never for a host who skipped it", async () => {
-    app.call.mockResolvedValue(steps({}));
+  it("comes back at launch only while unfinished, until a folder is opened or it is skipped", async () => {
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
     stored.clear();
     app.state.setup = false;
     await resumeSetup();
     expect(app.state.setup).toBe(false); // a host that never started setup isn't shown it
-    expect(await needsSetup()).toBe(true);
-    await resumeSetup();
-    expect(app.state.setup).toBe(true); // started, not finished: shown again
-    // Every step done but no folder opened yet: still shown, since only opening or Skip ends it.
-    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
-    app.state.setup = false;
+    stored.set("yoke.setupPending", "1");
     await resumeSetup();
     expect(app.state.setup).toBe(true);
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Skip")!.click();
@@ -68,7 +69,7 @@ describe("host setup", () => {
 
   it("clears a failed check once a later one works", async () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "timed out" });
-    await needsSetup();
+    await startSetup();
     expect(setupView().textContent).toContain("Couldn't check the steps: timed out");
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
