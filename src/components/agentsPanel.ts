@@ -1,7 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, retireAgent } from "../agents";
-import { clockKey, retiresIn, shortTime, SOON_MS } from "../autoRetire";
+import { clockKey, retiresIn, shortTime } from "../autoRetire";
 import { agentName, agentTone, hasWork, kindOf, retireQuestion, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -48,15 +48,10 @@ function row(p: Project, a: AgentState): HTMLElement {
   const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
   const host = state.role !== "guest" && !sous;
   const retire = host ? trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, hasWork(a)), "Retire") : null;
-  // Auto-retire: a ring that empties over the delay, words only in the last minutes.
+  // Auto-retire: a ring round the mark that empties over the delay; the time itself shows on hover.
   // The clock moves with the minute sweep; a row that shows work now shows no countdown.
   const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  if (left !== null) {
-    mark.classList.add("ring");
-    mark.style.setProperty("--left", String(left / autoRetire.delayMs));
-  }
-  const soon = left !== null && left <= SOON_MS ? `retires in ${shortTime(left)}` : "";
   const hover = retire?.classList.contains("retire")
     ? h(
         "span",
@@ -70,14 +65,31 @@ function row(p: Project, a: AgentState): HTMLElement {
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
-    mark,
+    left !== null ? h("span", { class: "mark" }, mark, countdownRing(left / autoRetire.delayMs)) : mark,
     h("span", { class: "who" }, sous ? h("span", { class: "name" }, shown) : nameCell(p, a.name, shown), r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, live),
-    line ? h("span", { class: "now" }, line) : soon ? h("span", { class: "now soon" }, soon) : null,
+    line ? h("span", { class: "now" }, line) : null,
     hover,
     // Retire's question takes a line of its own.
     retire?.classList.contains("ask-del") ? retire : null,
   );
+}
+
+const RING_R = 10.25;
+const RING_C = 2 * Math.PI * RING_R;
+
+/** A thin arc for the share of the delay left, from the top clockwise, with a dot at its end. */
+export function countdownRing(share: number): HTMLElement {
+  const f = Math.min(1, Math.max(0, share));
+  const angle = f * 2 * Math.PI;
+  const x = (11 + RING_R * Math.sin(angle)).toFixed(2);
+  const y = (11 - RING_R * Math.cos(angle)).toFixed(2);
+  const ring = h("span", { class: "ring", "aria-hidden": "true" });
+  // Only numbers computed here go into the markup.
+  ring.innerHTML =
+    `<svg viewBox="0 0 22 22"><circle class="arc" cx="11" cy="11" r="${RING_R}" stroke-dasharray="${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}" transform="rotate(-90 11 11)"/>` +
+    `<circle class="dot" cx="${x}" cy="${y}" r="2"/></svg>`;
+  return ring;
 }
 
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
