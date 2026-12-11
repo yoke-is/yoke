@@ -5,7 +5,9 @@
 // - send:  mic closed; Enter or the Send button sends.
 // - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in.
 // - speak: mic open; after you go quiet a countdown runs (scaled by how finished the sentence
-//          sounds) and then sends. Talking or typing cancels it; Auto-send off disables it.
+//          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
+//          it restarts from a full wait a second after the last keystroke. Saying "send it" at
+//          the end of an utterance sends at once. Auto-send off disables the countdown.
 import {
   evaluate,
   initialState,
@@ -14,8 +16,10 @@ import {
   noteSpeechEnd,
   noteSpeechResumed,
   noteTranscript,
+  pauseCountdown,
   remainingFraction,
   remainingMs,
+  resumeCountdown,
   setArmed,
   type AutoSendState,
 } from "./upstream/autoSendTimer";
@@ -57,10 +61,11 @@ export interface VoiceView {
   /** Words still being spoken, shown under the draft (not editable, not sent) until the pause
    *  commits them to the draft. */
   interim: string;
-  /** The draft was typed or handed back by a failed send: a pause won't send it, only Send
-   *  or more speech will. */
+  /** The draft was handed back by a failed send: a pause won't send it, only Send or more
+   *  speech will. */
   pauseWontSend: boolean;
-  countdown: { remainingMs: number; fraction: number } | null;
+  /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
+  countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
 }
 
 export interface Prefs {
@@ -89,6 +94,25 @@ const MIC_PROBLEMS = new Set(["mic-denied", "mic-restricted", "mic-unanswered"])
  *  transcriber turned into a word stays in the box for the user to send or clear. */
 export const MIN_AUTO_SEND_WORDS = 2;
 
+/** Quiet after the last keystroke or caret move before a paused countdown restarts. */
+export const TYPING_SETTLE_MS = 1_000;
+
+/** A spoken "send it" closing the utterance, as its own clause. Not "send it?": that asks. */
+const SEND_COMMAND = /(^|[.!?,;:]\s*|\s)send it[.!]*\s*$/i;
+
+/**
+ * The draft without a trailing spoken "send it", or null when it doesn't end with one.
+ * `from` is where this utterance's words begin in the draft: "send it" must open the
+ * utterance or follow a clause break, so "can you send it" stays a sentence.
+ */
+export function takeSendCommand(draft: string, from: number): string | null {
+  const m = SEND_COMMAND.exec(draft);
+  if (!m) return null;
+  const before = draft.slice(0, m.index + m[1].length);
+  if (m[1].trim() === "" && before.slice(from).trim() !== "") return null;
+  return before.replace(/[\s,;:]+$/, "");
+}
+
 export function wordCount(text: string): number {
   return text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
@@ -108,7 +132,8 @@ export const LOG_EVENTS = [
   "final",
   "arm-skipped-speaking",
   "arm-skipped-short",
-  "arm-skipped-typed",
+  "arm-skipped-handed-back",
+  "send-command",
   "countdown-arm",
   "countdown-cancel",
   "countdown-fire",
@@ -144,6 +169,10 @@ export class VoiceController {
   private handingOff = false;
   /** Bumped by each hand-off; a send that settles in a later one doesn't touch the draft. */
   private handOffs = 0;
+  /** When the last keystroke or caret move landed; null once it has settled. */
+  private lastGestureAt: number | null = null;
+  /** Where the words of the utterance in progress begin in the draft; null before its first. */
+  private utteranceFrom: number | null = null;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
   private destroyed = false;
@@ -244,14 +273,22 @@ export class VoiceController {
     this.changed();
   }
 
-  /** The textarea changed by typing. Typing cancels a running countdown. */
+  /** The textarea changed by typing. Typing pauses a running countdown; see `gesture`. */
   typed(text: string): void {
     this.s.draft = text;
-    this.s.pauseWontSend = text.trim() !== "";
-    const now = this.o.now();
-    this.timer = noteSpeechResumed(noteHandEdit(noteTranscript(this.timer, text, now)));
-    this.updateCountdown();
+    this.utteranceFrom = null;
+    this.timer = noteHandEdit(noteTranscript(this.timer, text, this.o.now()));
+    this.gesture();
     this.changed();
+  }
+
+  /** The user is working in the box (a keystroke, a caret move, a click): hold the countdown
+   *  until TYPING_SETTLE_MS pass with no other. */
+  gesture(): void {
+    const now = this.o.now();
+    this.lastGestureAt = now;
+    this.timer = pauseCountdown(this.timer, now);
+    if (this.updateCountdown()) this.changed();
   }
 
   sendNow(): void {
@@ -284,6 +321,8 @@ export class VoiceController {
     }
     const draft = this.s.draft;
     this.s.draft = "";
+    this.utteranceFrom = null;
+    this.lastGestureAt = null;
     // A failed send's error was about the old conversation.
     if (this.s.problem?.kind === "send") this.s.problem = null;
     this.timer = noteManualSend(this.timer);
@@ -366,8 +405,13 @@ export class VoiceController {
   tick(): void {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
     if (this.sending || this.handingOff) return;
+    const now = this.o.now();
+    if (this.lastGestureAt !== null && now - this.lastGestureAt >= TYPING_SETTLE_MS) {
+      this.lastGestureAt = null;
+      this.timer = resumeCountdown(this.timer, now);
+    }
     const before = this.timer.phase;
-    const d = evaluate(this.timer, this.o.now());
+    const d = evaluate(this.timer, now);
     this.timer = d.state;
     if (d.action === "fire") this.log("countdown-fire");
     else if (before === "counting" && d.state.phase !== "counting") {
@@ -404,22 +448,34 @@ export class VoiceController {
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
         this.s.interim = "";
+        this.utteranceFrom ??= this.s.draft.length;
         this.s.draft = joinTranscript(this.s.draft, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
-      case "speech-end":
+      case "speech-end": {
         this.log("speech-end", { words: wordCount(this.s.draft) });
         // A segment that decoded to nothing leaves no partial: drop its live words.
         this.s.interim = "";
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
-        if (this.s.speaking) this.log("arm-skipped-speaking");
-        else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
-        // Typed (or handed-back) words wait for Send unless speech has added to them since.
-        else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-typed");
+        if (this.s.speaking) {
+          this.log("arm-skipped-speaking");
+          break;
+        }
+        const command = this.s.mode === "speak" ? takeSendCommand(this.s.draft, this.utteranceFrom ?? 0) : null;
+        this.utteranceFrom = null;
+        if (command !== null) {
+          this.log("send-command");
+          this.s.draft = command;
+          this.o.onDraftReplaced?.(command);
+          void this.doSend();
+        } else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
+        // Words handed back by a failed send wait for Send unless speech has added to them since.
+        else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
+      }
       case "final":
         this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
@@ -630,13 +686,19 @@ export class VoiceController {
   private updateCountdown(): boolean {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
-    const next = Number.isFinite(left) ? { remainingMs: left, fraction: remainingFraction(this.timer, now) } : null;
+    const next = Number.isFinite(left)
+      ? { remainingMs: left, fraction: remainingFraction(this.timer, now), paused: this.timer.pausedAt !== null }
+      : null;
     const prev = this.s.countdown;
     this.s.countdown = next;
     if (!prev && next) this.log("countdown-arm", { ms: Math.round(next.remainingMs) });
     else if (prev && !next && this.timer.phase !== "disarmed" && !this.sending) this.log("countdown-cancel");
     if (!prev || !next) return prev !== next;
-    return Math.ceil(prev.remainingMs / 1000) !== Math.ceil(next.remainingMs / 1000) || Math.abs(prev.fraction - next.fraction) > 0.01;
+    return (
+      prev.paused !== next.paused ||
+      Math.ceil(prev.remainingMs / 1000) !== Math.ceil(next.remainingMs / 1000) ||
+      Math.abs(prev.fraction - next.fraction) > 0.01
+    );
   }
 
   private changed(): void {

@@ -45,6 +45,7 @@ export function barState(v: VoiceView): BarState {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };
     if (v.countdown) {
       const progress = 1 - v.countdown.fraction;
+      if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
       return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, hint: "talk or type to wait", progress };
     }
     // Quiet, with words not yet committed: the pause is being transcribed.
