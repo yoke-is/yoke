@@ -10,6 +10,8 @@ export interface Project {
   name: string;
   folder: string;
   kitchen: KitchenRef;
+  /** What the human calls this project's chief of staff (e.g. "AD"). */
+  chief?: string;
 }
 
 export interface AgentState {

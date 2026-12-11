@@ -28,6 +28,10 @@ pub struct Project {
     /// Absolute path on the kitchen's host.
     pub folder: String,
     pub kitchen: KitchenRef,
+    /// What the human calls this project's chief of staff (e.g. "AD"); also its
+    /// @-mention handle. Empty: none set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chief: String,
 }
 
 impl Project {
@@ -93,6 +97,8 @@ pub struct SeedProject {
     #[serde(default)]
     pub folder: String,
     pub kitchen: KitchenRef,
+    #[serde(default)]
+    pub chief: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +191,7 @@ impl Store {
             name: name.trim().to_string(),
             folder: folder.to_string(),
             kitchen,
+            chief: String::new(),
         };
         validate(&p)?;
         all.push(p.clone());

@@ -138,31 +138,44 @@ pub struct KitchenBridge {
 
 impl KitchenBridge {
     /// Load config, resolve this Mac's tools and the user's name, save.
-    /// Resolution is best effort: a failure leaves those tools unset, and calls
-    /// that need them report `MissingTool`.
     pub fn open(store: Store) -> Self {
+        let b = Self::open_unresolved(store);
+        b.resolve_tools();
+        b
+    }
+
+    /// Load config only; call `resolve_tools` next (e.g. on another thread).
+    /// Until it finishes, calls needing a local tool wait for it.
+    pub fn open_unresolved(store: Store) -> Self {
         let (config, persist) = load_config(&store);
         Self::build(store, config, store::home().join(".yoke/ssh"), persist)
     }
 
+    /// Resolve this Mac's tools and the user's name, and save. Best effort: a
+    /// failure leaves those tools unset, and calls that need them report
+    /// `MissingTool`.
+    pub fn resolve_tools(&self) {
+        if let Err(e) = self.resolve_local_tools() {
+            eprintln!("yoke: tool resolution: {e}");
+        }
+    }
+
     #[cfg(test)]
     fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
-        Self::build(store, config, control_dir, true)
+        let b = Self::build(store, config, control_dir, true);
+        b.resolve_tools();
+        b
     }
 
     fn build(store: Store, config: Config, control_dir: PathBuf, persist: bool) -> Self {
-        let b = KitchenBridge {
+        KitchenBridge {
             store,
             config: Mutex::new(config),
             control_dir,
             seed_lock: Mutex::new(()),
             persist,
             last_lookup: Mutex::new(None),
-        };
-        if let Err(e) = b.resolve_local_tools() {
-            eprintln!("yoke: tool resolution: {e}");
         }
-        b
     }
 
     fn save_config(&self, c: &Config) -> std::io::Result<()> {
@@ -479,6 +492,7 @@ impl KitchenBridge {
                     name: title_case(&k.name),
                     folder: k.cwd.unwrap_or_default(),
                     kitchen: KitchenRef { host: LOCAL.into(), name: k.name },
+                    chief: String::new(),
                 })
                 .collect(),
         };
@@ -489,6 +503,7 @@ impl KitchenBridge {
                 name: s.name,
                 folder: s.folder,
                 kitchen: s.kitchen,
+                chief: s.chief,
             };
             // Best effort: an unreachable host keeps the project, unresolved.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
@@ -890,6 +905,7 @@ mod tests {
             name: "X".into(),
             folder: "/x".into(),
             kitchen: KitchenRef { host: "imac".into(), name: "k".into() },
+            chief: String::new(),
         };
         let (k, agent) = chief_of_staff(&p);
         assert_eq!((k.host.as_str(), k.name.as_str(), agent), ("imac", "k", "sous"));

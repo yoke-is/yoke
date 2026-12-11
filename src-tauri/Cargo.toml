@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "yoke-roundtrip"
 path = "src/bin/yoke-roundtrip.rs"
 
+[[bin]]
+name = "yoke-chat"
+path = "src/bin/yoke-chat.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

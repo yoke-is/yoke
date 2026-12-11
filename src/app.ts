@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { View } from "./context";
+import { loadThreads } from "./chat";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -20,6 +21,8 @@ export type Mode =
 
 export const state = {
   projects: [] as Project[],
+  /** False until the first project list (or its error) arrives. */
+  loaded: false,
   selected: null as string | null,
   view: (localStorage.getItem("yoke.view") === "board" ? "board" : "chat") as View,
   mode: { kind: "view" } as Mode,
@@ -74,7 +77,9 @@ export async function loadProjects() {
   } catch (e) {
     state.loadError = e as UiError;
   }
+  state.loaded = true;
   render();
+  void loadThreads(state.projects);
   if (state.selected) refreshProject(state.selected);
 }
 

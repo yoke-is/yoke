@@ -1,0 +1,137 @@
+// Pure chat logic: the thread's events folded into turns, and @-mention routing.
+
+import type { Project } from "./logic";
+
+export type ChatEvent =
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string }
+  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string };
+
+export interface ReplyPart {
+  at: number;
+  text: string;
+  isFinal: boolean;
+}
+
+/** One message from the human and what came back for it. */
+export interface Turn {
+  id: string;
+  at: number;
+  text: string;
+  /** Project whose chief of staff got the message. */
+  to: string;
+  label: string;
+  replies: ReplyPart[];
+  answered: boolean;
+}
+
+/** After this long with no answer the thread says so and offers "Ask again". */
+export const SLOW_MS = 10 * 60 * 1000;
+
+export function turns(events: ChatEvent[]): Turn[] {
+  const out: Turn[] = [];
+  const byId = new Map<string, Turn>();
+  for (const e of events) {
+    if (e.type === "sent") {
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false };
+      byId.set(e.id, t);
+      out.push(t);
+    }
+  }
+  for (const e of events) {
+    const t = e.type === "reply" ? byId.get(e.id) : undefined;
+    if (!t || e.type !== "reply") continue;
+    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final });
+    t.answered ||= e.is_final;
+  }
+  // Progress notes in order, the answer last.
+  for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  return out;
+}
+
+export function waitState(t: Turn, now: number): "answered" | "working" | "slow" {
+  if (t.answered) return "answered";
+  return now - t.at >= SLOW_MS ? "slow" : "working";
+}
+
+/** "45 s", "1 min 12 s", "1 h 3 min". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+// ---- @-mentions ----
+
+export interface Mentionable {
+  handle: string;
+  project: string;
+  /** Who answers, as the thread labels them. */
+  label: string;
+}
+
+/** Where a message goes. Bots (chunk 4) add their own kind here. */
+export type Target = { kind: "kitchen"; project: string; label: string };
+
+export function chiefLabel(p: Project): string {
+  return p.chief?.trim() || p.name;
+}
+
+function slug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+/** Every project's chief of staff, by its name (e.g. "AP") and its project's slug. */
+export function mentionables(projects: Project[]): Mentionable[] {
+  const out: Mentionable[] = [];
+  const seen = new Set<string>();
+  for (const p of projects) {
+    for (const handle of [p.chief?.trim() ?? "", slug(p.name)]) {
+      if (!handle || /\s/.test(handle) || seen.has(handle.toLowerCase())) continue;
+      seen.add(handle.toLowerCase());
+      out.push({ handle, project: p.id, label: chiefLabel(p) });
+    }
+  }
+  return out;
+}
+
+const MENTION = /(^|\s)@([\w.-]+)/g;
+
+/** The first @-mention of a known agent picks the target; otherwise the thread's own chief of staff. */
+export function route(text: string, here: Project, projects: Project[]): Target {
+  const known = mentionables(projects);
+  for (const m of text.matchAll(MENTION)) {
+    const hit = known.find((k) => k.handle.toLowerCase() === m[2].toLowerCase());
+    if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
+  }
+  return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
+}
+
+/** The "@partial" word the caret is in, if any. */
+export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([\w.-]*)$/.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
+}
+
+export function completions(query: string, known: Mentionable[]): Mentionable[] {
+  const q = query.toLowerCase();
+  return known.filter((k) => k.handle.toLowerCase().startsWith(q));
+}
+
+/** Text split into plain runs and known @-mentions, for display. */
+export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
+  const out: { text: string; mention: boolean }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(MENTION)) {
+    if (!known.some((k) => k.handle.toLowerCase() === m[2].toLowerCase())) continue;
+    const start = m.index! + m[1].length;
+    if (start > last) out.push({ text: text.slice(last, start), mention: false });
+    out.push({ text: `@${m[2]}`, mention: true });
+    last = start + m[2].length + 1;
+  }
+  if (last < text.length) out.push({ text: text.slice(last), mention: false });
+  return out;
+}

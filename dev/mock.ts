@@ -3,16 +3,19 @@
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type { KitchenStatus, Project } from "../src/logic";
+import type { ChatEvent } from "../src/thread";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
+// Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
+const silent = params.has("silent");
 
 const seed: Project[] = [
-  { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" } },
-  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/agents/pool-house", kitchen: { host: "imac", name: "pool-house" } },
+  { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
+  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/agents/pool-house", kitchen: { host: "imac", name: "pool-house" }, chief: "AP" },
 ];
 
 const status: KitchenStatus = {
@@ -24,6 +27,23 @@ const status: KitchenStatus = {
     { name: "reviewer", role: "reviewer", state: "idle", active: null },
   ],
 };
+
+const threadKey = (id: string) => `yoke-mock-thread-${id}`;
+const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+
+function due(id: string): ChatEvent[] {
+  const out = thread(id);
+  if (silent) return out;
+  for (const e of out) {
+    if (e.type !== "sent") continue;
+    const age = Date.now() - e.at;
+    const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
+    if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
+    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: `${e.label} here. You said: “${e.text}”\n\nSecond paragraph.` });
+  }
+  return thread(id);
+}
 
 const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
@@ -61,6 +81,16 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
+    case "chat_history":
+      return thread(a.id);
+    case "chat_send": {
+      const to = find(a.to);
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: to?.chief || to?.name || "?" };
+      record(a.id, e);
+      return e;
+    }
+    case "chat_poll":
+      return due(a.id);
     case "plugin:dialog|open":
       return "/Users/me/projects/new-thing";
     default:

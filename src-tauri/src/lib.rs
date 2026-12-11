@@ -1,10 +1,12 @@
 pub mod bridge;
+pub mod chat;
 pub mod exec;
 pub mod preamble;
 pub mod quote;
 pub mod store;
 
-use bridge::{BridgeError, KitchenBridge, KitchenInfo, KitchenStatus, Reply, Sent};
+use bridge::{BridgeError, KitchenBridge, KitchenInfo, KitchenStatus};
+use chat::{Event, Threads};
 use serde::Serialize;
 use std::sync::Arc;
 use store::{KitchenRef, Project, Store};
@@ -92,21 +94,42 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
     blocking(&b, move |b| Ok(b.bd_init(&b.store().get_project(&id)?)?)).await
 }
 
+/// The project's thread as recorded, without polling.
 #[tauri::command]
-async fn send_to_sous(b: State<'_, Bridge>, id: String, text: String) -> R<Sent> {
-    blocking(&b, move |b| Ok(b.send_to_sous(&b.store().get_project(&id)?, &text)?)).await
+async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Vec<Event>> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |_| Ok(t.load(&id)?)).await
 }
 
+/// Send `text` in project `id`'s thread to project `to`'s chief of staff.
 #[tauri::command]
-async fn poll_replies(b: State<'_, Bridge>, id: String, message_id: String) -> R<Vec<Reply>> {
-    blocking(&b, move |b| Ok(b.poll_replies(&b.store().get_project(&id)?, &message_id)?)).await
+async fn chat_send(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String, to: String, text: String) -> R<Event> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(t.send(b, &id, &b.store().get_project(&to)?, &text)?)
+    })
+    .await
+}
+
+/// Collect replies to the thread's open messages; returns the whole thread.
+#[tauri::command]
+async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Vec<Event>> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
 }
 
 pub fn run() {
-    let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
+    let store = Store::new(Store::default_dir());
+    let threads = Arc::new(Threads::new(store.dir()));
+    let bridge = Arc::new(KitchenBridge::open_unresolved(store));
+    // The tool lookup can take seconds (a login shell); the window shouldn't wait.
+    let b = Arc::clone(&bridge);
+    std::thread::spawn(move || b.resolve_tools());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(bridge))
+        .manage(bridge)
+        .manage(threads)
         .invoke_handler(tauri::generate_handler![
             list_projects,
             add_project,
@@ -116,8 +139,9 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
-            send_to_sous,
-            poll_replies,
+            chat_history,
+            chat_send,
+            chat_poll,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");

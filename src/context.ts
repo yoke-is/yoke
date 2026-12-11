@@ -13,7 +13,8 @@ export type YokeContext =
   | { kind: "view"; view: View; project: string }
   | { kind: "project-facts"; project: string; chief_of_staff: string; folder: string; beads: string }
   | { kind: "status"; project: string; problem: string }
-  | { kind: "board-column"; project: string; column: BoardColumn };
+  | { kind: "board-column"; project: string; column: BoardColumn }
+  | { kind: "chat-message"; project: string; id: string; from: string; to: string; text: string };
 
 export type BoardColumn = "Backlog" | "Blocked" | "In progress" | "Done";
 export const BOARD_COLUMNS: BoardColumn[] = ["Backlog", "Blocked", "In progress", "Done"];

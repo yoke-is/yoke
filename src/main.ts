@@ -3,7 +3,9 @@ import { h } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
-import { chatView } from "./components/chatView";
+import { chatView, tickClocks } from "./components/chatView";
+import { dropComposers } from "./components/composer";
+import { startPolling } from "./chat";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { toolbar } from "./components/toolbar";
@@ -16,12 +18,13 @@ function render() {
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
-  else if (!p) main = h("main", { class: "empty" }, h("p", {}, "No projects yet. Add one to start."));
+  else if (!p) main = h("main", { class: "empty" }, h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"));
   else if (state.view === "board") main = boardView(p);
   else {
     main = chatView(p);
     panel = agentsPanel(p);
   }
+  dropComposers(new Set(state.projects.map((x) => x.id)));
   const focused = document.activeElement;
   root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel));
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
@@ -34,3 +37,5 @@ window.addEventListener("focus", () => {
 });
 
 loadProjects();
+startPolling();
+setInterval(tickClocks, 1000);
