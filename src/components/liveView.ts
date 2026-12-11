@@ -167,6 +167,21 @@ function trimBlankTail(lines: string[]): string[] {
   return lines.slice(0, n);
 }
 
+/** Finish a typed line whose Enter failed. */
+function pressEnter(p: Project, cook: string, error: HTMLElement): HTMLButtonElement {
+  const b = button("Press Enter", async () => {
+    b.disabled = true;
+    try {
+      await call("agent_press", { id: p.id, cook });
+      error.textContent = "";
+      void peek();
+    } catch (e) {
+      error.textContent = `Enter didn't go through: ${(e as UiError).message}`;
+    }
+  }, "btn live-press");
+  return b;
+}
+
 /** Off by default; on, a one-line input that types into the agent and presses Enter. */
 function takeControl(p: Project, cook: string, error: HTMLElement): HTMLElement {
   const toggle = h("input", { type: "checkbox", role: "switch", "aria-label": "Take control" });
@@ -188,6 +203,7 @@ function takeControl(p: Project, cook: string, error: HTMLElement): HTMLElement 
       input.value = "";
       error.dataset.from = "type";
       error.textContent = typedNotice(cook, t);
+      if (!t.sent) error.append(" ", pressEnter(p, cook, error));
       void peek();
     } catch (e) {
       error.dataset.from = "type";

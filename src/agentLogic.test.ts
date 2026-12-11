@@ -85,7 +85,7 @@ describe("live header", () => {
 
   it("says when a typed line wasn't sent, and nothing when it was", () => {
     expect(typedNotice("eng1", { sent: true, detail: null })).toBe("");
-    expect(typedNotice("eng1", { sent: false, detail: "timed out" })).toBe("Typed into eng1, but pressing Enter failed, so it may not be sent (timed out). Check the screen before typing it again.");
+    expect(typedNotice("eng1", { sent: false, detail: "timed out" })).toBe("Typed into eng1, but pressing Enter failed, so it may not be sent (timed out). If it's still waiting on the screen, press Enter here.");
   });
 
   it("follows the bottom only when the reader is there", () => {

@@ -137,6 +137,19 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     })
 }
 
+/// Press Enter in `cook` (finishing a line whose Enter failed), expecting a
+/// line just read from its screen.
+pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+    let Some(expect) = expectation(&screen.lines, cook) else {
+        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+    };
+    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={expect}"), "--", cook, "Enter"])?;
+    Ok(())
+}
+
 /// A visible line to expect: one naming the cook when there is one (agent
 /// status lines do), else the last non-blank line; at most `EXPECT_CHARS`.
 fn expectation(lines: &[String], cook: &str) -> Option<String> {
@@ -383,6 +396,15 @@ mod tests {
         assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();
         assert_eq!(types, 3, "one type per attempt");
+    }
+
+    #[test]
+    fn press_enter_expects_the_screen() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        press_enter(&rig.bridge, &p, "eng1").unwrap();
+        let calls = rig.calls();
+        assert_eq!(&calls[1], &["press", "--kitchen", "chef", "--expect=k/eng1 | eng | t1", "--", "eng1", "Enter"]);
     }
 
     #[test]

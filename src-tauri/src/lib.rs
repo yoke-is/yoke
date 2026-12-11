@@ -246,6 +246,12 @@ async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String
     blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 
+/// Press Enter in a cook: finishes a Take control line whose Enter failed.
+#[tauri::command]
+async fn agent_press(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
+    blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook)?)).await
+}
+
 pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
@@ -284,6 +290,7 @@ pub fn run() {
             agent_peek,
             agent_brief,
             agent_type,
+            agent_press,
         ]);
     builder
         .invoke_handler(move |invoke| {
