@@ -313,8 +313,8 @@ mod tests {
         let sam = Author { name: "Sam".into(), role: Role::Guest };
         let e = t.send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam).unwrap();
         let body = &rig.calls()[0][5];
-        assert!(body.contains("This message is from Sam,"), "{body}");
-        assert!(body.contains("\"Sam\" is a guest in this room"), "{body}");
+        assert!(body.contains("This message is from the guest \"Sam\","), "{body}");
+        assert!(body.contains("They are a guest in this room"), "{body}");
         assert!(matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam));
         assert!(matches!(&e, Event::Sent { author, .. } if *author == sam));
         let line = fs::read_to_string(rig.bridge.store().dir().join(format!("threads/{}.jsonl", p.id))).unwrap();
