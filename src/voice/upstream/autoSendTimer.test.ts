@@ -13,6 +13,7 @@ import {
   noteSpeechEnd,
   noteSpeechResumed,
   noteManualSend,
+  noteHandEdit,
   elapsedMs,
   remainingMs,
   remainingFraction,
@@ -366,5 +367,29 @@ describe("the countdown never runs faster than the sweep floor", () => {
       const s: AutoSendState = { ...counting("Ship it.", 0), tier };
       expect(evaluate(s, SWEEP_FLOOR_MS - 1).action).toBe("wait");
     }
+  });
+});
+
+describe("a draft the user typed into waits at least the normal rung", () => {
+  it("floors a high-tier draft at normal", () => {
+    const s = noteHandEdit(counting("Ship it.", 0));
+    expect(s.tier).toBe("high");
+    expect(remainingMs(s, 0)).toBe(NORMAL);
+    expect(evaluate(s, HIGH).action).toBe("wait");
+    expect(evaluate(s, NORMAL).action).toBe("fire");
+  });
+
+  it("never shortens a longer threshold", () => {
+    const s = noteHandEdit(counting("send the diff to", 0));
+    expect(s.tier).toBe("verylow");
+    expect(remainingMs(s, 0)).toBe(VERYLOW);
+  });
+
+  it("is cleared when the draft leaves, by a fire or a manual send", () => {
+    const typed = noteHandEdit(counting("Ship it.", 0));
+    const fired = evaluate(typed, NORMAL);
+    expect(fired.action).toBe("fire");
+    expect(fired.state.handEdited).toBe(false);
+    expect(noteManualSend(typed).handEdited).toBe(false);
   });
 });

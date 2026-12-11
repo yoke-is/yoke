@@ -29,7 +29,9 @@ jobs:
             features: "--features voice"
     steps:
       - uses: actions/checkout@v4
+      # The UI is the same in both legs; it is built and tested once.
       - uses: actions/setup-node@v4
+        if: matrix.features == ''
         with:
           node-version: 22
           cache: npm
@@ -39,9 +41,12 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.name }}
       - run: npm ci
+        if: matrix.features == ''
       - name: UI build (typecheck + bundle)
+        if: matrix.features == ''
         run: npm run build
       - name: UI tests
+        if: matrix.features == ''
         run: npm test
       - name: Rust build
         working-directory: src-tauri
