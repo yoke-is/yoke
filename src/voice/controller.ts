@@ -643,7 +643,8 @@ export class VoiceController {
     }
     if (!this.pttSendPending || this.s.pttHeld) return;
     this.pttSendPending = false;
-    // The mic never opened: nothing was said, so a half-typed draft waits for the next hold.
+    // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
+    // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
     if (this.s.micFailed) return;
     await this.doSend();
   }

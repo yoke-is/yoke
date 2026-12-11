@@ -647,6 +647,22 @@ describe("Push to talk", () => {
     expect(sent).toEqual(["Hello AD. Is the build green?"]);
   });
 
+  it("a hold whose stream dies keeps the words heard so far in the box, unsent", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship the" });
+    fb.emit({ type: "error", message: "microphone stream error: device unplugged" });
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    await flush();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the");
+    expect(c.view().micFailed).toBe(true);
+  });
+
   it("an abandoned hold closes the mic and sends nothing", async () => {
     const { c, fb, sent } = await setup("ptt");
     c.pttDown();
