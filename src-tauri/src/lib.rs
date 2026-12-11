@@ -6,6 +6,8 @@ pub mod exec;
 pub mod preamble;
 pub mod quote;
 pub mod store;
+#[cfg(feature = "voice")]
+pub mod voice;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo, KitchenStatus};
 use chat::{Event, Polled, Threads};
@@ -19,8 +21,8 @@ type Bridge = Arc<KitchenBridge>;
 /// Error shape the UI receives: a kind it can branch on plus readable text.
 #[derive(Debug, Serialize)]
 pub struct UiError {
-    kind: String,
-    message: String,
+    pub(crate) kind: String,
+    pub(crate) message: String,
 }
 
 impl From<BridgeError> for UiError {
@@ -195,11 +197,10 @@ pub fn run() {
     // The tool lookup can take seconds (a login shell); the window shouldn't wait.
     let b = Arc::clone(&bridge);
     std::thread::spawn(move || b.resolve_tools());
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(bridge)
-        .manage(threads)
-        .invoke_handler(tauri::generate_handler![
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(bridge).manage(threads);
+    #[cfg(feature = "voice")]
+    let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
+    let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             list_projects,
             add_project,
             rename_project,
@@ -221,7 +222,15 @@ pub fn run() {
             set_tool_path,
             bot_send,
             bot_poll,
-        ])
+        ]);
+    builder
+        .invoke_handler(move |invoke| {
+            #[cfg(feature = "voice")]
+            if invoke.message.command().starts_with("voice_") {
+                return voice_handler(invoke);
+            }
+            core_handler(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("error while running Yoke");
 }

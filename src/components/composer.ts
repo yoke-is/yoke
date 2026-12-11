@@ -1,13 +1,15 @@
-// The chat composer. Built once per project and reused across renders, so a
-// re-render never drops what is being typed (or dictated).
+// The chat composer: the voice composer (listening bar, Send / Push to talk /
+// Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
+// window, since it owns the microphone; each project keeps its own draft.
 
-import { setMode, state } from "../app";
+import { render, setMode, state } from "../app";
 import { botSuggestions } from "../bots";
 import { chat, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { h } from "../dom";
 import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
+import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -28,61 +30,58 @@ function choicesFor(query: string): Choice[] {
   return [...kitchens, ...bots];
 }
 
-/** What voice input (chunk 3) gets to work with. */
-export interface ComposerApi {
-  project: Project;
-  /** Above the composer box: the listening bar goes here. */
-  listenSlot: HTMLElement;
-  /** In the composer's button row, left of Send: the input-mode controls go here. */
-  controlsSlot: HTMLElement;
-  getText(): string;
-  setText(text: string): void;
-  send(): Promise<boolean>;
+interface Built {
+  wrap: HTMLElement;
+  vc: VoiceComposer;
+  text: HTMLTextAreaElement;
 }
 
-let voiceMount: ((c: ComposerApi) => void) | null = null;
-
-/** Voice input registers here; it's called once for each composer built. */
-export function setVoiceMount(fn: (c: ComposerApi) => void) {
-  voiceMount = fn;
-}
-
-const built = new Map<string, HTMLElement>();
+let built: Built | null = null;
+let current: Project | null = null;
+const drafts = new Map<string, string>();
 
 export function composer(p: Project): HTMLElement {
-  let el = built.get(p.id);
-  if (!el) built.set(p.id, (el = build(p)));
-  return el;
+  built ??= build();
+  if (current?.id !== p.id) {
+    if (current) drafts.set(current.id, built.text.value);
+    current = p;
+    setDraft(built, drafts.get(p.id) ?? "");
+    built.text.placeholder = `Message ${p.name}'s chief of staff — @ to ask another`;
+    withContext(built.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s chief of staff`, p));
+  }
+  return built.wrap;
 }
 
-/** Forget composers of projects that are gone. */
+/** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
-  for (const id of built.keys()) if (!keep.has(id)) built.delete(id);
+  for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
+  if (current && !keep.has(current.id)) current = null;
 }
 
-function build(p: Project): HTMLElement {
-  const text = h("textarea", { rows: "2", placeholder: `Message ${p.name}'s chief of staff — @ to ask another`, "aria-label": "Message" });
-  const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
-  const listenSlot = h("div", { class: "listen-slot" });
-  const controlsSlot = h("div", { class: "controls-slot" });
-  let sending = false;
-  let choices: Choice[] = [];
+function setDraft(b: Built, text: string) {
+  b.text.value = text;
+  b.vc.controller.typed(text);
+}
 
-  const send = async (): Promise<boolean> => {
-    const body = text.value.trim();
-    if (!body || sending) return false;
-    sending = true;
-    sendBtn.disabled = true;
-    text.value = "";
-    hide();
-    const ok = await sendMessage(p, body);
-    // Put the text back if it didn't go, unless something new was typed meanwhile.
-    if (!ok && !text.value) text.value = body;
-    sending = false;
-    sendBtn.disabled = false;
-    return ok;
-  };
-  const sendBtn = withContext(button("Send", () => void send(), "send"), controlContext("Send this message", p));
+function build(): Built {
+  const vc = createVoiceComposer({
+    // Throwing hands the words back to the composer, which shows why.
+    send: async (text) => {
+      const p = current;
+      if (!p) throw { kind: "send", message: "No project is open." };
+      if (await sendMessage(p, text)) return;
+      const message = chat.sendError.get(p.id) ?? "It didn't send.";
+      // The composer's banner says it; don't say it twice.
+      chat.sendError.delete(p.id);
+      render();
+      throw { kind: "send", message };
+    },
+  });
+  const text = vc.el.querySelector("textarea")!;
+  const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
+  const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
+  box.prepend(list);
+  let choices: Choice[] = [];
 
   function hide() {
     choices = [];
@@ -104,40 +103,37 @@ function build(p: Project): HTMLElement {
     list.hidden = choices.length === 0;
   }
   function accept(c: Choice) {
+    hide();
     if (c.insert === null) {
-      hide();
       setMode({ kind: "settings" });
       return;
     }
     const caret = text.selectionStart ?? text.value.length;
     const at = mentionAt(text.value, caret);
     if (!at) return;
-    const insert = c.insert;
-    text.value = text.value.slice(0, at.start) + insert + text.value.slice(caret);
-    text.selectionStart = text.selectionEnd = at.start + insert.length;
-    hide();
+    setDraft(b, text.value.slice(0, at.start) + c.insert + text.value.slice(caret));
+    text.selectionStart = text.selectionEnd = at.start + c.insert.length;
     text.focus();
   }
 
   text.addEventListener("input", suggest);
   text.addEventListener("blur", hide);
-  text.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    if (choices.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
-      e.preventDefault();
-      accept(choices[0]);
-    } else if (e.key === "Escape") {
-      hide();
-    } else if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void send();
-    }
-  });
-
-  const box = withContext(
-    h("div", { class: "composer" }, list, text, h("div", { class: "row" }, controlsSlot, h("span", { class: "spacer" }), sendBtn)),
-    controlContext(`Write to ${p.name}'s chief of staff`, p),
+  // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
+  vc.el.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.target !== text || e.isComposing) return;
+      if (choices.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+        e.preventDefault();
+        e.stopPropagation();
+        accept(choices[0]);
+      } else if (e.key === "Escape") {
+        hide();
+      }
+    },
+    true,
   );
-  voiceMount?.({ project: p, listenSlot, controlsSlot, getText: () => text.value, setText: (t) => (text.value = t), send });
-  return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, listenSlot, box));
+
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, vc.el)), vc, text };
+  return b;
 }

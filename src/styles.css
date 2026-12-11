@@ -86,14 +86,9 @@ input, select { font: inherit; color: inherit; }
 .msg .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
 .msg .chip:hover { background: var(--side-sel); }
 
-/* Composer; voice input fills the listen and controls slots */
+/* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
-.composer { position: relative; border: 1px solid #d9d7d0; border-radius: 12px; background: var(--white); box-shadow: 0 1px 2px rgba(21, 20, 15, .04); }
-.composer textarea { display: block; width: 100%; border: 0; outline: 0; resize: none; background: none; padding: 12px 14px 6px; font: 400 14px/1.5 var(--text); min-height: 52px; }
-.composer .row { display: flex; align-items: center; gap: 14px; padding: 6px 8px 8px 10px; }
-.composer .row .spacer { flex: 1; }
-.send { background: var(--ink); color: var(--white); font-weight: 600; padding: 6px 14px; border-radius: 7px; }
-.send:disabled { opacity: .5; }
+.vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; }
 .mentions li { padding: 5px 8px; border-radius: 5px; }
 .mentions li:first-child { background: var(--side); }

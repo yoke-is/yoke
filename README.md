@@ -31,6 +31,27 @@ To check the kitchen bridge end to end:
 `src-tauri/target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and
 prints the reply it writes to `~/.yoke/replies/<message-id>.md`.
 
+## Voice (on-device, optional)
+
+Voice input sits behind the cargo feature `voice` (off by default): mic capture, Silero VAD and
+Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
+The first time you use it, Yoke downloads the published model files (about 480 MB) into
+`~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
+
+```sh
+cargo tauri build --features voice                         # Yoke.app with voice
+cd src-tauri && cargo test --features voice                # unit tests
+cargo test --features voice -- --ignored                   # + model tests (needs the models)
+cargo run --features voice --bin yoke-voice-probe -- wav FILE.wav   # pipeline events as JSON
+```
+
+UI without the backend: `npm run dev`, then open http://localhost:1420/dev/voice.html (it replays
+recorded pipeline events; see `dev/voice.ts` for the query parameters).
+
+Parts of the voice code are adapted from Sparkle under the Apache License 2.0; see
+[NOTICE-sparkle](NOTICE-sparkle) and [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). Each such
+file says so in its header.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

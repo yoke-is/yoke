@@ -34,8 +34,14 @@
       "icons/icon.icns",
       "icons/icon.png"
     ],
+    "resources": {
+      "../NOTICE-sparkle": "NOTICE-sparkle",
+      "../LICENSES/Apache-2.0.txt": "LICENSES/Apache-2.0.txt"
+    },
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.0",
+      "entitlements": "entitlements.plist",
+      "signingIdentity": "-"
     }
   }
 }

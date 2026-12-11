@@ -1,7 +1,9 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
+import voiceEvents from "./voice-events.json";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -75,8 +77,28 @@ const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ??
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
 
+// `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
+const voice = params.has("voice");
+let voiceTimers: number[] = [];
+
 mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
+  if (voice && cmd.startsWith("voice_")) {
+    switch (cmd) {
+      case "voice_status":
+        return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
+      case "voice_start":
+        voiceTimers = (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        return "MacBook Pro Microphone";
+      case "voice_stop":
+        voiceTimers.forEach(clearTimeout);
+        voiceTimers = [];
+        void emit("voice://event", { type: "final", text: "" });
+        return "";
+      default:
+        return null;
+    }
+  }
   switch (cmd) {
     case "list_projects": {
       const p = load();
@@ -168,6 +190,6 @@ mockIPC(async (cmd, args) => {
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
-});
+}, { shouldMockEvents: true });
 
 await import("../src/main");

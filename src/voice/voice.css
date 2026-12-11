@@ -1,0 +1,61 @@
+/* Voice composer, after mockup A: listening bar resting on the composer's top edge. */
+.vc {
+  --vc-ink: var(--ink, #15140f);
+  --vc-muted: #55534b;
+  --vc-amber: var(--amber, #ffb200);
+  --vc-rule: #d9d7d0;
+  --vc-danger: var(--danger, #b3261e);
+  display: flex;
+  flex-direction: column;
+}
+.vc [hidden] { display: none !important; }
+
+.vc-listen { display: flex; align-items: center; gap: 12px; height: 22px; margin: 0 4px 8px; }
+.vc-level { flex: 1; display: flex; align-items: center; gap: 2px; height: 14px; }
+.vc-level i { flex: 1; border-radius: 1px; background: var(--vc-rule); min-height: 2px; height: 2px; transition: height 60ms linear; }
+.vc-level i.on { background: var(--vc-amber); }
+.vc-state { font-size: 12px; font-weight: 500; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
+.vc-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; box-shadow: inset 0 0 0 1.5px #a9a69c; }
+.vc-listen[data-tone="live"] .vc-state,
+.vc-listen[data-tone="hearing"] .vc-state { color: var(--vc-ink); }
+.vc-listen[data-tone="live"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-amber); }
+.vc-listen[data-tone="hearing"] .vc-dot { background: var(--vc-amber); box-shadow: none; }
+.vc-listen[data-tone="busy"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-amber); animation: vc-pulse 1.2s ease-in-out infinite; }
+.vc-listen[data-tone="muted"] .vc-state { color: var(--vc-ink); }
+.vc-listen[data-tone="muted"] .vc-dot { background: var(--vc-ink); box-shadow: none; }
+.vc-listen[data-tone="blocked"] .vc-state,
+.vc-listen[data-tone="warn"] .vc-state { color: var(--vc-danger); }
+.vc-listen[data-tone="blocked"] .vc-dot,
+.vc-listen[data-tone="warn"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-danger); }
+@keyframes vc-pulse { 50% { opacity: 0.35; } }
+
+.vc-banner { display: flex; align-items: center; gap: 12px; margin: -2px 4px 8px; font-size: 12.5px; color: var(--vc-ink); }
+.vc-link { background: none; border: 0; padding: 0; color: var(--vc-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+.vc-box { border: 1px solid var(--vc-rule); border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(21, 20, 15, 0.04); }
+.vc-text { display: block; width: 100%; resize: none; border: 0; outline: 0; background: transparent; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; min-height: 52px; color: var(--vc-ink); }
+.vc-row { display: flex; align-items: center; gap: 14px; padding: 6px 8px 8px 10px; }
+.vc-spacer { flex: 1; }
+.vc button { font: inherit; cursor: pointer; }
+.vc button:disabled { cursor: default; }
+
+.vc-modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); }
+.vc-modes button { white-space: nowrap; padding: 4px 11px; border-radius: 6px; font-weight: 500; color: var(--vc-muted); background: none; border: 0; }
+.vc-modes button[aria-pressed="true"] { background: #fff; color: var(--vc-ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
+.vc-modes button:disabled { opacity: 0.45; }
+
+.vc-toggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--vc-muted); background: none; border: 0; padding: 0; }
+.vc-sw { width: 26px; height: 15px; border-radius: 8px; background: #d7d5cf; position: relative; }
+.vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3); transition: left 120ms; }
+.vc-toggle[aria-checked="true"] .vc-sw { background: var(--vc-ink); }
+.vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; }
+
+.vc-countdown { white-space: nowrap; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vc-muted); }
+.vc-ring { width: 18px; height: 18px; border-radius: 50%; background: #ecebe4; }
+
+.vc-mic { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 0; background: rgba(21, 20, 15, 0.07); color: var(--vc-ink); touch-action: none; }
+.vc-mic[data-state="live"] { background: var(--vc-amber); }
+.vc-mic[data-state="muted"] { background: var(--vc-ink); color: #fff; }
+.vc-mic[data-state="blocked"] { background: none; box-shadow: inset 0 0 0 1.5px var(--vc-danger); color: var(--vc-danger); }
+.vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: 7px; border: 0; }
+.vc-send:disabled { opacity: 0.4; }
