@@ -92,35 +92,40 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     Ok(out.stdout)
 }
 
-/// The JSON array in `bd`'s output: the first line starting with `[` from
-/// which the text up to the last `]` parses (notice lines before it may hold
-/// brackets, even at their start). `bd` prints nothing (or `null`) when there
-/// are no beads.
-fn json_array(stdout: &str) -> Option<&str> {
-    let end = stdout.rfind(']')?;
-    let mut offset = 0;
-    for line in stdout.split_inclusive('\n') {
-        let indent = line.len() - line.trim_start().len();
-        let start = offset + indent;
-        offset += line.len();
-        if start > end || !line.trim_start().starts_with('[') {
-            continue;
-        }
-        let candidate = &stdout[start..=end];
-        if serde_json::from_str::<serde::de::IgnoredAny>(candidate).is_ok() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn parse_list(stdout: &str) -> Result<Vec<Bead>> {
+/// The first JSON array in `bd`'s output that parses, read from the start of
+/// a line beginning with `[` up to where the array ends: notice lines before
+/// or after it may hold brackets. `bd` prints nothing (or `null`) when there
+/// are no beads. Errors name what `bd` printed, or serde's reason.
+fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Result<Vec<T>> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return Ok(Vec::new());
     }
-    let arr = json_array(trimmed).ok_or_else(|| BridgeError::Parse(format!("bd: {}", first_line(trimmed))))?;
-    let mut beads: Vec<Bead> = serde_json::from_str(arr).map_err(|e| BridgeError::Parse(format!("bd json: {e}")))?;
+    let mut first_err = None;
+    let mut offset = 0;
+    for line in trimmed.split_inclusive('\n') {
+        let start = offset + (line.len() - line.trim_start().len());
+        offset += line.len();
+        if !line.trim_start().starts_with('[') {
+            continue;
+        }
+        let mut values = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Vec<T>>();
+        match values.next() {
+            Some(Ok(v)) => return Ok(v),
+            Some(Err(e)) => {
+                first_err.get_or_insert(e);
+            }
+            None => {}
+        }
+    }
+    Err(match first_err {
+        Some(e) => BridgeError::Parse(format!("{what} json: {e}")),
+        None => BridgeError::Parse(format!("{what}: {}", first_line(trimmed))),
+    })
+}
+
+fn parse_list(stdout: &str) -> Result<Vec<Bead>> {
+    let mut beads: Vec<Bead> = parse_array("bd", stdout)?;
     for bead in &mut beads {
         // Older bd has no `parent` field; the parent-child dependency says the same.
         if bead.parent.is_none() {
@@ -135,12 +140,7 @@ fn parse_list(stdout: &str) -> Result<Vec<Bead>> {
 }
 
 fn parse_comments(stdout: &str) -> Result<Vec<Comment>> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() || trimmed == "null" {
-        return Ok(Vec::new());
-    }
-    let arr = json_array(trimmed).ok_or_else(|| BridgeError::Parse(format!("bd comments: {}", first_line(trimmed))))?;
-    serde_json::from_str(arr).map_err(|e| BridgeError::Parse(format!("bd comments json: {e}")))
+    parse_array("bd comments", stdout)
 }
 
 fn first_line(s: &str) -> &str {
@@ -206,6 +206,11 @@ mod tests {
         assert_eq!(parse_list(&bracketed).unwrap().len(), 4);
         let leading = format!("[warn] auto-import skipped\n{LIST}\n");
         assert_eq!(parse_list(&leading).unwrap().len(), 4);
+        let trailing = format!("{LIST}\nHint: run sync [recommended]\n");
+        assert_eq!(parse_list(&trailing).unwrap().len(), 4);
+        // A broken array reports serde's reason, not just bd's first line.
+        let broken = parse_list("[\n  {\"id\": \"a\",\n").unwrap_err();
+        assert!(broken.to_string().contains("bd json:"), "{broken}");
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("null\n").unwrap().is_empty());
         assert!(parse_list("[]").unwrap().is_empty());

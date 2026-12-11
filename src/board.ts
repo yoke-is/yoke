@@ -51,6 +51,8 @@ class Board {
   private stopped = false;
   /** `bd init` is running: polls pause and the button stays disabled. */
   private initing = false;
+  /** Bumped by `bd init`, so a poll that started before it is ignored. */
+  private generation = 0;
   /** Focus the drawer's close button only when a bead is first opened. */
   private focusDrawer = false;
 
@@ -76,15 +78,16 @@ class Board {
   async refresh() {
     if (this.inflight || this.stopped || this.initing) return;
     this.inflight = true;
+    const gen = this.generation;
     try {
       const beads = await this.call<Bead[]>("beads_list", { id: this.project.id });
-      if (this.stopped) return;
+      if (this.stopped || gen !== this.generation) return;
       const changed = !sameBeads(this.beads, beads) || this.error !== null;
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
     } catch (e) {
-      if (this.stopped) return;
+      if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
@@ -264,6 +267,7 @@ class Board {
       init.addEventListener("click", async () => {
         if (this.initing) return;
         this.initing = true;
+        this.generation += 1;
         this.render();
         let ok = true;
         try {
@@ -277,6 +281,8 @@ class Board {
         if (ok) {
           this.error = null;
           this.beads = undefined;
+          this.generation += 1;
+          this.inflight = false;
         }
         this.render();
         if (ok) this.refresh();
