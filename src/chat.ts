@@ -1,6 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
-import { call, refreshProject, render, state } from "./app";
+import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -94,6 +94,8 @@ export async function loadThreads(projects: Project[]) {
  * staff). `context` (a selection's block) goes ahead of the text.
  */
 export async function sendMessage(p: Project, text: string, context?: string): Promise<boolean> {
+  // A guest's message goes to the room's own sous, whatever it @-mentions.
+  if (state.role === "guest") return sendTo(p, p.id, text, context);
   let t = route(text, p, state.projects, chat.bots);
   if (t.kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
@@ -163,8 +165,10 @@ export function askAgain(p: Project, t: Turn) {
 async function sendTo(p: Project, to: string, text: string, context?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    const e = await call<ChatEvent>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
-    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    const e = await call<ChatEvent | null>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
+    // A guest's message waits in the room's outbox until the host has it.
+    if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
     render();
     if (to !== p.id) refreshProject(to);
     return true;

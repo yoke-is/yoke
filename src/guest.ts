@@ -1,0 +1,186 @@
+// Guest mode (multiplayer): the first-launch fork, joining a room by its
+// invite link, and what a guest's window shows about the room. A guest's
+// project is the host's room; this Mac runs no tools.
+
+import { listen } from "@tauri-apps/api/event";
+import logoUrl from "./assets/yoke-logo.svg";
+import { call, render, state, type GuestView, type Pending } from "./app";
+import { chat, threadTurns } from "./chat";
+import { controlContext, withContext } from "./context";
+import { button, h, img } from "./dom";
+import type { KitchenStatus, Project, UiError } from "./logic";
+import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
+import { selectionTagLine } from "./drag/tag";
+import { AUTO_KEY } from "./voice/controller";
+
+export function viewerOf(v: GuestView): Author {
+  return { id: v.member, name: v.name, role: "guest" };
+}
+
+/** Take on a joined room: who "me" is, and voice that doesn't send on a pause (D10). */
+export function becomeGuest(v: GuestView) {
+  state.role = "guest";
+  state.joined = v;
+  chat.viewer = viewerOf(v);
+  try {
+    if (localStorage.getItem(AUTO_KEY) === null) localStorage.setItem(AUTO_KEY, "false");
+  } catch {
+    /* preferences just don't persist */
+  }
+}
+
+let joinError: string | null = null;
+let busy = false;
+
+/** First launch: host projects on this Mac, or join someone's room. */
+export function welcome(start: () => void): HTMLElement {
+  const name = h("input", { name: "name", placeholder: "Your name, as the host will see it", maxlength: "40" });
+  const link = h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" });
+  const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
+  join.disabled = busy;
+  const form = h(
+    "form",
+    { class: "add-form" },
+    h("h2", {}, "Join with a link"),
+    h("p", { class: "note" }, "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
+    h("label", {}, "Name", name),
+    h("label", {}, "Invite link", link),
+    joinError ? h("p", { class: "error" }, joinError) : null,
+    h("div", { class: "actions" }, join),
+  );
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (busy) return;
+    busy = true;
+    joinError = null;
+    render();
+    try {
+      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: name.value }));
+      start();
+    } catch (e) {
+      joinError = (e as UiError).message;
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+  const host = async () => {
+    await call("choose_host");
+    state.role = "host";
+    start();
+  };
+  return h(
+    "main",
+    { class: "form-view welcome" },
+    img(logoUrl, "lockup", "Yoke"),
+    h(
+      "div",
+      { class: "add-form" },
+      h("h2", {}, "Host a room"),
+      h("p", { class: "note" }, "Run your agents on this Mac, with kitchen, Claude Code and bd, and invite others to your projects."),
+      h("div", { class: "actions" }, button("Host on this Mac", () => void host(), "btn")),
+    ),
+    form,
+  );
+}
+
+/** Keep the room's view, thread and snapshots current as frames arrive. */
+export function watchGuest() {
+  void listen("guest-changed", () => void refreshGuest());
+}
+
+async function refreshGuest() {
+  const v = await call<GuestView | null>("guest_view").catch(() => null);
+  if (!v) return;
+  state.joined = v;
+  const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
+  if (thread.status === "fulfilled") chat.threads.set(v.room, thread.value);
+  if (status.status === "fulfilled") state.status.set(v.room, status.value);
+  render();
+}
+
+/** The line above a guest's thread when something stands between them and the host. */
+export function guestBanner(): HTMLElement | null {
+  const v = state.joined;
+  if (!v) return null;
+  const why = v.removed
+    ? "The host removed you from this room. Leave it to join another."
+    : v.problem
+      ? v.problem
+      : !v.connected
+        ? "Can't reach the room right now. Messages you send wait here and go when it's back."
+        : !v.host_online
+          ? "Host offline. Messages you send wait and go when they're back."
+          : !v.admitted
+            ? "Waiting for the host to let you in. Your messages wait until they do."
+            : null;
+  return why ? h("div", { class: "banner" }, h("span", {}, why)) : null;
+}
+
+let leaving = false;
+
+/** The facts block of a guest's thread: who they are here, and leaving. */
+export function guestFacts(): HTMLElement {
+  const v = state.joined!;
+  const leave = leaving
+    ? h(
+        "span",
+        {},
+        "Leave for good? You'd need a new invite to come back. ",
+        button("Leave room", () => void leaveRoom(), "link"),
+        " · ",
+        button("Stay", () => ((leaving = false), render()), "link"),
+      )
+    : withContext(
+        button("Leave room…", () => ((leaving = true), render()), "link"),
+        controlContext("Leave this room"),
+      );
+  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest`), h("dt", {}, "Room"), h("dd", {}, leave));
+}
+
+async function leaveRoom() {
+  await call("guest_leave");
+  location.reload();
+}
+
+function ackLine(p: Pending, v: GuestView): string {
+  switch (p.ack?.status) {
+    case "waiting":
+      return "Waiting for the host to let you in";
+    case "held":
+      return "Waiting for the host's approval";
+    case "refused":
+      return `Not sent: ${p.ack.error ?? "the host refused it"}`;
+    case "failed":
+      return `May not have gone: ${p.ack.error ?? "it failed"}. Send it again if no answer comes.`;
+    case "sent":
+      return "Sent";
+    default:
+      return !v.connected || !v.host_online ? "Not sent yet: it goes when the host is back" : "Sending…";
+  }
+}
+
+/** Messages still in the outbox, drawn as the guest's own with where each stands. */
+export function pendingTurns(p: Project): HTMLElement[] {
+  const v = state.joined;
+  if (!v) return [];
+  const all = threadTurns(p.id);
+  return v.outbox.map((m) => {
+    const ahead = m.ack?.status === "refused" || m.ack?.status === "failed" ? null : queuedBehind(all, { at: m.at }, chat.viewer, Date.now());
+    const done = m.ack?.status === "refused" || m.ack?.status === "failed";
+    return h(
+      "div",
+      { class: "msg me pending" },
+      m.context ? selectionTagLine(m.context) : null,
+      h("div", { class: "bubble" }, m.text),
+      h(
+        "div",
+        { class: "working note" },
+        ackLine(m, v),
+        ahead ? ` · Queued behind ${authorName(ahead.author)}'s message` : null,
+        done ? " · " : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { msg: m.id }).then(refreshGuest), "link") : null,
+      ),
+    );
+  });
+}

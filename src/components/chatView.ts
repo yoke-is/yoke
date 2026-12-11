@@ -4,7 +4,8 @@ import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, type Mentionable, type Turn } from "../thread";
+import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { roomFacts } from "../room";
 import { markdown } from "./markdownView";
@@ -26,11 +27,12 @@ export function chatView(p: Project): HTMLElement {
   const mine = turns.filter((t) => isMine(t, chat.viewer)).length;
   const sentNew = mine > s.mine;
   s.mine = mine;
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
+  const guest = state.role === "guest";
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known)), ...pendingTurns(p), sendProblem(p)));
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
   });
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : null, s.el, composer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), s.el, composer(p));
 }
 
 function scroller(id: string) {
@@ -94,7 +96,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   const wait = waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
-  } else if (wait === "working") f.append(working(t, target));
+  } else if (wait === "working") f.append(working(t, target, mine));
   else if (wait === "slow") {
     f.append(
       h(
@@ -109,10 +111,18 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   return f;
 }
 
-function working(t: Turn, target: Project | undefined): HTMLElement {
+function working(t: Turn, target: Project | undefined, mine: boolean): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const sous = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents.find((a) => a.role === "sous") : undefined;
-  const lead = sous?.state === "busy" ? `${t.label} is working on it` : sous ? `Waiting for ${t.label} to pick it up` : `Waiting for ${t.label}`;
+  // A guest sees what their message waits behind, when the thread shows it.
+  const ahead = state.role === "guest" && mine && target ? queuedBehind(threadTurns(target.id), t, chat.viewer, Date.now()) : null;
+  const lead = ahead
+    ? `Queued behind ${authorName(ahead.author)}'s message`
+    : sous?.state === "busy"
+      ? `${t.label} is working on it`
+      : sous
+        ? `Waiting for ${t.label} to pick it up`
+        : `Waiting for ${t.label}`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
 }
