@@ -62,22 +62,28 @@ preflight() { # VAR=… : prints the GITHUB_ENV it wrote, or "error"
   rm -rf "$envf" "$run"; mkdir -p "$run"
   env -i PATH="$PATH" GITHUB_ENV="$envf" RUNNER_TEMP="$run" GITHUB_REF=refs/heads/main \
     APPLE_CERTIFICATE=c APPLE_CERTIFICATE_PASSWORD=p "APPLE_SIGNING_IDENTITY=Developer ID Application: A B (TEAM123456)" \
-    "$@" bash scripts/ci/release-preflight.sh >/dev/null 2>&1 || { echo error; return; }
+    "$@" bash scripts/ci/release-preflight.sh >"$tmp/out" 2>&1 || { echo "error: $(grep -o '::error::.*' "$tmp/out" | head -1)"; return; }
   sed "s|$run|RUN|" "$envf" | tr '\n' ' '
 }
 check "preflight: API key from the secrets alone" \
   "TEAM=TEAM123456 APPLE_API_KEY_PATH=RUN/private_keys/AuthKey_K.p8 NOTARY_ROUTE=api-key " \
   "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata)"
 check "preflight: Apple ID" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " "$(preflight "${AID[@]}")"
-check "preflight: no route is an error" error "$(preflight)"
-check "preflight: a key without its .p8 contents is an error" error "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I "${AID[@]}")"
+check "preflight: no route is an error" "error: ::error::no complete notarization route (see scripts/notary.sh)" "$(preflight)"
+check "preflight: a key without its .p8 contents is an error" "error: ::error::no complete notarization route (see scripts/notary.sh)" "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I "${AID[@]}")"
 check "preflight: the .p8 is written, readable only by its owner" "keydata -rw-------" \
   "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata >/dev/null; f="$tmp/runner/private_keys/AuthKey_K.p8"; echo "$(cat "$f") $(ls -l "$f" | cut -c1-10)")"
 version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
 check "preflight: a tag matching the version" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " \
   "$(preflight "${AID[@]}" GITHUB_REF="refs/tags/v$version" GITHUB_REF_NAME="v$version")"
-check "preflight: a tag not matching the version is an error" error \
+check "preflight: a tag not matching the version is an error" "error: ::error::tag v999.0.0 does not match version $version in tauri.conf.json" \
   "$(preflight "${AID[@]}" GITHUB_REF=refs/tags/v999.0.0 GITHUB_REF_NAME=v999.0.0)"
-check "preflight: a malformed identity is an error" error "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
+check "preflight: a malformed identity is an error" "error: ::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\"" "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
+
+sid() { printf '%s' "$2" | bash scripts/ci/submission-id.sh "$1"; }
+check "submission id from a submit result" S1 "$(sid submit '{"id":"S1","status":"Accepted","message":"ok"}')"
+check "submission id: newest in history is the first" NEW "$(sid history '{"history":[{"id":"NEW"},{"id":"OLD"}],"message":"ok"}')"
+check "submission id: empty input" "" "$(sid submit '')"
+check "submission id: not JSON" "" "$(sid history 'Error: crashed')"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
