@@ -435,8 +435,8 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 (first, second)
             });
-            // What the window would see at each change: how many members are listed.
-            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| seen.lock().unwrap().push(room.try_lock().map_or(usize::MAX, |h| h.room.members.len())));
+            // What the window would see at each change: members listed, last frame handled.
+            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| seen.lock().unwrap().push(room.try_lock().map_or((usize::MAX, 0), |h| (h.room.members.len(), h.room.last_seq))));
             relay.join().unwrap()
         });
         let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
@@ -446,7 +446,11 @@ mod tests {
         let ids: Vec<(&str, bool)> = h.room.members.iter().map(|m| (m.id.as_str(), m.admitted)).collect();
         assert_eq!(ids, vec![("m1", true), ("m5", false), ("m6", false)]);
         let seen = seen.into_inner().unwrap();
-        assert!(seen.contains(&2) && seen.contains(&3), "the window hears of each newcomer: {seen:?}");
+        // Online before the list is read, then the listed newcomer, then the announced
+        // one (seq 3, before message 3 at seq 4): no other change looks like these.
+        for want in [(1, 0), (2, 0), (3, 3)] {
+            assert!(seen.contains(&want), "{want:?} in {seen:?}");
+        }
         assert_eq!(acks(&h, &relay.0).len(), 2);
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
