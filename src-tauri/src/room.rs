@@ -604,7 +604,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     notes.insert_str(0, "\n\n[Cut here: too long to share with the room.]");
     with_notes(&mut e, "", &notes);
     // What each character adds to the JSON, escaped.
-    let mut room = MAX_PLAIN - size(&e);
+    let mut room = MAX_PLAIN.checked_sub(size(&e))?;
     let mut end = 0;
     for (i, c) in whole.char_indices() {
         let n = match c {
@@ -1022,6 +1022,16 @@ pub(crate) mod tests {
         assert!(texts[1].1.is_none() && texts[1].0.starts_with("short and whole") && !texts[1].0.contains("Cut here") && texts[1].0.contains("context was too long"));
         // Both too long: both notes survive the cut.
         assert!(texts[2].0.contains("Cut here") && texts[2].0.contains("context was too long"));
+    }
+
+    #[test]
+    fn an_event_with_no_room_left_for_the_cut_note_is_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let bot = |alias: String, text: String| Event::Bot { id: "B".into(), at: 3, alias, role: "note".into(), from: String::new(), text, author: Default::default() };
+        let bare = serde_json::to_string(&bot(String::new(), String::new())).unwrap().len();
+        let e = bot("a".repeat(MAX_PLAIN - bare - 10), "x".repeat(100));
+        assert!(h.broadcast(&[e]).is_empty());
     }
 
     #[test]
