@@ -134,10 +134,20 @@ describe("agents panel", () => {
     expect(toolbar().querySelector("img")).toBeNull();
     expect(mark.classList.contains("idle")).toBe(true);
     expect(mark.querySelector(".kind svg")).not.toBeNull();
-    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge");
+    expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
     status.agents[0].state = "busy";
     mark = toolbar().querySelector(".concierge-mark")!;
     expect(mark.classList.contains("ok")).toBe(true);
+    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
+    // Before its status is known, or when it can't be read: a plain gray dot.
+    for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
+      if (st === undefined) app.state.status.delete("p");
+      else app.state.status.set("p", st as never);
+      mark = toolbar().querySelector(".concierge-mark")!;
+      expect(mark.classList.contains("idle")).toBe(true);
+      expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
+      expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
+    }
   });
 
   it("keeps an open question to its own project when another has a cook of the same name", async () => {

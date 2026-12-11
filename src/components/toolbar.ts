@@ -1,7 +1,7 @@
 import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
-import { agentTone, conciergeName, kindOf } from "../agentLogic";
+import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { kindIcon } from "./kindIcon";
 
@@ -41,6 +41,9 @@ function conciergeMark(p: Project): HTMLElement {
   const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", conciergeName(p));
+  const label = sous ? `${conciergeName(p)}, ${stateWord(sous)}` : conciergeName(p);
+  mark.setAttribute("role", "img");
+  mark.setAttribute("title", label);
+  mark.setAttribute("aria-label", label);
   return h("span", { class: `concierge-mark ${sous ? agentTone(sous) : "idle"}` }, mark);
 }
