@@ -103,6 +103,9 @@ pub struct Room {
     pub members: Vec<Member>,
     #[serde(default)]
     pub held: Vec<Held>,
+    /// Invites made, so closing the room can withdraw the unused ones.
+    #[serde(default)]
+    pub invites: Vec<String>,
     #[serde(default)]
     done: Vec<Done>,
     /// Thread events already broadcast.
@@ -151,6 +154,8 @@ pub struct HostRoom {
     pub room: Room,
     key: RoomKey,
     path: PathBuf,
+    /// Closed by the host: nothing more is handled, sent or saved.
+    closed: bool,
 }
 
 pub fn path(app_dir: &Path, project: &str) -> PathBuf {
@@ -160,7 +165,7 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
 impl HostRoom {
     pub fn new(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
         let key = RoomKey::decode(&room.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
-        let h = HostRoom { path: path(app_dir, &room.project), room, key };
+        let h = HostRoom { path: path(app_dir, &room.project), room, key, closed: false };
         h.save()?;
         Ok(h)
     }
@@ -175,11 +180,28 @@ impl HostRoom {
 
     fn save(&self) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
+        if self.closed {
+            return Ok(());
+        }
         std::fs::create_dir_all(self.path.parent().unwrap())?;
         let tmp = self.path.with_extension("tmp");
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
         io::Write::write_all(&mut f, serde_json::to_string(&self.room).map_err(io::Error::other)?.as_bytes())?;
         std::fs::rename(tmp, &self.path)
+    }
+
+    /// Stop handling anything and forget the record (token and key).
+    pub fn close(&mut self) -> io::Result<()> {
+        self.closed = true;
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn add_invite(&mut self, id: &str) {
+        self.room.invites.push(id.into());
+        self.persist();
     }
 
     fn persist(&self) {
@@ -204,6 +226,9 @@ impl HostRoom {
 
     /// Handle one frame from the relay; returns the frames to send back.
     pub fn on_frame(&mut self, f: Frame, sous: &dyn Sous, members: &dyn Members) -> Vec<Frame> {
+        if self.closed {
+            return Vec::new();
+        }
         // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
         match f.kind.as_str() {
             "hello" => return Vec::new(),
@@ -332,19 +357,19 @@ impl HostRoom {
     }
 
     /// Ticket the held messages of admitted members that `pick` chooses. One
-    /// that fails stays held, and the first failure is returned.
+    /// that fails is final, as on the direct path (the ticket may have gone out):
+    /// the guest is told, and the first failure is returned for the host.
     fn release(&mut self, pick: impl Fn(&Held) -> bool, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
         let (mut frames, mut result) = (Vec::new(), Ok(()));
         for h in self.room.held.clone() {
             let Some(m) = self.member(&h.member).filter(|m| m.admitted && pick(&h)).cloned() else { continue };
+            self.room.held.retain(|x| !(x.member == h.member && x.id == h.id));
             match self.deliver(&m, &h, sous) {
-                Ok(f) => {
-                    frames.push(f);
-                    self.room.held.retain(|x| !(x.member == h.member && x.id == h.id));
-                }
+                Ok(f) => frames.push(f),
                 Err(e) => {
+                    frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
                     if result.is_ok() {
-                        result = Err(format!("{}'s message didn't go: {e}", m.name));
+                        result = Err(format!("{}'s message may not have gone ({e}); they can send it again", m.name));
                     }
                 }
             }
@@ -408,6 +433,9 @@ impl HostRoom {
 
     /// Frames for what `gather` found.
     pub fn apply(&mut self, g: Gathered) -> Vec<Frame> {
+        if self.closed {
+            return Vec::new();
+        }
         let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
         for (kind, v) in g.snapshots {
             out.extend(self.snapshot(kind, &v));
@@ -486,6 +514,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, host_token: &str, shown:
         last_seq: 0,
         members: Vec::new(),
         held: Vec::new(),
+        invites: Vec::new(),
         done: Vec::new(),
         shown,
         snapshots: BTreeMap::new(),
@@ -685,7 +714,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_failed_ticket_is_final_for_its_id_and_a_failed_approval_stays_held() {
+    fn a_failed_ticket_is_final_for_its_id_held_or_not() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
@@ -701,8 +730,25 @@ pub(crate) mod tests {
         h.on_frame(send(&h, 3, "m1", "c2", serde_json::json!({"text": "held"})), &sous, &sam());
         *sous.fail.borrow_mut() = Some("kitchen down".into());
         let (out, err) = h.approve("m1", "c2", &sous);
-        assert!(out.is_empty() && err.unwrap_err().contains("kitchen down"));
-        assert_eq!(h.room.held.len(), 1);
+        assert!(err.unwrap_err().contains("kitchen down"));
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
+        assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn a_closed_room_handles_and_saves_nothing_more() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.close().unwrap();
+        assert!(!path(d.path(), "P").exists());
+        // What a socket thread still running would do next.
+        *sous.events.borrow_mut() = vec![sous.send("x", None, &Author::default()).unwrap()];
+        assert!(h.tick(&sous, true).is_empty());
+        assert!(h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam()).is_empty());
+        h.set_hold(true);
+        assert!(!path(d.path(), "P").exists());
+        assert_eq!(sous.sent.borrow().len(), 1);
     }
 
     #[test]

@@ -88,7 +88,7 @@ async fn remove_project(b: State<'_, Bridge>, r: State<'_, Arc<rooms::Rooms>>, i
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         // Its room goes with it: guests are removed and the key is forgotten.
-        if let Err(e) = r.close(&id) {
+        if let Err(e) = r.close(&id, true) {
             eprintln!("yoke: closing the removed project's room: {e}");
         }
         Ok(())
@@ -305,7 +305,7 @@ async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<Str
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
-            r.close(&id)?;
+            r.close(&id, false)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {

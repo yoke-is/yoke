@@ -30,6 +30,8 @@ export interface RoomView {
 const rooms = new Map<string, RoomView | null>();
 const notes = new Map<string, string>();
 const loading = new Set<string>();
+/** Projects whose "Close room" was clicked once and awaits the second click. */
+const closing = new Set<string>();
 
 async function run(p: Project, f: () => Promise<RoomView | null | void>) {
   notes.delete(p.id);
@@ -38,6 +40,8 @@ async function run(p: Project, f: () => Promise<RoomView | null | void>) {
     if (v !== undefined) rooms.set(p.id, v);
   } catch (e) {
     notes.set(p.id, (e as UiError).message);
+    // Part of it may have happened (an admit whose message failed): show the room as it is.
+    rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
   }
   render();
 }
@@ -79,7 +83,9 @@ export function roomFacts(p: Project): HTMLElement {
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
     const start = button("Invite someone to this project", () => run(p, () => call<RoomView>("room_create", { id: p.id })), "link");
-    return h("dd", {}, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note) : null);
+    // A saved room that can't be read blocks a new one until it is forgotten.
+    const forget = note ? button("Forget saved room", () => act(p, "close"), "link") : null;
+    return h("dd", {}, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
@@ -97,7 +103,16 @@ export function roomFacts(p: Project): HTMLElement {
       " · ",
       button("Check for guests", () => act(p, "refresh"), "link"),
       " · ",
-      tag(button("Close room", () => act(p, "close"), "link"), "Close this room: remove its guests and forget its key"),
+      closing.has(p.id)
+        ? h(
+            "span",
+            {},
+            "Close it for good? Guests are removed and the link stops working. ",
+            button("Close room", () => (closing.delete(p.id), act(p, "close")), "link"),
+            " · ",
+            button("Keep it", () => (closing.delete(p.id), render()), "link"),
+          )
+        : tag(button("Close room…", () => (closing.add(p.id), render()), "link"), "Close this room: remove its guests and forget its key"),
     ),
     h("label", {}, hold, " Hold guest messages for my approval"),
     ...r.members.map((m) =>
