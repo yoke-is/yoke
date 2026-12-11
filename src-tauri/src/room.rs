@@ -420,9 +420,10 @@ impl HostRoom {
 
     /// Withdraw every invite, then remove every member on the relay, dropping
     /// each from the record once the relay confirms, then `close`. If the relay
-    /// can't be told, the room stays open, unless `force`: then every step is
-    /// still tried and the room is closed here anyway. The first error is returned.
-    pub fn shut(&mut self, members: &dyn Members, force: bool) -> Result<(), String> {
+    /// can't be told, the room stays open with its record (its token is the only
+    /// way to finish later) and the first error is returned; `try_all` still
+    /// tries every step first.
+    pub fn shut(&mut self, members: &dyn Members, try_all: bool) -> Result<(), String> {
         if self.closed {
             return Ok(());
         }
@@ -434,7 +435,7 @@ impl HostRoom {
                 Err(e) => drop(first.get_or_insert(e)),
             }
         }
-        if first.is_none() || force {
+        if first.is_none() || try_all {
             match self.refresh(members) {
                 // The relay has lost the room: nobody is left in it to remove.
                 Err(e) if e == ROOM_GONE => self.room.members.clear(),
@@ -443,7 +444,7 @@ impl HostRoom {
             }
         }
         for m in self.room.members.clone() {
-            if first.is_some() && !force {
+            if first.is_some() && !try_all {
                 break;
             }
             if let Err(e) = self.revoke(&m.id, members) {
@@ -451,10 +452,10 @@ impl HostRoom {
             }
         }
         self.persist();
-        if first.is_none() || force {
-            self.close().map_err(|e| e.to_string())?;
+        match first {
+            None => self.close().map_err(|e| e.to_string()),
+            Some(e) => Err(format!("the room is still open: {e}")),
         }
-        first.map_or(Ok(()), |e| Err(format!("{}: {e}", if force { "the room is closed here, but the relay wasn't told" } else { "the room is still open" })))
     }
 
     /// Thread events not yet broadcast, as `event` frames.
@@ -682,15 +683,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_forced_close_tries_everyone_and_closes_anyway() {
+    fn closing_with_try_all_tries_everyone_but_keeps_the_record_until_the_relay_confirms() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         h.add_invite("inv1");
         let two = vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m2".into(), name: "Alex".into(), admitted: true }];
         let relay = Stuck { members: two, stuck: RefCell::new(vec!["inv1".into(), "m1".into()]), gone: RefCell::default() };
         assert!(h.shut(&relay, true).is_err());
-        assert!(h.is_closed() && !path(d.path(), "P").exists());
         assert_eq!(*relay.gone.borrow(), vec!["m2"]);
+        assert!(!h.is_closed() && path(d.path(), "P").exists());
+        // A later try (the next launch) finishes from the saved record.
+        relay.stuck.borrow_mut().clear();
+        let mut later = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        later.shut(&relay, true).unwrap();
+        assert!(!path(d.path(), "P").exists());
+    }
+
+    #[test]
+    fn a_room_the_relay_has_lost_closes() {
+        struct Lost;
+        impl Members for Lost {
+            fn list(&self) -> Result<Vec<Member>, String> {
+                Err(ROOM_GONE.into())
+            }
+            fn admit(&self, _: &str) -> Result<(), String> {
+                Err(ROOM_GONE.into())
+            }
+            fn revoke(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn drop_invite(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room.members.push(Member { id: "m1".into(), name: "Sam".into(), admitted: true });
+        h.shut(&Lost, false).unwrap();
+        assert!(h.is_closed() && h.room.members.is_empty());
     }
 
     pub(crate) fn sam() -> FakeMembers {

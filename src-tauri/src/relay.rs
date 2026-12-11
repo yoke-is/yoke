@@ -335,6 +335,16 @@ mod tests {
     }
 
     #[test]
+    fn only_the_relays_own_404_codes_mean_gone() {
+        let r = |status: u16, body: &str| Err(ureq::Error::Status(status, ureq::Response::new(status, "x", body).unwrap()));
+        assert_eq!(gone(r(404, r#"{"error":"no_member"}"#), &["no_member"]), Ok(true));
+        assert!(gone(r(404, "<html>Not Found</html>"), &["no_member"]).is_err(), "a proxy's 404");
+        assert!(gone(r(404, r#"{"error":"not_found"}"#), &["no_member"]).is_err(), "a wrong path");
+        assert!(gone(r(500, "{}"), &["no_member"]).is_err());
+        assert_eq!(gone(Ok(ureq::Response::new(204, "No Content", "").unwrap()), &["no_member"]), Ok(false));
+    }
+
+    #[test]
     fn a_pong_confirms_only_the_frames_sent_before_its_ping() {
         let f = |k: &str| Frame { v: 1, kind: k.into(), ..Frame::default() };
         let kinds = |q: &VecDeque<Frame>| q.iter().map(|f| f.kind.clone()).collect::<Vec<_>>();
