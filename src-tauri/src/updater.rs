@@ -31,6 +31,23 @@ pub enum Outcome {
     Error { message: String },
 }
 
+/// How often the UI checks in the background, and (test builds only) how long after showing the
+/// update prompt it restarts by itself, standing in for the click on "Restart to update".
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Schedule {
+    check_ms: u64,
+    e2e_restart_ms: Option<u64>,
+}
+
+#[tauri::command]
+pub fn update_schedule() -> Schedule {
+    if cfg!(feature = "update-e2e") {
+        Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) }
+    } else {
+        Schedule { check_ms: 3_600_000, e2e_restart_ms: None }
+    }
+}
+
 #[tauri::command]
 pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
     app.package_info().version.to_string()
@@ -47,8 +64,6 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Stage
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
             *slot = Some((update, bytes));
-            #[cfg(feature = "update-e2e")]
-            e2e_restart_soon(app.clone());
             Outcome::Ready { version }
         }
         Err(message) => Outcome::Error { message },
@@ -65,17 +80,6 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     app.restart()
-}
-
-#[cfg(feature = "update-e2e")]
-fn e2e_restart_soon<R: Runtime>(app: AppHandle<R>) {
-    use tauri::Manager;
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        if let Err(e) = update_restart(app.clone(), app.state::<Staged>()).await {
-            eprintln!("yoke: update-e2e restart failed: {e}");
-        }
-    });
 }
 
 async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
@@ -211,6 +215,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("Yoke.app/Contents")).unwrap();
         assert_eq!(app_in(&dir), Some(dir.join("Yoke.app")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_test_builds_shorten_the_check_or_restart_by_themselves() {
+        let s = update_schedule();
+        if cfg!(feature = "update-e2e") {
+            assert_eq!(s, Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) });
+        } else {
+            assert_eq!(s, Schedule { check_ms: 3_600_000, e2e_restart_ms: None });
+        }
     }
 
     #[test]

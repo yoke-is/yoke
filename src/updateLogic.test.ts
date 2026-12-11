@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterCheck, startCheck, updateNote, type UpdateState } from "./updateLogic";
+import { afterCheck, checkDue, promptFor, startCheck, updateNote, type UpdateState } from "./updateLogic";
 
 const done = (manual: boolean, outcome: Extract<UpdateState, { phase: "done" }>["outcome"]): UpdateState => ({ phase: "done", manual, outcome });
 
@@ -46,5 +46,39 @@ describe("afterCheck", () => {
 
   it("keeps a launch check quiet when nobody clicked", () => {
     expect(afterCheck({ phase: "checking", manual: false }, false, { kind: "up-to-date" })).toEqual(done(false, { kind: "up-to-date" }));
+  });
+});
+
+describe("checkDue", () => {
+  const hour = 3_600_000;
+  const minute = 60_000;
+  it("checks again once the interval has passed since the last check", () => {
+    expect(checkDue(10 * minute, 0, 9 * minute, hour, minute)).toBe(false);
+    expect(checkDue(hour, 0, hour - minute, hour, minute)).toBe(true);
+  });
+
+  it("checks after a wake, when the timer stalled for several ticks", () => {
+    expect(checkDue(30 * minute, 0, 25 * minute, hour, minute)).toBe(true);
+    expect(checkDue(30 * minute, 0, 29 * minute, hour, minute)).toBe(false);
+  });
+});
+
+describe("promptFor", () => {
+  const ready = done(false, { kind: "ready", version: "0.2.0" });
+  it("offers a ready update without a click", () => {
+    expect(promptFor(ready, null)).toBe("0.2.0");
+    expect(promptFor(done(true, { kind: "ready", version: "0.2.0" }), null)).toBe("0.2.0");
+  });
+
+  it("stays away after Later for that version, and comes back for a newer one", () => {
+    expect(promptFor(ready, "0.2.0")).toBeNull();
+    expect(promptFor(done(false, { kind: "ready", version: "0.3.0" }), "0.2.0")).toBe("0.3.0");
+  });
+
+  it("shows nothing without a ready update or while restarting", () => {
+    expect(promptFor({ phase: "idle" }, null)).toBeNull();
+    expect(promptFor({ phase: "checking", manual: false }, null)).toBeNull();
+    expect(promptFor(done(false, { kind: "up-to-date" }), null)).toBeNull();
+    expect(promptFor({ phase: "restarting" }, null)).toBeNull();
   });
 });

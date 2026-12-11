@@ -392,6 +392,7 @@ pub fn run() {
             set_tool_path,
             set_auto_update,
             updater::app_version,
+            updater::update_schedule,
             updater::update_check,
             updater::update_restart,
             bot_send,

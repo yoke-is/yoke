@@ -1,17 +1,27 @@
 // The version in the sidebar's corner. Clicking it checks for an update; a ready
-// update offers "Restart to update". Yoke checks on launch unless Settings turns it off.
+// update offers "Restart to update", there and in a prompt in the window. Unless Settings
+// turns it off, Yoke checks on launch, then about hourly and after the Mac wakes.
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterCheck, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+import { afterCheck, checkDue, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
-const updates = { version: "", state: { phase: "idle" } as UpdateState };
+const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, dismissed: null as string | null };
+
+/** How often to check; test builds shorten it and restart from the prompt by themselves. */
+interface Schedule {
+  check_ms: number;
+  e2e_restart_ms: number | null;
+}
+let schedule: Schedule = { check_ms: 3_600_000, e2e_restart_ms: null };
+let e2eArmed: string | null = null;
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 export async function checkForUpdate(manual: boolean) {
   const start = startCheck(updates.state, manual);
   if (!start) return;
+  updates.lastCheck = Date.now();
   updates.state = start;
   render();
   let outcome: Outcome;
@@ -35,19 +45,50 @@ async function restartToUpdate() {
   }
 }
 
-/** Read the version, then check once if automatic checks are on. */
+const autoOn = () =>
+  call<{ auto_update: boolean }>("get_settings").then(
+    (s) => s.auto_update,
+    () => true,
+  );
+
+/** Read the version, check if automatic checks are on, then keep checking while they are. */
 export async function startUpdates() {
   try {
     updates.version = await call<string>("app_version");
+    schedule = await call<Schedule>("update_schedule");
   } catch {
     return;
   }
   render();
-  const auto = await call<{ auto_update: boolean }>("get_settings").then(
-    (s) => s.auto_update,
-    () => true,
+  if (await autoOn()) await checkForUpdate(false);
+  const tick = Math.min(60_000, schedule.check_ms / 4);
+  let lastTick = Date.now();
+  setInterval(async () => {
+    const now = Date.now();
+    const due = checkDue(now, updates.lastCheck, lastTick, schedule.check_ms, tick);
+    lastTick = now;
+    if (due && (await autoOn())) await checkForUpdate(false);
+  }, tick);
+}
+
+/** A ready update asks, in the window, to restart into it; "Later" hides it for that version. */
+export function updatePrompt(): HTMLElement | null {
+  const version = promptFor(updates.state, updates.dismissed);
+  if (!version) return null;
+  if (schedule.e2e_restart_ms !== null && e2eArmed !== version) {
+    e2eArmed = version;
+    setTimeout(() => void restartToUpdate(), schedule.e2e_restart_ms);
+  }
+  const later = () => {
+    updates.dismissed = version;
+    render();
+  };
+  return h(
+    "div",
+    { class: "update-prompt", role: "dialog", "aria-label": "Update ready" },
+    h("p", {}, h("strong", {}, `Yoke v${version} is ready.`), " It installs when Yoke restarts."),
+    h("div", { class: "actions" }, button("Later", later, "btn"), button("Restart to update", () => void restartToUpdate(), "btn primary")),
   );
-  if (auto) await checkForUpdate(false);
 }
 
 export function versionLabel(): HTMLElement | null {
