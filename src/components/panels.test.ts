@@ -61,7 +61,7 @@ describe("agents panel", () => {
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")!.textContent).toContain("Retire rev?");
     click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
   });
 
   it("warns before retiring a working agent what it loses", async () => {
@@ -71,6 +71,8 @@ describe("agents panel", () => {
     expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
       "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
     );
+    click([...row(el, "app").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
   it("keeps an open question to its own project when another has a cook of the same name", async () => {

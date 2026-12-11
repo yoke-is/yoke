@@ -14,17 +14,21 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
   return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
 }
 
+/** A ticket in progress or queued: retiring it now loses work. */
+export function hasWork(a: Pick<AgentState, "state" | "active" | "queued">): boolean {
+  return a.state === "busy" || !!a.active || (a.queued ?? 0) > 0;
+}
+
 /**
  * What Retire asks. An idle agent gets a plain question; one with work (a
  * ticket in progress or queued) is told what retiring it now loses.
  */
 export function retireQuestion(name: string, a: Pick<AgentState, "state" | "active" | "queued">, tickets: Record<string, string> | undefined): string {
+  if (!hasWork(a)) return `Retire ${name}? Kitchen clocks it out.`;
   const queued = a.queued ?? 0;
-  const working = a.state === "busy" || !!a.active;
-  if (!working && !queued) return `Retire ${name}? Kitchen clocks it out.`;
   const lost: string[] = [];
   if (a.active) lost.push(`its ticket in progress, “${tickets?.[a.active] || a.active}”, stops unfinished`);
-  else if (working) lost.push("the work in progress stops unfinished");
+  else if (a.state === "busy") lost.push("the work in progress stops unfinished");
   if (queued) lost.push(`${queued} queued ticket${queued === 1 ? "" : "s"} won't run`);
   lost.push("its working context ends");
   const list = lost.length > 2 ? `${lost.slice(0, -1).join("; ")}; and ${lost[lost.length - 1]}` : lost.join(" and ");

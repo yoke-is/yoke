@@ -1,7 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, ensureBrief, renameAgent, retireAgent } from "../agents";
-import { agentName, agentTone, kindOf, retireQuestion, workingLine } from "../agentLogic";
+import { agentName, agentTone, hasWork, kindOf, retireQuestion, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
@@ -45,7 +45,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
   // Retiring is the host's (D9) and never the Concierge's; a working agent's question says what it loses.
   const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
-  const retire = state.role === "guest" || sous ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown), "Retire");
+  const retire = state.role === "guest" || sous ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, hasWork(a)), "Retire");
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
@@ -60,8 +60,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   );
 }
 
-async function clockOut(p: Project, cook: string, shown: string) {
-  const err = await retireAgent(p.id, cook);
+async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
+  const err = await retireAgent(p.id, cook, warned);
   if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
 }
 

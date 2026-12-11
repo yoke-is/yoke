@@ -1000,6 +1000,13 @@ pub(crate) mod tests {
         assert_eq!(s.sous().unwrap().state, "idle");
         assert_eq!(s.agents[0].active.as_deref(), Some("424d"));
         assert!(parse_status("nope").is_err());
+        // `queued` and `blocked` as `kitchen status` prints them; older kitchens leave them out.
+        let st = r#"{"agents":[{"active":"536f","name":"guest","role":"eng","state":"busy","queued":1,"blocked":null},
+                     {"active":null,"name":"mp","role":"eng","state":"idle","queued":0,"blocked":{"reason":"login"}},
+                     {"active":null,"name":"old","role":"eng","state":"idle"}],"kitchen_id":"09d9"}"#;
+        let s = parse_status(st).unwrap();
+        assert_eq!(s.agents.iter().map(|a| a.queued).collect::<Vec<_>>(), [Some(1), Some(0), None]);
+        assert_eq!(s.agents.iter().map(|a| a.blocked.is_some()).collect::<Vec<_>>(), [false, true, false]);
     }
 
     #[test]

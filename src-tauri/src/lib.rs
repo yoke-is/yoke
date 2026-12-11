@@ -427,10 +427,11 @@ async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String
     blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 
-/// Retire a cook (`kitchen clock-out`). The sous is never retired.
+/// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
+/// loses. The sous is never retired.
 #[tauri::command]
-async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
-    blocking(&b, move |b| Ok(agents::clock_out(b, &b.store().get_project(&id)?, &cook)?)).await
+async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
+    blocking(&b, move |b| Ok(agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?)).await
 }
 
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.

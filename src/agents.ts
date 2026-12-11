@@ -37,9 +37,10 @@ export async function renameAgent(project: string, cook: string, alias: string):
 }
 
 /** `kitchen clock-out` the cook, then read the project's agents again. */
-export async function retireAgent(project: string, cook: string): Promise<UiError | null> {
+/** `warned`: the question said what retiring loses; the backend refuses a cook with new work otherwise. */
+export async function retireAgent(project: string, cook: string, warned: boolean): Promise<UiError | null> {
   try {
-    await call("agent_retire", { id: project, cook });
+    await call("agent_retire", { id: project, cook, warned });
     return null;
   } catch (e) {
     return e as UiError;

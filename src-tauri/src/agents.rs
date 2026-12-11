@@ -146,13 +146,18 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     })
 }
 
-/// `kitchen clock-out` a cook, working or not (the window warns first). The
-/// sous (the Concierge) is never retired.
-pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+/// `kitchen clock-out` a cook, working or not. `warned`: the human was told
+/// what retiring it loses; without that, a cook that has work now (the
+/// window's status may be old) is refused, so it can ask again. The sous (the
+/// Concierge) is never retired.
+pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
         None => return Err(BridgeError::Invalid(format!("{cook} isn't in this kitchen."))),
         Some(a) if a.role == "sous" => return Err(BridgeError::Invalid("The Concierge can't be retired.".into())),
+        Some(a) if !warned && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) => {
+            return Err(BridgeError::Invalid(format!("{cook} has work now: look again before retiring it.")))
+        }
         Some(_) => {}
     }
     let k = b.kitchen_of(project)?;
@@ -470,14 +475,18 @@ mod tests {
     fn clock_out_retires_an_idle_or_working_cook_but_never_the_sous() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        assert!(matches!(clock_out(&rig.bridge, &p, "sous"), Err(BridgeError::Invalid(_))));
-        assert!(matches!(clock_out(&rig.bridge, &p, "ghost"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(clock_out(&rig.bridge, &p, "sous", true), Err(BridgeError::Invalid(_))));
+        assert!(matches!(clock_out(&rig.bridge, &p, "ghost", true), Err(BridgeError::Invalid(_))));
         assert!(rig.calls().iter().all(|c| c[0] == "status"));
-        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"}]}"#);
+        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"},{"name":"eng3","role":"eng","state":"idle","active":null,"queued":2}]}"#);
         let p = rig.project("box", "chef", "/work/chef");
-        clock_out(&rig.bridge, &p, "eng1").unwrap();
+        clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
-        clock_out(&rig.bridge, &p, "eng2").unwrap();
+        // Asked as idle, but it has work now: refused, so the window asks again with the warning.
+        assert!(matches!(clock_out(&rig.bridge, &p, "eng2", false), Err(BridgeError::Invalid(_))));
+        assert!(matches!(clock_out(&rig.bridge, &p, "eng3", false), Err(BridgeError::Invalid(_))));
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "clock-out").count(), 1);
+        clock_out(&rig.bridge, &p, "eng2", true).unwrap();
         assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng2"]);
     }
 
