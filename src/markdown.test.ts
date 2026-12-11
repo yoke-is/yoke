@@ -174,6 +174,28 @@ describe("bare URLs", () => {
     expect(parse('"https://x.test/q"; next')).toEqual([text('"'), url("https://x.test/q"), text('"; next')]);
   });
 
+  it("end at typographic quotes, dashes and an ellipsis", () => {
+    expect(parse("“https://x.test/a” he said")).toEqual([text("“"), url("https://x.test/a"), text("” he said")]);
+    expect(parse("see https://x.test/a…")).toEqual([text("see "), url("https://x.test/a"), text("…")]);
+    expect(parse("https://x.test/pr/13—merged")).toEqual([url("https://x.test/pr/13"), text("—merged")]);
+    expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
+  });
+
+  it("stay fast on long runs, through replies and sent messages", () => {
+    const fast = (src: string) => {
+      const t = performance.now();
+      parseMarkdown(src);
+      linksIn(src);
+      return performance.now() - t;
+    };
+    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
+    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
+    expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
+    expect(fast("_x https://a/".repeat(15000))).toBeLessThan(1500);
+    // A run too long to open is plain text, not a truncated link.
+    expect(linksIn("https://a/".repeat(500))).toEqual([text("https://a/".repeat(500))]);
+  });
+
   it("keep underscores and stars in a URL out of emphasis", () => {
     expect(parse("_see https://x.test/a_b_c_ here")).toEqual([{ kind: "em", children: [text("see "), url("https://x.test/a_b_c")] }, text(" here")]);
   });

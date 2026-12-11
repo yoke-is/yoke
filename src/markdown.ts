@@ -28,23 +28,30 @@ export function safeHref(href: string): string | null {
 }
 
 /**
- * A bare http(s) URL starting at `at`, as a link to itself, or null. It must start a word, and
- * sentence punctuation after it (".", ",", a closing ")" with no "(" inside, quotes) is left out.
+ * A bare http(s) URL starting at `at`: a link to itself (`href`), or, when the run is no usable
+ * URL (too long, no host), `href: null` and its length, so callers pass over it as text in one
+ * step. Null when no URL starts here. It must start a word, and sentence punctuation after it
+ * (".", ",", a closing ")" with no "(" inside, quotes, dashes, an ellipsis) is left out.
  */
-export function bareUrlAt(s: string, at: number): { href: string; length: number } | null {
+export function bareUrlAt(s: string, at: number): { href: string | null; length: number } | null {
   if (isWord(s[at - 1]) || !/^https?:\/\//i.test(s.slice(at, at + 8))) return null;
-  let url = /^[^\s<>"`]+/.exec(s.slice(at))?.[0] ?? "";
+  URL_RUN.lastIndex = at;
+  let url = URL_RUN.exec(s)?.[0] ?? "";
+  if (url.length > 4096) return { href: null, length: url.length };
+  const n = { "(": 0, ")": 0, "[": 0, "]": 0 } as Record<string, number>;
+  for (const c of url) if (c in n) n[c]++;
   for (;;) {
     const last = url.at(-1) ?? "";
-    const unbalanced = (last === ")" && count(url, "(") < count(url, ")")) || (last === "]" && count(url, "[") < count(url, "]"));
+    const unbalanced = (last === ")" && n["("] < n[")"]) || (last === "]" && n["["] < n["]"]);
     if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) break;
+    if (last in n) n[last]--;
     url = url.slice(0, -1);
   }
-  const href = /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null;
-  return href ? { href, length: url.length } : null;
+  return { href: /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null, length: url.length };
 }
 
-const count = (s: string, c: string) => s.split(c).length - 1;
+// Typographic quotes, dashes and the ellipsis end a URL: in a real one they'd be percent-encoded.
+const URL_RUN = /[^\s<>"`“”‘’«»…–—]+/y;
 
 /** Just the links in plain text (Markdown links and bare URLs); everything else stays text. */
 export function linksIn(s: string): Inline[] {
@@ -54,11 +61,15 @@ export function linksIn(s: string): Inline[] {
   for (let i = 0; i < s.length; i++) {
     const md = s[i] === "[" ? linkAt(scan, i) : null;
     const bare = md ? null : bareUrlAt(s, i);
-    if (!md && !bare) continue;
-    if (i > start) out.push({ kind: "text", text: s.slice(start, i) });
-    out.push(md ? { kind: "link", href: md.href, children: [{ kind: "text", text: md.label }] } : { kind: "link", href: bare!.href, children: [{ kind: "text", text: s.slice(i, i + bare!.length) }] });
-    i += (md ? md.length : bare!.length) - 1;
-    start = i + 1;
+    const found = md ? { href: md.href, length: md.length, label: md.label } : bare;
+    if (!found) continue;
+    if (found.href) {
+      if (i > start) out.push({ kind: "text", text: s.slice(start, i) });
+      const label = "label" in found ? found.label : s.slice(i, i + found.length);
+      out.push({ kind: "link", href: found.href, children: [{ kind: "text", text: label }] });
+      start = i + found.length;
+    }
+    i += found.length - 1;
   }
   if (start < s.length) out.push({ kind: "text", text: s.slice(start) });
   return out;
@@ -322,8 +333,11 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
     }
     const bare = autolink && (c === "h" || c === "H") ? bareUrlAt(s, i) : null;
     if (bare) {
-      flush();
-      out.push({ kind: "link", href: bare.href, children: [{ kind: "text", text: s.slice(i, i + bare.length) }] });
+      const run = s.slice(i, i + bare.length);
+      if (bare.href) {
+        flush();
+        out.push({ kind: "link", href: bare.href, children: [{ kind: "text", text: run }] });
+      } else buf += run;
       i += bare.length;
       continue;
     }
