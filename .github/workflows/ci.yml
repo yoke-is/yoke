@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    # Default features only: voice needs the on-device models and is off by default.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: UI build (typecheck + bundle)
+        run: npm run build
+      - name: UI tests
+        run: npm test
+      - name: Rust build
+        working-directory: src-tauri
+        run: cargo build --locked --all-targets
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked
