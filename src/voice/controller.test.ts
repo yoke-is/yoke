@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
 import { banner, barState } from "./present";
-import logEvents from "./logEvents.json";
+import voiceLog from "./voiceLog.json";
 
 /** A backend whose calls are recorded and whose start/stop can be held open. */
 function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { kind: string; message: string } } = {}) {
@@ -302,7 +302,7 @@ describe("hands-free sends (yoke-07q)", () => {
   });
 
   it("logs only names the Rust side accepts", () => {
-    expect([...LOG_EVENTS]).toEqual(logEvents);
+    expect({ events: [...LOG_EVENTS], fields: [...LOG_FIELDS] }).toEqual(voiceLog);
   });
 });
 
