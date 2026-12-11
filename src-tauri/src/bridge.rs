@@ -425,26 +425,15 @@ impl KitchenBridge {
 
     /// Write `bytes` to a new private file named `name` in `host`'s temp folder; returns its path.
     pub(crate) fn put_temp_file(&self, host: &str, name: &str, bytes: &[u8]) -> Result<String> {
-        use base64::Engine;
         if host == LOCAL {
             let path = std::env::temp_dir().join(name);
             let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
             std::io::Write::write_all(&mut f, bytes)?;
             return Ok(path.to_string_lossy().into_owned());
         }
-        // One command line, then the data: the shell parses only the line and
-        // base64 reads the rest of stdin (POSIX leaves it unread for the command).
-        let mut script = format!(
-            "f=\"${{TMPDIR:-/tmp}}\"/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") && printf '%s' \"$f\"; exit\n",
-            n = sh_quote(name)
-        );
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        for chunk in b64.as_bytes().chunks(76) {
-            script.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
-            script.push('\n');
-        }
+        let script = temp_file_script(name, bytes);
         // Slow links get time in proportion to the image: 30 s plus 1 s per 100 kB.
-        let timeout = CALL_TIMEOUT + Duration::from_millis(b64.len() as u64 / 100);
+        let timeout = CALL_TIMEOUT + Duration::from_millis(script.len() as u64 / 100);
         let out = self.ssh(host, &script, timeout)?;
         if !out.success() || out.stdout.trim().is_empty() {
             return Err(BridgeError::Failed(format!("saving {name} on {host}: {}", out.stderr.trim())));
@@ -858,9 +847,68 @@ fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))
 }
 
+/// The script a remote login shell runs (fed on stdin) to save `bytes` to a
+/// new private temp file and print its path. The data is a quoted heredoc, so
+/// the shell itself reads it: a shell that reads stdin in blocks (dash) would
+/// otherwise swallow the start of it before base64 runs. `set -C` refuses an
+/// existing file instead of writing over it.
+fn temp_file_script(name: &str, bytes: &[u8]) -> String {
+    use base64::Engine;
+    // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
+    const END: &str = "YOKE_DATA_END";
+    let mut script = format!(
+        "set -C; f=\"${{TMPDIR:-/tmp}}\"/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") <<'{END}' && printf '%s' \"$f\"\n",
+        n = sh_quote(name)
+    );
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    for chunk in b64.as_bytes().chunks(76) {
+        script.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
+        script.push('\n');
+    }
+    script.push_str(END);
+    script.push_str("\nexit\n");
+    script
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let bytes: Vec<u8> = (0..120_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let run = |sh: &str, dir: &Path, name: &str| {
+            // The remote login shell reads the script from stdin, as ssh feeds it.
+            let mut child = std::process::Command::new(sh)
+                .env("TMPDIR", dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(temp_file_script(name, &bytes).as_bytes()).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let shells: Vec<&str> = ["/bin/dash", "/bin/sh", "/bin/bash"].into_iter().filter(|s| Path::new(s).exists()).collect();
+        assert!(shells.contains(&"/bin/sh"));
+        eprintln!("shells tried: {shells:?}");
+        for sh in shells {
+            let dir = tempfile::tempdir().unwrap();
+            let out = run(sh, dir.path(), "yoke-paste-1.png");
+            assert!(out.status.success(), "{sh}: {}", String::from_utf8_lossy(&out.stderr));
+            let path = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(Path::new(&path), dir.path().join("yoke-paste-1.png"), "{sh}");
+            let saved = fs::read(&path).unwrap();
+            assert!(saved == bytes, "{sh}: saved {} of {} bytes, or different ones", saved.len(), bytes.len());
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{sh}");
+            fs::write(&path, b"keep").unwrap();
+            let again = run(sh, dir.path(), "yoke-paste-1.png");
+            assert!(!again.status.success() && again.stdout.is_empty(), "{sh}: an existing file is refused");
+            assert_eq!(fs::read(&path).unwrap(), b"keep", "{sh}");
+        }
+    }
 
     const ID: &str = "01JZZTESTTESTTESTTESTTESTT";
 
