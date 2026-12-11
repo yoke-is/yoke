@@ -20,6 +20,9 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// How often the host tells guests it is here: well inside the guest's
+/// "host gone" window (15 s).
+const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 
@@ -244,6 +247,8 @@ fn session(
     }
     let mut greeted = false;
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
+    let mut present = Instant::now();
+    let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -254,6 +259,14 @@ fn session(
             return end(greeted, Err("no word from the relay; reconnecting".into()));
         }
         out.queue.extend(outbox.try_iter());
+        // Not stored by the relay, so sent outside the confirmed queue; ahead of
+        // the slow polling below.
+        if greeted && present.elapsed() >= PRESENCE_EVERY {
+            present = Instant::now();
+            if let Err(e) = ws.send(presence()) {
+                return end(greeted, Err(e.to_string()));
+            }
+        }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
             let found = crate::room::gather(sous, snap);
@@ -268,12 +281,6 @@ fn session(
             if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
                 return end(greeted, Err(e.to_string()));
             }
-            // Not stored by the relay, so sent outside the confirmed queue.
-            if greeted {
-                if let Err(e) = ws.send(Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default())) {
-                    return end(greeted, Err(e.to_string()));
-                }
-            }
         }
         match ws.read() {
             Ok(m) => {
@@ -282,8 +289,11 @@ fn session(
                     Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
-                            // Announce at once, not only at the next ping.
-                            pinged = Instant::now() - PING_EVERY;
+                            // Announce at once, before the member list is read.
+                            present = Instant::now();
+                            if let Err(e) = ws.send(presence()) {
+                                return end(greeted, Err(e.to_string()));
+                            }
                             online.store(true, Ordering::Relaxed);
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
