@@ -16,8 +16,8 @@ const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f
 const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
 const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/latest/download";
 const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
-/// Where a tmux is found when kitchen runs from Yoke: kitchen's own folder, then the system's.
-const TMUX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+/// Where claude and tmux are looked for after kitchen's own folder.
+const TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Step {
@@ -36,11 +36,11 @@ fn found(p: PathBuf) -> Option<PathBuf> {
 }
 
 fn claude() -> Option<PathBuf> {
-    found(bin_dir().join("claude")).or_else(|| TMUX_DIRS.iter().find_map(|d| found(Path::new(d).join("claude"))))
+    found(bin_dir().join("claude")).or_else(|| TOOL_DIRS.iter().find_map(|d| found(Path::new(d).join("claude"))))
 }
 
 fn tmux() -> Option<PathBuf> {
-    found(bin_dir().join("tmux")).or_else(|| TMUX_DIRS.iter().find_map(|d| found(Path::new(d).join("tmux"))))
+    found(bin_dir().join("tmux")).or_else(|| TOOL_DIRS.iter().find_map(|d| found(Path::new(d).join("tmux"))))
 }
 
 /// The tmux inside Yoke.app, beside the app's own binary.
