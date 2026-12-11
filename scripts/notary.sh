@@ -11,6 +11,10 @@
 #   apple-id  APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID       Apple ID + app-specific password
 # A route with only some of its variables set is an error, not a fallthrough, so a
 # missing secret is named instead of silently switching routes.
+# `submit` gets --no-s3-acceleration unless the caller chose: uploads over S3 Transfer
+# Acceleration have crashed notarytool mid-upload with no error output.
+# The apple-id route puts the app-specific password on notarytool's command line, where
+# other processes on the machine can see it while it runs; locally, prefer a profile.
 set -euo pipefail
 
 # The real xcrun; tests point this at a fake.
@@ -31,6 +35,10 @@ pick_route() {
     echo "notary: incomplete App Store Connect key: need APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH" >&2
     return 1
   fi
+  if [ "$aid" -gt 0 ] && [ "$aid" -lt 3 ]; then
+    echo "notary: incomplete Apple ID credentials: need APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID" >&2
+    return 1
+  fi
   if [ "$api" -eq 3 ]; then
     if [ ! -f "$APPLE_API_KEY_PATH" ]; then
       echo "notary: APPLE_API_KEY_PATH is not a file" >&2
@@ -43,11 +51,7 @@ pick_route() {
     echo apple-id
     return
   fi
-  if [ "$aid" -gt 0 ]; then
-    echo "notary: incomplete Apple ID credentials: need APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID" >&2
-  else
-    echo "notary: no credentials: set NOTARY_PROFILE, the APPLE_API_KEY trio or the APPLE_ID trio" >&2
-  fi
+  echo "notary: no credentials: set NOTARY_PROFILE, the APPLE_API_KEY trio or the APPLE_ID trio" >&2
   return 1
 }
 
@@ -63,4 +67,11 @@ case "$route" in
   api-key) auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER") ;;
   apple-id) auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") ;;
 esac
-exec "$XCRUN" notarytool "$@" "${auth[@]}"
+args=("$@")
+if [ "$1" = submit ]; then
+  case " $* " in
+    *" --s3-acceleration "* | *" --no-s3-acceleration "*) ;;
+    *) args+=(--no-s3-acceleration) ;;
+  esac
+fi
+exec "$XCRUN" notarytool "${args[@]}" "${auth[@]}"

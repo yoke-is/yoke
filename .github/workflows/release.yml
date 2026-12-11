@@ -3,7 +3,11 @@ name: Release
 # Builds Yoke with voice, signs it with the Developer ID certificate, notarizes and staples
 # the app and the DMG, checks Gatekeeper accepts both, and attaches the DMG to a draft
 # GitHub Release (on a tag) or to the run (on a manual run). Never runs on pull requests:
-# the signing secrets live in the `release` environment.
+# the signing secrets live in the `release` environment, and each secret is given only
+# to the steps that use it.
+#
+# The build is arm64 (macos-latest is Apple silicon); Yoke supports Apple silicon only,
+# and the DMG's name says aarch64.
 #
 # Secrets (in the `release` environment):
 #   APPLE_CERTIFICATE           base64 of the Developer ID Application certificate (.p12)
@@ -32,23 +36,34 @@ jobs:
     runs-on: macos-latest
     environment: release
     timeout-minutes: 90
-    env:
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Dependencies install before any secret or key file is in reach.
+      - run: npm ci
 
-      - name: Preflight — signing secrets and one complete notarization route
+      - name: Preflight — tag, signing secrets, notarization route
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+            [ "${GITHUB_REF_NAME#v}" = "$version" ] \
+              || { echo "::error::tag $GITHUB_REF_NAME does not match version $version in tauri.conf.json"; exit 1; }
+          fi
           missing=0
           for s in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
             [ -n "${!s:-}" ] || { echo "::error::missing secret $s"; missing=1; }
@@ -57,32 +72,37 @@ jobs:
           [[ "$APPLE_SIGNING_IDENTITY" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] \
             || { echo "::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""; exit 1; }
           echo "TEAM=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          # The API key route needs the .p8 on disk; it goes under RUNNER_TEMP and is removed at the end.
+          # The API key route needs the .p8 on disk; it lives under RUNNER_TEMP and is removed at the end.
           if [ -n "${APPLE_API_KEY:-}" ] && [ -n "$APPLE_API_KEY_P8" ]; then
             key="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
             mkdir -p "$(dirname "$key")"
             ( umask 077; printf '%s\n' "$APPLE_API_KEY_P8" > "$key" )
             echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
           fi
-
-      - name: Preflight — Apple accepts the notarization credentials
-        run: |
-          set -euo pipefail
           route="$(scripts/notary.sh route)"
           echo "notarization route: $route"
           echo "NOTARY_ROUTE=$route" >> "$GITHUB_ENV"
+
+      - name: Preflight — Apple accepts the notarization credentials
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -uo pipefail
           # A real authenticated call, so revoked or mistyped credentials fail here, not after the build.
           for i in 1 2 3; do
-            if scripts/notary.sh history >/dev/null 2>&1; then echo "credentials accepted"; exit 0; fi
+            if err="$(scripts/notary.sh history 2>&1 >/dev/null)"; then echo "credentials accepted"; exit 0; fi
             sleep $((i * 10))
           done
-          echo "::error::Apple rejected the $route notarization credentials after 3 attempts"
+          echo "$err"
+          echo "::error::Apple rejected the $NOTARY_ROUTE notarization credentials after 3 attempts"
           exit 1
 
       - name: Install the notarytool upload shim
-        run: |
-          set -euo pipefail
-          echo "$GITHUB_WORKSPACE/scripts/ci/notary-shim" >> "$GITHUB_PATH"
+        run: echo "$GITHUB_WORKSPACE/scripts/ci/notary-shim" >> "$GITHUB_PATH"
 
       - name: Check the shim wins on PATH
         run: |
@@ -93,13 +113,6 @@ jobs:
           esac
           xcrun --find clang >/dev/null && echo "ok: passthrough works"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci
-
       # Tauri signs, then notarizes and staples the app before it builds the DMG, so the
       # app inside the DMG carries its ticket. Tauri treats an empty variable as set, so
       # only the chosen route's variables are left in the environment.
@@ -108,6 +121,11 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           case "$NOTARY_ROUTE" in
@@ -118,31 +136,44 @@ jobs:
           npx tauri build --features voice
 
       - name: Notarize and staple the DMG
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
           [ ${#dmgs[@]} -eq 1 ] || { echo "::error::expected one DMG, found ${#dmgs[@]}"; exit 1; }
-          result="$(scripts/notary.sh submit "${dmgs[0]}" --wait --output-format json)"
-          echo "$result"
-          grep -q '"status" *: *"Accepted"' <<<"$result" || { echo "::error::Apple did not accept the DMG"; exit 1; }
-          xcrun stapler staple "${dmgs[0]}"
           echo "DMG=${dmgs[0]}" >> "$GITHUB_ENV"
+          rc=0
+          result="$(scripts/notary.sh submit "${dmgs[0]}" --wait --output-format json)" || rc=$?
+          echo "$result"
+          id="$(sed -nE 's/.*"id" *: *"([^"]+)".*/\1/p' <<<"$result" | head -1)"
+          echo "DMG_SUBMISSION=$id" >> "$GITHUB_ENV"
+          if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
+            echo "::error::Apple did not accept the DMG${id:+ (submission $id)}"
+            exit 1
+          fi
+          xcrun stapler staple "${dmgs[0]}"
 
       - name: Verify signature, entitlements, tickets and Gatekeeper
-        run: |
-          set -euo pipefail
-          scripts/verify-bundle.sh --team "$TEAM" src-tauri/target/release/bundle/macos/Yoke.app "$DMG" --notarized
+        run: scripts/verify-bundle.sh --team "$TEAM" src-tauri/target/release/bundle/macos/Yoke.app "$DMG" --notarized
 
       - name: Notarization log (on failure)
-        if: failure()
+        if: failure() && env.DMG_SUBMISSION != ''
         continue-on-error: true
-        run: |
-          set -uo pipefail
-          id="$(scripts/notary.sh history --output-format json 2>/dev/null | grep -o '"id" *: *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')"
-          [ -n "$id" ] && scripts/notary.sh log "$id" || echo "(no submission to show)"
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/notary.sh log "$DMG_SUBMISSION"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yoke-dmg
           path: ${{ env.DMG }}
@@ -154,8 +185,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "Yoke $tag" --notes ""
+          tag="$GITHUB_REF_NAME"
+          if draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)"; then
+            [ "$draft" = true ] || { echo "::error::release $tag is already published; not replacing its assets"; exit 1; }
+          else
+            gh release create "$tag" --draft --title "Yoke $tag" --notes ""
+          fi
           gh release upload "$tag" "$DMG" --clobber
 
       - name: Remove the API key file

@@ -10,12 +10,13 @@ Yoke builds on existing open tools for agent work, such as [beads](https://githu
 
 ## Build and run (macOS)
 
-Needs Rust (stable), Node 20+, and the Tauri CLI (`cargo install tauri-cli --version "^2" --locked`).
+Needs Rust (stable) and Node 20+. `npm install` brings the Tauri CLI, pinned to the version the
+release build uses; run it as `npx tauri`.
 
 ```sh
 npm install
-cargo tauri dev --features voice     # run with hot reload
-cargo tauri build --features voice   # ad-hoc signed Yoke.app and DMG under src-tauri/target/release/bundle/
+npx tauri dev --features voice       # run with hot reload
+npx tauri build --features voice     # ad-hoc signed Yoke.app and DMG under src-tauri/target/release/bundle/
 ```
 
 Leave out `--features voice` for a build without voice input (see below). Add `--bundles app` to
@@ -60,7 +61,7 @@ The first time you use it, Yoke downloads the published model files (about 480 M
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
 
 ```sh
-cargo tauri build --features voice                         # Yoke.app with voice
+npx tauri build --features voice                         # Yoke.app with voice
 cd src-tauri && cargo test --features voice                # unit tests
 cargo test --features voice -- --ignored                   # + model tests (needs the models)
 cargo run --features voice,dev-tools --bin yoke-voice-probe -- wav FILE.wav   # pipeline events as JSON

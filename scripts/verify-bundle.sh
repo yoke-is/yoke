@@ -8,15 +8,17 @@
 #   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG.
 set -euo pipefail
 
+usage() { echo "usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]" >&2; exit 2; }
 team="" app="" dmg="" notarized=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --team) team="${2:-}"; shift 2 ;;
+    --team) [ $# -ge 2 ] || usage; team="$2"; shift 2 ;;
     --notarized) notarized=1; shift ;;
-    *) if [ -z "$app" ]; then app="$1"; elif [ -z "$dmg" ]; then dmg="$1"; else echo "verify: unexpected argument $1" >&2; exit 2; fi; shift ;;
+    -*) usage ;;
+    *) if [ -z "$app" ]; then app="$1"; elif [ -z "$dmg" ]; then dmg="$1"; else usage; fi; shift ;;
   esac
 done
-[ -n "$team" ] && [ -d "$app" ] || { echo "usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]" >&2; exit 2; }
+[ -n "$team" ] && [ -d "$app" ] || usage
 
 fail() { echo "verify: FAIL: $*" >&2; exit 1; }
 ok() { echo "verify: ok: $*"; }
