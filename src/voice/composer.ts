@@ -98,7 +98,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
   row.append(modes, toggle, spacer, countdown, mic, sendBtn);
-  const liveEl = el("div", "vc-live", { "aria-live": "polite" });
+  const liveEl = el("div", "vc-live");
   box.append(text, liveEl, row);
   root.append(listen, bannerEl, box);
 
