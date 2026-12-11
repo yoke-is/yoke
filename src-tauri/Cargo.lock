@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "bzip2 0.4.4",
