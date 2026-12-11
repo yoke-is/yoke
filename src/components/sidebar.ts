@@ -40,11 +40,13 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    withContext(
-      button([h("span", {}, "+"), "Add project"], () => setMode({ kind: "add" }), "add"),
-      controlContext("Add a project to Yoke"),
-    ),
-    withContext(button([h("span", {}, "⚙"), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: bots and tool paths")),
+    // Adding projects and Settings (bots, tool paths) are the host's (D9).
+    state.role === "guest"
+      ? null
+      : withContext(button([h("span", {}, "+"), "Add project"], () => setMode({ kind: "add" }), "add"), controlContext("Add a project to Yoke")),
+    state.role === "guest"
+      ? null
+      : withContext(button([h("span", {}, "⚙"), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: bots and tool paths")),
     versionLabel(),
   );
 }

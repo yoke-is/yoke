@@ -1,5 +1,6 @@
 import { watchRooms } from "./room";
-import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state } from "./app";
+import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
+import { becomeGuest, watchGuest, welcome } from "./guest";
 import { h } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -22,6 +23,10 @@ const root = document.getElementById("app")!;
 let inSettings = false;
 
 function render() {
+  if (state.role === "fresh") {
+    root.replaceChildren(welcome(start));
+    return;
+  }
   if (state.mode.kind === "view" || state.mode.kind === "confirm-remove") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
@@ -54,15 +59,31 @@ function render() {
 
 onRender(render);
 
-window.addEventListener("focus", () => {
-  if (state.selected && state.mode.kind === "view") refreshProject(state.selected);
-});
+/** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
+function start() {
+  loadProjects();
+  startLights();
+  startPolling();
+  if (state.role === "guest") watchGuest();
+  else {
+    void loadAliases();
+    watchRooms();
+  }
+  installDragToChat();
+}
 
-loadProjects();
-void loadAliases();
-startLights();
-startPolling();
-watchRooms();
-installDragToChat();
-void startUpdates();
-setInterval(tickClocks, 1000);
+async function boot() {
+  const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
+  // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
+  if (m.mode === "guest" && m.room) becomeGuest(m.room);
+  else state.role = m.mode === "guest" ? "fresh" : m.mode;
+  window.addEventListener("focus", () => {
+    if (state.role !== "fresh" && state.selected && state.mode.kind === "view") refreshProject(state.selected);
+  });
+  if (state.role === "fresh") render();
+  else start();
+  void startUpdates();
+  setInterval(tickClocks, 1000);
+}
+
+void boot();

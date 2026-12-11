@@ -193,9 +193,9 @@ pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: 
     }
 }
 
-type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
-fn connect(url: &str) -> Result<Socket, String> {
+pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
     let host = uri.host().ok_or("bad relay address")?;
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });

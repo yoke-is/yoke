@@ -14,6 +14,7 @@ use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -141,6 +142,9 @@ pub struct KitchenBridge {
     /// overwritten, so a passing problem can't wipe the user's settings.
     persist: bool,
     last_lookup: Mutex<Option<Instant>>,
+    /// This Mac only joins a room as a guest: it runs no tools and never looks
+    /// for them (spec D2).
+    guest: AtomicBool,
 }
 
 impl KitchenBridge {
@@ -182,6 +186,7 @@ impl KitchenBridge {
             seed_lock: Mutex::new(()),
             persist,
             last_lookup: Mutex::new(None),
+            guest: AtomicBool::new(false),
         }
     }
 
@@ -201,8 +206,21 @@ impl KitchenBridge {
         self.config.lock().unwrap().clone()
     }
 
+    /// Guest mode on or off: while on, every tool lookup and run is refused.
+    pub fn set_guest(&self, on: bool) {
+        self.guest.store(on, Ordering::SeqCst);
+    }
+
+    fn no_guest(&self) -> Result<()> {
+        if self.guest.load(Ordering::SeqCst) {
+            return Err(BridgeError::Failed("a guest runs no tools: this Mac only joins a room".into()));
+        }
+        Ok(())
+    }
+
     /// Lock order everywhere: `last_lookup` before `config`.
     fn resolve_local_tools(&self) -> Result<()> {
+        self.no_guest()?;
         let mut last = self.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = self.config.lock().unwrap();
         // A set path that broke, or a missing core tool, triggers a lookup. A
@@ -239,6 +257,7 @@ impl KitchenBridge {
 
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
+        self.no_guest()?;
         if host == LOCAL {
             return Ok(self.config.lock().unwrap().tools.clone());
         }
@@ -286,6 +305,7 @@ impl KitchenBridge {
 
     /// Absolute path of tool `name` on `host` (looked up again if missing).
     pub fn tool(&self, host: &str, name: &str) -> Result<String> {
+        self.no_guest()?;
         if name.starts_with('/') {
             return Ok(name.to_string());
         }
@@ -325,6 +345,7 @@ impl KitchenBridge {
     /// as 254: those three are reserved for "program missing", "folder missing"
     /// and "ssh failed".
     pub fn run(&self, host: &str, cwd: Option<&str>, argv: &[String], timeout: Duration) -> Result<Output> {
+        self.no_guest()?;
         let (first, rest) = argv
             .split_first()
             .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
@@ -365,6 +386,7 @@ impl KitchenBridge {
 
     /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
+        self.no_guest()?;
         let ssh = self
             .config
             .lock()
@@ -633,6 +655,7 @@ fn load_config(store: &Store) -> (Config, bool) {
 }
 
 fn resolve_tools_locally() -> Result<ToolPaths> {
+    eprintln!("yoke: looking up kitchen, bd, plow and ssh");
     let args = vec!["-s".to_string()];
     let out = exec::run(Spec {
         program: "/bin/sh",
@@ -1082,6 +1105,27 @@ HOME={home} exec /bin/sh -s
         rig.bridge.send_to_sous_with(&p, "what is this?", Some("[Selected in Yoke]\n{\"id\":\"x-1\"}"), &rig.bridge.host_author()).unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
+    }
+
+    #[test]
+    fn a_guest_never_looks_up_or_runs_a_tool() {
+        let d = tempfile::tempdir().unwrap();
+        // No tools known: a host would look them up now.
+        let b = KitchenBridge::build(Store::new(d.path().join("s")), Config::default(), d.path().join("c"), true);
+        b.set_guest(true);
+        b.resolve_tools();
+        assert!(b.tool(LOCAL, "kitchen").is_err());
+        assert!(b.last_lookup.lock().unwrap().is_none(), "no lookup");
+        let rig = Rig::new();
+        rig.bridge.set_guest(true);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        for host in [LOCAL, "box"] {
+            assert!(rig.bridge.list_kitchens(host).is_err());
+        }
+        assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
+        assert!(rig.calls().is_empty(), "nothing ran");
+        rig.bridge.set_guest(false);
+        assert!(rig.bridge.list_kitchens(LOCAL).is_ok());
     }
 
     #[test]
