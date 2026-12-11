@@ -63,50 +63,65 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Stage
     Ok(check(&app, &staged).await)
 }
 
-/// Checks in the background while `auto()` says automatic updates are on: about hourly, a few
-/// minutes after a failed check (three in a row at most) and right after a wake. A ready update
+/// Checks in the background while `auto()` says automatic updates are on: soon after launch,
+/// then about hourly, right after a wake, and a few minutes after a failed check. A ready update
 /// reaches the window as `update-ready`. This runs here, not in the web view, because the web
 /// view stops its timers while the window is hidden.
 pub fn spawn_checks<R: Runtime>(app: AppHandle<R>, auto: impl Fn() -> bool + Send + 'static) {
     use tauri::{Emitter, Manager};
     let every = Duration::from_millis(update_schedule().check_ms);
-    let tick = (every / 4).min(Duration::from_secs(60));
     std::thread::spawn(move || {
-        let (mut last_check, mut last_tick, mut failures) = (SystemTime::now(), SystemTime::now(), 0);
+        let mut due = Due::new(every, SystemTime::now());
         loop {
-            std::thread::sleep(tick);
-            let now = SystemTime::now();
-            let since = |t: SystemTime| now.duration_since(t).unwrap_or_default();
-            let woke = since(last_tick) > 3 * tick;
-            last_tick = now;
-            if woke {
-                failures = 0;
-            }
-            if !(woke || since(last_check) >= every) || !auto() {
+            std::thread::sleep(due.tick);
+            if !due.tick(SystemTime::now()) || !auto() {
                 continue;
             }
-            last_check = now;
-            match tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner())) {
-                Outcome::Error { .. } => {
-                    failures += 1;
-                    last_check = retry_from(now, every, failures);
-                }
-                ready @ Outcome::Ready { .. } => {
-                    failures = 0;
-                    let _ = app.emit("update-ready", ready);
-                }
-                Outcome::UpToDate => failures = 0,
+            let outcome = tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner()));
+            due.checked(SystemTime::now(), matches!(outcome, Outcome::Error { .. }));
+            if let Outcome::Ready { .. } = outcome {
+                let _ = app.emit("update-ready", outcome);
             }
         }
     });
 }
 
-/// The "last check" to count from after the `failures`-th failed check in a row, so the next
-/// comes five minutes later rather than a whole interval (just after a wake, the network may
-/// not be back yet). From the fourth, the full interval, so a broken release isn't downloaded
-/// every few minutes.
-fn retry_from(now: SystemTime, every: Duration, failures: u32) -> SystemTime {
-    if failures > 3 { now } else { now - every + Duration::from_secs(300).min(every) }
+/// When the background loop checks: at its first tick, then every `every`, right after a wake
+/// (the wall clock jumped past several ticks), and five minutes after a failed check. From the
+/// fourth failure in a row (counted afresh from each wake) it waits the full interval, so a
+/// broken release isn't downloaded every few minutes.
+struct Due {
+    every: Duration,
+    tick: Duration,
+    last_check: SystemTime,
+    last_tick: SystemTime,
+    failures: u32,
+}
+
+impl Due {
+    fn new(every: Duration, now: SystemTime) -> Self {
+        let tick = (every / 4).min(Duration::from_secs(60));
+        Due { every, tick, last_check: now - every, last_tick: now, failures: 0 }
+    }
+
+    /// One tick of the timer at `now`: whether to check.
+    fn tick(&mut self, now: SystemTime) -> bool {
+        let since = |t: SystemTime| now.duration_since(t).unwrap_or_default();
+        let woke = since(self.last_tick) > 3 * self.tick;
+        self.last_tick = now;
+        if woke {
+            self.failures = 0;
+        }
+        woke || since(self.last_check) >= self.every
+    }
+
+    /// A check ended at `now`. Its own length is neither a wake nor part of the wait.
+    fn checked(&mut self, now: SystemTime, failed: bool) {
+        self.last_tick = now;
+        self.failures = if failed { self.failures + 1 } else { 0 };
+        let retry = Duration::from_secs(300).min(self.every);
+        self.last_check = if (1..=3).contains(&self.failures) { now - self.every + retry } else { now };
+    }
 }
 
 async fn check<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Outcome {
@@ -299,12 +314,38 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_check_is_retried_soon_three_times_then_hourly() {
-        let (now, hour) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600));
-        assert_eq!(retry_from(now, hour, 1), now - hour + Duration::from_secs(300));
-        assert_eq!(retry_from(now, hour, 3), now - hour + Duration::from_secs(300));
-        assert_eq!(retry_from(now, hour, 4), now);
-        assert_eq!(retry_from(now, Duration::from_secs(15), 1), now);
+    fn the_loop_checks_at_its_first_tick_then_hourly() {
+        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let mut due = Due::new(hour, t0);
+        assert!(due.tick(t0 + min));
+        due.checked(t0 + min, false);
+        assert!(!due.tick(t0 + 2 * min));
+        assert!(due.tick(t0 + min + hour));
+    }
+
+    #[test]
+    fn a_slow_failed_check_is_not_a_wake_and_retries_are_capped() {
+        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let mut due = Due::new(hour, t0);
+        // Minutes from `t` until the once-a-minute timer says to check.
+        let wait = |due: &mut Due, t: SystemTime| (1..=60).find(|m| due.tick(t + *m * min)).unwrap_or(99);
+        let mut t = t0;
+        assert_eq!(wait(&mut due, t), 1);
+        t += min;
+        for _ in 0..3 {
+            t += 9 * min; // a download that stalls, then fails
+            due.checked(t, true);
+            assert_eq!(wait(&mut due, t), 5, "retried after 5 minutes; the slow check is not a wake");
+            t += 5 * min;
+        }
+        t += 9 * min;
+        due.checked(t, true);
+        assert_eq!(wait(&mut due, t), 60, "the fourth failure waits the full interval");
+        t += 60 * min;
+        due.checked(t, true);
+        assert!(due.tick(t + 30 * min), "a wake checks at once");
+        due.checked(t + 30 * min, true);
+        assert_eq!(wait(&mut due, t + 30 * min), 5, "and gets quick retries again");
     }
 
     #[test]

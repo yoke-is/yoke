@@ -1,6 +1,6 @@
 // The version in the sidebar's corner. Clicking it checks for an update; a ready
 // update offers "Restart to update", there and in a prompt in the window. Unless Settings
-// turns it off, Yoke checks on launch, and the backend checks about hourly and after a wake.
+// turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
@@ -41,7 +41,7 @@ async function restartToUpdate() {
   }
 }
 
-/** Read the version, take the backend's background finds, and check once if automatic checks are on. */
+/** Read the version and take the backend's background finds. */
 export async function startUpdates() {
   try {
     updates.version = await call<string>("app_version");
@@ -54,11 +54,6 @@ export async function startUpdates() {
     updates.state = afterCheck(updates.state, false, e.payload);
     render();
   });
-  const auto = await call<{ auto_update: boolean }>("get_settings").then(
-    (s) => s.auto_update,
-    () => true,
-  );
-  if (auto) await checkForUpdate(false);
 }
 
 /** A ready update asks, in the window, to restart into it; "Later" hides it for that version. */
