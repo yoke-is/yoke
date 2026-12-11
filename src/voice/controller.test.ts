@@ -286,7 +286,7 @@ describe("hands-free sends (yoke-07q)", () => {
   });
 
   it("keeps a draft of only filler words in the box (yoke-n4h)", async () => {
-    for (const text of ["Mm-hmm. Yeah.", "Yeah. Yeah.", "Mm-hmm. Um", "Okay. Mm.", "UH-HUH, okay... yes!", "Uh huh. Yeah."]) {
+    for (const text of ["Mm-hmm. Yeah.", "Yeah. Yeah.", "Mm-hmm. Um", "Okay. Mm.", "UH-HUH, okay... yes!", "Uh huh. Yeah.", "Mhmm. Um- yeah."]) {
       const { c, fb, sent, advance } = await setup("speak");
       fb.emit({ type: "partial", text });
       fb.emit({ type: "speech-end" });

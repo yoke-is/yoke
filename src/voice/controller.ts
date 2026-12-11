@@ -123,10 +123,10 @@ export function wordCount(text: string): number {
 }
 
 /** Words said while listening, not asking: a draft of only these is stray speech. */
-const FILLER = new Set(["yeah", "yes", "yep", "yup", "mm", "mmm", "hmm", "mhm", "mm-hmm", "uh-huh", "uh", "huh", "um", "umm", "okay", "ok", "right", "sure", "oh", "ah"]);
+const FILLER = new Set(["yeah", "yes", "yep", "yup", "mm", "mmm", "hm", "hmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "uh-huh", "uh", "huh", "um", "umm", "okay", "ok", "right", "sure", "oh", "ah"]);
 
 export function fillerOnly(text: string): boolean {
-  return text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).every((w) => FILLER.has(w));
+  return text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).every((w) => FILLER.has(w.replace(/^-+|-+$/g, "")));
 }
 
 export function tooShortToAutoSend(draft: string): boolean {
