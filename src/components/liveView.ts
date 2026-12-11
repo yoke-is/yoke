@@ -5,7 +5,7 @@
 
 import { call, refreshProject, render, state } from "../app";
 import { agents, refreshBrief } from "../agents";
-import { typedNotice, type Typed, clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { enterFailed, typedOutcome, type Typed, clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
@@ -216,8 +216,9 @@ function takeControl(p: Project, cook: string): HTMLElement {
         const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
-        unsent = t.sent ? "" : line;
-        say(typedNotice(cook, t), !t.sent);
+        const o = typedOutcome(cook, t);
+        unsent = o.retry ? line : "";
+        say(o.text, o.retry);
       } catch (e) {
         say(`It didn't type: ${(e as UiError).message}`, false);
       }
@@ -231,10 +232,9 @@ function takeControl(p: Project, cook: string): HTMLElement {
         say("", false);
       } catch (e) {
         const err = e as UiError;
-        // A timed-out press may have landed: don't offer another Enter blind.
-        const maybeLanded = err.kind === "timeout";
-        if (maybeLanded) unsent = "";
-        say(maybeLanded ? `Enter may have gone through (${err.message}). Check the screen.` : `Enter didn't go through: ${err.message}`, !maybeLanded);
+        const o = enterFailed(err.kind, err.message);
+        if (!o.retry) unsent = "";
+        say(o.text, o.retry);
       }
     }),
   );

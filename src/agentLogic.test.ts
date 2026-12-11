@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { typedNotice, clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { enterFailed, typedOutcome, clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -83,9 +83,22 @@ describe("live header", () => {
     expect(tickClock(c1, "t1", null, 70_000)).toBeNull();
   });
 
-  it("says when a typed line wasn't sent, and nothing when it was", () => {
-    expect(typedNotice("eng1", { sent: true, detail: null })).toBe("");
-    expect(typedNotice("eng1", { sent: false, detail: "timed out" })).toBe("Typed into eng1, but pressing Enter failed, so it may not be sent (timed out). If it's still waiting on the screen, press Enter here.");
+  it("after typing, offers Press Enter unless the Enter timed out (it may have landed)", () => {
+    expect(typedOutcome("eng1", { sent: true, detail: null, kind: null })).toEqual({ text: "", retry: false });
+    expect(typedOutcome("eng1", { sent: false, detail: "timed out: press", kind: "timeout" })).toEqual({
+      text: "Typed into eng1; Enter timed out and may have gone through (timed out: press). Check the screen.",
+      retry: false,
+    });
+    expect(typedOutcome("eng1", { sent: false, detail: "boom", kind: "failed" }).retry).toBe(true);
+  });
+
+  it("after a failed Press Enter, retries only what a retry can fix", () => {
+    expect(enterFailed("timeout", "t").retry).toBe(false);
+    expect(enterFailed("unreachable", "box").retry).toBe(true);
+    expect(enterFailed("failed", "expected text not found")).toEqual({
+      text: "Enter didn't go through, and the line isn't waiting on the screen any more (expected text not found).",
+      retry: false,
+    });
   });
 
   it("follows the bottom only when the reader is there", () => {

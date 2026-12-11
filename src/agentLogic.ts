@@ -102,12 +102,32 @@ export function clockSeconds(c: Clock, now: number): number {
 export interface Typed {
   sent: boolean;
   detail: string | null;
+  kind: string | null;
 }
 
-/** What to say after Take control; empty when the line went through. */
-export function typedNotice(cook: string, t: Typed): string {
-  // A timed-out press may still have landed, so don't claim it didn't.
-  return t.sent ? "" : `Typed into ${cook}, but pressing Enter failed, so it may not be sent${t.detail ? ` (${t.detail})` : ""}. If it's still waiting on the screen, press Enter here.`;
+export interface EnterOutcome {
+  text: string;
+  /** Offer Press Enter again. */
+  retry: boolean;
+}
+
+/**
+ * What to say, and whether to offer Press Enter, after an Enter failed: a
+ * timeout may have landed (offering another would be blind); can't reach is
+ * worth a retry; anything else (kitchen refused: the line isn't on screen) is final.
+ */
+export function enterFailed(kind: string | null, detail: string): EnterOutcome {
+  if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
+  if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
+  return { text: `Enter didn't go through, and the line isn't waiting on the screen any more (${detail}).`, retry: false };
+}
+
+/** After Take control typed a line: nothing when sent; a timed-out Enter may have landed. */
+export function typedOutcome(cook: string, t: Typed): EnterOutcome {
+  if (t.sent) return { text: "", retry: false };
+  const detail = t.detail ?? "no detail";
+  if (t.kind === "timeout") return { text: `Typed into ${cook}; Enter timed out and may have gone through (${detail}). Check the screen.`, retry: false };
+  return { text: `Typed into ${cook}, but pressing Enter failed (${detail}). Press Enter to send it.`, retry: true };
 }
 
 /** Follow the bottom of the screen unless the reader scrolled up to read. */

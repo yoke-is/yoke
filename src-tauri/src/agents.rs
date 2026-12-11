@@ -72,6 +72,15 @@ pub struct Screen {
 pub struct Typed {
     pub sent: bool,
     pub detail: Option<String>,
+    /// The failed Enter's error kind (`timeout`, `unreachable`, …), as the UI gets for errors.
+    pub kind: Option<String>,
+}
+
+fn error_kind(e: &BridgeError) -> String {
+    serde_json::to_value(e)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "failed".into())
 }
 
 /// The live view's header facts: each active ticket's first line and each
@@ -132,8 +141,8 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     // The line is in the agent's input now; an Enter that fails is reported
     // as such, not as a failure to type (which would invite typing it again).
     Ok(match b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"]) {
-        Ok(_) => Typed { sent: true, detail: None },
-        Err(e) => Typed { sent: false, detail: Some(e.to_string()) },
+        Ok(_) => Typed { sent: true, detail: None, kind: None },
+        Err(e) => Typed { sent: false, detail: Some(e.to_string()), kind: Some(error_kind(&e)) },
     })
 }
 
@@ -394,6 +403,8 @@ mod tests {
         let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap();
         assert!(!t.sent);
         assert!(t.detail.unwrap().contains("expected text not found"));
+        assert_eq!(t.kind.as_deref(), Some("failed"));
+        assert_eq!(error_kind(&BridgeError::Timeout("x".into())), "timeout");
         assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").is_err());
         assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();

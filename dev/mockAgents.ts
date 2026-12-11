@@ -8,6 +8,7 @@ const NAMES = "yoke-mock-agent-names";
 const names = (): Record<string, Record<string, string>> => JSON.parse(localStorage.getItem(NAMES) ?? "{}");
 let tick = 0;
 const typed: string[] = [];
+let pressFailed = false;
 
 async function realScreen(): Promise<unknown | null> {
   if (params.get("live") !== "real") return null;
@@ -57,10 +58,15 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
-      return a.text.includes("FAILPRESS") ? { sent: false, detail: "command failed: kitchen press: expected text not found" } : { sent: true, detail: null };
+      if (a.text.includes("TIMEOUTPRESS")) return { sent: false, detail: "timed out: kitchen press", kind: "timeout" };
+      return a.text.includes("FAILPRESS") ? { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" } : { sent: true, detail: null, kind: null };
     case "agent_press":
-      // `?pressfail=1`: Press Enter fails too, to try that path.
-      if (params.has("pressfail")) throw { kind: "timeout", message: "timed out: kitchen press" };
+      // `?pressfail=timeout|unreachable`: the first Press Enter fails that way (a retry works).
+      if (params.has("pressfail") && !pressFailed) {
+        pressFailed = true;
+        const kind = params.get("pressfail") ?? "unreachable";
+        throw { kind, message: kind === "timeout" ? "timed out: kitchen press" : "can't reach imac: ssh: connect timed out" };
+      }
       // A line no longer on screen is refused, as kitchen's --expect does.
       if (!a.text.trim() || a.text.includes("GONE")) throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
       return null;
