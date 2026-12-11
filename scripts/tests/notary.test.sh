@@ -70,8 +70,9 @@ check "preflight: API key from the secrets alone" \
   "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata)"
 check "preflight: Apple ID" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " "$(preflight "${AID[@]}")"
 check "preflight: no route is an error" "error: ::error::no complete notarization route (see scripts/notary.sh)" "$(preflight)"
-check "preflight: a key without its .p8 contents is an error" "notary: incomplete App Store Connect key" \
-  "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I "${AID[@]}" >/dev/null; grep -o 'notary: incomplete App Store Connect key' "$tmp/out")"
+check "preflight: a key without its .p8 contents fails, for that reason" \
+  "error: ::error::no complete notarization route (see scripts/notary.sh) | notary: incomplete App Store Connect key" \
+  "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I "${AID[@]}") | $(grep -o 'notary: incomplete App Store Connect key' "$tmp/out")"
 check "preflight: the .p8 is written, readable only by its owner" "keydata -rw-------" \
   "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata >/dev/null; f="$tmp/runner/private_keys/AuthKey_K.p8"; echo "$(cat "$f") $(ls -l "$f" | cut -c1-10)")"
 version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
