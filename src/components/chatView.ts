@@ -1,0 +1,173 @@
+import { initBeads, setView, state } from "../app";
+import { openBead } from "../board";
+import { askAgain, chat, inWindow, threadTurns } from "../chat";
+import { controlContext, factsContext, withContext } from "../context";
+import { button, h } from "../dom";
+import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
+import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, type Mentionable, type Turn } from "../thread";
+import { composer } from "./composer";
+import { markdown } from "./markdownView";
+import { selectionTagLine } from "../drag/tag";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+
+// The thread's scroll box is kept per project: a render re-attaches it, and the
+// browser resets a detached box's scroll, so its position is put back after.
+const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; turns: number }>();
+
+/** Mockup A's centred column: the thread, then the composer. */
+export function chatView(p: Project): HTMLElement {
+  const problem = unreachableProblem(p);
+  const s = scroller(p.id);
+  const known = [...mentionables(state.projects), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` }))];
+  const turns = threadTurns(p.id);
+  // Jump to the end only for a new message of the human's own; replies arriving
+  // while they read further up leave the view where it is.
+  const sentNew = turns.length > s.turns;
+  s.turns = turns.length;
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
+  queueMicrotask(() => {
+    s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+  });
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : null, s.el, composer(p));
+}
+
+function scroller(id: string) {
+  let s = scrollers.get(id);
+  if (!s) {
+    const el = h("div", { class: "thread" });
+    const made = { el, top: 0, atBottom: true, turns: 0 };
+    el.addEventListener("scroll", () => {
+      if (!el.isConnected) return;
+      made.top = el.scrollTop;
+      made.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    });
+    scrollers.set(id, (s = made));
+  }
+  return s;
+}
+
+/** Forget thread views of projects that are gone. */
+export function dropScrollers(keep: Set<string>) {
+  for (const id of scrollers.keys()) if (!keep.has(id)) scrollers.delete(id);
+}
+
+function time(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
+  const f = document.createDocumentFragment();
+  const target = state.projects.find((x) => x.id === t.to);
+  const elsewhere = t.to !== p.id;
+  const mine = h(
+    "div",
+    { class: "msg me" },
+    t.context ? selectionTagLine(t.context) : null,
+    h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+  );
+  f.append(withContext(mine, { kind: "chat-message", project: p.name, id: t.id, from: "me", to: t.label, text: t.text }));
+  for (const r of t.replies) {
+    if (r.note) {
+      f.append(h("div", { class: "working note" }, r.text));
+      continue;
+    }
+    const who = r.from || t.label;
+    const where = t.bot ? `via Plow, ${time(r.at)}` : `${elsewhere ? (target?.name ?? "another project") : "chief of staff"}, ${time(r.at)}`;
+    const msg = h(
+      "div",
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
+      h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`)),
+      ...paragraphs(p, r.text),
+    );
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: "me", text: r.text }));
+  }
+  if (t.bot) {
+    if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${t.label}`, t.at, null));
+    return f;
+  }
+  const wait = waitState(t, Date.now());
+  if (!target) {
+    if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
+  } else if (wait === "working") f.append(working(t, target));
+  else if (wait === "slow") {
+    f.append(
+      h(
+        "div",
+        { class: "working slow" },
+        `No answer from ${t.label} after 10 minutes.`,
+        withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)),
+      ),
+    );
+  }
+  return f;
+}
+
+function working(t: Turn, target: Project | undefined): HTMLElement {
+  const st = target ? state.status.get(target.id) : undefined;
+  const sous = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents.find((a) => a.role === "sous") : undefined;
+  const lead = sous?.state === "busy" ? `${t.label} is working on it` : sous ? `Waiting for ${t.label} to pick it up` : `Waiting for ${t.label}`;
+  const err = chat.pollError.get(t.id);
+  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
+}
+
+function waitingLine(lead: string, since: number, problem: string | null): HTMLElement {
+  const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
+  return h(
+    "div",
+    { class: "working" },
+    h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
+    h("span", {}, `${lead}, `, clock),
+    problem ? h("span", { class: "poll-error" }, problem) : null,
+  );
+}
+
+/** Reply text as Markdown, with the project's bead ids as chips that open the card. */
+function paragraphs(p: Project, text: string): HTMLElement[] {
+  const known = chat.beadIds.get(p.id) ?? new Set<string>();
+  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text) : r.text)));
+}
+
+function beadChip(id: string): HTMLElement {
+  const open = () => {
+    setView("board");
+    void openBead(id);
+  };
+  return withContext(button(id, open, "chip"), controlContext(`Open bead ${id} on the board`));
+}
+
+function sendProblem(p: Project): HTMLElement | null {
+  const e = chat.sendError.get(p.id);
+  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+}
+
+/** Keep every "working…" clock current without a full render. */
+export function tickClocks() {
+  for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
+    el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+}
+
+function facts(p: Project): HTMLElement {
+  const beads = state.beads.get(p.id);
+  const label = beadsLabel(p.folder, beads);
+  const canInit = beads === false && !!p.folder;
+  return withContext(
+    h(
+      "dl",
+      { class: "facts" },
+      h("dt", {}, "Chief of staff"),
+      h("dd", {}, `${p.chief ? `${p.chief}, ` : ""}sous of ${kitchenLabel(p)}`),
+      h("dt", {}, "Folder"),
+      h("dd", {}, p.folder || "not known yet"),
+      h("dt", {}, "Beads"),
+      h(
+        "dd",
+        {},
+        label,
+        canInit ? " · " : null,
+        canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
+      ),
+    ),
+    factsContext(p, label),
+  );
+}

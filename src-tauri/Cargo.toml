@@ -1,0 +1,83 @@
+[package]
+name = "yoke"
+version = "0.1.0"
+description = "Yoke: a desktop home for your agent team"
+license = "MIT"
+edition = "2021"
+default-run = "yoke"
+
+[lib]
+name = "yoke_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "yoke"
+path = "src/main.rs"
+
+# Command-line checks for development. They need the `dev-tools` feature, so the app
+# bundle ships `yoke` alone: the Tauri CLI (2.13) bundles only binaries whose required
+# features are on. When the bundle is built with any other CLI version, check that
+# Yoke.app/Contents/MacOS still holds just `yoke`.
+[[bin]]
+name = "yoke-roundtrip"
+path = "src/bin/yoke-roundtrip.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "yoke-chat"
+path = "src/bin/yoke-chat.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "yoke-live"
+path = "src/bin/yoke-live.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "yoke-voice-probe"
+path = "src/bin/yoke-voice-probe.rs"
+required-features = ["voice", "dev-tools"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ulid = "1"
+wait-timeout = "0.2"
+
+# On-device voice (feature `voice`): mic capture, Silero VAD and Parakeet via sherpa-onnx.
+cpal = { version = "0.15", optional = true }
+sherpa-onnx = { version = "1.13.3", optional = true }
+ureq = { version = "2", optional = true }
+bzip2 = { version = "0.4", optional = true }
+tar = { version = "0.4", optional = true }
+sha2 = { version = "0.10", optional = true }
+hound = { version = "3", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+block2 = { version = "0.6", optional = true }
+objc2-av-foundation = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "block2",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+] }
+
+[features]
+default = []
+dev-tools = []
+voice = ["dep:cpal", "dep:sherpa-onnx", "dep:ureq", "dep:bzip2", "dep:tar", "dep:sha2", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation"]
+
+[dev-dependencies]
+tempfile = "3"
+
+# Hashing and unpacking the ~650 MB speech model is unusably slow unoptimized.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.bzip2-sys]
+opt-level = 3

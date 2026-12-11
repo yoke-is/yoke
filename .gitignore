@@ -19,3 +19,11 @@ target/
 !.env.example
 *.pem
 *.key
+
+# Tauri
+src-tauri/gen/
+dev/beads.local.json
+dev/peek.local.json
+
+# Progress notes stay local
+PRD/

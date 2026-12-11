@@ -1,0 +1,222 @@
+// Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
+// open /dev/mock.html. Projects persist in localStorage so add/remove/reload
+// can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import voiceEvents from "./voice-events.json";
+import { agentMock } from "./mockAgents";
+import type { KitchenStatus, Project } from "../src/logic";
+import type { ChatEvent } from "../src/thread";
+
+const KEY = "yoke-mock-projects";
+const params = new URLSearchParams(location.search);
+const unreachable = params.has("unreachable");
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+const slow = params.has("slow");
+// Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
+const silent = params.has("silent");
+// `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
+const BOTS_KEY = "yoke-mock-bots";
+if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
+  localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
+}
+const bots = () => JSON.parse(localStorage.getItem(BOTS_KEY) ?? "null") ?? { aliases: {}, plow_home: null };
+const saveBots = (b: unknown) => localStorage.setItem(BOTS_KEY, JSON.stringify(b));
+let botPolls = 0;
+
+// Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
+// when present, re-read on every poll; else a small built-in set.
+async function beads(): Promise<unknown[]> {
+  const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
+  if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
+  return SAMPLE_BEADS;
+}
+const SAMPLE_BEADS = [
+  { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
+  { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
+  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
+  { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
+  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+];
+const bead = (b: Record<string, unknown>) => ({
+  description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
+});
+
+const seed: Project[] = [
+  { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
+  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/agents/pool-house", kitchen: { host: "imac", name: "pool-house" }, chief: "AP" },
+];
+
+const status: KitchenStatus = {
+  kitchen_id: "0000000000000000",
+  agents: [
+    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude" },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, backend: "claude" },
+    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
+    { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
+  ],
+};
+
+const threadKey = (id: string) => `yoke-mock-thread-${id}`;
+const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+
+function due(id: string): ChatEvent[] {
+  const out = thread(id);
+  if (silent) return out;
+  for (const e of out) {
+    if (e.type !== "sent") continue;
+    const age = Date.now() - e.at;
+    const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
+    if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
+    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
+  }
+  return thread(id);
+}
+
+// A canned answer to a drag-to-chat message, built from its context block the
+// way a sous would read it: one JSON element per line.
+function mockAbout(block: string): string {
+  const items = block.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as Record<string, unknown>);
+  const bead = items.find((c) => c.kind === "bead");
+  if (bead) return `(mock) That's ${bead.id}, “${bead.title}”, in ${bead.column}${bead.epic ? ` under the epic “${bead.epic}”` : ""}.`;
+  const control = items.find((c) => c.kind === "control");
+  if (control) return `(mock) You selected the control “${control.purpose}”. To add a project, click it, choose the folder and its kitchen.`;
+  return `(mock) You selected ${items.length} element(s): ${items.map((c) => c.kind).join(", ")}.`;
+}
+
+/** Every ticket body the mock "sent", message text after the preamble, for headless checks. */
+const tickets: { to: string; body: string }[] = [];
+(window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
+
+const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
+const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
+const find = (id: unknown) => load().find((p) => p.id === id);
+
+// `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
+const voice = params.has("voice");
+let voiceTimers: number[] = [];
+// The recording is one utterance: a mic reopened later hears silence.
+let replayed = false;
+
+mockIPC(async (cmd, args) => {
+  const a = (args ?? {}) as Record<string, string>;
+  if (voice && cmd.startsWith("voice_")) {
+    switch (cmd) {
+      case "voice_status":
+        return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
+      case "voice_start":
+        voiceTimers.forEach(clearTimeout);
+        voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        replayed = true;
+        return "MacBook Pro Microphone";
+      case "voice_stop":
+        voiceTimers.forEach(clearTimeout);
+        voiceTimers = [];
+        void emit("voice://event", { type: "final", text: "" });
+        return "";
+      default:
+        return null;
+    }
+  }
+  if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  switch (cmd) {
+    case "list_projects": {
+      const p = load();
+      save(p);
+      return p;
+    }
+    case "add_project": {
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: a.kitchen } };
+      save([...load(), p]);
+      return p;
+    }
+    case "rename_project": {
+      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name } : p)));
+      return find(a.id);
+    }
+    case "remove_project":
+      save(load().filter((p) => p.id !== a.id));
+      return null;
+    case "list_kitchens":
+      return [{ id: "09d9", name: "yoke", cwd: "/Users/me/agents/yoke", running: true }];
+    case "kitchen_status": {
+      if (slow) await new Promise((r) => setTimeout(r, 1500));
+      const p = find(a.id);
+      if (p && p.kitchen.host !== "local" && unreachable) {
+        throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
+      }
+      return status;
+    }
+    case "has_beads":
+      return find(a.id)?.kitchen.host === "local";
+    case "chat_history":
+      return thread(a.id);
+    case "chat_send": {
+      const to = find(a.to);
+      const context = a.context?.trim() || undefined;
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: to?.chief || to?.name || "?", ...(context ? { context } : {}) };
+      // As preamble::with_context places it after the preamble.
+      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
+      record(a.id, e);
+      return e;
+    }
+    case "chat_record":
+      record(a.id, (args as { event: ChatEvent }).event);
+      return null;
+    case "chat_poll":
+      return { events: due(a.id), errors: [] };
+    case "beads_list":
+      if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+      return (await beads()).map((b) => bead(b as Record<string, unknown>));
+    case "open_url":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
+      return null;
+    case "bead_show": {
+      const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
+      if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
+      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }] };
+    }
+    case "get_settings":
+      return { bots: bots(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_bot_alias": {
+      const b = bots();
+      const alias = a.alias.replace(/^@/, "").toLowerCase();
+      if (!/^cht_/.test(a.chat)) throw { kind: "invalid", message: `a Plow chat uid looks like cht_…: "${a.chat}"` };
+      b.aliases[alias] = a.chat;
+      saveBots(b);
+      return b;
+    }
+    case "remove_bot_alias": {
+      const b = bots();
+      delete b.aliases[a.alias];
+      saveBots(b);
+      return b;
+    }
+    case "set_plow_home": {
+      const b = bots();
+      b.plow_home = a.path;
+      saveBots(b);
+      return b;
+    }
+    case "set_tool_path":
+      return {};
+    case "bot_send":
+      if (!(a.alias in bots().aliases)) throw { kind: "invalid", message: `@${a.alias} isn't set up: add its Plow chat in Settings` };
+      if (params.has("nocred")) throw { kind: "invalid", message: "Plow isn't set up on this Mac: this machine has no Plow agent credential" };
+      botPolls = 0;
+      return { chat: bots().aliases[a.alias], baseline: "msg_2", sent_uid: "msg_3", outcome_unknown: false };
+    case "bot_poll":
+      botPolls += 1;
+      return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
+    case "bd_init":
+      await new Promise((r) => setTimeout(r, 9000));
+      throw { kind: "failed", message: "bd init: mock has no remote folder" };
+    case "plugin:dialog|open":
+      return "/Users/me/projects/new-thing";
+    default:
+      throw { kind: "failed", message: `mock: no handler for ${cmd}` };
+  }
+}, { shouldMockEvents: true });
+
+await import("../src/main");

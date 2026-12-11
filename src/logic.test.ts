@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import {
+  agentRow,
+  beadsLabel,
+  problemDetail,
+  isUnreachable,
+  kitchenLabel,
+  orderAgents,
+  toUiError,
+  validateNewProject,
+  type AgentState,
+  type Project,
+} from "./logic";
+
+const form = { name: "P", folder: "/p", host: "local", kitchen: "k" };
+
+describe("validateNewProject", () => {
+  it("accepts a complete local project", () => {
+    expect(validateNewProject(form)).toEqual([]);
+  });
+  it("needs a name, a folder and a kitchen for local projects", () => {
+    expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toHaveLength(3);
+  });
+  it("lets a remote project discover its kitchen and folder", () => {
+    expect(validateNewProject({ name: "R", folder: "", host: "imac", kitchen: "" })).toEqual([]);
+  });
+  it("rejects relative folders and hosts with spaces", () => {
+    expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);
+    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A host name has no spaces."]);
+  });
+});
+
+describe("kitchenLabel", () => {
+  const p = (host: string, name: string): Project => ({ id: "1", name: "x", folder: "/x", kitchen: { host, name } });
+  it("names the host", () => {
+    expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
+    expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
+    expect(kitchenLabel(p("imac", ""))).toBe("finding kitchen on imac");
+  });
+});
+
+describe("agents", () => {
+  const a = (name: string, role: string, state: string, active: string | null = null): AgentState => ({ name, role, state, active });
+  it("puts the sous first, then busy agents", () => {
+    const order = orderAgents([a("zed", "eng", "idle"), a("bee", "eng", "busy", "t1"), a("sous", "sous", "idle"), a("amy", "eng", "idle")]);
+    expect(order.map((x) => x.name)).toEqual(["sous", "bee", "amy", "zed"]);
+  });
+  it("says what a working agent is doing and nothing for an idle one", () => {
+    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "chief of staff", busy: false, line: "" });
+    expect(agentRow(a("app", "eng", "busy", "424d9c61"))).toEqual({ name: "app", role: "eng", busy: true, line: "Working on 424d9c61" });
+    expect(agentRow(a("app", "eng", "busy")).line).toBe("Working");
+  });
+});
+
+describe("problemDetail", () => {
+  it("drops the can't-reach prefix the banner already says", () => {
+    expect(problemDetail("imac", "can't reach imac: ssh: timed out")).toBe("ssh: timed out");
+    expect(problemDetail("imac", "Can't reach imac: x")).toBe("x");
+  });
+  it("leaves other messages alone", () => {
+    expect(problemDetail("imac", "can't reach box: x")).toBe("can't reach box: x");
+    expect(problemDetail("imac", "timed out: imac")).toBe("timed out: imac");
+  });
+});
+
+describe("beadsLabel", () => {
+  it("states the plain setup state", () => {
+    expect(beadsLabel("/p", undefined)).toBe("checking…");
+    expect(beadsLabel("/p", true)).toBe("set up");
+    expect(beadsLabel("/p", false)).toBe("not set up");
+    expect(beadsLabel("", false)).toBe("no folder yet");
+    expect(beadsLabel("/p", { kind: "failed", message: "boom" })).toBe("can't check: boom");
+  });
+});
+
+describe("errors", () => {
+  it("keeps the kind from a bridge error", () => {
+    const e = toUiError({ kind: "unreachable", message: "can't reach imac" });
+    expect(e).toEqual({ kind: "unreachable", message: "can't reach imac" });
+    expect(isUnreachable(e)).toBe(true);
+  });
+  it("wraps plain strings", () => {
+    expect(toUiError("boom")).toEqual({ kind: "failed", message: "boom" });
+    expect(isUnreachable(toUiError("boom"))).toBe(false);
+  });
+});

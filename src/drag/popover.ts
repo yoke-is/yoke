@@ -1,0 +1,151 @@
+// The chat popover a drag opens: the voice composer, anchored to the dragged
+// rectangle, sending to the project's chief of staff with the selection's
+// context block ahead of the text. Its exchange is also in the main thread.
+
+import { render, state } from "../app";
+import { chat, sendMessage, threadTurns } from "../chat";
+import { parkComposer, unparkComposer } from "../components/composer";
+import { h } from "../dom";
+import { markdown } from "../components/markdownView";
+import type { Project } from "../logic";
+import { chiefLabel, elapsed, type Turn } from "../thread";
+import { SEND_FAILED } from "../voice/backend";
+import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import type { Rect } from "./selection";
+import { selectionTagLine } from "./tag";
+
+const WIDTH = 460;
+const GAP = 8;
+
+export interface Popover {
+  el: HTMLElement;
+  /** Cancel: drop what's unsent and give the mic back to the main composer. */
+  close(): Promise<void>;
+}
+
+/** `onClosed` runs once, however it closes. */
+export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void): Popover {
+  const label = chiefLabel(p);
+  const openedAt = Date.now();
+  const thread = h("div", { class: "yk-pop-thread" });
+  const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
+  const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
+  const el = h(
+    "div",
+    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the selection` },
+    h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
+    selectionTagLine(block),
+    thread,
+    slot,
+  );
+  place(el, sel);
+  document.body.append(el);
+
+  let vc: VoiceComposer | null = null;
+  const token = {};
+  let closed = false;
+  let shown = "";
+
+  // The main view re-renders on its own schedule; this only redraws when its turns change.
+  const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block && t.at >= openedAt);
+  function refresh() {
+    const turns = mine();
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered]));
+    if (key !== shown) {
+      shown = key;
+      thread.replaceChildren(...turns.map(turnEl));
+      thread.hidden = turns.length === 0;
+      thread.scrollTop = thread.scrollHeight;
+    }
+    for (const c of thread.querySelectorAll<HTMLElement>("[data-since]")) c.textContent = elapsed(Date.now() - Number(c.dataset.since));
+  }
+  const timer = window.setInterval(refresh, 500);
+  refresh();
+
+  closeBtn.addEventListener("click", () => void close());
+
+  void (async () => {
+    // One composer owns the mic and ⌘ at a time.
+    await parkComposer(token);
+    if (closed) return;
+    vc = createVoiceComposer({
+      placeholder: `Ask ${label} about this`,
+      send: async (text) => {
+        if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
+        if (await sendMessage(p, text, block)) {
+          refresh();
+          return;
+        }
+        // The composer's banner says why; the main thread needn't as well.
+        const message = chat.sendError.get(p.id) ?? SEND_FAILED;
+        chat.sendError.delete(p.id);
+        render();
+        throw { kind: "send", message };
+      },
+    });
+    slot.replaceChildren(vc.el);
+    vc.focus();
+  })();
+
+  async function close() {
+    if (closed) return;
+    closed = true;
+    window.clearInterval(timer);
+    el.remove();
+    onClosed();
+    await unparkComposer(token, async () => {
+      if (!vc) return;
+      try {
+        await vc.controller.release();
+      } finally {
+        vc.destroy();
+      }
+    });
+  }
+
+  return { el, close };
+}
+
+function turnEl(t: Turn): HTMLElement {
+  const parts: HTMLElement[] = [h("div", { class: "msg me" }, h("div", { class: "bubble" }, t.text))];
+  for (const r of t.replies) {
+    if (r.note) continue;
+    parts.push(
+      h(
+        "div",
+        { class: `msg${r.isFinal ? "" : " progress"}` },
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
+        ...markdown(r.text),
+      ),
+    );
+  }
+  if (!t.answered) {
+    parts.push(
+      h(
+        "div",
+        { class: "working" },
+        h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
+        h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
+      ),
+    );
+  }
+  return h("div", { class: "yk-pop-turn", "data-message": t.id }, ...parts);
+}
+
+/** Below the rectangle if it fits, else above it (growing upward), kept on screen. */
+function place(el: HTMLElement, sel: Rect) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.min(WIDTH, vw - 2 * GAP);
+  el.style.width = `${w}px`;
+  el.style.left = `${Math.max(GAP, Math.min(sel.left, vw - w - GAP))}px`;
+  const below = vh - sel.bottom - GAP;
+  const above = sel.top - GAP;
+  if (below >= 260 || below >= above) {
+    el.style.top = `${Math.min(sel.bottom + GAP, vh - 200)}px`;
+    el.style.maxHeight = `${vh - Math.min(sel.bottom + GAP, vh - 200) - GAP}px`;
+  } else {
+    el.style.bottom = `${vh - sel.top + GAP}px`;
+    el.style.maxHeight = `${above - GAP}px`;
+  }
+}

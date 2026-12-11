@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { VoiceView } from "./controller";
+import { banner, barHeights, barState, countdownLabel, levelHeight } from "./present";
+
+const base: VoiceView = {
+  mode: "speak",
+  autoSend: true,
+  available: true,
+  mic: "authorized",
+  settingsLink: false,
+  problem: null,
+  model: null,
+  muted: false,
+  starting: false,
+  listening: true,
+  speaking: false,
+  pttHeld: false,
+  levels: [],
+  draft: "",
+  countdown: null,
+};
+
+describe("barState", () => {
+  it("is hidden in Send mode and when voice is unavailable", () => {
+    expect(barState({ ...base, mode: "send", listening: false }).visible).toBe(false);
+    expect(barState({ ...base, available: false }).visible).toBe(false);
+  });
+
+  it("shows hearing vs listening from the VAD", () => {
+    expect(barState({ ...base, speaking: true })).toMatchObject({ caption: "Hearing you", tone: "hearing", levels: true });
+    expect(barState(base)).toMatchObject({ caption: "Listening", tone: "live", levels: true });
+  });
+
+  it("shows model download progress", () => {
+    expect(barState({ ...base, listening: false, model: { stage: "download", fraction: 0.345 } }).caption).toBe(
+      "Downloading speech model 34%",
+    );
+    expect(barState({ ...base, listening: false, model: { stage: "load", fraction: null } }).caption).toBe("Loading speech model");
+  });
+
+  it("a blocked mic wins over everything else", () => {
+    const v = { ...base, problem: { kind: "mic-denied", message: "" }, model: { stage: "load" as const, fraction: null } };
+    expect(barState(v)).toMatchObject({ caption: "Microphone blocked", tone: "blocked", levels: false });
+  });
+
+  it("an unanswered prompt is not called blocked", () => {
+    expect(barState({ ...base, problem: { kind: "mic-unanswered", message: "" } }).caption).toBe("Microphone not allowed yet");
+  });
+
+  it("a silent mic is flagged while still listening", () => {
+    expect(barState({ ...base, problem: { kind: "silent-mic", message: "x" } })).toMatchObject({ caption: "Mic is silent", tone: "warn" });
+  });
+});
+
+describe("banner", () => {
+  it("links to System Settings only when Yoke is listed there", () => {
+    const denied = { ...base, problem: { kind: "mic-denied", message: "" } };
+    expect(banner({ ...denied, settingsLink: true })?.settings).toBe(true);
+    expect(banner({ ...denied, settingsLink: false })?.settings).toBe(false);
+    expect(banner({ ...base, problem: { kind: "mic-unanswered", message: "" } })).toMatchObject({ settings: false, retry: true });
+    expect(banner(base)).toBeNull();
+  });
+});
+
+describe("barHeights", () => {
+  it("left-pads to n bars, keeps speech marks, and clamps to 1", () => {
+    const h = barHeights([{ rms: 0.04, speech: true }, { rms: 4, speech: false }], 4);
+    expect(h).toHaveLength(4);
+    expect(h[0]).toEqual({ height: 0, speech: false });
+    expect(h[2].speech).toBe(true);
+    expect(h[2].height).toBeCloseTo(levelHeight(0.04), 6);
+    expect(h[3].height).toBe(1);
+  });
+});
+
+describe("levelHeight", () => {
+  it("maps room quiet to zero and keeps normal speech below the top", () => {
+    expect(levelHeight(0)).toBe(0);
+    expect(levelHeight(0.0005)).toBe(0);
+    expect(levelHeight(0.01)).toBeCloseTo(0.33, 2);
+    expect(levelHeight(0.1)).toBeCloseTo(0.78, 2);
+    expect(levelHeight(0.2)).toBeLessThan(1);
+    expect(levelHeight(1)).toBe(1);
+  });
+});
+
+describe("countdownLabel", () => {
+  it("rounds up to whole seconds and never shows 0", () => {
+    expect(countdownLabel(1_200)).toBe("Sending in 2 s");
+    expect(countdownLabel(2_000)).toBe("Sending in 2 s");
+    expect(countdownLabel(10)).toBe("Sending in 1 s");
+  });
+});

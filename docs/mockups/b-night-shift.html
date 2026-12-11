@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yoke mockup B: Night shift</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  /* Direction B, "Night shift": the ink of the app icon as the whole window,
+     chat and board side by side, and the listening bar drawn as the rake mark. */
+  :root { --bg: #15140F; --s1: #1E1D18; --s2: #27261F; --line: #34332B; --tx: #FFFFFF; --mu: #C9C6BD; --fa: #8F8C82; }
+  body { background: var(--bg); color: var(--tx); }
+  .window { grid-template-columns: 220px 560px 1fr; grid-template-rows: 52px 1fr; }
+  .side { grid-row: 1 / 3; background: var(--s1); border-right: 1px solid var(--line); padding: 56px 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+  .side h2 { font: 600 11px/1 var(--text); color: var(--fa); margin: 8px 10px 8px; }
+  .proj { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 7px; color: var(--mu); font-weight: 500; }
+  .proj[aria-current="true"] { background: var(--s2); color: var(--tx); }
+  .proj .spacer { flex: 1; }
+  .proj img { width: 18px; }
+  .proj .mono { width: 18px; height: 18px; border-radius: 5px; background: var(--line); color: var(--tx); font: 600 10.5px/18px var(--display); text-align: center; }
+  .side .grow { flex: 1; }
+  .side .add { color: var(--fa); padding: 7px 10px; text-align: left; }
+  .dot.idle { box-shadow: inset 0 0 0 1.5px var(--fa); }
+
+  .bar { grid-column: 2 / 4; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+  .bar h1 { font: 600 15px/1 var(--display); margin: 0; }
+  .bar .meta { color: var(--fa); font-size: 12px; }
+  .bar .spacer { flex: 1; }
+  .agents { display: flex; gap: 14px; color: var(--mu); font-size: 12px; }
+  .agents span { display: inline-flex; align-items: center; gap: 6px; }
+
+  .chat { display: grid; grid-template-rows: 1fr auto; border-right: 1px solid var(--line); min-height: 0; }
+  .thread { padding: 24px 26px 0; overflow: hidden; }
+  .m { margin: 0 0 18px; }
+  .m .who { font-size: 12px; color: var(--fa); margin-bottom: 3px; }
+  .m .who b { color: var(--tx); font-weight: 600; margin-right: 6px; }
+  .m p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; }
+  .m.me p { color: var(--mu); }
+  .m.me .who b { color: var(--mu); }
+  .tag { color: var(--amber); font-weight: 600; }
+  .chip { background: var(--s2); border-color: var(--line); color: var(--tx); }
+  .working { color: var(--fa); font-size: 12.5px; }
+
+  /* The rake listening bar: five strands converge into the amber yoke bar; bar length is mic level. */
+  .rake { display: flex; align-items: center; gap: 12px; padding: 0 26px 10px; }
+  .rake svg { flex: none; }
+  .rake .label { font-size: 12px; color: var(--mu); white-space: nowrap; }
+  .composer { margin: 0 18px 18px; background: var(--s1); border: 1px solid var(--line); border-radius: 12px; }
+  .composer .text { padding: 12px 14px 8px; font-size: 14px; min-height: 48px; }
+  .partial { color: var(--fa); }
+  .composer .row { display: flex; align-items: center; gap: 12px; padding: 6px 8px 8px 10px; }
+  .composer .row .spacer { flex: 1; }
+  .modes { background: rgba(255,255,255,.07); }
+  .modes button { color: var(--mu); }
+  .modes button[aria-pressed="true"] { background: var(--line); color: var(--tx); box-shadow: none; }
+  .toggle { color: var(--mu); }
+  .toggle[aria-checked="true"] .sw { background: var(--amber); }
+  .kbd { border-color: var(--line); color: var(--mu); }
+  .send { background: var(--amber); color: var(--ink); font-weight: 600; padding: 6px 14px; border-radius: 7px; }
+
+  .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); min-height: 0; }
+  .lane { background: var(--bg); padding: 16px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .lane h3 { margin: 0 2px 6px; font: 600 12.5px/1 var(--text); color: var(--mu); }
+  .lane h3 span { color: var(--fa); font-weight: 500; margin-left: 4px; }
+  .card { background: var(--s1); border-radius: 8px; padding: 10px; border: 1px solid var(--line); }
+  .card .t { margin: 6px 0 0; font-size: 12.5px; line-height: 1.4; font-weight: 500; }
+  .card .s { margin-top: 6px; font-size: 11.5px; color: var(--fa); }
+  .card.live { border-color: var(--amber); }
+  .card.epic .t { font-size: 13px; }
+  .prog { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11.5px; color: var(--mu); }
+  .prog .track { flex: 1; height: 3px; background: var(--line); border-radius: 2px; }
+  .prog .track b { display: block; height: 100%; background: var(--tx); border-radius: 2px; }
+  .why { color: #F2A59B; font-size: 11.5px; margin-top: 6px; }
+  .lane.done .card { opacity: .6; }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+  <nav class="side" aria-label="Projects">
+    <h2>Projects</h2>
+    <a class="proj" aria-current="true"><img src="assets/yoke-symbol-on-dark.svg" alt="">Yoke<span class="spacer"></span><span class="dot busy"></span></a>
+    <a class="proj"><span class="mono">P</span>Pool House iMac<span class="spacer"></span><span class="dot idle"></span></a>
+    <a class="proj"><span class="mono">S</span>Site<span class="spacer"></span><span class="dot idle"></span></a>
+    <div class="grow"></div>
+    <button class="add">+ Add project</button>
+  </nav>
+
+  <header class="bar">
+    <h1>Yoke</h1><span class="meta">Chief of staff: AD</span>
+    <span class="spacer"></span>
+    <div class="agents"><span><i class="dot busy"></i>AD</span><span><i class="dot busy"></i>eng1</span><span><i class="dot idle"></i>eng2</span><span><i class="dot idle"></i>eng3</span></div>
+  </header>
+
+  <section class="chat">
+    <div class="thread">
+      <div class="m me"><div class="who"><b>You</b>7:42 AM</div><p>Morning. Where did the voice work land overnight?</p></div>
+      <div class="m"><div class="who"><b>AD</b>chief of staff, 7:43 AM</div>
+        <p>Three of five voice tasks are done. Speech detection is in progress, <span class="chip is-progress">yoke-7k2.4</span>. <span class="chip">yoke-7k2.5</span> is blocked on the microphone entitlement.</p></div>
+      <div class="m me"><div class="who"><b>You</b>7:50 AM</div><p><span class="tag">@AP</span> is the iMac free to run a full build tonight?</p></div>
+      <div class="m"><div class="who"><b>AP</b>Pool House iMac, 7:51 AM</div><p>Free after 9 PM. I'll keep the runner clear.</p></div>
+      <div class="m me"><div class="who"><b>You</b>7:53 AM</div><p><span class="tag">@grok</span> sensible silence timeout before auto-sending dictation?</p></div>
+      <div class="m"><div class="who"><b>Grok</b>via Plow, 7:53 AM</div><p>One to three seconds after a confident sentence end, longer when unsure.</p></div>
+      <p class="working">AD is working, 1 min 12 s</p>
+    </div>
+    <div>
+      <div class="rake" aria-label="Microphone level">
+        <svg width="320" height="26" viewBox="0 0 320 26" fill="none" stroke-linecap="round">
+          <path d="M2 3 C 18 3 30 12 46 12 M2 8 C 18 8 30 12.5 46 12.5 M2 13 H46 M2 18 C 18 18 30 13.5 46 13.5 M2 23 C 18 23 30 14 46 14" stroke="#FFFFFF" stroke-width="1.6"/>
+          <path d="M48 13 H226" stroke="#FFB200" stroke-width="5"/>
+          <path d="M226 13 H316" stroke="#34332B" stroke-width="5"/>
+        </svg>
+        <span class="label">Hearing you</span>
+      </div>
+      <div class="composer">
+        <div class="text">File the countdown tuning as its own task <span class="partial">and put it under the voice epic</span></div>
+        <div class="row">
+          <div class="modes" role="group" aria-label="Input mode"><button aria-pressed="false">Send</button><button aria-pressed="false">Push to talk</button><button aria-pressed="true">Speak</button></div>
+          <button class="toggle" role="switch" aria-checked="true"><span class="sw"></span>Auto-send</button>
+          <span class="spacer"></span>
+          <button class="send">Send in 2 s</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="board" aria-label="Board">
+    <div class="lane"><h3>Backlog<span>3</span></h3>
+      <div class="card epic"><span class="chip">yoke-b41</span><p class="t">Board view</p><div class="prog"><span class="track"><b style="width:25%"></b></span>1 of 4</div></div>
+      <div class="card"><span class="chip">yoke-7k2.6</span><p class="t">Scale the countdown with transcript confidence</p></div>
+      <div class="card"><span class="chip">yoke-7k2.7</span><p class="t">Muted state on the listening bar</p></div>
+    </div>
+    <div class="lane"><h3>Blocked<span>1</span></h3>
+      <div class="card"><span class="chip">yoke-7k2.5</span><p class="t">Ask for microphone access on first use</p><p class="why">Needs the audio-input entitlement</p></div>
+    </div>
+    <div class="lane"><h3>In progress<span>2</span></h3>
+      <div class="card epic"><span class="chip">yoke-7k2</span><p class="t">Voice composer</p><div class="prog"><span class="track"><b style="width:60%"></b></span>3 of 5</div></div>
+      <div class="card live"><span class="chip is-progress">yoke-7k2.4</span><p class="t">Detect when speech starts and stops</p><p class="s">eng1</p></div>
+    </div>
+    <div class="lane done"><h3>Done<span>3</span></h3>
+      <div class="card"><span class="chip">yoke-7k2.3</span><p class="t">Push to talk while holding Command</p></div>
+      <div class="card"><span class="chip">yoke-7k2.2</span><p class="t">Listening bar with live mic level</p></div>
+      <div class="card"><span class="chip">yoke-7k2.1</span><p class="t">Capture the mic at 16 kHz mono</p></div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

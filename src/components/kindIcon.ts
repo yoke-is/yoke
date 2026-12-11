@@ -1,0 +1,20 @@
+// An agent kind's mark, inline so it takes the text colour (dimmed when idle).
+// Marks from @lobehub/icons-static-svg 1.107.0 (MIT), as on yoke.is; they are
+// their owners' trademarks.
+import antigravity from "../assets/kinds/antigravity.svg?raw";
+import claude from "../assets/kinds/claudecode.svg?raw";
+import codex from "../assets/kinds/codex.svg?raw";
+import gemini from "../assets/kinds/gemini.svg?raw";
+import grok from "../assets/kinds/grok.svg?raw";
+import type { Kind, KindKey } from "../agentLogic";
+import { h } from "../dom";
+
+const SVG: Record<KindKey, string> = { claude, codex, gemini, antigravity, grok };
+
+export function kindIcon(k: Kind): HTMLElement {
+  const span = h("span", { class: "kind", title: k.label, role: "img", "aria-label": k.label });
+  // Bundled files from this repo, not data from an agent.
+  span.innerHTML = SVG[k.key];
+  span.querySelector("title")?.remove();
+  return span;
+}

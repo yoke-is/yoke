@@ -1,0 +1,211 @@
+// Settings: bot aliases (→ Plow chats), Plow home, and this Mac's tool paths.
+import "./settings.css";
+import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import type { UiError } from "./logic";
+
+export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+interface ToolPaths {
+  kitchen?: string;
+  bd?: string;
+  plow?: string;
+  ssh?: string;
+}
+
+interface SettingsData {
+  bots: BotSettings;
+  tools: ToolPaths;
+}
+
+const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
+
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...children: (Node | string | null | false | undefined)[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of children) if (c) el.append(c);
+  return el;
+}
+
+function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = h("button", { type: "button", class: cls }, label);
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
+
+let view: HTMLElement | null = null;
+
+/** The Settings screen; built once while open so typing survives re-renders. */
+export function settingsView(call: Call, onClose: () => void): HTMLElement {
+  if (view) return view;
+  const el = h("section", { class: "settings", "aria-label": "Settings" });
+  view = el;
+  let data: SettingsData | null = null;
+  let status = "";
+  const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
+  let cancelTry: (() => void) | null = null;
+
+  const load = async () => {
+    try {
+      data = await call<SettingsData>("get_settings");
+    } catch (e) {
+      status = `Can't load settings: ${msg(e)}`;
+    }
+    draw();
+  };
+
+  const save = async (fn: () => Promise<unknown>, done: string) => {
+    try {
+      await fn();
+      status = done;
+    } catch (e) {
+      status = msg(e);
+    }
+    await load();
+  };
+
+  // Inputs that keep their text across redraws.
+  const alias = h("input", { name: "alias", placeholder: "grok", "aria-label": "Alias", autocomplete: "off" });
+  const chat = h("input", { name: "chat", placeholder: "cht_…", "aria-label": "Plow chat uid", autocomplete: "off", spellcheck: "false" });
+  const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
+  const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
+    (typeof TOOLS)[number],
+    HTMLInputElement
+  >;
+  const trySelect = h("select", { "aria-label": "Bot" });
+  const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
+  let homeLoaded = false;
+  let toolsLoaded = false;
+
+  const addEvent = (e: BotEvent) => {
+    const li =
+      e.kind === "reply"
+        ? h("li", { class: "reply" }, h("b", {}, e.from), " ", e.message.body)
+        : h("li", { class: e.kind === "error" ? "error" : "note" }, eventLine(e));
+    tryLog.append(li);
+  };
+
+  const sendTry = () => {
+    const a = trySelect.value;
+    const text = tryText.value.trim();
+    if (!a || !text) return;
+    cancelTry?.();
+    let cancelled = false;
+    cancelTry = () => (cancelled = true);
+    tryLog.replaceChildren(h("li", { class: "me" }, h("b", {}, "You"), ` @${a} ${text}`));
+    tryText.value = "";
+    runBotExchange(
+      a,
+      text,
+      { call: (c, args) => call(c, args), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now() },
+      addEvent,
+      () => cancelled || !el.isConnected,
+    );
+  };
+  tryText.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") sendTry();
+  });
+
+  function draw() {
+    const d = data;
+    const aliases = d ? Object.entries(d.bots.aliases) : [];
+    if (d && !homeLoaded) {
+      home.value = d.bots.plow_home ?? "";
+      homeLoaded = true;
+    }
+    if (d && !toolsLoaded) {
+      for (const t of TOOLS) toolInputs[t].value = d.tools[t] ?? "";
+      toolsLoaded = true;
+    }
+    const keep = trySelect.value;
+    trySelect.replaceChildren(...aliases.map(([a]) => h("option", { value: a }, `@${a}`)));
+    if (aliases.some(([a]) => a === keep)) trySelect.value = keep;
+
+    const addForm = h("form", { class: "row" }, alias, chat, h("button", { type: "submit", class: "primary" }, "Save"));
+    addForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      save(() => call("set_bot_alias", { alias: alias.value, chat: chat.value }), `Saved @${alias.value.replace(/^@/, "").toLowerCase()}.`).then(() => {
+        if (!status.startsWith("Saved")) return;
+        alias.value = "";
+        chat.value = "";
+      });
+    });
+
+    const parts: (Node | null)[] = [
+      h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
+      status ? h("p", { class: "notice" }, status) : null,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Bots in Plow chats"),
+        h("p", { class: "help" }, "Type @alias in a chat to send to that bot's Plow chat; its replies show in the thread. Yoke uses this Mac's Plow agent line and never reads or shows its credential."),
+        aliases.length
+          ? h(
+              "ul",
+              { class: "aliases" },
+              ...aliases.map(([a, c]) =>
+                h("li", {}, h("b", {}, `@${a}`), h("code", {}, c), btn("Remove", () => save(() => call("remove_bot_alias", { alias: a }), `Removed @${a}.`), "danger")),
+              ),
+            )
+          : h("p", { class: "muted" }, "No bots yet. Add Grok: an alias (grok) and the uid of its Plow chat (from plow chat list)."),
+        addForm,
+        h(
+          "label",
+          { class: "field" },
+          "Plow home (the folder holding agent.env)",
+          h("span", { class: "row" }, home, btn("Save", () => save(() => call("set_plow_home", { path: home.value.trim() || null }), "Saved Plow home."))),
+        ),
+      ),
+      aliases.length
+        ? h(
+            "section",
+            {},
+            h("h2", {}, "Try a bot"),
+            h("p", { class: "help" }, "Sends a real message to that chat."),
+            h("div", { class: "row" }, trySelect, tryText, btn("Send", sendTry, "primary")),
+            tryLog,
+          )
+        : null,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Tool paths on this Mac"),
+        h("p", { class: "help" }, "Found at startup. Clear one to look it up again."),
+        ...TOOLS.map((t) =>
+          h(
+            "label",
+            { class: "field" },
+            t,
+            h(
+              "span",
+              { class: "row" },
+              toolInputs[t],
+              btn("Save", () => save(() => call("set_tool_path", { tool: t, path: toolInputs[t].value.trim() || null }), `Saved ${t} path.`)),
+            ),
+          ),
+        ),
+      ),
+    ];
+    el.replaceChildren(...parts.filter((x): x is Node => x !== null));
+  }
+
+  function close() {
+    cancelTry?.();
+    view = null;
+    onClose();
+  }
+
+  draw();
+  load();
+  return el;
+}
+
+/** Drop the cached screen (e.g. when navigating away). */
+export function closeSettings() {
+  view = null;
+}

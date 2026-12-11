@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Yoke voice composer (browser preview)</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <style>
+      body { background: #fbfaf7; }
+      .stage { width: min(680px, 100% - 64px); margin: 40px auto; }
+      .sent { font-size: 13px; color: #55534b; margin: 0 0 16px; min-height: 18px; }
+      .sent b { color: #15140f; }
+      /* Headless screenshots run on virtual time, which does not advance CSS transitions. */
+      .vc-level i { transition: none !important; }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <p class="sent" id="sent"></p>
+      <div id="composer"></div>
+    </div>
+    <script type="module" src="/dev/voice.ts"></script>
+  </body>
+</html>

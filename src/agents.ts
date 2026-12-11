@@ -1,0 +1,74 @@
+// Agent state beyond `kitchen status`: display names given in Yoke, and the
+// per-project brief (active tickets' first lines, each cook's last report).
+
+import { call, render } from "./app";
+import { unknownTickets } from "./agentLogic";
+import type { AgentState, UiError } from "./logic";
+
+export interface Brief {
+  tickets: Record<string, string>;
+  last_reports: Record<string, string>;
+}
+
+export const agents = {
+  /** Project id → cook → display name. */
+  aliases: {} as Record<string, Record<string, string>>,
+  briefs: new Map<string, Brief>(),
+};
+
+export async function loadAliases() {
+  try {
+    agents.aliases = (await call<{ projects: Record<string, Record<string, string>> }>("agent_aliases")).projects;
+    render();
+  } catch (e) {
+    console.warn("yoke: agent names", e);
+  }
+}
+
+/** Save a display name; a blank one goes back to the kitchen name. */
+export async function renameAgent(project: string, cook: string, alias: string): Promise<UiError | null> {
+  try {
+    agents.aliases = (await call<{ projects: Record<string, Record<string, string>> }>("set_agent_alias", { id: project, cook, alias })).projects;
+    render();
+    return null;
+  } catch (e) {
+    return e as UiError;
+  }
+}
+
+const briefing = new Set<string>();
+/** When a project's brief last failed: not asked again from renders for BRIEF_RETRY_MS. */
+const failedAt = new Map<string, number>();
+const BRIEF_RETRY_MS = 15000;
+/** Ticket ids a brief was asked for and still didn't name; not asked again. */
+const unnamed = new Set<string>();
+
+/** True when a brief arrived. */
+export async function refreshBrief(project: string): Promise<boolean> {
+  if (briefing.has(project)) return false;
+  briefing.add(project);
+  try {
+    agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
+    failedAt.delete(project);
+    render();
+    return true;
+  } catch (e) {
+    failedAt.set(project, Date.now());
+    console.warn("yoke: agent brief", e);
+    return false;
+  } finally {
+    briefing.delete(project);
+  }
+}
+
+/** Fetch a brief when a busy agent's ticket has no first line yet. */
+export function ensureBrief(project: string, list: AgentState[]) {
+  const missing = unknownTickets(list, agents.briefs.get(project)?.tickets).filter((t) => !unnamed.has(`${project}:${t}`));
+  if (!missing.length || briefing.has(project)) return;
+  if (Date.now() - (failedAt.get(project) ?? -Infinity) < BRIEF_RETRY_MS) return;
+  for (const t of missing) unnamed.add(`${project}:${t}`);
+  void refreshBrief(project).then((ok) => {
+    // A failed read names nothing: ask again on a later render.
+    if (!ok) for (const t of missing) unnamed.delete(`${project}:${t}`);
+  });
+}

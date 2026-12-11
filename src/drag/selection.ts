@@ -1,0 +1,150 @@
+// Drag to chat, the pure part: when a press becomes a drag, the rectangle it
+// draws, which stamped elements it covers, and the context block that goes to
+// the chief of staff ahead of the message.
+
+import type { YokeContext } from "../context";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Rect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** A press that moves farther than this is a drag; less is a click. */
+export const DRAG_PX = 6;
+
+export function isDrag(from: Point, to: Point, threshold = DRAG_PX): boolean {
+  return Math.hypot(to.x - from.x, to.y - from.y) > threshold;
+}
+
+/**
+ * Whether a press may become a drag to chat. ⌥ keeps the browser's own text
+ * selection (to copy a reply); ⌘ and ⌃ keep their clicks; only the primary button drags.
+ */
+export function mayStartDrag(e: { button: number; altKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
+  return e.button === 0 && !e.altKey && !e.metaKey && !e.ctrlKey;
+}
+
+export function rectOf(a: Point, b: Point): Rect {
+  return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+}
+
+/** Touching edges count: a thin rectangle drawn along a card still selects it. */
+export function intersects(a: Rect, b: Rect): boolean {
+  return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom;
+}
+
+/** Most selections cover a few elements; a sweep over the window stops here. */
+export const MAX_ITEMS = 40;
+
+/**
+ * The contexts of the candidates (in document order) whose boxes meet the
+ * selection. Empty boxes (hidden elements) and repeats are left out.
+ */
+export function pick(candidates: { rect: Rect; ctx: YokeContext }[], sel: Rect, max = MAX_ITEMS): YokeContext[] {
+  const seen = new Set<string>();
+  const out: YokeContext[] = [];
+  for (const c of candidates) {
+    const r = c.rect;
+    if (r.right - r.left <= 0 || r.bottom - r.top <= 0 || !intersects(r, sel)) continue;
+    const key = JSON.stringify(c.ctx);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c.ctx);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const OPEN = "[Selected in Yoke]";
+const CLOSE = "[End of selection]";
+
+/**
+ * The block sent ahead of the message: a line saying what it is, then one JSON
+ * object per selected element, as the app describes it.
+ */
+export function contextBlock(items: YokeContext[], where: string): string {
+  return [
+    OPEN,
+    `${where}: the user dragged a box over part of the Yoke window and is asking about what it covers.`,
+    "Each line below is one element under the box, as Yoke describes it (no screenshot):",
+    ...items.map((c) => JSON.stringify(c)),
+    CLOSE,
+  ].join("\n");
+}
+
+/** The elements a context block lists; empty if it isn't one. */
+export function parseContextBlock(block: string | undefined | null): YokeContext[] {
+  if (!block) return [];
+  const lines = block.split("\n");
+  if (lines[0] !== OPEN) return [];
+  const out: YokeContext[] = [];
+  for (const l of lines) {
+    if (!l.startsWith("{")) continue;
+    try {
+      out.push(JSON.parse(l) as YokeContext);
+    } catch {
+      /* a line that isn't one of ours */
+    }
+  }
+  return out;
+}
+
+function clip(s: string, n = 48): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+/** A few words naming one element, for the tag on the message. */
+export function describe(c: YokeContext): string {
+  switch (c.kind) {
+    case "bead":
+      return `${c.id} ${clip(c.title)}`;
+    case "epic":
+      return `epic ${clip(c.title)}`;
+    case "control":
+      return clip(c.purpose);
+    case "project":
+      return `project ${c.name}`;
+    case "agent":
+      return `agent ${c.name}`;
+    case "chat-message":
+      return `“${clip(c.text, 36)}”`;
+    case "status":
+      return clip(c.problem);
+    case "project-facts":
+      return `${c.project} details`;
+    case "view":
+      return `${c.view} view`;
+    default:
+      return (c as { kind: string }).kind;
+  }
+}
+
+// Most specific first: a card says more than the view it sits in.
+const RANK: Record<string, number> = {
+  bead: 0,
+  epic: 1,
+  "chat-message": 2,
+  control: 3,
+  agent: 4,
+  project: 5,
+  status: 6,
+  "project-facts": 7,
+  view: 8,
+};
+
+/** "yoke-7k2.6 Scale the countdown… · epic Voice composer +3 more". */
+export function selectionTag(items: YokeContext[], shown = 2): string {
+  if (!items.length) return "nothing with a description";
+  const sorted = [...items].sort((a, b) => (RANK[a.kind] ?? 9) - (RANK[b.kind] ?? 9));
+  const head = sorted.slice(0, shown).map(describe).join(" · ");
+  const rest = sorted.length - shown;
+  return rest > 0 ? `${head} +${rest} more` : head;
+}

@@ -1,0 +1,339 @@
+//! Each project's chat thread: an append-only JSONL log in app support,
+//! `threads/<project id>.jsonl`. A message goes to some project's chief of
+//! staff (its own, or another one by @-mention); replies are appended as they
+//! are polled, then their files are moved aside on the sous's machine.
+
+use crate::bridge::{KitchenBridge, Reply, Result};
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Unanswered messages older than this are no longer polled.
+const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// A message from the human. `to` is the project whose chief of staff got it.
+    /// `context`: the block describing what the user had selected, sent ahead of `text`.
+    Sent {
+        id: String,
+        at: u64,
+        text: String,
+        to: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+    },
+    /// One reply file's text, for message `id`.
+    Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
+    /// One line of an @-bot exchange over Plow, recorded by the UI as it
+    /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
+    /// message `id`) or "note" (a status line about it).
+    Bot { id: String, at: u64, alias: String, role: String, from: String, text: String },
+}
+
+/// A thread after a poll: everything recorded, plus the messages whose
+/// replies couldn't be checked this time (message id → why).
+#[derive(Debug, Serialize)]
+pub struct Polled {
+    pub events: Vec<Event>,
+    pub errors: Vec<(String, String)>,
+}
+
+pub struct Threads {
+    dir: PathBuf,
+    write: Mutex<()>,
+    polling: Mutex<HashSet<String>>,
+}
+
+impl Threads {
+    pub fn new(app_dir: &Path) -> Self {
+        Threads { dir: app_dir.join("threads"), write: Mutex::new(()), polling: Mutex::new(HashSet::new()) }
+    }
+
+    fn path(&self, thread: &str) -> PathBuf {
+        self.dir.join(format!("{thread}.jsonl"))
+    }
+
+    /// The thread's events, oldest first. A torn last line is skipped.
+    pub fn load(&self, thread: &str) -> io::Result<Vec<Event>> {
+        check_name(thread)?;
+        match fs::read_to_string(self.path(thread)) {
+            Ok(s) => Ok(s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+        check_name(thread)?;
+        if events.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)?;
+        let mut buf = String::new();
+        for e in events {
+            buf.push_str(&serde_json::to_string(e).map_err(io::Error::other)?);
+            buf.push('\n');
+        }
+        let mut f = OpenOptions::new().create(true).read(true).append(true).open(self.path(thread))?;
+        // Start on a fresh line if a crash left a torn one.
+        let len = f.metadata()?.len();
+        if len > 0 {
+            let mut last = [0u8];
+            f.seek(SeekFrom::Start(len - 1))?;
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                buf.insert(0, '\n');
+            }
+        }
+        f.write_all(buf.as_bytes())
+    }
+
+    /// Ticket `to`'s chief of staff and record the message in `thread`.
+    pub fn send(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str) -> Result<Event> {
+        self.send_with(bridge, thread, to, text, None)
+    }
+
+    /// `send` with what the user selected in the window, sent ahead of the text
+    /// and kept on the event so the thread can show it.
+    pub fn send_with(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str, context: Option<&str>) -> Result<Event> {
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+        let sent = bridge.send_to_sous_with(to, text, context)?;
+        let label = if to.chief.trim().is_empty() { to.name.clone() } else { to.chief.clone() };
+        let e = Event::Sent {
+            id: sent.message_id,
+            at: now_ms(),
+            text: text.to_string(),
+            to: to.id.clone(),
+            label,
+            context: context.map(str::to_string),
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, std::slice::from_ref(&e))?;
+        Ok(e)
+    }
+
+    /// Record a bot-exchange line the UI saw (kitchen events come only from
+    /// `send` and `poll`).
+    pub fn record(&self, thread: &str, e: &Event) -> io::Result<()> {
+        if !matches!(e, Event::Bot { role, .. } if ["me", "bot", "note"].contains(&role.as_str())) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "only bot lines can be recorded"));
+        }
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, std::slice::from_ref(e))
+    }
+
+    /// Fetch new replies for the thread's open messages, record them, then move
+    /// their files aside. One message that can't be checked (host down, project
+    /// gone) doesn't hold back the others. A second poll of the same thread
+    /// while one runs returns what is recorded without polling.
+    pub fn poll(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        if !self.polling.lock().unwrap_or_else(|e| e.into_inner()).insert(thread.to_string()) {
+            return Ok(Polled { events: self.load(thread)?, errors: Vec::new() });
+        }
+        struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+            }
+        }
+        let _done = Done(&self.polling, thread);
+        let mut errors = Vec::new();
+        // Unreadable projects.json: poll everything, each message reports its own error.
+        let known: Option<HashSet<String>> = bridge.store().load_projects().ok().flatten().map(|ps| ps.into_iter().map(|p| p.id).collect());
+        for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
+            // Its project was removed from Yoke: nowhere to look, and no point retrying.
+            if known.as_ref().is_some_and(|k| !k.contains(&to)) {
+                continue;
+            }
+            if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
+                errors.push((id, e.to_string()));
+            }
+        }
+        Ok(Polled { events: self.load(thread)?, errors })
+    }
+
+    fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
+        let project = bridge.store().get_project(to)?;
+        let replies = bridge.poll_replies(&project, id)?;
+        let fresh = {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = new_replies(&self.load(thread)?, id, replies, now_ms());
+            self.append(thread, &fresh)?;
+            fresh
+        };
+        let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
+        // A failed move leaves the file; it's recorded, so it won't show twice.
+        if let Err(e) = bridge.ack_replies(&project, id, &files) {
+            eprintln!("yoke: moving shown replies for {id}: {e}");
+        }
+        Ok(())
+    }
+}
+
+fn file_of(e: &Event) -> Option<String> {
+    match e {
+        Event::Reply { file, .. } => Some(file.clone()),
+        _ => None,
+    }
+}
+
+/// (message id, target project id) of messages with no final reply, sent
+/// within the polling window.
+pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
+    let answered: HashSet<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reply { id, is_final: true, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sent { id, at, to, .. } if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS => {
+                Some((id.clone(), to.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reply events for files not already recorded for `id`.
+pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) -> Vec<Event> {
+    let seen: HashSet<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reply { id: rid, file, .. } if rid == id => Some(file.as_str()),
+            _ => None,
+        })
+        .collect();
+    replies
+        .into_iter()
+        .filter(|r| !seen.contains(r.file.as_str()))
+        .map(|r| Event::Reply { id: id.to_string(), at: now, file: r.file, seq: r.seq, is_final: r.is_final, text: r.text })
+        .collect()
+}
+
+fn check_name(thread: &str) -> io::Result<()> {
+    if !thread.is_empty() && thread.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad thread id: {thread:?}")))
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(id: &str, at: u64) -> Event {
+        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into(), context: None }
+    }
+
+    fn reply(file: &str, is_final: bool) -> Reply {
+        Reply { file: file.into(), seq: if is_final { None } else { Some(1) }, is_final, text: "ok".into() }
+    }
+
+    #[test]
+    fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
+        let e = Event::Sent { id: "A".into(), at: 1, text: "hi".into(), to: "P".into(), label: "AD".into(), context: Some("[Selected]".into()) };
+        let line = serde_json::to_string(&e).unwrap();
+        assert!(line.contains(r#""context":"[Selected]""#));
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
+        assert!(!serde_json::to_string(&sent("A", 1)).unwrap().contains("context"));
+        let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
+        assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
+    }
+
+    #[test]
+    fn open_messages_skip_answered_and_stale() {
+        let now = POLL_FOR_MS + 10;
+        let mut ev = vec![sent("A", now - 5), sent("B", now - 5), sent("OLD", 0)];
+        ev.extend(new_replies(&ev, "A", vec![reply("A.md", true)], now));
+        ev.extend(new_replies(&ev, "B", vec![reply("B.1.md", false)], now));
+        assert_eq!(open_messages(&ev, now), vec![("B".to_string(), "P".to_string())]);
+    }
+
+    #[test]
+    fn replies_already_recorded_are_not_added_again() {
+        let mut ev = vec![sent("A", 1)];
+        ev.extend(new_replies(&ev, "A", vec![reply("A.1.md", false)], 2));
+        let again = new_replies(&ev, "A", vec![reply("A.1.md", false), reply("A.md", true)], 3);
+        assert_eq!(again.len(), 1);
+        assert_eq!(file_of(&again[0]).as_deref(), Some("A.md"));
+    }
+
+    #[test]
+    fn one_unreachable_message_does_not_hide_the_others() {
+        let rig = crate::bridge::tests::Rig::new();
+        let up = rig.project("box", "k", "/");
+        let down = rig.project("down", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let (a, b) = (crate::store::new_id(), crate::store::new_id());
+        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into(), context: None };
+        t.append("T", &[send(&a, &up.id), send(&b, &down.id), send("GONE", "NOPROJECT")]).unwrap();
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(format!("{a}.md")), "answer").unwrap();
+
+        let polled = t.poll(&rig.bridge, "T").unwrap();
+        let failed: Vec<_> = polled.errors.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(failed, vec![b.as_str()]);
+        assert!(polled.events.iter().any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
+        assert!(replies.join("shown").join(format!("{a}.md")).exists());
+        // Answered and recorded: the next poll doesn't record it again.
+        let again = t.poll(&rig.bridge, "T").unwrap();
+        assert_eq!(again.events.len(), polled.events.len());
+
+        // An unreadable project list: still the thread back, one error per open message.
+        fs::write(rig.bridge.store().dir().join("projects.json"), "{ torn").unwrap();
+        let blind = t.poll(&rig.bridge, "T").unwrap();
+        assert_eq!(blind.events.len(), polled.events.len());
+        let failed: Vec<_> = blind.errors.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(failed, vec![b.as_str(), "GONE"]);
+    }
+
+    #[test]
+    fn bot_lines_are_recorded_and_never_polled() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let bot = |role: &str| Event::Bot { id: "B".into(), at: 1, alias: "grok".into(), role: role.into(), from: "Grok".into(), text: "hi".into() };
+        t.record("T", &bot("me")).unwrap();
+        t.record("T", &bot("bot")).unwrap();
+        assert!(t.record("T", &bot("sous")).is_err());
+        assert!(t.record("T", &sent("A", 1)).is_err());
+        let ev = t.load("T").unwrap();
+        assert_eq!(ev.len(), 2);
+        assert!(open_messages(&ev, 2).is_empty());
+    }
+
+    #[test]
+    fn thread_survives_reopen_and_a_torn_line() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        t.append("T1", &[sent("A", 1)]).unwrap();
+        let p = d.path().join("threads/T1.jsonl");
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"{\"type\":\"sent\",\"id\":").unwrap();
+        let t = Threads::new(d.path());
+        t.append("T1", &[sent("B", 2)]).unwrap();
+        let ids: Vec<_> = t.load("T1").unwrap().into_iter().map(|e| match e {
+            Event::Sent { id, .. } => id,
+            _ => String::new(),
+        }).collect();
+        assert_eq!(ids, vec!["A", "B"]);
+        assert!(t.load("../x").is_err());
+    }
+}

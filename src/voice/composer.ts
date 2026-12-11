@@ -1,0 +1,239 @@
+// The chat composer with voice: listening bar, text box, Send / Push to talk / Speak, Auto-send,
+// countdown, mic and Send buttons. Self-contained: give it a `send` callback and mount `el`.
+//
+//   const composer = createVoiceComposer({ send: (text) => postToThread(text) });
+//   container.append(composer.el);
+//
+// In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
+import "./voice.css";
+import { tauriVoiceBackend, type VoiceBackend } from "./backend";
+import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
+import { banner, barHeights, barState, countdownLabel, MODE_LABEL, modeDisabledReason } from "./present";
+import { bindPushToTalk } from "./pushToTalk";
+
+export interface VoiceComposerOptions {
+  send: (text: string) => void | Promise<void>;
+  backend?: VoiceBackend;
+  placeholder?: string;
+  prefs?: Prefs;
+  /** Where the hold-⌘ gesture is heard; defaults to `window`. */
+  keyTarget?: EventTarget;
+}
+
+export interface VoiceComposer {
+  el: HTMLElement;
+  controller: VoiceController;
+  focus(): void;
+  setDisabled(disabled: boolean): void;
+  destroy(): void;
+}
+
+const MIC_SVG =
+  '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="1" width="5" height="8" rx="2.5"/><path d="M2.5 7a4.5 4.5 0 0 0 9 0M7 11.5V13"/></svg>';
+const MIC_OFF_SVG =
+  '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="1" width="5" height="8" rx="2.5"/><path d="M2.5 7a4.5 4.5 0 0 0 9 0M7 11.5V13M1.5 1.5l11 11"/></svg>';
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+}
+
+const localPrefs: Prefs = {
+  get: (k) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k, v) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      // private mode or quota: preferences just don't persist
+    }
+  },
+};
+
+export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
+  const root = el("div", "vc");
+
+  const listen = el("div", "vc-listen", { "aria-live": "polite" });
+  const level = el("div", "vc-level", { "aria-hidden": "true" });
+  const bars = Array.from({ length: LEVEL_HISTORY }, () => level.appendChild(el("i")));
+  const stateEl = el("span", "vc-state");
+  const stateDot = stateEl.appendChild(el("span", "vc-dot"));
+  const stateText = stateEl.appendChild(el("span"));
+  void stateDot;
+  listen.append(level, stateEl);
+
+  const bannerEl = el("div", "vc-banner", { role: "status" });
+  const bannerText = bannerEl.appendChild(el("span"));
+  const settingsBtn = bannerEl.appendChild(el("button", "vc-link", { type: "button" }));
+  settingsBtn.textContent = "Open System Settings";
+  const retryBtn = bannerEl.appendChild(el("button", "vc-link", { type: "button" }));
+  retryBtn.textContent = "Try again";
+
+  const box = el("div", "vc-box");
+  const text = el("textarea", "vc-text", { rows: "2", "aria-label": "Message" });
+  text.placeholder = opts.placeholder ?? "Message";
+  const row = el("div", "vc-row");
+  const modes = el("div", "vc-modes", { role: "group", "aria-label": "Input mode" });
+  const modeBtns = MODES.map((m) => {
+    const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
+    b.textContent = MODE_LABEL[m];
+    b.addEventListener("click", () => controller.setMode(m));
+    return b;
+  });
+  const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
+  toggle.append(el("span", "vc-sw"), "Auto-send");
+  const spacer = el("span", "vc-spacer");
+  const countdown = el("span", "vc-countdown");
+  const ring = countdown.appendChild(el("span", "vc-ring"));
+  const countdownText = countdown.appendChild(el("span"));
+  const mic = el("button", "vc-mic", { type: "button" });
+  const sendBtn = el("button", "vc-send", { type: "button" });
+  sendBtn.textContent = "Send";
+  row.append(modes, toggle, spacer, countdown, mic, sendBtn);
+  box.append(text, row);
+  root.append(listen, bannerEl, box);
+
+  let disabled = false;
+
+  const autosize = () => {
+    text.style.height = "auto";
+    text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
+  };
+
+  const controller = new VoiceController({
+    backend: opts.backend ?? tauriVoiceBackend(),
+    send: opts.send,
+    prefs: opts.prefs ?? localPrefs,
+    onChange: (v) => render(v),
+    onDraftReplaced: (draft) => {
+      text.value = draft;
+      text.setSelectionRange(draft.length, draft.length);
+      autosize();
+    },
+  });
+
+  function render(v: VoiceView) {
+    const bar = barState(v);
+    listen.hidden = !bar.visible;
+    listen.dataset.tone = bar.tone;
+    stateText.textContent = bar.caption;
+    const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
+    heights.forEach((h, i) => {
+      bars[i].style.height = `${Math.max(2, Math.round(h.height * 14))}px`;
+      bars[i].classList.toggle("on", bar.levels && h.speech);
+    });
+
+    const b = banner(v);
+    bannerEl.hidden = !b;
+    if (b) {
+      bannerText.textContent = b.text;
+      settingsBtn.hidden = !b.settings;
+      retryBtn.hidden = !b.retry;
+    }
+
+    modeBtns.forEach((btn, i) => {
+      const m = MODES[i];
+      btn.setAttribute("aria-pressed", String(v.mode === m));
+      const why = modeDisabledReason(m, v);
+      btn.disabled = disabled || !!why;
+      btn.title = why ?? "";
+    });
+    toggle.hidden = v.mode !== "speak";
+    toggle.setAttribute("aria-checked", String(v.autoSend));
+    toggle.disabled = disabled;
+
+    countdown.hidden = !v.countdown;
+    if (v.countdown) {
+      const pct = Math.round((1 - v.countdown.fraction) * 100);
+      ring.style.background = `conic-gradient(var(--vc-amber) 0 ${pct}%, #ECEAE4 ${pct}% 100%)`;
+      countdownText.textContent = countdownLabel(v.countdown.remainingMs);
+    }
+
+    mic.hidden = !v.available;
+    const live = v.listening && !v.muted;
+    mic.innerHTML = v.muted || bar.tone === "blocked" ? MIC_OFF_SVG : MIC_SVG;
+    mic.dataset.state = bar.tone === "blocked" ? "blocked" : live ? "live" : v.muted ? "muted" : "idle";
+    mic.setAttribute(
+      "aria-label",
+      v.mode === "send"
+        ? "Switch to Speak"
+        : v.mode === "ptt"
+          ? "Hold to talk"
+          : v.muted
+            ? "Microphone off: click to listen"
+            : "Microphone on: click to mute",
+    );
+    mic.title = mic.getAttribute("aria-label") ?? "";
+    mic.disabled = disabled;
+    sendBtn.disabled = disabled || !v.draft.trim();
+    text.disabled = disabled;
+  }
+
+  text.addEventListener("input", () => {
+    autosize();
+    controller.typed(text.value);
+  });
+  text.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (!disabled) controller.sendNow();
+  });
+  sendBtn.addEventListener("click", () => controller.sendNow());
+  toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
+  settingsBtn.addEventListener("click", () => controller.openSettings());
+  retryBtn.addEventListener("click", () => controller.retry());
+  mic.addEventListener("click", () => {
+    if (controller.view().mode !== "ptt") controller.micButton();
+  });
+  // Hold the mic button to talk, for when a hand isn't on the keyboard.
+  mic.addEventListener("pointerdown", (e) => {
+    if (controller.view().mode !== "ptt") return;
+    e.preventDefault();
+    mic.setPointerCapture?.(e.pointerId);
+    controller.pttDown();
+  });
+  const micRelease = () => controller.pttUp();
+  mic.addEventListener("pointerup", micRelease);
+  mic.addEventListener("pointercancel", () => controller.pttAbandon());
+
+  const keyTarget = opts.keyTarget ?? window;
+  const unbindPtt = bindPushToTalk(keyTarget, {
+    onHoldStart: () => {
+      if (!disabled) controller.pttDown();
+    },
+    onHoldEnd: () => controller.pttUp(),
+    onAbandon: () => controller.pttAbandon(),
+  });
+  const onFocus = () => {
+    if (controller.view().problem) void controller.refreshStatus();
+  };
+  window.addEventListener("focus", onFocus);
+  const ticker = window.setInterval(() => controller.tick(), 100);
+
+  render(controller.view());
+  void controller.init();
+
+  return {
+    el: root,
+    controller,
+    focus: () => text.focus(),
+    setDisabled(d: boolean) {
+      disabled = d;
+      render(controller.view());
+    },
+    destroy() {
+      window.clearInterval(ticker);
+      window.removeEventListener("focus", onFocus);
+      unbindPtt();
+      controller.destroy();
+      root.remove();
+    },
+  };
+}

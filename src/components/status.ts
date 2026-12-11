@@ -1,0 +1,29 @@
+// Status pieces both views show: the last action's notice and "can't reach".
+import { refreshProject, state } from "../app";
+import { controlContext, withContext } from "../context";
+import { button, h } from "../dom";
+import { isUnreachable, problemDetail, type Project, type UiError } from "../logic";
+
+/** The last action's result; shown in whichever view is open. */
+export function noticeLine(): HTMLElement | null {
+  return state.notice ? h("p", { class: "notice" }, state.notice) : null;
+}
+
+/** The project's kitchen error when it's "can't reach" (or a timeout). */
+export function unreachableProblem(p: Project): UiError | null {
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "kind" in st && isUnreachable(st) ? st : null;
+}
+
+export function unreachableBanner(p: Project, e: UiError): HTMLElement {
+  return withContext(
+    h(
+      "div",
+      { class: "banner" },
+      h("span", {}, h("strong", {}, `Can't reach ${p.kitchen.host}.`), " ", problemDetail(p.kitchen.host, e.message)),
+      h("span", { class: "spacer" }),
+      withContext(button("Try again", () => refreshProject(p.id), "btn"), controlContext(`Retry reaching ${p.kitchen.host}`, p)),
+    ),
+    { kind: "status", project: p.name, problem: e.message },
+  );
+}
