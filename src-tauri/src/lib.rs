@@ -461,7 +461,9 @@ pub fn run() {
         .manage(guest)
         .manage(updater::Staged::default())
         .setup(move |app| {
-            use tauri::Emitter;
+            use tauri::{Emitter, Manager};
+            let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
+            updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             let app = app.handle().clone();
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
@@ -496,6 +498,7 @@ pub fn run() {
             set_tool_path,
             set_auto_update,
             updater::app_version,
+            updater::update_schedule,
             updater::update_check,
             updater::update_restart,
             bot_send,

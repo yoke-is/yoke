@@ -141,7 +141,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     autoBox.checked = d?.auto_update ?? true;
     autoBox.addEventListener("change", () => {
       const on = autoBox.checked;
-      save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates when it opens." : "Automatic update checks are off.");
+      save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates automatically." : "Automatic update checks are off.");
     });
 
     const parts: (Node | null)[] = [
@@ -183,7 +183,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Updates"),
-        h("label", { class: "check" }, autoBox, "Check for updates when Yoke opens"),
+        h("label", { class: "check" }, autoBox, "Check for updates automatically"),
         h(
           "p",
           { class: "help" },

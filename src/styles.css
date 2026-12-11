@@ -49,6 +49,9 @@ input, select { font: inherit; color: inherit; }
 .update-note.ready { color: var(--ink); font-weight: 500; }
 .update-note.error { color: var(--danger); flex-basis: 100%; }
 .version-row .restart { font: inherit; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: var(--amber); }
+.update-prompt { position: fixed; right: 20px; top: 64px; z-index: 20; width: 300px; padding: 14px 16px; border-radius: 10px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
+.update-prompt p { margin: 0 0 12px; }
+.update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Toolbar, shared by chat and board */
 .bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }

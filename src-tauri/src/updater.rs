@@ -12,23 +12,45 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::async_runtime::Mutex;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// A downloaded, vetted update waiting for a restart. The lock also makes overlapping checks
-/// (launch and a click) share one download: the second waits, then finds it staged.
+/// A downloaded, vetted update waiting for a restart, and a lock that makes overlapping checks
+/// (a timer and a click) share one download. The update's own lock is held only briefly, so a
+/// restart never waits for a check still downloading.
 #[derive(Default)]
-pub struct Staged(Mutex<Option<(Update, Vec<u8>)>>);
+pub struct Staged {
+    update: Mutex<Option<(Update, Vec<u8>)>>,
+    checking: Mutex<()>,
+}
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Outcome {
     UpToDate,
     Ready { version: String },
     Error { message: String },
+}
+
+/// How often to check in the background, and (test builds only) how long after showing the
+/// update prompt the UI restarts by itself, standing in for the click on "Restart to update".
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Schedule {
+    check_ms: u64,
+    e2e_restart_ms: Option<u64>,
+}
+
+#[tauri::command]
+pub fn update_schedule() -> Schedule {
+    if cfg!(feature = "update-e2e") {
+        Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) }
+    } else {
+        Schedule { check_ms: 3_600_000, e2e_restart_ms: None }
+    }
 }
 
 #[tauri::command]
@@ -38,27 +60,98 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 
 #[tauri::command]
 pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
-    let mut slot = staged.0.lock().await;
-    if let Some((update, _)) = slot.as_ref() {
-        return Ok(Outcome::Ready { version: update.version.clone() });
+    Ok(check(&app, &staged).await)
+}
+
+/// Checks in the background while `auto()` says automatic updates are on: soon after launch,
+/// then about hourly, right after a wake, and a few minutes after a failed check. A ready update
+/// reaches the window as `update-ready`. This runs here, not in the web view, because the web
+/// view stops its timers while the window is hidden.
+pub fn spawn_checks<R: Runtime>(app: AppHandle<R>, auto: impl Fn() -> bool + Send + 'static) {
+    use tauri::{Emitter, Manager};
+    let every = Duration::from_millis(update_schedule().check_ms);
+    std::thread::spawn(move || {
+        let mut due = Due::new(every, SystemTime::now());
+        loop {
+            std::thread::sleep(due.tick);
+            if !due.tick(SystemTime::now()) || !auto() {
+                continue;
+            }
+            let outcome = tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner()));
+            due.checked(SystemTime::now(), matches!(outcome, Outcome::Error { .. }));
+            if let Outcome::Ready { .. } = outcome {
+                let _ = app.emit("update-ready", outcome);
+            }
+        }
+    });
+}
+
+/// When the background loop checks: at its first tick, then every `every`, right after a wake
+/// (the wall clock jumped past several ticks), and five minutes after a failed check. From the
+/// fourth failure in a row (counted afresh from each wake) it waits the full interval, so a
+/// broken release isn't downloaded every few minutes.
+struct Due {
+    every: Duration,
+    tick: Duration,
+    last_check: SystemTime,
+    last_tick: SystemTime,
+    failures: u32,
+}
+
+impl Due {
+    fn new(every: Duration, now: SystemTime) -> Self {
+        let tick = (every / 4).min(Duration::from_secs(60));
+        Due { every, tick, last_check: now - every, last_tick: now, failures: 0 }
     }
-    Ok(match fetch(&app).await {
-        Ok(None) => Outcome::UpToDate,
+
+    /// One tick of the timer at `now`: whether to check.
+    fn tick(&mut self, now: SystemTime) -> bool {
+        let since = |t: SystemTime| now.duration_since(t).unwrap_or_default();
+        let woke = since(self.last_tick) > 3 * self.tick;
+        self.last_tick = now;
+        if woke {
+            self.failures = 0;
+        }
+        woke || since(self.last_check) >= self.every
+    }
+
+    /// A check ended at `now`. Its own length is neither a wake nor part of the wait.
+    fn checked(&mut self, now: SystemTime, failed: bool) {
+        self.last_tick = now;
+        self.failures = if failed { self.failures + 1 } else { 0 };
+        let retry = Duration::from_secs(300).min(self.every);
+        self.last_check = if (1..=3).contains(&self.failures) { now - self.every + retry } else { now };
+    }
+}
+
+async fn check<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Outcome {
+    let _one_at_a_time = staged.checking.lock().await;
+    let held = staged.update.lock().await.as_ref().map(|(update, _)| update.version.clone());
+    let found = match fetch(app, held.as_deref()).await {
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
-            *slot = Some((update, bytes));
-            #[cfg(feature = "update-e2e")]
-            e2e_restart_soon(app.clone());
-            Outcome::Ready { version }
+            *staged.update.lock().await = Some((update, bytes));
+            Ok(Some(version))
         }
-        Err(message) => Outcome::Error { message },
-    })
+        other => other.map(|_| None),
+    };
+    report(held, found)
+}
+
+/// What a check says, given the version already staged and what this check newly staged: a
+/// staged update stays ready unless the feed offers a different release (newer, or a rollback).
+fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcome {
+    match (found, held) {
+        (Ok(Some(version)), _) | (Ok(None) | Err(_), Some(version)) => Outcome::Ready { version },
+        (Ok(None), None) => Outcome::UpToDate,
+        (Err(message), None) => Outcome::Error { message },
+    }
 }
 
 /// Replace the bundle with the staged update and start it.
 #[tauri::command]
 pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
-    let slot = staged.0.lock().await;
+    let slot = staged.update.lock().await;
     let (update, bytes) = slot.clone().ok_or("no update is ready")?;
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
@@ -67,18 +160,8 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
     app.restart()
 }
 
-#[cfg(feature = "update-e2e")]
-fn e2e_restart_soon<R: Runtime>(app: AppHandle<R>) {
-    use tauri::Manager;
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        if let Err(e) = update_restart(app.clone(), app.state::<Staged>()).await {
-            eprintln!("yoke: update-e2e restart failed: {e}");
-        }
-    });
-}
-
-async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
+/// Download and vet a release newer than this app, unless it is the one already staged.
+async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
     let own = tauri::async_runtime::spawn_blocking(|| {
         let exe = std::env::current_exe().ok()?;
@@ -88,10 +171,17 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>
         .await
         .map_err(|e| s(&e))?
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
-    let updater = app.updater().map_err(|e| s(&e))?;
-    let Some(update) = updater.check().await.map_err(|e| s(&e))? else {
+    // A stalled connection (a Mac asleep mid-download) must not block later checks forever.
+    let limit = std::time::Duration::from_secs(600);
+    let updater = app.updater_builder().timeout(limit).build().map_err(|e| s(&e))?;
+    let Some(mut update) = updater.check().await.map_err(|e| s(&e))? else {
         return Ok(None);
     };
+    if held == Some(update.version.as_str()) {
+        return Ok(None);
+    }
+    // The check's timeout doesn't carry over to the download.
+    update.timeout = Some(limit);
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| s(&e))?;
     let copy = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || vet(&copy, &team))
@@ -211,6 +301,62 @@ mod tests {
         std::fs::create_dir_all(dir.join("Yoke.app/Contents")).unwrap();
         assert_eq!(app_in(&dir), Some(dir.join("Yoke.app")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_test_builds_shorten_the_check_or_restart_by_themselves() {
+        let s = update_schedule();
+        if cfg!(feature = "update-e2e") {
+            assert_eq!(s, Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) });
+        } else {
+            assert_eq!(s, Schedule { check_ms: 3_600_000, e2e_restart_ms: None });
+        }
+    }
+
+    #[test]
+    fn the_loop_checks_at_its_first_tick_then_hourly() {
+        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let mut due = Due::new(hour, t0);
+        assert!(due.tick(t0 + min));
+        due.checked(t0 + min, false);
+        assert!(!due.tick(t0 + 2 * min));
+        assert!(due.tick(t0 + min + hour));
+    }
+
+    #[test]
+    fn a_slow_failed_check_is_not_a_wake_and_retries_are_capped() {
+        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let mut due = Due::new(hour, t0);
+        // Minutes from `t` until the once-a-minute timer says to check.
+        let wait = |due: &mut Due, t: SystemTime| (1..=60).find(|m| due.tick(t + *m * min)).unwrap_or(99);
+        let mut t = t0;
+        assert_eq!(wait(&mut due, t), 1);
+        t += min;
+        for _ in 0..3 {
+            t += 9 * min; // a download that stalls, then fails
+            due.checked(t, true);
+            assert_eq!(wait(&mut due, t), 5, "retried after 5 minutes; the slow check is not a wake");
+            t += 5 * min;
+        }
+        t += 9 * min;
+        due.checked(t, true);
+        assert_eq!(wait(&mut due, t), 60, "the fourth failure waits the full interval");
+        t += 60 * min;
+        due.checked(t, true);
+        assert!(due.tick(t + 30 * min), "a wake checks at once");
+        due.checked(t + 30 * min, true);
+        assert_eq!(wait(&mut due, t + 30 * min), 5, "and gets quick retries again");
+    }
+
+    #[test]
+    fn a_staged_update_gives_way_only_to_another_release_from_the_feed() {
+        let ready = |v: &str| Outcome::Ready { version: v.into() };
+        assert_eq!(report(Some("0.2.0".into()), Ok(Some("0.3.0".into()))), ready("0.3.0"));
+        assert_eq!(report(Some("0.2.0".into()), Ok(None)), ready("0.2.0"));
+        assert_eq!(report(Some("0.2.0".into()), Err("offline".into())), ready("0.2.0"));
+        assert_eq!(report(None, Ok(Some("0.2.0".into()))), ready("0.2.0"));
+        assert_eq!(report(None, Ok(None)), Outcome::UpToDate);
+        assert_eq!(report(None, Err("offline".into())), Outcome::Error { message: "offline".into() });
     }
 
     #[test]

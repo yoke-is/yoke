@@ -1,16 +1,22 @@
 // The version in the sidebar's corner. Clicking it checks for an update; a ready
-// update offers "Restart to update". Yoke checks on launch unless Settings turns it off.
+// update offers "Restart to update", there and in a prompt in the window. Unless Settings
+// turns it off, the backend checks soon after launch, about hourly and after a wake.
+import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterCheck, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
-const updates = { version: "", state: { phase: "idle" } as UpdateState };
+const updates = { version: "", state: { phase: "idle" } as UpdateState, dismissed: null as string | null };
+
+/** Test builds restart from the prompt by themselves, this long after it appears. */
+let schedule: { e2e_restart_ms: number | null } = { e2e_restart_ms: null };
+let e2eArmed: string | null = null;
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
-export async function checkForUpdate(manual: boolean) {
-  const start = startCheck(updates.state, manual);
+async function checkForUpdate() {
+  const start = startCheck(updates.state);
   if (!start) return;
   updates.state = start;
   render();
@@ -20,7 +26,7 @@ export async function checkForUpdate(manual: boolean) {
   } catch (e) {
     outcome = { kind: "error", message: message(e) };
   }
-  updates.state = afterCheck(updates.state, manual, outcome);
+  updates.state = afterCheck(updates.state, true, outcome);
   render();
 }
 
@@ -35,19 +41,39 @@ async function restartToUpdate() {
   }
 }
 
-/** Read the version, then check once if automatic checks are on. */
+/** Read the version and take the backend's background finds. */
 export async function startUpdates() {
   try {
     updates.version = await call<string>("app_version");
+    schedule = await call<typeof schedule>("update_schedule");
   } catch {
     return;
   }
   render();
-  const auto = await call<{ auto_update: boolean }>("get_settings").then(
-    (s) => s.auto_update,
-    () => true,
+  void listen<Outcome>("update-ready", (e) => {
+    updates.state = afterCheck(updates.state, false, e.payload);
+    render();
+  });
+}
+
+/** A ready update asks, in the window, to restart into it; "Later" hides it for that version. */
+export function updatePrompt(): HTMLElement | null {
+  const version = promptFor(updates.state, updates.dismissed);
+  if (!version) return null;
+  if (schedule.e2e_restart_ms !== null && e2eArmed !== version) {
+    e2eArmed = version;
+    setTimeout(() => void restartToUpdate(), schedule.e2e_restart_ms);
+  }
+  const later = () => {
+    updates.dismissed = version;
+    render();
+  };
+  return h(
+    "div",
+    { class: "update-prompt", role: "dialog", "aria-label": "Update ready" },
+    h("p", {}, h("strong", {}, `Yoke v${version} is ready.`), " It installs when Yoke restarts."),
+    h("div", { class: "actions" }, button("Later", later, "btn"), button("Restart to update", () => void restartToUpdate(), "btn primary")),
   );
-  if (auto) await checkForUpdate(false);
 }
 
 export function versionLabel(): HTMLElement | null {
@@ -56,7 +82,7 @@ export function versionLabel(): HTMLElement | null {
   return h(
     "div",
     { class: "version-row" },
-    withContext(button(`v${updates.version}`, () => void checkForUpdate(true), "version"), controlContext("Check for a newer version of Yoke")),
+    withContext(button(`v${updates.version}`, () => void checkForUpdate(), "version"), controlContext("Check for a newer version of Yoke")),
     note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null,
     note.restart ? button("Restart to update", () => void restartToUpdate(), "restart") : null,
   );
