@@ -8,6 +8,7 @@
     "final",
     "arm-skipped-speaking",
     "arm-skipped-short",
+    "arm-skipped-typed",
     "countdown-arm",
     "countdown-cancel",
     "countdown-fire",
