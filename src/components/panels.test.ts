@@ -89,9 +89,16 @@ describe("agents panel", () => {
     const arc = row(el, "rev").querySelector(".mark .ring .arc")!.getAttribute("stroke-dasharray")!;
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(5 / 120, 3);
     expect(row(el, "rev").querySelector(".mark .ring .dot")).not.toBeNull();
-    // No always-visible time: it shows on hover.
+    // No always-visible time: it shows on hover, kept current each second between renders.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
     expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
+    const { tickClocks } = await import("./chatView");
+    const time = row(el, "rev").querySelector<HTMLElement>("[data-retires-at]")!;
+    document.body.append(el);
+    time.dataset.retiresAt = String(Date.now() + 35_200);
+    tickClocks();
+    expect(time.textContent).toBe("Retires in 36s");
+    el.remove();
     expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });

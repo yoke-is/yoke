@@ -56,7 +56,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     ? h(
         "span",
         { class: "hover-acts" },
-        left !== null ? h("span", {}, `Retires in ${shortTime(left)}`) : null,
+        left !== null ? h("span", { "data-retires-at": String(Date.now() + left) }, `Retires in ${shortTime(left)}`) : null,
         left !== null ? withContext(button("Keep", () => keepAgent(p.id, a.name, true), "link"), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
         kept ? withContext(button("Kept", () => keepAgent(p.id, a.name, false), "link"), controlContext(`Let ${shown} auto-retire again`, p)) : null,
         retire,

@@ -5,6 +5,7 @@ import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
+import { shortTime } from "../autoRetire";
 import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
@@ -160,10 +161,13 @@ function sendProblem(p: Project): HTMLElement | null {
   return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
 }
 
-/** Keep every "working…" clock current without a full render. */
+/** Keep every "working…" clock and auto-retire countdown current without a full render. */
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
+    el.textContent = `Retires in ${shortTime(Math.max(0, Number(el.dataset.retiresAt) - Date.now()))}`;
   }
 }
 
