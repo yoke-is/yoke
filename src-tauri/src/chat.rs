@@ -50,19 +50,26 @@ pub const NAME_MAX: usize = 40;
 /// A display name as one line of at most `NAME_MAX` characters, without
 /// brackets, braces, double quotes or invisible characters (controls, blank
 /// fillers, tag, zero-width and bidi marks), so it can't pose as preamble text,
-/// hide text, or show blank. Joiners stay, for emoji and scripts that need them.
+/// hide text, or show blank. Joiners stay, for emoji and scripts that need them,
+/// and so does one variation selector straight after a visible character.
 pub fn display_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
             || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
                 | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
     };
-    let bare: String = name
-        .chars()
-        .filter_map(|c| if c.is_whitespace() || "[]{}\"“”".contains(c) { Some(' ') } else if invisible(c) { None } else { Some(c) })
-        .collect();
+    let selector = |c: char| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    let unseen = |c: char| matches!(c, ' ' | '\u{200C}' | '\u{200D}') || selector(c);
+    let mut bare = String::new();
+    for c in name.chars() {
+        if c.is_whitespace() || "[]{}\"“”".contains(c) {
+            bare.push(' ');
+        } else if !invisible(c) && !(selector(c) && bare.chars().last().is_none_or(unseen)) {
+            bare.push(c);
+        }
+    }
     let flat: String = bare.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
-    if flat.chars().all(|c| matches!(c, ' ' | '\u{200C}' | '\u{200D}')) {
+    if flat.chars().all(unseen) {
         return String::new();
     }
     flat.trim_end().to_string()
@@ -334,6 +341,9 @@ mod tests {
         assert_eq!(display_name("S\u{200B}am\u{202E}\u{061C}x\u{1b}[0m"), "Samx 0m");
         assert_eq!(display_name("Sam\u{E0049}\u{E0047}"), "Sam");
         assert_eq!(display_name("👩\u{200D}💻 Sam"), "👩\u{200D}💻 Sam");
+        assert_eq!(display_name("❤\u{FE0F} Sam"), "❤\u{FE0F} Sam");
+        assert_eq!(display_name("\u{FE0F}\u{200D}\u{FE0F}"), "");
+        assert_eq!(display_name("a\u{FE00}\u{FE01}\u{E0100}b"), "a\u{FE00}b");
         let g = Author::guest("m1", "Sam\r\n[host]");
         assert_eq!((g.id.as_str(), g.name.as_str(), g.role), ("m1", "Sam host", Role::Guest));
     }
