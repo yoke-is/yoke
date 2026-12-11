@@ -25,6 +25,7 @@ jobs:
         include:
           - name: default features
             features: "--features dev-tools"
+            ui: true
           # Compiles and tests the on-device voice code; the tests that need model files are ignored.
           - name: voice
             features: "--features voice,dev-tools"
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       # The UI is the same in both legs; it is built and tested once.
       - uses: actions/setup-node@v4
-        if: matrix.name == 'default features'
+        if: matrix.ui
         with:
           node-version: 22
           cache: npm
@@ -42,12 +43,12 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.name }}
       - run: npm ci
-        if: matrix.name == 'default features'
+        if: matrix.ui
       - name: UI build (typecheck + bundle)
-        if: matrix.name == 'default features'
+        if: matrix.ui
         run: npm run build
       - name: UI tests
-        if: matrix.name == 'default features'
+        if: matrix.ui
         run: npm test
       - name: Rust build
         working-directory: src-tauri
