@@ -11,6 +11,8 @@ export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
 export const NAME_MAX = 40;
+/** Stored `send` frames a member may have waiting before the host admits them. */
+export const HELD_MAX = 20;
 export const HOST = "host";
 
 export interface Frame {
@@ -70,16 +72,16 @@ export class Room extends DurableObject<RoomEnv> {
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
-    `);
     this.seq = Number(this.meta("seq") ?? 0);
   }
 
+  // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
+  private exists(): boolean {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length > 0;
+  }
+
   private meta(k: string): string | undefined {
+    if (!this.exists()) return undefined;
     return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
   }
 
@@ -90,6 +92,12 @@ export class Room extends DurableObject<RoomEnv> {
   /** Called once by the Worker when it creates the room. False if the room already exists. */
   async init(hostHash: string): Promise<boolean> {
     if (this.meta("host")) return false;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
+    `);
     this.setMeta("host", hostHash);
     return true;
   }
@@ -148,7 +156,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
-      for (const ws of this.sockets(m[1])) ws.close(4003, "revoked");
+      for (const ws of this.sockets(m[1])) {
+        ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
+        ws.close(4003, "revoked");
+      }
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
@@ -213,16 +224,22 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private sockets(member: string): WebSocket[] {
-    return this.ctx.getWebSockets().filter((ws) => (ws.deserializeAttachment() as Attachment).member === member);
+    return this.ctx
+      .getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as Attachment).member === member);
   }
 
   private hello(ws: WebSocket, att: Attachment) {
-    ws.send(JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, seq: this.seq }));
   }
 
   private replay(ws: WebSocket, att: Attachment) {
-    const rows = this.sql.exec<{ frame: string }>("SELECT frame FROM frames WHERE seq > ? ORDER BY seq", att.since ?? 0);
-    for (const { frame } of rows) if (deliverable(JSON.parse(frame), att)) ws.send(frame);
+    const rows = this.sql.exec<{ frame: string }>(
+      "SELECT frame FROM frames WHERE seq > ? AND ts >= ? ORDER BY seq",
+      att.since ?? 0,
+      Date.now() - BACKLOG_MS,
+    );
+    for (const { frame } of rows) if (deliverable(JSON.parse(frame), att)) post(ws, frame);
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -255,19 +272,25 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
-    if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
+    if (att.role === "guest" && !att.admitted) {
+      if (type !== "send") return this.reject(ws, "not_admitted");
+      const held = this.sql
+        .exec<{ n: number }>("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ?", att.member)
+        .one().n;
+      if (held >= HELD_MAX) return this.reject(ws, "held_full");
+    }
 
     // `from` comes from the authenticated socket, never from the frame (D14).
     const frame: Frame = { v: 1, from: att.member, type, body: msg.body };
     if (type !== "presence") frame.seq = this.store(frame);
     const text = JSON.stringify(frame);
     for (const other of this.ctx.getWebSockets()) {
-      if (other !== ws && deliverable(frame, other.deserializeAttachment() as Attachment)) other.send(text);
+      if (other !== ws && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
     }
   }
 
   private reject(ws: WebSocket, code: string) {
-    ws.send(JSON.stringify({ v: 1, type: "error", error: code }));
+    post(ws, JSON.stringify({ v: 1, type: "error", error: code }));
   }
 
   private store(frame: Frame): number {
@@ -286,6 +309,15 @@ export class Room extends DurableObject<RoomEnv> {
     } catch {
       // Already closed.
     }
+  }
+}
+
+function post(ws: WebSocket, text: string) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(text);
+  } catch {
+    // Closed between the check and the send; it catches up from the backlog when it reconnects.
   }
 }
 

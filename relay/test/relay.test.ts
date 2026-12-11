@@ -1,7 +1,7 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, Room } from "../src/room";
+import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, Room } from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -103,6 +103,15 @@ describe("rooms", () => {
   it("an unknown room is 404", async () => {
     expect((await call(`/api/rooms/${"0".repeat(32)}/invites`, { token: "x" })).status).toBe(404);
     expect((await call(`/api/rooms/not-a-room/invites`)).status).toBe(404);
+  });
+
+  it("a request for a room that doesn't exist creates no storage", async () => {
+    const id = "f".repeat(32);
+    expect((await call(`/api/rooms/${id}/redeem`, { body: { invite: "x", name: "A" } })).status).toBe(404);
+    const tables = await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(id)), (_: Room, state) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master").toArray(),
+    );
+    expect(tables).toEqual([]);
   });
 
   it("stores tokens and invites hashed", async () => {
@@ -304,6 +313,30 @@ describe("sockets", () => {
     await back.quiet();
   });
 
+  it("replays nothing older than 24 hours, even when no newer frame has pruned it", async () => {
+    const { room, hostToken } = await createRoom();
+    const g = await guest(room, hostToken);
+    const host = await authed(room, hostToken);
+    host.send({ type: "event", body: "old" });
+    host.send({ type: "event", body: "new" });
+    await host.quiet(100);
+    await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 1", Date.now() - BACKLOG_MS - 1000);
+    });
+    const gc = await authed(room, g.token);
+    expect((await gc.next()).body).toBe("new");
+    await gc.quiet();
+  });
+
+  it(`a held member can queue at most ${HELD_MAX} messages`, async () => {
+    const { room, hostToken } = await createRoom();
+    const g = await guest(room, hostToken, { admit: false });
+    const gc = await authed(room, g.token);
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: String(i) });
+    gc.send({ type: "send", body: "one too many" });
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+  });
+
   it("keeps at most BACKLOG_MAX frames", async () => {
     const { room, hostToken } = await createRoom();
     const host = await authed(room, hostToken);
@@ -323,8 +356,18 @@ describe("sockets", () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
     const gc = await authed(room, g.token);
-    expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(204);
+    const host = await authed(room, hostToken);
+    // Revoke, then have the revoked socket keep talking, as a client that withholds its close reply would.
+    await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
+      const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
+      const res = await relay.fetch(
+        new Request(`https://room/members/${g.member}`, { method: "DELETE", headers: { authorization: `Bearer ${hostToken}` } }),
+      );
+      expect(res.status).toBe(204);
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "send", body: "after revoke" }));
+    });
     expect(await gc.closed).toBe(4003);
+    await host.quiet();
     const again = await connect(room);
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);

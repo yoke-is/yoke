@@ -5,6 +5,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "check:bundle": "wrangler deploy --dry-run --env=\"\" --outdir dist && wrangler deploy --dry-run --env=production --outdir dist-prod && node scripts/check-bundle.mjs dist/index.js dist-prod/index.js",
     "deploy:staging": "wrangler deploy --env=\"\""
   },
   "devDependencies": {

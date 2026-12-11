@@ -18,16 +18,14 @@ export function joinPage(w: JoinWindow): void {
   if (w.location.hash) w.history.replaceState(null, "", path);
   var room = (path.match(/^\/join\/([0-9a-f]{32})\/?$/) || [])[1];
   var ok = !!room && /(^|&)k=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
-  var el = function (id: string) {
-    return w.document.getElementById(id)!;
-  };
+  var d = w.document;
   if (!ok) {
-    el("missing").hidden = false;
+    d.getElementById("missing")!.hidden = false;
     return;
   }
-  el("open").href = "yoke://join/" + room + "#" + frag;
-  el("link").value = w.location.origin + "/join/" + room + "#" + frag;
-  el("invite").hidden = false;
+  d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
+  d.getElementById("link")!.value = w.location.origin + "/join/" + room + "#" + frag;
+  d.getElementById("invite")!.hidden = false;
 }
 
 const script = `(${joinPage.toString()})(window);`;

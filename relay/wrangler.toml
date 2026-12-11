@@ -8,6 +8,8 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
+# The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
+keep_names = false
 
 [[durable_objects.bindings]]
 name = "ROOMS"
@@ -31,4 +33,4 @@ routes = [
   { pattern = "yoke.is/join/*", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [{ name = "ROOMS", class_name = "Room" }]
-ratelimits = [{ name = "ROOMS_RL", namespace_id = "1002", simple = { limit = 10, period = 60 } }]
+ratelimits = [{ name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } }]
