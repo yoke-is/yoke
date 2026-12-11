@@ -23,6 +23,14 @@ export function isDrag(from: Point, to: Point, threshold = DRAG_PX): boolean {
   return Math.hypot(to.x - from.x, to.y - from.y) > threshold;
 }
 
+/**
+ * Whether a press may become a drag to chat. ⌥ keeps the browser's own text
+ * selection (to copy a reply); ⌘ and ⌃ keep their clicks; only the primary button drags.
+ */
+export function mayStartDrag(e: { button: number; altKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
+  return e.button === 0 && !e.altKey && !e.metaKey && !e.ctrlKey;
+}
+
 export function rectOf(a: Point, b: Point): Rect {
   return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
 }

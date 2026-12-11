@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from "vitest";
 import type { YokeContext } from "../context";
-import { contextBlock, describe, intersects, isDrag, parseContextBlock, pick, rectOf, selectionTag } from "./selection";
+import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, rectOf, selectionTag } from "./selection";
 
 const bead: YokeContext = { kind: "bead", id: "yoke-7k2.6", title: "Scale the countdown", status: "open", column: "backlog", epic: "Voice composer", assignee: null };
 const add: YokeContext = { kind: "control", purpose: "Add a project to Yoke" };
@@ -78,5 +78,18 @@ group("the tag", () => {
   it("shortens long text", () => {
     const msg: YokeContext = { kind: "chat-message", project: "Yoke", id: "m", from: "me", to: "AD", text: "a ".repeat(60) };
     expect(describe(msg).length).toBeLessThanOrEqual(38);
+  });
+});
+
+group("mayStartDrag", () => {
+  const press = { button: 0, altKey: false, metaKey: false, ctrlKey: false };
+  it("starts on a plain primary press", () => {
+    expect(mayStartDrag(press)).toBe(true);
+  });
+  it("leaves ⌥ (text selection), ⌘, ⌃ and other buttons to the browser", () => {
+    expect(mayStartDrag({ ...press, altKey: true })).toBe(false);
+    expect(mayStartDrag({ ...press, metaKey: true })).toBe(false);
+    expect(mayStartDrag({ ...press, ctrlKey: true })).toBe(false);
+    expect(mayStartDrag({ ...press, button: 2 })).toBe(false);
   });
 });
