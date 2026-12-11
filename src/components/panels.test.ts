@@ -77,6 +77,7 @@ describe("sidebar", () => {
     vi.resetModules();
     app.state.projects = [p];
     app.state.mode = { kind: "view" };
+    app.state.role = "host";
     vi.clearAllMocks();
   });
 
@@ -107,14 +108,16 @@ describe("sidebar", () => {
 
   it("gives a guest no trash cans, rename or live view (D9)", async () => {
     app.state.role = "guest";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "rev", role: "reviewer", state: "idle", active: null }] }]]);
     const el = await side();
     expect(el.querySelector(".trash")).toBeNull();
     el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
     expect(app.setMode).not.toHaveBeenCalled();
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
-    expect(panel.querySelectorAll(".trash, .live-btn")).toHaveLength(0);
-    app.state.role = "host";
+    expect(panel.querySelectorAll(".agent")).toHaveLength(2);
+    expect(panel.querySelectorAll(".trash, .live-btn, button.name")).toHaveLength(0);
   });
 
   it("removes a project from the trash can only after a confirmation", async () => {
