@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { linksIn, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
@@ -191,9 +191,36 @@ describe("bare URLs", () => {
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
     expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
     expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
-    expect(fast("_x https://a/".repeat(15000))).toBeLessThan(1500);
+    // Unclosed emphasis rescans the text to the end, through every URL, once per opener.
+    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(1500);
+    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(1500);
+    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(1500);
+    expect(fast("https://a[".repeat(19000))).toBeLessThan(1500);
     // A run too long to open is plain text, not a truncated link.
     expect(linksIn("https://a/".repeat(500))).toEqual([text("https://a/".repeat(500))]);
+  });
+
+  it("check each URL once, however often unclosed emphasis rescans past it", () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const src = "_x *y **z __w https://a/ ".repeat(300);
+    parseMarkdown(src);
+    linksIn(src);
+    // A few checks per URL across both passes (about 750 for these 300), where checking again on
+    // every rescan comes to over 40,000.
+    expect(encode.mock.calls.length).toBeLessThan(1500);
+    encode.mockClear();
+    // Each run is one unusable URL; the 99 "https://" after its first are not checked again.
+    const runs = ("https://[".repeat(100) + " ").repeat(5);
+    parseMarkdown(runs);
+    linksIn(runs);
+    expect(encode.mock.calls.length).toBeLessThanOrEqual(10);
+    encode.mockRestore();
+  });
+
+  it("leave the Markdown in or around a run that is no URL to open", () => {
+    expect(parse("https://[host](https://x.test/a)")).toEqual([text("https://"), { kind: "link", href: "https://x.test/a", children: [text("host")] }]);
+    const long = "https://x.test/" + "a".repeat(5000);
+    expect(parse(`**${long}** done`)).toEqual([{ kind: "strong", children: [text(long)] }, text(" done")]);
   });
 
   it("keep underscores and stars in a URL out of emphasis", () => {
