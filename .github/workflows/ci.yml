@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # A newer push supersedes a PR's run; every commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: build-and-test (${{ matrix.name }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # dev-tools also builds the command-line checks, which the app bundle leaves out.
+      matrix:
+        include:
+          - name: default features
+            features: "--features dev-tools"
+            ui: true
+          # Compiles and tests the on-device voice code; the tests that need model files are ignored.
+          - name: voice
+            features: "--features voice,dev-tools"
+    steps:
+      - uses: actions/checkout@v4
+      # The UI is the same in both legs; it is built and tested once.
+      - uses: actions/setup-node@v4
+        if: matrix.ui
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.name }}
+      - run: npm ci
+        if: matrix.ui
+      - name: UI build (typecheck + bundle)
+        if: matrix.ui
+        run: npm run build
+      - name: UI tests
+        if: matrix.ui
+        run: npm test
+      - name: Rust build
+        working-directory: src-tauri
+        run: cargo build --locked ${{ matrix.features }}
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked ${{ matrix.features }}

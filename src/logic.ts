@@ -1,0 +1,119 @@
+// Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
+
+export interface KitchenRef {
+  host: string;
+  name: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  folder: string;
+  kitchen: KitchenRef;
+  /** What the human calls this project's chief of staff (e.g. "AD"). */
+  chief?: string;
+}
+
+export interface AgentState {
+  name: string;
+  role: string;
+  state: string;
+  active: string | null;
+  /** Seconds on the active ticket, when kitchen says. */
+  active_seconds?: number | null;
+  /** What runs it: "claude", "codex", … */
+  backend?: string | null;
+}
+
+export interface KitchenStatus {
+  kitchen_id: string;
+  agents: AgentState[];
+}
+
+export interface UiError {
+  kind: string;
+  message: string;
+}
+
+export interface NewProjectForm {
+  name: string;
+  folder: string;
+  host: string;
+  kitchen: string;
+}
+
+export const LOCAL = "local";
+
+/** Problems that stop a project from being added; empty when it can be. */
+export function validateNewProject(f: NewProjectForm): string[] {
+  const errs: string[] = [];
+  if (!f.name.trim()) errs.push("Give the project a name.");
+  const remote = isRemote(f.host);
+  if (!remote && !f.folder.trim()) errs.push("Pick the project's folder.");
+  if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
+  if (!remote && !f.kitchen.trim()) errs.push("Pick this Mac's kitchen for the project.");
+  if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
+  return errs;
+}
+
+export function isRemote(host: string): boolean {
+  const h = host.trim();
+  return h !== "" && h !== LOCAL;
+}
+
+/** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
+export function kitchenLabel(p: Project): string {
+  const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
+  return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding kitchen on ${where}`;
+}
+
+/** Sous first, then busy agents, then the rest; alphabetical within each. */
+export function orderAgents(agents: AgentState[]): AgentState[] {
+  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.state === "busy" ? 1 : 2);
+  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+export interface AgentRow {
+  name: string;
+  role: string;
+  busy: boolean;
+  /** What it's doing; empty when idle (idle is shown by styling, not words). */
+  line: string;
+}
+
+export function agentRow(a: AgentState): AgentRow {
+  const busy = a.state === "busy";
+  return {
+    name: a.name,
+    role: a.role === "sous" ? "chief of staff" : a.role,
+    busy,
+    line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
+  };
+}
+
+/** Tauri rejects with our UiError object, or a plain string for IPC failures. */
+export function toUiError(e: unknown): UiError {
+  if (e && typeof e === "object" && "message" in e) {
+    const o = e as { kind?: unknown; message?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+  }
+  return { kind: "failed", message: String(e) };
+}
+
+export function isUnreachable(e: UiError): boolean {
+  return e.kind === "unreachable" || e.kind === "timeout";
+}
+
+/** The error text without a leading "can't reach <host>:" the banner already says. */
+export function problemDetail(host: string, message: string): string {
+  const prefix = `can't reach ${host}:`;
+  return message.toLowerCase().startsWith(prefix) ? message.slice(prefix.length).trim() : message;
+}
+
+/** Plain state of a project's beads setup, for screen and context alike. */
+export function beadsLabel(folder: string, beads: boolean | UiError | undefined): string {
+  if (beads === undefined) return "checking…";
+  if (beads === true) return "set up";
+  if (beads === false) return folder ? "not set up" : "no folder yet";
+  return `can't check: ${beads.message}`;
+}

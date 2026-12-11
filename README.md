@@ -4,9 +4,58 @@ Yoke is the open-source multiplayer agent swarm harness, where a team of people 
 
 **Website:** [yoke.is](https://yoke.is)
 
-**Status:** pre-release. There is no code here yet; this repository will hold the Yoke app.
+**Status:** pre-release. The v1 Mac app is being built here (macOS, Apple silicon).
 
 Yoke builds on existing open tools for agent work, such as [beads](https://github.com/gastownhall/beads) for the work graph and [kitchen](https://github.com/plow-pbc/kitchen) for running teams of coding agents.
+
+## Build and run (macOS)
+
+Needs Rust (stable), Node 20+, and the Tauri CLI (`cargo install tauri-cli --version "^2" --locked`).
+
+```sh
+npm install
+cargo tauri dev --features voice     # run with hot reload
+cargo tauri build --features voice   # unsigned Yoke.app in src-tauri/target/release/bundle/macos/
+```
+
+Leave out `--features voice` for a build without voice input (see below).
+
+Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
+UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
+
+Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
+`projects.json` (the sidebar), `config.json` (tool paths, your name). On first run it
+creates projects from an optional `seed.json` there, or else from the kitchens running
+on this Mac. It reaches agents only through the `kitchen`, `bd` and `ssh` commands
+already on your Mac; it holds no API keys.
+
+Command-line checks (not in the app bundle) build with the `dev-tools` feature:
+`cd src-tauri && cargo build --features dev-tools`. Then, to check the kitchen bridge end to end,
+`target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and prints the reply
+it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
+sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
+drives the agent live view (peek, brief, type).
+
+## Voice (on-device, optional)
+
+Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
+Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
+The first time you use it, Yoke downloads the published model files (about 480 MB) into
+`~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
+
+```sh
+cargo tauri build --features voice                         # Yoke.app with voice
+cd src-tauri && cargo test --features voice                # unit tests
+cargo test --features voice -- --ignored                   # + model tests (needs the models)
+cargo run --features voice,dev-tools --bin yoke-voice-probe -- wav FILE.wav   # pipeline events as JSON
+```
+
+UI without the backend: `npm run dev`, then open http://localhost:1420/dev/voice.html (it replays
+recorded pipeline events; see `dev/voice.ts` for the query parameters).
+
+Parts of the voice code are adapted from Sparkle under the Apache License 2.0; see
+[NOTICE-sparkle](NOTICE-sparkle) and [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). Each such
+file says so in its header.
 
 ## Contributing
 

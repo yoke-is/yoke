@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yoke mockup A (chosen): Quiet desk, chat</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="a.css">
+</head>
+<body>
+<div class="window">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <nav class="side" aria-label="Projects">
+    <h2>Projects</h2>
+    <a class="proj" aria-current="true"><img src="assets/yoke-symbol.svg" alt=""><span class="name">Yoke</span><span class="dot busy" title="Chief of staff is working"></span><span class="sub">yoke kitchen, this Mac</span></a>
+    <a class="proj"><span class="mono">P</span><span class="name">Pool House iMac</span><span class="dot idle"></span><span class="sub">imac</span></a>
+    <a class="proj"><span class="mono">S</span><span class="name">Site</span><span class="dot idle"></span><span class="sub">site kitchen, this Mac</span></a>
+    <div class="grow"></div>
+    <button class="add"><span>+</span>Add project</button>
+  </nav>
+
+  <header class="bar">
+    <h1>Yoke</h1>
+    <span class="meta">Chief of staff: AD</span>
+    <span class="spacer"></span>
+    <div class="modes" role="group" aria-label="View"><button aria-pressed="true">Chat</button><button aria-pressed="false">Board</button></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" aria-pressed="true" aria-label="Show agents">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+    </button>
+  </header>
+
+  <main class="main">
+    <div class="thread">
+      <div class="col">
+        <p class="day">Today 7:42 AM</p>
+
+        <div class="msg me"><div class="bubble">Morning. Where did the voice work land overnight?</div></div>
+
+        <div class="msg">
+          <div class="who"><b>AD</b><span>chief of staff, 7:43 AM</span></div>
+          <p>Three of the five voice tasks are done: mic capture, the listening bar and push to talk. Speech detection is in progress now, <span class="chip is-progress">yoke-7k2.4</span>, and should finish within the hour.</p>
+          <p>One is blocked: <span class="chip">yoke-7k2.5</span> needs the microphone entitlement before the build can ask for access. It's on the board under the voice epic, <span class="chip">yoke-7k2</span>.</p>
+        </div>
+
+        <div class="msg me"><div class="bubble"><span class="mention">@AP</span> is the iMac free to run a full build tonight?</div></div>
+
+        <div class="msg other">
+          <div class="who"><b>AP</b><span>Pool House iMac, 7:51 AM</span></div>
+          <p>Free after 9 PM. I'll keep the runner clear and post the build log here when it's done.</p>
+        </div>
+
+        <div class="msg me"><div class="bubble"><span class="mention">@grok</span> what's a sensible silence timeout before auto-sending dictation?</div></div>
+
+        <div class="msg other">
+          <div class="who"><b>Grok</b><span class="via">via Plow</span><span>7:53 AM</span></div>
+          <p>Somewhere between one and three seconds after a confident sentence end, longer when the last words were uncertain. Let people cancel by speaking again.</p>
+        </div>
+
+        <div class="msg me"><div class="bubble">Good. Make the countdown scale with how sure the transcript is.</div></div>
+        <div class="working"><span class="dots"><i></i><i></i><i></i></span>AD is working on it, 1 min 12 s</div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="col">
+        <div class="listen" aria-label="Microphone level">
+          <div class="level" id="level"></div>
+          <span class="state"><span class="dot"></span>Hearing you</span>
+        </div>
+        <div class="composer">
+          <div class="text">File the countdown tuning as its own task <span class="partial">and put it under the voice epic</span></div>
+          <div class="row">
+            <div class="modes" role="group" aria-label="Input mode"><button aria-pressed="false">Send</button><button aria-pressed="false">Push to talk</button><button aria-pressed="true">Speak</button></div>
+            <button class="toggle" role="switch" aria-checked="true"><span class="sw"></span>Auto-send</button>
+            <span class="spacer"></span>
+            <span class="countdown"><span class="ring"></span>Sending in 2 s</span>
+            <button class="mic" aria-label="Microphone on">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4.5" y="1" width="5" height="8" rx="2.5"/><path d="M2.5 7a4.5 4.5 0 0 0 9 0M7 11.5V13"/></svg>
+            </button>
+            <button class="send">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="panel" aria-label="Agents in this project">
+    <h2>Agents in Yoke</h2>
+    <div class="agent"><span class="dot busy"></span><b>AD<span class="role">sous</span></b><span class="now">Working on yoke-7k2.4</span></div>
+    <div class="agent"><span class="dot busy"></span><b>eng1<span class="role">cook</span></b><span class="now">Working on yoke-7k2.4</span></div>
+    <div class="agent"><span class="dot idle"></span><b>eng2<span class="role">cook</span></b><span class="now">Idle since 7:20 AM</span></div>
+    <div class="agent"><span class="dot idle"></span><b>eng3<span class="role">cook</span></b><span class="now">Idle since 6:58 AM</span></div>
+    <p class="note">From kitchen status, every few seconds.</p>
+  </aside>
+</div>
+<script>
+  // Static stand-in for the live mic level: older frames grey, recent speech amber.
+  const lv = [2,2,3,2,4,6,9,7,11,13,9,6,4,3,2,2,3,5,8,12,15,14,10,13,16,12,9,11,14,10,7,9,12,8,6,4,8,11,13,9,12,14,11,8,10,7,5,3];
+  document.getElementById('level').innerHTML =
+    lv.map((h, i) => `<i class="${i > 16 ? 'on' : ''}" style="height:${Math.round(h*0.7)+1}px"></i>`).join('');
+</script>
+</body>
+</html>

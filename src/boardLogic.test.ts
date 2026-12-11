@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import { beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, toggleFilter, type Bead } from "./boardLogic";
+
+function bead(id: string, over: Partial<Bead> = {}): Bead {
+  return {
+    id,
+    title: id,
+    description: "",
+    status: "open",
+    issue_type: "task",
+    priority: 2,
+    assignee: null,
+    labels: [],
+    parent: null,
+    dependencies: [],
+    created_at: null,
+    updated_at: null,
+    closed_at: null,
+    ...over,
+  };
+}
+
+const blocks = (id: string) => ({ depends_on_id: id, type: "blocks" });
+
+describe("columnOf", () => {
+  const blocker = bead("y-1");
+  const closedBlocker = bead("y-2", { status: "closed" });
+  const byId = new Map([blocker, closedBlocker].map((b) => [b.id, b]));
+
+  it("puts each status in its column, least done to most done", () => {
+    expect(columnOf(bead("a"), byId)).toBe("backlog");
+    expect(columnOf(bead("a", { status: "in_progress" }), byId)).toBe("in_progress");
+    expect(columnOf(bead("a", { status: "closed" }), byId)).toBe("done");
+    expect(columnOf(bead("a", { status: "deferred" }), byId)).toBe("backlog");
+  });
+
+  it("is blocked by an open blocker, a blocked/stalled label or blocked status", () => {
+    expect(columnOf(bead("a", { dependencies: [blocks("y-1")] }), byId)).toBe("blocked");
+    expect(columnOf(bead("a", { status: "in_progress", dependencies: [blocks("y-1")] }), byId)).toBe("blocked");
+    expect(columnOf(bead("a", { labels: ["stalled"] }), byId)).toBe("blocked");
+    expect(columnOf(bead("a", { labels: ["blocked"] }), byId)).toBe("blocked");
+    expect(columnOf(bead("a", { status: "blocked" }), byId)).toBe("blocked");
+  });
+
+  it("ignores closed blockers, unknown blockers and non-blocking deps", () => {
+    expect(columnOf(bead("a", { dependencies: [blocks("y-2")] }), byId)).toBe("backlog");
+    expect(columnOf(bead("a", { dependencies: [blocks("gone-9")] }), byId)).toBe("backlog");
+    expect(columnOf(bead("a", { dependencies: [{ depends_on_id: "y-1", type: "parent-child" }] }), byId)).toBe("backlog");
+  });
+
+  it("puts closed work in Done even if it was labelled blocked", () => {
+    expect(columnOf(bead("a", { status: "closed", labels: ["blocked"] }), byId)).toBe("done");
+  });
+});
+
+describe("buildBoard", () => {
+  const beads = [
+    bead("e-1", { issue_type: "epic", title: "Voice" }),
+    bead("e-1.1", { parent: "e-1", status: "closed" }),
+    bead("e-1.2", { parent: "e-1", status: "in_progress" }),
+    bead("e-1.3", { parent: "e-1", labels: ["stalled"] }),
+    bead("e-1.4", { parent: "e-1" }),
+    bead("e-2", { issue_type: "epic", status: "closed" }),
+    bead("t-9"),
+  ];
+
+  it("shows open epics with n of m and keeps epics out of the columns", () => {
+    const m = buildBoard(beads, null);
+    expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
+    const e = m.epics[0];
+    expect([e.done, e.total, e.blocked, e.working]).toEqual([1, 4, 1, 1]);
+    expect(e.line).toBe("1 of 4 done, 1 blocked");
+    expect(e.segments).toEqual(["done", "working", "blocked", "todo"]);
+    expect(m.columns.backlog.map((b) => b.id).sort()).toEqual(["e-1.4", "t-9"]);
+    expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-1.3"]);
+    expect(m.columns.in_progress.map((b) => b.id)).toEqual(["e-1.2"]);
+    expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
+  });
+
+  it("filters the columns to one epic's children", () => {
+    const m = buildBoard(beads, "e-1");
+    expect(m.filter).toBe("e-1");
+    expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-1.4"]);
+  });
+
+  it("drops a filter whose epic is gone", () => {
+    expect(buildBoard(beads, "e-404").filter).toBeNull();
+  });
+
+  it("keeps a closed epic in the row while it is the filter", () => {
+    expect(buildBoard(beads, "e-2").epics.map((e) => e.epic.id)).toEqual(["e-1", "e-2"]);
+  });
+
+  it("orders by priority, then most recently updated", () => {
+    const m = buildBoard(
+      [
+        bead("a", { priority: 3, updated_at: "2026-12-11T09:00:00Z" }),
+        bead("b", { priority: 1, updated_at: "2026-12-11T01:00:00Z" }),
+        bead("c", { priority: 3, updated_at: "2026-12-11T10:00:00Z" }),
+      ],
+      null,
+    );
+    expect(m.columns.backlog.map((b) => b.id)).toEqual(["b", "c", "a"]);
+  });
+});
+
+describe("epicLine", () => {
+  it("reads naturally", () => {
+    expect(epicLine({ total: 0, done: 0, working: 0, blocked: 0 })).toBe("No tasks yet");
+    expect(epicLine({ total: 3, done: 0, working: 0, blocked: 0 })).toBe("Not started");
+    expect(epicLine({ total: 3, done: 0, working: 0, blocked: 1 })).toBe("Not started, 1 blocked");
+    expect(epicLine({ total: 4, done: 1, working: 0, blocked: 0 })).toBe("1 of 4 done");
+    expect(epicLine({ total: 4, done: 0, working: 1, blocked: 0 })).toBe("0 of 4 done");
+    expect(epicLine({ total: 4, done: 4, working: 0, blocked: 0 })).toBe("All 4 done");
+  });
+});
+
+describe("helpers", () => {
+  it("toggles the epic filter", () => {
+    expect(toggleFilter(null, "e-1")).toBe("e-1");
+    expect(toggleFilter("e-1", "e-1")).toBeNull();
+    expect(toggleFilter("e-1", "e-2")).toBe("e-2");
+  });
+
+  it("finds known bead ids in reply text", () => {
+    const known = ["yoke-7k2.4", "yoke-7k2.5", "yoke-abc"];
+    expect(beadIdsIn("Speech is in progress, yoke-7k2.4, and yoke-7k2.5 is blocked. yoke-7k2.4 again.", known)).toEqual([
+      "yoke-7k2.4",
+      "yoke-7k2.5",
+    ]);
+    expect(beadIdsIn("filed yoke-abc.", known)).toEqual(["yoke-abc"]);
+    expect(beadIdsIn("nothing like yoke-zzz here", known)).toEqual([]);
+  });
+
+  it("recognises bd's missing-database error", () => {
+    expect(isNoBeads("command failed: bd list: Error: no beads database found")).toBe(true);
+    expect(isNoBeads("can't reach imac")).toBe(false);
+  });
+});

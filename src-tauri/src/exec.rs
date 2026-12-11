@@ -1,0 +1,290 @@
+//! Child-process runner: scrubbed environment, explicit PATH, hard timeout.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use wait_timeout::ChildExt;
+
+/// Env-var prefixes that must never leak into a child. An inherited
+/// `KITCHEN_INSTANCE`, for example, makes kitchen refuse a ticket to its own sous.
+const SCRUBBED_PREFIXES: &[&str] = &["KITCHEN_", "CLAUDE", "PLOW_"];
+
+/// Directories always on a child's PATH, after the resolved tools' own dirs.
+const SYSTEM_PATH: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+];
+
+#[derive(Debug, Clone)]
+pub struct Output {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExecError {
+    Spawn(String),
+    Timeout { after: Duration, stderr: String },
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecError::Spawn(e) => write!(f, "could not start: {e}"),
+            ExecError::Timeout { after, stderr } => {
+                write!(f, "timed out after {}s", after.as_secs())?;
+                if !stderr.trim().is_empty() {
+                    write!(f, ": {}", stderr.trim())?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The environment every child gets: ours minus scrubbed prefixes, with `path` as PATH.
+pub fn child_env(path: &str) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| k != "PATH" && !SCRUBBED_PREFIXES.iter().any(|p| k.starts_with(p)))
+        .collect();
+    env.push(("PATH".into(), path.into()));
+    env
+}
+
+/// PATH made of the given tools' directories followed by the system dirs.
+pub fn path_for(tools: &[&str]) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    for t in tools {
+        if let Some(d) = Path::new(t).parent().and_then(|d| d.to_str()) {
+            if !d.is_empty() && !dirs.iter().any(|x| x == d) {
+                dirs.push(d.to_string());
+            }
+        }
+    }
+    for d in SYSTEM_PATH {
+        if !dirs.iter().any(|x| x == d) {
+            dirs.push(d.to_string());
+        }
+    }
+    dirs.join(":")
+}
+
+pub struct Spec<'a> {
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub cwd: &'a Path,
+    pub path: &'a str,
+    pub stdin: Option<&'a str>,
+    pub timeout: Duration,
+}
+
+/// Run a child to completion or kill it at the timeout.
+///
+/// Output pipes are drained on threads; after the child exits we give them a
+/// moment and then return what was read. An ssh ControlMaster forked by the
+/// child can hold the pipes open long after the command itself finished.
+pub fn run(spec: Spec) -> Result<Output, ExecError> {
+    let mut cmd = Command::new(spec.program);
+    cmd.args(spec.args)
+        .current_dir(spec.cwd)
+        .env_clear()
+        .envs(child_env(spec.path))
+        .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ExecError::Spawn(format!("{}: {e}", spec.program)))?;
+
+    if let Some(input) = spec.stdin {
+        let mut pipe = child.stdin.take().expect("stdin piped");
+        let input = input.to_string();
+        thread::spawn(move || {
+            let _ = pipe.write_all(input.as_bytes());
+        });
+    }
+
+    let out_buf = drain(child.stdout.take().expect("stdout piped"));
+    let err_buf = drain(child.stderr.take().expect("stderr piped"));
+
+    let status = match child.wait_timeout(spec.timeout) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            settle(&[&err_buf]);
+            return Err(ExecError::Timeout {
+                after: spec.timeout,
+                stderr: take(&err_buf.0),
+            });
+        }
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecError::Spawn(e.to_string()));
+        }
+    };
+    settle(&[&out_buf, &err_buf]);
+    Ok(Output {
+        code: status.code(),
+        stdout: take(&out_buf.0),
+        stderr: take(&err_buf.0),
+    })
+}
+
+type Drained = (Arc<Mutex<Vec<u8>>>, Arc<Mutex<bool>>);
+
+fn drain<R: Read + Send + 'static>(mut r: R) -> Drained {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(Mutex::new(false));
+    let (b, d) = (buf.clone(), done.clone());
+    thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => b.lock().unwrap().extend_from_slice(&chunk[..n]),
+            }
+        }
+        *d.lock().unwrap() = true;
+    });
+    (buf, done)
+}
+
+/// Wait for the pipes to reach end-of-file, at most one second in all.
+fn settle(pipes: &[&Drained]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while pipes.iter().any(|d| !*d.1.lock().unwrap()) && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn take(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    String::from_utf8_lossy(&buf.lock().unwrap()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str, timeout: Duration) -> Result<Output, ExecError> {
+        let args = vec!["-c".to_string(), script.to_string()];
+        run(Spec {
+            program: "/bin/sh",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: None,
+            timeout,
+        })
+    }
+
+    #[test]
+    fn scrubs_kitchen_claude_and_plow_vars() {
+        std::env::set_var("KITCHEN_INSTANCE", "x");
+        std::env::set_var("CLAUDECODE", "1");
+        std::env::set_var("PLOW_HOME", "/nope");
+        std::env::set_var("YOKE_TEST_KEEP", "kept");
+        let out = sh("env", Duration::from_secs(5)).unwrap();
+        assert!(!out.stdout.contains("KITCHEN_INSTANCE"));
+        assert!(!out.stdout.contains("CLAUDECODE"));
+        assert!(!out.stdout.contains("PLOW_HOME"));
+        assert!(out.stdout.contains("YOKE_TEST_KEEP=kept"));
+        assert!(out.stdout.contains("PATH=/usr/bin:/bin\n"));
+    }
+
+    #[test]
+    fn runs_in_given_cwd() {
+        let out = sh("pwd", Duration::from_secs(5)).unwrap();
+        assert_eq!(out.stdout.trim(), "/");
+    }
+
+    #[test]
+    fn times_out() {
+        let err = sh("sleep 5", Duration::from_millis(200)).unwrap_err();
+        assert!(matches!(err, ExecError::Timeout { .. }));
+    }
+
+    #[test]
+    fn returns_even_when_a_grandchild_holds_stdout() {
+        let started = std::time::Instant::now();
+        let out = sh("(sleep 5 &) ; echo hi", Duration::from_secs(4)).unwrap();
+        assert_eq!(out.stdout.trim(), "hi");
+        // Well short of the grandchild's five seconds, with slack for a slow machine.
+        assert!(started.elapsed() < Duration::from_millis(3500));
+    }
+
+    #[test]
+    fn open_pipes_share_one_second() {
+        let open = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(false))) };
+        let (a, b) = (open(), open());
+        let started = std::time::Instant::now();
+        settle(&[&a, &b]);
+        let took = started.elapsed();
+        // One second per pipe would take two.
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1900), "{took:?}");
+    }
+
+    #[test]
+    fn closed_pipes_return_at_once() {
+        let closed = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(true))) };
+        let (a, b) = (closed(), closed());
+        let started = std::time::Instant::now();
+        settle(&[&a, &b]);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(300), "{took:?}");
+    }
+
+    #[test]
+    fn waits_for_the_last_pipe_to_close() {
+        let pipe = |done| -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(done))) };
+        let (closed, open) = (pipe(true), pipe(false));
+        let flag = open.1.clone();
+        let started = std::time::Instant::now();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            *flag.lock().unwrap() = true;
+        });
+        settle(&[&closed, &open]);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(150) && took < Duration::from_millis(800), "{took:?}");
+    }
+
+    #[test]
+    fn feeds_stdin() {
+        let args = vec!["-s".to_string()];
+        let out = run(Spec {
+            program: "/bin/sh",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: Some("echo from-stdin\n"),
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert_eq!(out.stdout.trim(), "from-stdin");
+    }
+
+    #[test]
+    fn path_puts_tool_dirs_first_without_duplicates() {
+        let p = path_for(&["/Users/x/.local/bin/kitchen", "/opt/homebrew/bin/bd"]);
+        assert_eq!(
+            p,
+            "/Users/x/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
+    }
+}

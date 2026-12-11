@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import { enterFailed, typedOutcome, clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import type { Bead } from "./boardLogic";
+import type { AgentState } from "./logic";
+
+function bead(id: string, over: Partial<Bead> = {}): Bead {
+  return {
+    id,
+    title: id,
+    description: "",
+    status: "open",
+    issue_type: "task",
+    priority: 2,
+    assignee: null,
+    labels: [],
+    parent: null,
+    dependencies: [],
+    created_at: null,
+    updated_at: null,
+    closed_at: null,
+    ...over,
+  };
+}
+
+const agent = (over: Partial<AgentState> = {}): AgentState => ({ name: "eng1", role: "eng", state: "idle", active: null, ...over });
+
+describe("kindOf", () => {
+  it("knows the kinds yoke.is shows and nothing else", () => {
+    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code" });
+    expect(kindOf("Codex")?.key).toBe("codex");
+    expect(kindOf("gemini-cli")?.key).toBe("gemini");
+    expect(kindOf("grok")?.key).toBe("grok");
+    expect(kindOf("claudette")).toBeNull();
+    expect(kindOf(undefined)).toBeNull();
+    expect(kindOf("")).toBeNull();
+  });
+});
+
+describe("agent rows", () => {
+  it("shows a given name, else the kitchen name", () => {
+    expect(displayName("eng1", { eng1: "Ada" })).toBe("Ada");
+    expect(displayName("eng1", { eng1: "  " })).toBe("eng1");
+    expect(displayName("eng1", undefined)).toBe("eng1");
+  });
+
+  it("names the ticket by its first line once known, by id until then, nothing when idle", () => {
+    const busy = agent({ state: "busy", active: "t1" });
+    expect(workingLine(busy, { t1: "Make the board faster" })).toBe("Working on Make the board faster");
+    expect(workingLine(busy, {})).toBe("Working on t1");
+    expect(workingLine(agent({ state: "busy" }), {})).toBe("Working");
+    expect(workingLine(agent(), { t1: "x" })).toBe("");
+    expect(unknownTickets([busy, agent({ name: "b", state: "busy", active: "t2" }), agent()], { t1: "x" })).toEqual(["t2"]);
+  });
+});
+
+describe("live header", () => {
+  it("reads as one plain line", () => {
+    expect(liveHeader({ busy: true, ticket: "Make the board faster", seconds: 245, lastReport: "Fixed the login page" })).toBe(
+      "Working on Make the board faster · 4 min · last did fixed the login page",
+    );
+    expect(liveHeader({ busy: false, ticket: null, seconds: null, lastReport: "I merged v1-voice" })).toBe(
+      "Waiting for work · last did I merged v1-voice",
+    );
+    expect(liveHeader({ busy: true, ticket: null, seconds: null, lastReport: null })).toBe("Working");
+  });
+
+  it("says durations plainly", () => {
+    expect(duration(30)).toBe("under a minute");
+    expect(duration(60 * 59)).toBe("59 min");
+    expect(duration(3600)).toBe("1 h");
+    expect(duration(3900)).toBe("1 h 5 min");
+  });
+
+  it("ages seconds from when a reading arrived, never counting time twice", () => {
+    const c0 = tickClock(null, "t1", 100, 0)!;
+    expect(clockSeconds(c0, 60_000)).toBe(160);
+    // The same reading seen again later keeps its clock.
+    expect(tickClock(c0, "t1", 100, 30_000)).toBe(c0);
+    // A poll brings a newer count: restart from it, not 160 + 60.
+    const c1 = tickClock(c0, "t1", 160, 60_000)!;
+    expect(clockSeconds(c1, 60_000)).toBe(160);
+    expect(tickClock(c1, "t2", 160, 70_000)!.at).toBe(70_000);
+    expect(tickClock(c1, "t1", null, 70_000)).toBeNull();
+  });
+
+  it("after typing, follows the same rule as Press Enter", () => {
+    expect(typedOutcome("eng1", { sent: true, detail: null, kind: null })).toEqual({ text: "", retry: false });
+    expect(typedOutcome("eng1", { sent: false, detail: "timed out: press", kind: "timeout" })).toEqual({
+      text: "Typed into eng1. Enter may have gone through (timed out: press). Check the screen.",
+      retry: false,
+    });
+    expect(typedOutcome("eng1", { sent: false, detail: "can't reach box", kind: "unreachable" }).retry).toBe(true);
+    expect(typedOutcome("eng1", { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" })).toEqual({
+      text: "Typed into eng1. Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.",
+      retry: false,
+    });
+  });
+
+  it("after a failed Press Enter, retries only what a retry can fix", () => {
+    expect(enterFailed("timeout", "t").retry).toBe(false);
+    expect(enterFailed("unreachable", "box").retry).toBe(true);
+    expect(enterFailed("failed", "command failed: kitchen press: expected text not found")).toEqual({
+      text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.",
+      retry: false,
+    });
+    expect(enterFailed("failed", "boom")).toEqual({ text: "Enter didn't go through (boom).", retry: false });
+    expect(enterFailed("parse", "unexpected output: kitchen peek").text).toBe("Enter didn't go through (unexpected output: kitchen peek).");
+    expect(enterFailed("failed", "kitchen press on imac: error: unexpected argument '--expect' found").text).toMatch(/^Enter didn't go through/);
+    expect(enterFailed("failed", "kitchen press: the expected text is not on screen").text).toMatch(/^Enter wasn't pressed/);
+    expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish.).");
+  });
+
+  it("follows the bottom only when the reader is there", () => {
+    expect(shouldFollow(900, 100, 1010)).toBe(true);
+    expect(shouldFollow(200, 100, 1010)).toBe(false);
+  });
+});
+
+describe("statusLight", () => {
+  const epic = bead("e", { issue_type: "epic", title: "Voice", priority: 1 });
+
+  it("is green when nothing is blocked, and nothing to show without beads", () => {
+    expect(statusLight([epic, bead("a", { parent: "e", status: "in_progress" })], null)?.color).toBe("green");
+    expect(statusLight(null, null)).toBeNull();
+  });
+
+  it("turns yellow when a bead of the top epic is blocked, green again when cleared", () => {
+    const blocked = bead("a", { parent: "e", title: "Ask for the mic", labels: ["blocked"] });
+    const working = bead("b", { parent: "e", status: "in_progress" });
+    expect(statusLight([epic, blocked, working], null)).toEqual({ color: "yellow", why: "“Ask for the mic” is blocked in “Voice”" });
+    expect(statusLight([epic, { ...blocked, labels: [] }, working], null)?.color).toBe("green");
+  });
+
+  it("without epics, any blocked bead makes it yellow", () => {
+    expect(statusLight([bead("a", { labels: ["blocked"] }), bead("b", { status: "in_progress" })], null)?.color).toBe("yellow");
+  });
+
+  it("ignores blocked beads outside the top epic", () => {
+    const other = bead("o", { issue_type: "epic", priority: 3 });
+    expect(statusLight([epic, other, bead("x", { parent: "o", labels: ["blocked"] }), bead("b", { parent: "e", status: "in_progress" })], null)?.color).toBe("green");
+  });
+
+  it("is red when every in-progress bead is blocked, or the kitchen can't be reached", () => {
+    const dep = bead("d");
+    const stuck = bead("a", { parent: "e", status: "in_progress", dependencies: [{ depends_on_id: "d", type: "blocks" }] });
+    expect(statusLight([epic, dep, stuck], null)?.color).toBe("red");
+    expect(statusLight([epic, { ...dep, status: "closed" }, stuck], null)?.color).toBe("green");
+    expect(statusLight([epic], "imac")).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
+  it("a status label on the top epic overrides the beads", () => {
+    const blocked = bead("a", { parent: "e", labels: ["blocked"] });
+    expect(statusLight([{ ...epic, labels: ["status:green"] }, blocked], null)?.color).toBe("green");
+    expect(statusLight([{ ...epic, labels: ["status:red"] }], null)?.color).toBe("red");
+    expect(statusLight([{ ...epic, labels: ["status:purple"] }], null)?.color).toBe("green");
+  });
+});

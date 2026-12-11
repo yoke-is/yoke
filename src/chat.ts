@@ -1,0 +1,218 @@
+// Chat state and actions: each project's thread, sending, and polling for replies.
+
+import { call, refreshProject, render, state } from "./app";
+import type { Project, UiError } from "./logic";
+import type { Bead } from "./boardLogic";
+import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { mergePolled, mayNameBeads, NO_BOTS, route, turns, type ChatEvent, type Turn } from "./thread";
+
+export const chat = {
+  threads: new Map<string, ChatEvent[]>(),
+  /** Why a message's replies couldn't be checked on the last poll, by message id. */
+  pollError: new Map<string, string>(),
+  sendError: new Map<string, string>(),
+  bots: NO_BOTS as BotSettings,
+  /** Bot exchanges still listening for replies, by message id. */
+  live: new Set<string>(),
+  /** Each project's bead ids, so replies can show them as chips. */
+  beadIds: new Map<string, Set<string>>(),
+};
+
+const POLL_MS = 4000;
+/** The backend stops polling for an answer after a day; so does this. */
+const POLL_FOR_MS = 24 * 60 * 60 * 1000;
+const STATUS_MS = 20_000;
+const polling = new Set<string>();
+
+export function threadTurns(projectId: string): Turn[] {
+  return turns(chat.threads.get(projectId) ?? []);
+}
+
+export async function loadBots() {
+  try {
+    const bots = (await call<{ bots: BotSettings }>("get_settings")).bots;
+    if (JSON.stringify(bots) === JSON.stringify(chat.bots)) return;
+    chat.bots = bots;
+    render();
+  } catch {
+    /* no bots then; @grok points at Settings */
+  }
+}
+
+/** Load the project's bead ids once, when it's first shown. */
+export function ensureBeadIds(projectId: string) {
+  if (chat.beadIds.has(projectId)) return;
+  // Marked before loading: a failure isn't retried on every select (a poll
+  // with new replies tries again).
+  chat.beadIds.set(projectId, new Set());
+  void loadBeadIds(projectId);
+}
+
+const loadingBeads = new Set<string>();
+/** Asked for while a load ran (which may predate a new bead): load once more after. */
+const beadsAgain = new Set<string>();
+
+export async function loadBeadIds(projectId: string) {
+  if (loadingBeads.has(projectId)) {
+    beadsAgain.add(projectId);
+    return;
+  }
+  loadingBeads.add(projectId);
+  try {
+    const beads = await call<Bead[]>("beads_list", { id: projectId });
+    chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
+    render();
+  } catch {
+    /* no beads (yet): replies show plain ids */
+  } finally {
+    loadingBeads.delete(projectId);
+    if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
+  }
+}
+
+export async function loadThreads(projects: Project[]) {
+  void loadBots();
+  if (state.selected) ensureBeadIds(state.selected);
+  await Promise.all(
+    projects
+      .filter((p) => !chat.threads.has(p.id))
+      .map(async (p) => {
+        try {
+          chat.threads.set(p.id, await call<ChatEvent[]>("chat_history", { id: p.id }));
+        } catch (e) {
+          chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
+        }
+      }),
+  );
+  render();
+}
+
+/**
+ * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
+ * staff). `context` (a selection's block) goes ahead of the text.
+ */
+export async function sendMessage(p: Project, text: string, context?: string): Promise<boolean> {
+  let t = route(text, p, state.projects, chat.bots);
+  if (t.kind === "setup") {
+    // Maybe set up a moment ago: check Settings again before saying it isn't.
+    await loadBots();
+    t = route(text, p, state.projects, chat.bots);
+  }
+  if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
+  chat.sendError.delete(p.id);
+  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
+  else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+  else if (context) chat.sendError.set(p.id, `A selection goes to a chief of staff, not @${t.alias}. Ask @${t.alias} from the chat.`);
+  else return sendBot(p, t.alias, t.body, text);
+  render();
+  return false;
+}
+
+/**
+ * Save a bot line and show it. The human's own line shows only once saved (the
+ * composer gets its text back otherwise); the bot's lines show regardless,
+ * since they can't be asked for again.
+ */
+async function record(p: Project, e: ChatEvent): Promise<boolean> {
+  let saved = true;
+  try {
+    await call("chat_record", { id: p.id, event: e });
+  } catch (err) {
+    saved = false;
+    chat.sendError.set(p.id, `couldn't save to the thread; what's shown stays until Yoke quits: ${(err as UiError).message}`);
+  }
+  const mine = e.type === "bot" && e.role === "me";
+  if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  render();
+  return saved;
+}
+
+/** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
+async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
+  const id = `bot${Date.now()}`;
+  const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
+  if (!(await record(p, line("me", "me", text)))) return false;
+  chat.live.add(id);
+  render();
+  const onEvent = (e: BotEvent) => {
+    if (e.kind === "reply") {
+      chat.live.delete(id);
+      void record(p, line("bot", e.from, e.message.body));
+      if (mayNameBeads(e.message.body, chat.beadIds.get(p.id) ?? [])) void loadBeadIds(p.id);
+    } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
+      // Only lines worth keeping: a plain "sent" is the waiting indicator, and
+      // "stopped listening" after replies says nothing new.
+      void record(p, line("note", "", eventLine(e)));
+    }
+  };
+  const deps = { call, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: Date.now };
+  void runBotExchange(alias, body, deps, onEvent).finally(() => {
+    chat.live.delete(id);
+    render();
+  });
+  return true;
+}
+
+/** Send the same text again to the same chief of staff. */
+export function askAgain(p: Project, t: Turn) {
+  void sendTo(p, t.to, t.text, t.context);
+}
+
+async function sendTo(p: Project, to: string, text: string, context?: string): Promise<boolean> {
+  chat.sendError.delete(p.id);
+  try {
+    const e = await call<ChatEvent>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
+    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    render();
+    if (to !== p.id) refreshProject(to);
+    return true;
+  } catch (e) {
+    chat.sendError.set(p.id, (e as UiError).message);
+    render();
+    return false;
+  }
+}
+
+async function poll(id: string) {
+  if (polling.has(id)) return;
+  polling.add(id);
+  try {
+    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>("chat_poll", { id });
+    const ids = new Set(turns(events).map((t) => t.id));
+    const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+    for (const m of ids) chat.pollError.delete(m);
+    for (const [m, why] of errors) chat.pollError.set(m, why);
+    // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
+    const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
+    const changed = grew || before !== JSON.stringify(errors);
+    chat.threads.set(id, thread);
+    // A reply may name beads filed since the last look.
+    if (grew) void loadBeadIds(id);
+    if (changed) render();
+  } catch (e) {
+    for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
+    render();
+  } finally {
+    polling.delete(id);
+  }
+}
+
+function open(id: string): Turn[] {
+  return threadTurns(id).filter((t) => !t.answered && inWindow(t) && state.projects.some((p) => p.id === t.to));
+}
+
+export function inWindow(t: Turn): boolean {
+  return Date.now() - t.at < POLL_FOR_MS;
+}
+
+/** Poll every thread with an open message; keep the answering kitchens' state fresh. */
+export function startPolling() {
+  setInterval(() => {
+    for (const id of chat.threads.keys()) if (open(id).length) void poll(id);
+  }, POLL_MS);
+  setInterval(() => {
+    const targets = new Set<string>();
+    for (const id of chat.threads.keys()) for (const t of open(id)) targets.add(t.to);
+    for (const id of targets) if (state.projects.some((p) => p.id === id)) refreshProject(id);
+  }, STATUS_MS);
+}
