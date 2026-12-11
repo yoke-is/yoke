@@ -46,7 +46,7 @@ export const state = {
   role: "host" as "host" | "guest" | "fresh",
   /** The joined room, for a guest. */
   joined: null as GuestView | null,
-  /** Host setup's checklist is on screen (after choosing to host on a Mac that lacks tools). */
+  /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
   projects: [] as Project[],
   /** False until the first project list (or its error) arrives. */

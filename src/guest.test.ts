@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const setup = vi.hoisted(() => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
+vi.mock("./setup", () => setup);
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
 const { guestBanner, welcome } = await import("./guest");
 
@@ -44,5 +48,23 @@ describe("keepingFocus", () => {
     keepingFocus(() => b.replaceChildren(input));
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+  });
+});
+
+describe("choosing to host", () => {
+  it("marks setup pending before the slow switch, then opens the checklist as host", async () => {
+    let done!: () => void;
+    app.call.mockImplementation((cmd: string) => (cmd === "choose_host" ? new Promise<void>((r) => (done = r)) : Promise.resolve(null)));
+    const start = vi.fn();
+    const hostButton = () => [...welcome(start).querySelectorAll("button")].find((b) => /Host on this Mac|Setting up/.test(b.textContent ?? ""))!;
+    hostButton().click();
+    // Quitting now still resumes setup at the next launch.
+    expect(stored.get("yoke.setupPending")).toBe("1");
+    expect(hostButton().textContent).toBe("Setting up…");
+    expect(hostButton().disabled).toBe(true);
+    done();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect(app.state.role).toBe("host");
+    expect(setup.startSetup).toHaveBeenCalled();
   });
 });
