@@ -16,7 +16,8 @@ path = "src/main.rs"
 
 # Command-line checks for development. They need the `dev-tools` feature, so the app
 # bundle ships `yoke` alone: the Tauri CLI (2.13) bundles only binaries whose required
-# features are on. After a CLI upgrade, check Yoke.app/Contents/MacOS still holds just `yoke`.
+# features are on. When the bundle is built with any other CLI version, check that
+# Yoke.app/Contents/MacOS still holds just `yoke`.
 [[bin]]
 name = "yoke-roundtrip"
 path = "src/bin/yoke-roundtrip.rs"
