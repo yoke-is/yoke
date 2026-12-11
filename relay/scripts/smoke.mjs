@@ -53,11 +53,13 @@ const guest = socket(room, red.data.token);
 ok((await host.auth()).role === "host", "host socket authenticates");
 ok((await guest.auth()).admitted === true, "guest socket authenticates, admitted");
 
+const announced = await host.next();
+ok(announced.type === "member" && announced.from === "relay" && announced.member === red.data.member && announced.name === "Smoke", "host gets the relay's member frame from the backlog");
 guest.send({ type: "send", from: "host", body: "Y2lwaGVydGV4dA==" });
 const got = await host.next();
-ok(got.type === "send" && got.from === red.data.member && got.seq === 1, "guest send reaches host with relay-stamped from");
+ok(got.type === "send" && got.from === red.data.member && got.seq === 2, "guest send reaches host with relay-stamped from");
 host.send({ type: "event", body: "ZXZlbnQ=" });
-ok((await guest.next()).seq === 2, "host event reaches guest");
+ok((await guest.next()).seq === 3, "host event reaches guest");
 
 // Time the relay's close frame (readyState CLOSING); Node's close event can wait longer for the TCP teardown.
 const idle = socket(room);

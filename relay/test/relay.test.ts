@@ -227,15 +227,15 @@ describe("sockets", () => {
   it("fans out to the other socket and stamps `from` from the socket, overwriting a forged one", async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     const gc = await authed(room, g.token);
 
     gc.send({ v: 1, type: "send", from: "host", seq: 999, body: "c2VhbGVk" });
-    expect(await host.next()).toEqual({ v: 1, seq: 1, from: g.member, type: "send", body: "c2VhbGVk" });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: g.member, type: "send", body: "c2VhbGVk" });
     await gc.quiet();
 
     host.send({ v: 1, type: "event", from: g.member, body: "ZXZlbnQ=" });
-    expect(await gc.next()).toEqual({ v: 1, seq: 2, from: "host", type: "event", body: "ZXZlbnQ=" });
+    expect(await gc.next()).toEqual({ v: 1, seq: 3, from: "host", type: "event", body: "ZXZlbnQ=" });
     await host.quiet();
   });
 
@@ -243,7 +243,7 @@ describe("sockets", () => {
     const { room, hostToken } = await createRoom();
     const a = await guest(room, hostToken, { name: "Ada" });
     const b = await guest(room, hostToken, { name: "Bo" });
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 2);
     const ac = await authed(room, a.token);
     const bc = await authed(room, b.token);
     for (const type of ["event", "beads", "agents", "ack"]) {
@@ -263,7 +263,7 @@ describe("sockets", () => {
   it("holds an un-admitted member until the host admits them", async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken, { admit: false });
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     host.send({ type: "event", body: "before" });
 
     const gc = await connect(room);
@@ -288,16 +288,16 @@ describe("sockets", () => {
   it("catches up from the backlog by seq, for guests and for a reconnecting host", async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     for (const body of ["one", "two", "three"]) host.send({ type: "event", body });
     host.send({ type: "presence", body: "online" });
     await host.quiet(100);
 
     const gc = await connect(room);
-    gc.send({ type: "auth", token: g.token, since: 1 });
-    expect(await gc.next()).toMatchObject({ type: "hello", seq: 3 });
-    expect(await gc.next()).toMatchObject({ seq: 2, body: "two" });
-    expect(await gc.next()).toMatchObject({ seq: 3, body: "three" });
+    gc.send({ type: "auth", token: g.token, since: 2 });
+    expect(await gc.next()).toMatchObject({ type: "hello", seq: 4 });
+    expect(await gc.next()).toMatchObject({ seq: 3, body: "two" });
+    expect(await gc.next()).toMatchObject({ seq: 4, body: "three" });
     await gc.quiet();
 
     // The host goes away; the guest's sends wait in the backlog for it.
@@ -306,22 +306,22 @@ describe("sockets", () => {
     gc.send({ type: "send", body: "and this" });
     await gc.quiet(100);
     const back = await connect(room);
-    back.send({ type: "auth", token: hostToken, since: 3 });
-    expect(await back.next()).toMatchObject({ type: "hello", seq: 5 });
-    expect(await back.next()).toMatchObject({ seq: 4, from: g.member, type: "send", body: "while you were out" });
-    expect(await back.next()).toMatchObject({ seq: 5, body: "and this" });
+    back.send({ type: "auth", token: hostToken, since: 4 });
+    expect(await back.next()).toMatchObject({ type: "hello", seq: 6 });
+    expect(await back.next()).toMatchObject({ seq: 5, from: g.member, type: "send", body: "while you were out" });
+    expect(await back.next()).toMatchObject({ seq: 6, body: "and this" });
     await back.quiet();
   });
 
   it("replays nothing older than 24 hours, even when no newer frame has pruned it", async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     host.send({ type: "event", body: "old" });
     host.send({ type: "event", body: "new" });
     await host.quiet(100);
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
-      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 1", Date.now() - BACKLOG_MS - 1000);
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 2", Date.now() - BACKLOG_MS - 1000);
     });
     const gc = await authed(room, g.token);
     expect((await gc.next()).body).toBe("new");
@@ -331,7 +331,7 @@ describe("sockets", () => {
   it(`a held member can queue at most ${HELD_MAX} messages`, async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken, { admit: false });
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     const gc = await authed(room, g.token);
     for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: String(i) });
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(String(i));
@@ -367,7 +367,7 @@ describe("sockets", () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
     await authed(room, g.token);
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
       const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
       await relay.webSocketMessage(sock, "not json"); // the relay starts closing this socket
@@ -382,11 +382,64 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("tells the host about a new member as soon as they redeem, and not the other guests", async () => {
+    const { room, hostToken } = await createRoom();
+    const a = await guest(room, hostToken, { name: "Ada" });
+    const host = await authed(room, hostToken, 1);
+    const ac = await authed(room, a.token, 1);
+    const b = await guest(room, hostToken, { admit: false, name: "Bo" });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo" });
+    await ac.quiet();
+  });
+
+  it("a host that was offline gets the member announcement from the backlog", async () => {
+    const { room, hostToken } = await createRoom();
+    const g = await guest(room, hostToken, { admit: false });
+    const host = await authed(room, hostToken);
+    expect(await host.next()).toMatchObject({ seq: 1, from: "relay", type: "member", member: g.member, name: "Ada" });
+    await host.quiet();
+  });
+
+  it("a guest can't forge a member announcement", async () => {
+    const { room, hostToken } = await createRoom();
+    const g = await guest(room, hostToken);
+    const gc = await authed(room, g.token);
+    gc.send({ type: "member", body: "", member: "m_0000000000000000", name: "Mallory" });
+    expect((await gc.next()).error).toBe("bad_type");
+  });
+
+  it("revoke deletes the member's frames and announcement from the backlog", async () => {
+    const { room, hostToken } = await createRoom();
+    const keep = await guest(room, hostToken, { name: "Keep" });
+    const gone = await guest(room, hostToken, { name: "Gone" });
+    const kc = await authed(room, keep.token);
+    const gc = await authed(room, gone.token);
+    gc.send({ type: "send", body: "from gone" });
+    gc.send({ type: "yjs", body: "gone's update" });
+    kc.send({ type: "send", body: "from keep" });
+    await gc.quiet(100);
+    expect((await call(`/api/rooms/${room}/members/${gone.member}`, { method: "DELETE", token: hostToken })).status).toBe(204);
+
+    const host = await authed(room, hostToken);
+    const seen: Msg[] = [];
+    for (;;) {
+      try {
+        seen.push(await host.next(300));
+      } catch {
+        break;
+      }
+    }
+    expect(seen.map((f) => [f.type, f.member ?? f.from, f.body])).toEqual([
+      ["member", keep.member, ""],
+      ["send", keep.member, "from keep"],
+    ]);
+  });
+
   it("revoke cuts the socket and the token stops working", async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken);
     const gc = await authed(room, g.token);
-    const host = await authed(room, hostToken);
+    const host = await authed(room, hostToken, 1);
     // Revoke, then have the revoked socket keep talking, as a client that withholds its close reply would.
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
       const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
