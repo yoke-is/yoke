@@ -57,7 +57,9 @@ page hands it to the app as `yoke://join/<room>#k=…&i=…`.
 
 The relay writes one frame itself. It sends a `member` frame when someone
 redeems an invite, so the host can offer Admit without polling `/members`.
-It is stored, so a host that was offline gets it on reconnect. The relay has no
+It is stored like any frame, so a host that reconnects within the backlog window
+gets it on replay. Invites last longer than the backlog, so after each `hello`
+the host reads `GET /members` once for anyone it missed. The relay has no
 room key, so this frame is plain, and the details sit beside an empty body:
 
 ```json
@@ -75,3 +77,5 @@ holds them) and receives nothing else; on admit it gets a second `hello` with
 a held member may have at most 20 `send` frames waiting.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller.
+Revoking a member removes all their frames, including `yjs` updates, so a
+future `yjs` client must resync full state after a revoke, not only replay.
