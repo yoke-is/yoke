@@ -32,7 +32,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     "add_project", "rename_project", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
-    "agent_press", "room_view", "room_create", "room_invite", "room_act",
+    "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
 ];
 
 /// A guest's answers come from the joined room, never from tools.
@@ -549,4 +549,22 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Yoke");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HOST_ONLY;
+
+    #[test]
+    fn every_command_that_acts_on_the_hosts_agents_is_host_only() {
+        let src = include_str!("lib.rs");
+        let handler = &src[src.find("generate_handler![").expect("handler list")..];
+        let handler = &handler[..handler.find(']').unwrap()];
+        for cmd in handler.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|c| c.starts_with("agent_")) {
+            // Display names are Yoke's own, read by guest and host alike.
+            if cmd != "agent_aliases" {
+                assert!(HOST_ONLY.contains(&cmd), "{cmd} acts on the host's agents but isn't in HOST_ONLY");
+            }
+        }
+    }
 }
