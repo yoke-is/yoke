@@ -169,15 +169,20 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
 
 impl HostRoom {
     pub fn new(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
-        let key = RoomKey::decode(&room.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
-        let h = HostRoom { path: path(app_dir, &room.project), room, key, closed: false };
+        let h = HostRoom::open(app_dir, room)?;
         h.save()?;
         Ok(h)
     }
 
+    fn open(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
+        let key = RoomKey::decode(&room.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        Ok(HostRoom { path: path(app_dir, &room.project), room, key, closed: false })
+    }
+
+    /// The saved room, read without writing anything.
     pub fn load(app_dir: &Path, project: &str) -> io::Result<Option<HostRoom>> {
         match std::fs::read_to_string(path(app_dir, project)) {
-            Ok(s) => Ok(Some(HostRoom::new(app_dir, serde_json::from_str(&s).map_err(io::Error::other)?)?)),
+            Ok(s) => Ok(Some(HostRoom::open(app_dir, serde_json::from_str(&s).map_err(io::Error::other)?)?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
