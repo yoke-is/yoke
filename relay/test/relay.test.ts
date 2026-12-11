@@ -331,10 +331,21 @@ describe("sockets", () => {
   it(`a held member can queue at most ${HELD_MAX} messages`, async () => {
     const { room, hostToken } = await createRoom();
     const g = await guest(room, hostToken, { admit: false });
+    const host = await authed(room, hostToken);
     const gc = await authed(room, g.token);
     for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: String(i) });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(String(i));
     gc.send({ type: "send", body: "one too many" });
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    await host.quiet();
+    await gc.quiet();
+
+    // Held messages older than the backlog window no longer count against the cap.
+    await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
+      state.storage.sql.exec("UPDATE frames SET ts = ?", Date.now() - BACKLOG_MS - 1000);
+    });
+    gc.send({ type: "send", body: "a day later" });
+    expect((await host.next()).body).toBe("a day later");
   });
 
   it("keeps at most BACKLOG_MAX frames", async () => {
@@ -350,6 +361,23 @@ describe("sockets", () => {
       );
     }
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
+  });
+
+  it("revoke also silences a socket that was already closing", async () => {
+    const { room, hostToken } = await createRoom();
+    const g = await guest(room, hostToken);
+    await authed(room, g.token);
+    const host = await authed(room, hostToken);
+    await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
+      const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
+      await relay.webSocketMessage(sock, "not json"); // the relay starts closing this socket
+      const res = await relay.fetch(
+        new Request(`https://room/members/${g.member}`, { method: "DELETE", headers: { authorization: `Bearer ${hostToken}` } }),
+      );
+      expect(res.status).toBe(204);
+      expect((sock.deserializeAttachment() as Msg).member).toBeUndefined();
+    });
+    await host.quiet();
   });
 
   it("revoke cuts the socket and the token stops working", async () => {

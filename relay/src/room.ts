@@ -156,7 +156,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
-      for (const ws of this.sockets(m[1])) {
+      // Every socket of theirs, including one already closing whose client withholds the close reply.
+      for (const ws of this.ctx.getWebSockets()) {
+        if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
         ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
         ws.close(4003, "revoked");
       }
@@ -243,6 +245,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (ws.readyState !== WebSocket.OPEN) return;
     const att = ws.deserializeAttachment() as Attachment;
     let msg: Record<string, unknown>;
     try {
@@ -275,7 +278,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.role === "guest" && !att.admitted) {
       if (type !== "send") return this.reject(ws, "not_admitted");
       const held = this.sql
-        .exec<{ n: number }>("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ?", att.member)
+        .exec<{ n: number }>(
+          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+          att.member,
+          Date.now() - BACKLOG_MS,
+        )
         .one().n;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");
     }
