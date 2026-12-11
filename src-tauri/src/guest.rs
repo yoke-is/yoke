@@ -299,7 +299,7 @@ impl GuestRoom {
 
     /// Forget a message the host refused or that failed.
     pub fn dismiss(&mut self, id: &str) {
-        self.j.outbox.retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held) | Some(Ack::Retry { .. })));
+        self.j.outbox.retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
         self.persist();
     }
 
@@ -308,7 +308,7 @@ impl GuestRoom {
         self.j
             .outbox
             .iter()
-            .filter(|p| matches!(p.ack, None | Some(Ack::Retry { .. })))
+            .filter(|p| p.ack.is_none())
             .map(|p| (p.id.clone(), self.frame(p)))
             .collect()
     }
@@ -369,27 +369,25 @@ impl GuestRoom {
         }
     }
 
-    /// Take in one frame from the relay. Returns ids whose ack says to send
-    /// them again.
-    pub fn on_frame(&mut self, f: Frame, now: Instant) -> Vec<String> {
+    /// Take in one frame from the relay.
+    pub fn on_frame(&mut self, f: Frame, now: Instant) {
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if f.from.as_deref() != Some(HOST) {
             if f.kind == "error" {
                 eprintln!("yoke: the relay refused a frame: {}", f.error.as_deref().unwrap_or("?"));
             }
-            return Vec::new();
+            return;
         }
         if f.seq.is_some_and(|s| s <= self.j.last_seq) {
-            return Vec::new();
+            return;
         }
         let body = f.body.clone().unwrap_or_default();
-        let mut again = Vec::new();
         match f.kind.as_str() {
             "presence" => {
                 if self.open_body::<serde_json::Value>("presence", &body).is_some() {
                     self.host_seen = Some(now);
                 }
-                return Vec::new();
+                return;
             }
             "event" => {
                 if let Some((id, e)) = self.open_body::<Event>("event", &body) {
@@ -408,9 +406,6 @@ impl GuestRoom {
                 }
                 if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body) {
                     if let Some(p) = self.j.outbox.iter_mut().find(|p| p.id == a.id && a.id == sealed_id) {
-                        if matches!(a.ack, Ack::Retry { .. }) {
-                            again.push(p.id.clone());
-                        }
                         p.ack = Some(a.ack);
                     }
                 }
@@ -423,7 +418,6 @@ impl GuestRoom {
         }
         self.prune();
         self.persist();
-        again
     }
 
     /// Drop sent messages once the thread shows them.
@@ -477,8 +471,9 @@ impl GuestRoom {
         }
     }
 
+    /// The shared beads; the host fits its snapshot to a frame as `{beads, omitted}`.
     pub fn beads(&self) -> serde_json::Value {
-        self.j.beads.clone().unwrap_or_else(|| serde_json::json!([]))
+        self.j.beads.as_ref().map(|b| b["beads"].clone()).filter(|b| b.is_array()).unwrap_or_else(|| serde_json::json!([]))
     }
 
     pub fn agents(&self) -> Option<serde_json::Value> {
@@ -486,7 +481,7 @@ impl GuestRoom {
     }
 
     pub fn has_beads(&self) -> bool {
-        self.j.beads.as_ref().and_then(|b| b.as_array()).is_some_and(|a| !a.is_empty())
+        self.beads().as_array().is_some_and(|a| !a.is_empty())
     }
 }
 
@@ -555,9 +550,7 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                             changed();
                         } else {
                             let presence = f.kind == "presence";
-                            for id in lock().on_frame(f, Instant::now()) {
-                                sent.remove(&id);
-                            }
+                            lock().on_frame(f, Instant::now());
                             if !presence {
                                 changed();
                             }

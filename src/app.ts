@@ -26,7 +26,7 @@ export interface Pending {
   text: string;
   context?: string;
   at: number;
-  ack: { status: "sent" | "waiting" | "held" | "refused" | "retry" | "failed"; message?: string; error?: string } | null;
+  ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
 }
 export interface GuestView {
   room: string;
