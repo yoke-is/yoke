@@ -277,9 +277,12 @@ fn session(
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
                             online.store(true, Ordering::Relaxed);
-                            // Invites outlive the backlog: catch anyone whose `member` frame aged out.
-                            if let Err(e) = lock().refresh(members) {
-                                eprintln!("yoke: listing room members: {e}");
+                            changed();
+                            // Invites outlive the backlog: catch anyone whose `member` frame
+                            // aged out. Read without the room locked, as it can be slow.
+                            match members.list() {
+                                Ok(list) => lock().merge(list),
+                                Err(e) => eprintln!("yoke: listing room members: {e}"),
                             }
                             changed();
                         }
@@ -408,7 +411,12 @@ mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         h.admit("m1", &sous, &sam()).1.unwrap();
-        let frames: Vec<Frame> = (1..=3).map(|n| send(&h, n, "m1", &format!("c{n}"), serde_json::json!({"text": format!("message {n}")}))).collect();
+        let mut frames: Vec<Frame> = (1..=3).map(|n| send(&h, n, "m1", &format!("c{n}"), serde_json::json!({"text": format!("message {n}")}))).collect();
+        // A redeem announced between the two sockets: the third message moves up a seq.
+        frames[2].seq = Some(4);
+        frames.insert(2, Frame { v: 1, seq: Some(3), from: Some("relay".into()), kind: "member".into(), body: Some(String::new()), member: Some("m6".into()), name: Some("Ada".into()), ..Frame::default() });
+        // Listed by the relay but never announced in this backlog.
+        let listed = crate::room::tests::FakeMembers(vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m5".into(), name: "Lee".into(), admitted: false }]);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut room = h.room.clone();
         room.relay = format!("http://{}", l.local_addr().unwrap());
@@ -426,13 +434,15 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 (first, second)
             });
-            run(&room, &sous, &sam(), &url, &rx, &stop, &online, &|| {});
+            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| {});
             relay.join().unwrap()
         });
         let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
         assert_eq!(sent, vec!["message 1", "message 2", "message 3"]);
         let h = room.lock().unwrap();
-        assert_eq!(h.room.last_seq, 3);
+        assert_eq!(h.room.last_seq, 4);
+        let ids: Vec<(&str, bool)> = h.room.members.iter().map(|m| (m.id.as_str(), m.admitted)).collect();
+        assert_eq!(ids, vec![("m1", true), ("m5", false), ("m6", false)]);
         assert_eq!(acks(&h, &relay.0).len(), 2);
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
