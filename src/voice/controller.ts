@@ -116,14 +116,20 @@ export type LogEvent = (typeof LOG_EVENTS)[number];
 export const LOG_FIELDS = ["words", "ms"] as const;
 export type LogData = Partial<Record<(typeof LOG_FIELDS)[number], number>>;
 
-/** `text` after its leading words match `taken` (ignoring case and punctuation); null when the
- *  decoder revised those words, so what follows can't be placed. */
+/** `text` after its leading words line up with `taken` (ignoring case and punctuation); null
+ *  when they don't, so what follows can't be placed. Interims are cut mid-utterance and later
+ *  decodes revise them, so the last taken word may be the start of a longer one ("ta" for
+ *  "talk") and one other word may differ. */
 export function afterTaken(text: string, taken: string): string | null {
   const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const t = taken.split(/\s+/).filter(Boolean);
+  const t = taken.split(/\s+/).filter(Boolean).map(norm);
   const w = text.trim().split(/\s+/).filter(Boolean);
-  if (w.length < t.length || t.some((x, i) => norm(x) !== norm(w[i]))) return null;
-  return w.slice(t.length).join(" ");
+  if (w.length < t.length) return null;
+  const differ = t.filter((x, i) => {
+    const d = norm(w[i]);
+    return x !== d && !(i === t.length - 1 && x && d.startsWith(x));
+  }).length;
+  return differ <= Math.min(1, t.length - 1) ? w.slice(t.length).join(" ") : null;
 }
 
 export function joinTranscript(draft: string, text: string): string {
@@ -415,16 +421,20 @@ export class VoiceController {
         this.s.interim = this.taken === null ? e.text.trim() : (afterTaken(e.text, this.taken) ?? "");
         this.o.onDraftReplaced?.(joinTranscript(this.s.draft, this.s.interim));
         break;
-      case "partial":
+      case "partial": {
         this.log("partial", { words: wordCount(e.text) });
         this.s.interim = "";
         const fresh = this.taken === null ? e.text : (afterTaken(e.text, this.taken) ?? "");
         this.taken = null;
-        this.s.draft = joinTranscript(this.s.draft, fresh);
-        this.s.pauseWontSend = false;
-        this.timer = noteTranscript(this.timer, this.s.draft, now);
+        // Nothing new beyond words already taken: the draft is as the user left it.
+        if (fresh.trim()) {
+          this.s.draft = joinTranscript(this.s.draft, fresh);
+          this.s.pauseWontSend = false;
+          this.timer = noteTranscript(this.timer, this.s.draft, now);
+        }
         this.o.onDraftReplaced?.(this.s.draft);
         break;
+      }
       case "speech-end":
         this.log("speech-end", { words: wordCount(this.s.draft) });
         this.taken = null;

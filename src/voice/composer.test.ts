@@ -101,6 +101,18 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(box()).toBe("I should be able to just talk to it. Here it is. Done.");
   });
 
+  it("words a failed send handed back don't auto-send when their own segment closes", async () => {
+    const { vc, sent, emit } = await mount(true);
+    for (const e of unbrokenSpeech) emit(e);
+    vc.controller.sendNow();
+    await flush();
+    emit({ type: "speaking", speaking: false });
+    emit({ type: "partial", text: "I should be able to just talk to it. Here it is." });
+    emit({ type: "speech-end" });
+    expect(vc.controller.view().countdown).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
   it("a taken segment that decodes to nothing ends at its speech-end", async () => {
     const { vc, box, emit } = await mount();
     emit({ type: "interim", text: "Hmm okay" });

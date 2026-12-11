@@ -110,8 +110,13 @@ describe("afterTaken", () => {
     expect(afterTaken("Ship it.", "Ship it")).toBe("");
   });
   it("returns null when the decoder revised the taken words", () => {
-    expect(afterTaken("Skip it, then the deck.", "Ship it")).toBeNull();
     expect(afterTaken("Ship", "Ship it")).toBeNull();
+    expect(afterTaken("Skip the, then the deck.", "Ship it")).toBeNull();
+    expect(afterTaken("Ship", "Skip")).toBeNull();
+  });
+  it("tolerates a cut-off last word and one revised word", () => {
+    expect(afterTaken("I should be able to talk to it.", "I should be able to ta")).toBe("to it.");
+    expect(afterTaken("I could be able to talk to it.", "I should be able to talk")).toBe("to it.");
   });
 });
 
