@@ -24,8 +24,8 @@ use tungstenite::Message;
 /// No word from the host for this long while connected: "Host offline". The
 /// host beats every 5 s, but between its slower kitchen reads.
 pub const HOST_GONE_AFTER: Duration = Duration::from_secs(40);
-/// Under the relay's 256 KiB frame body, after sealing and base64.
-const TEXT_MAX: usize = 150 * 1024;
+/// The relay's limit on a frame body, as sealed and encoded.
+const BODY_MAX: usize = 256 * 1024;
 const FILE: &str = "guest.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -81,6 +81,10 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     } else {
         let (scheme, rest) = head.split_once("://").filter(|(s, _)| *s == "https" || *s == "http").ok_or_else(bad)?;
         let (host, path) = rest.split_once('/').ok_or_else(bad)?;
+        // Userinfo ("user@host") could make a public host read as a private one.
+        if host.contains('@') {
+            return Err(bad());
+        }
         if scheme == "http" && !private(host) {
             return Err("This invite link isn't secure (http). Ask the host for an https link.".into());
         }
@@ -281,10 +285,11 @@ impl GuestRoom {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
         }
-        if text.len() + context.map_or(0, str::len) > TEXT_MAX {
+        self.j.outbox.push(Pending { id: new_id(), text: text.into(), context: context.map(str::to_string), at: now_ms(), ack: None });
+        if self.frame(self.j.outbox.last().unwrap()).body.map_or(0, |b| b.len()) > BODY_MAX {
+            self.j.outbox.pop();
             return Err("That's too long to send in one message.".into());
         }
-        self.j.outbox.push(Pending { id: new_id(), text: text.into(), context: context.map(str::to_string), at: now_ms(), ack: None });
         // Not kept, not sent: the window gives the text back.
         self.save().map_err(|e| {
             self.j.outbox.pop();
@@ -304,15 +309,17 @@ impl GuestRoom {
             .outbox
             .iter()
             .filter(|p| matches!(p.ack, None | Some(Ack::Retry { .. })))
-            .map(|p| {
-                let mut body = serde_json::json!({"text": p.text});
-                if let Some(c) = &p.context {
-                    body["context"] = c.clone().into();
-                }
-                let sealed = self.key.seal("send", &self.j.room, &p.id, body.to_string().as_bytes());
-                (p.id.clone(), Frame { v: 1, kind: "send".into(), body: Some(sealed), ..Frame::default() })
-            })
+            .map(|p| (p.id.clone(), self.frame(p)))
             .collect()
+    }
+
+    fn frame(&self, p: &Pending) -> Frame {
+        let mut body = serde_json::json!({"text": p.text});
+        if let Some(c) = &p.context {
+            body["context"] = c.clone().into();
+        }
+        let sealed = self.key.seal("send", &self.j.room, &p.id, body.to_string().as_bytes());
+        Frame { v: 1, kind: "send".into(), body: Some(sealed), ..Frame::default() }
     }
 
     /// The relay's `hello`: connected, and whether the host has admitted us.
@@ -957,6 +964,7 @@ mod tests {
         assert!(!d.path().join("guest").join(FILE).exists());
         let key = RoomKey::random().encode();
         assert!(parse_link(&format!("http://relay.example.com/join/{ROOM}#k={key}&i=a"), "").unwrap_err().contains("https"));
+        assert!(parse_link(&format!("http://127.0.0.1:x@relay.example.com/join/{ROOM}#k={key}&i=a"), "").is_err(), "userinfo");
         for ok in ["localhost:8787", "127.0.0.1:8787", "192.168.1.5:8787", "100.109.68.74:8787"] {
             assert!(parse_link(&format!("http://{ok}/join/{ROOM}#k={key}&i=a"), "").is_ok(), "{ok}");
         }
@@ -966,8 +974,10 @@ mod tests {
     fn a_message_too_long_for_the_relay_is_refused_up_front() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut g) = pair(d.path());
-        assert!(g.queue(&"x".repeat(TEXT_MAX + 1), None).is_err());
+        // Short enough as typed, too long once its quotes are escaped and the whole sealed.
+        assert!(g.queue(&"\"".repeat(BODY_MAX / 2), None).is_err());
         assert!(g.j.outbox.is_empty());
+        g.queue(&"x".repeat(BODY_MAX / 2), None).unwrap();
     }
 
     #[test]
@@ -980,6 +990,66 @@ mod tests {
         assert!(!h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "unchanged: not sent again");
         h.admit("m1", &sous, &sam()).1.unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "sent again for the new guest");
+    }
+
+    /// A relay stand-in: takes one socket, checks its auth frame, says hello, then runs `then`.
+    fn stand_in(l: &std::net::TcpListener, then: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>)) {
+        let (tcp, _) = l.accept().unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        let auth: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(auth["type"], "auth");
+        then(&mut ws);
+    }
+
+    fn close(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, reason: &str) {
+        use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        ws.close(Some(CloseFrame { code: CloseCode::from(4001), reason: reason.into() })).unwrap();
+        while ws.read().is_ok() {}
+    }
+
+    #[test]
+    fn an_auth_timeout_reconnects_but_unauthorized_means_removed_and_admit_resends() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        g.queue("hello host", None).unwrap();
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        let hello = |admitted: bool| Message::text(serde_json::json!({"v": 1, "type": "hello", "member": "m1", "role": "guest", "admitted": admitted, "seq": 0}).to_string());
+        let sends = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                stand_in(&l, |ws| close(ws, "auth timeout"));
+                let mut ids = Vec::new();
+                stand_in(&l, |ws| {
+                    let id = |m: Message| m.to_text().unwrap().contains("\"send\"");
+                    ws.send(hello(false)).unwrap();
+                    ids.push(id(ws.read().unwrap()));
+                    // Admitted: what the relay may have refused goes again on this socket.
+                    ws.send(hello(true)).unwrap();
+                    ids.push(id(ws.read().unwrap()));
+                    close(ws, "unauthorized");
+                });
+                ids
+            });
+            run(&room, &url, &stop, &|| {});
+            relay.join().unwrap()
+        });
+        assert_eq!(sends, [true, true]);
+        let g = room.lock().unwrap();
+        assert!(g.j.removed && g.j.admitted, "removed only by the second close");
+    }
+
+    #[test]
+    fn hosting_sets_an_unreadable_room_aside() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE), "{torn").unwrap();
+        let g = Guest::new(d.path().to_path_buf());
+        g.start(Arc::new(|| {}));
+        assert!(g.view().is_none());
+        g.choose_host().unwrap();
+        assert_eq!((g.mode(), launch_mode(d.path())), (Mode::Host, Mode::Host));
+        assert!(d.path().join("guest.unreadable.json").exists());
     }
 
     #[test]

@@ -397,7 +397,7 @@ impl HostRoom {
         };
         m.admitted = true;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
-        self.room.snapshots.clear();
+        self.forget_snapshots();
         self.persist();
         if self.room.hold {
             let ids: Vec<String> = self.room.held.iter().filter(|h| h.member == member).map(|h| h.id.clone()).collect();
@@ -518,6 +518,11 @@ impl HostRoom {
         self.room.shown = events.len();
         self.persist();
         out
+    }
+
+    /// Send both snapshots again at the next round, changed or not.
+    pub fn forget_snapshots(&mut self) {
+        self.room.snapshots.clear();
     }
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.

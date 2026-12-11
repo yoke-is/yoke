@@ -255,7 +255,8 @@ class Board {
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
-        h("h3", {}, `Comments (${data.comments.length})`),
+        // The host's snapshot carries no comments: say so rather than count none.
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
         ),
