@@ -248,6 +248,13 @@ mod tests {
         // Answered and recorded: the next poll doesn't record it again.
         let again = t.poll(&rig.bridge, "T").unwrap();
         assert_eq!(again.events.len(), polled.events.len());
+
+        // An unreadable project list: still the thread back, one error per open message.
+        fs::write(rig.bridge.store().dir().join("projects.json"), "{ torn").unwrap();
+        let blind = t.poll(&rig.bridge, "T").unwrap();
+        assert_eq!(blind.events.len(), polled.events.len());
+        let failed: Vec<_> = blind.errors.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(failed, vec![b.as_str(), "GONE"]);
     }
 
     #[test]
