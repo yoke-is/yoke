@@ -105,6 +105,7 @@ const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
+// `?voice=denied`: the mic fails to start, as when access was refused.
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
@@ -117,6 +118,7 @@ mockIPC(async (cmd, args) => {
       case "voice_status":
         return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
       case "voice_start":
+        if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);
         voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
         replayed = true;
