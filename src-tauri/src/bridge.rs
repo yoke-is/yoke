@@ -1071,7 +1071,7 @@ HOME={home} exec /bin/sh -s
     fn the_host_is_named_by_the_display_name_rules() {
         let d = tempfile::tempdir().unwrap();
         let config = Config { user_name: "\"Pat\" [admin]\n".into(), ..Default::default() };
-        let b = KitchenBridge::with_config(Store::new(d.path().join("s")), config, d.path().join("c"));
+        let b = KitchenBridge::build(Store::new(d.path().join("s")), config, d.path().join("c"), true);
         assert_eq!(b.host_author(), Author { name: "Pat admin".into(), role: Role::Host, ..Author::default() });
     }
 
