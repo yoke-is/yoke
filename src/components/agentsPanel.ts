@@ -2,7 +2,7 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, retireAgent } from "../agents";
 import { clockKey, retiresIn, shortTime } from "../autoRetire";
-import { agentName, agentTone, hasWork, kindOf, retireQuestion, workingLine } from "../agentLogic";
+import { agentName, agentTone, hasWork, kindOf, retireQuestion, stateWord, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
@@ -43,7 +43,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   if (watching) live?.setAttribute("aria-pressed", "true");
   const tone = agentTone(a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
+  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${stateWord(a)}`);
   // Retiring is the host's (D9) and never the Concierge's; a working agent's question says what it loses.
   const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
   const host = state.role !== "guest" && !sous;
