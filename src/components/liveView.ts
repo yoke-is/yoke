@@ -199,6 +199,8 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
   let busy = false;
   /** The line whose Enter failed; Press Enter expects its tail on screen. */
   let unsent = "";
+  /** Why its Enter failed, shown again once a later notice is done. */
+  let unsentWhy = "";
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
     busy = true;
@@ -211,25 +213,29 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
       void peek();
     }
   };
-  const say = (msg: string, offerEnter: boolean) => {
-    text.textContent = msg;
-    press.hidden = !offerEnter;
+  /** Show `msg`, else the pending line's reason; Press Enter stays while a line is pending. */
+  const say = (msg?: string) => {
+    text.textContent = msg ?? (unsent ? unsentWhy : "");
+    press.hidden = !unsent;
+  };
+  const pend = (line: string, why: string) => {
+    unsent = line;
+    unsentWhy = why;
+    say();
   };
   input.addEventListener("paste", (ev) => {
     const file = [...(ev.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
     if (!file) return;
     ev.preventDefault();
-    // A line whose Enter failed keeps its Press Enter through a paste.
-    const before = { msg: text.textContent ?? "", pending: unsent !== "" };
-    if (busy) return say("Still sending: paste the image again in a moment.", before.pending);
+    if (busy) return say("Still sending: paste the image again in a moment.");
     void act(async () => {
-      say("Saving the image…", before.pending);
+      say("Saving the image…");
       try {
         const path = await call<string>("agent_paste_image", { id: p.id, cook, base64: await base64Of(file), ext: file.type.slice(6).replace("jpeg", "jpg") });
         insertAtCaret(input, path);
-        say(before.msg, before.pending);
+        say();
       } catch (e) {
-        say(`Couldn't paste the image: ${(e as UiError).message}`, before.pending);
+        say(`Couldn't paste the image: ${(e as UiError).message}`);
       }
     });
   });
@@ -243,10 +249,9 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
         const o = typedOutcome(who, t);
-        unsent = o.retry ? line : "";
-        say(o.text, o.retry);
+        pend(o.retry ? line : "", o.text);
       } catch (e) {
-        say(`It didn't type: ${(e as UiError).message}`, false);
+        say(`It didn't type: ${(e as UiError).message}`);
       }
     });
   });
@@ -254,13 +259,11 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
     void act(async () => {
       try {
         await call("agent_press", { id: p.id, cook, text: unsent });
-        unsent = "";
-        say("", false);
+        pend("", "");
       } catch (e) {
         const err = e as UiError;
         const o = enterFailed(err.kind, err.message);
-        if (!o.retry) unsent = "";
-        say(o.text, o.retry);
+        pend(o.retry ? unsent : "", o.text);
       }
     }),
   );

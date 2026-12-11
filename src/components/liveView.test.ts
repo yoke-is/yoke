@@ -7,6 +7,11 @@ vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
+const pasteOf = (name: string) => {
+  const ev = new Event("paste", { cancelable: true });
+  Object.defineProperty(ev, "clipboardData", { value: { files: [new File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" })] } });
+  return ev;
+};
 
 // The screen's scroll box, which happy-dom doesn't lay out: 1500 px of text in 400.
 Object.defineProperty(HTMLPreElement.prototype, "clientHeight", { configurable: true, get: () => 400 });
@@ -63,9 +68,7 @@ describe("live view", () => {
     const input = el.querySelector<HTMLInputElement>(".live-input")!;
     input.value = "look at";
     input.setSelectionRange(7, 7);
-    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
-    const paste = new Event("paste", { cancelable: true });
-    Object.defineProperty(paste, "clipboardData", { value: { files: [file] } });
+    const paste = pasteOf("shot.png");
     input.dispatchEvent(paste);
     await vi.waitFor(() => expect(input.value).toBe("look at /tmp/yoke-paste-1.png "));
     expect(paste.defaultPrevented).toBe(true);
@@ -85,10 +88,22 @@ describe("live view", () => {
     input.value = "deploy";
     input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(press.hidden).toBe(false));
-    const paste = new Event("paste", { cancelable: true });
-    Object.defineProperty(paste, "clipboardData", { value: { files: [new File([new Uint8Array([1])], "a.png", { type: "image/png" })] } });
-    input.dispatchEvent(paste);
+    input.dispatchEvent(pasteOf("a.png"));
     await vi.waitFor(() => expect(input.value).toContain("/tmp/yoke-paste-2.png"));
+    expect(press.hidden).toBe(false);
+    const why = () => el.querySelector(".live-note span")!.textContent;
+    expect(why()).toMatch(/Enter didn't go through/);
+    // A failed paste, then a good one: the stale paste error doesn't come back.
+    call.mockImplementationOnce(async () => Promise.reject({ kind: "failed", message: "disk full" }));
+    input.dispatchEvent(pasteOf("b.png"));
+    await vi.waitFor(() => expect(why()).toMatch(/disk full/));
+    input.dispatchEvent(pasteOf("c.png"));
+    await vi.waitFor(() => expect(why()).toMatch(/Enter didn't go through/));
+    // A rejected line keeps the pending line's Press Enter.
+    call.mockImplementationOnce(async () => Promise.reject({ kind: "unreachable", message: "can't reach imac" }));
+    input.value = "again";
+    input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(why()).toMatch(/It didn't type/));
     expect(press.hidden).toBe(false);
     lv.closeLive();
   });
