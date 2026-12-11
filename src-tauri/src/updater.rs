@@ -1,0 +1,178 @@
+//! Auto-update. A check fetches the signed `latest.json`, downloads a newer release, makes sure
+//! the bundle is signed by this app's own Developer ID team and notarized, and holds it in memory
+//! until the user chooses "Restart to update".
+//!
+//! Installing replaces the bundle on disk, and macOS ties a microphone grant to the bundle the
+//! process was launched from, so a running Yoke whose bundle was swapped underneath it loses the
+//! mic. The install therefore happens only on the way into a restart, never in the background.
+//! An update that is never applied costs one repeated download at the next launch.
+//!
+//! The plugin itself checks the minisign signature, installs only a strictly newer version, and
+//! (with `requireSignedVersion`) only the version the signature was made for.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Serialize;
+use tauri::async_runtime::Mutex;
+use tauri::{AppHandle, Runtime, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// A downloaded, vetted update waiting for a restart. The lock also makes overlapping checks
+/// (launch and a click) share one download: the second waits, then finds it staged.
+#[derive(Default)]
+pub struct Staged(Mutex<Option<(Update, Vec<u8>)>>);
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Outcome {
+    UpToDate,
+    Ready { version: String },
+    Error { message: String },
+}
+
+#[tauri::command]
+pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
+    let mut slot = staged.0.lock().await;
+    if let Some((update, _)) = slot.as_ref() {
+        return Ok(Outcome::Ready { version: update.version.clone() });
+    }
+    Ok(match fetch(&app).await {
+        Ok(None) => Outcome::UpToDate,
+        Ok(Some((update, bytes))) => {
+            let version = update.version.clone();
+            *slot = Some((update, bytes));
+            Outcome::Ready { version }
+        }
+        Err(message) => Outcome::Error { message },
+    })
+}
+
+/// Replace the bundle with the staged update and start it.
+#[tauri::command]
+pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
+    let slot = staged.0.lock().await;
+    let (update, bytes) = slot.as_ref().ok_or("no update is ready")?;
+    update.install(bytes).map_err(|e| e.to_string())?;
+    app.restart()
+}
+
+async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
+    let s = |e: &dyn std::fmt::Display| e.to_string();
+    let team = app_bundle()
+        .and_then(|b| team_of(&codesign_info(&b)))
+        .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
+    let updater = app.updater().map_err(|e| s(&e))?;
+    let Some(update) = updater.check().await.map_err(|e| s(&e))? else {
+        return Ok(None);
+    };
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| s(&e))?;
+    let copy = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || vet(&copy, &team))
+        .await
+        .map_err(|e| s(&e))??;
+    Ok(Some((update, bytes)))
+}
+
+/// `…/Yoke.app` when running from an app bundle.
+fn app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let app = exe.ancestors().nth(3)?;
+    (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+/// Unpack the update and check what Gatekeeper and codesign say about it.
+fn vet(tar_gz: &[u8], team: &str) -> Result<(), String> {
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Gone(std::env::temp_dir().join(format!("yoke-update-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
+    let archive = dir.0.join("update.tar.gz");
+    std::fs::write(&archive, tar_gz).map_err(|e| e.to_string())?;
+    let untar = Command::new("/usr/bin/tar").arg("-xzf").arg(&archive).arg("-C").arg(&dir.0).status();
+    if !untar.is_ok_and(|s| s.success()) {
+        return Err("the update could not be unpacked".into());
+    }
+    let app = std::fs::read_dir(&dir.0)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|x| x == "app"))
+        .ok_or("the update holds no app")?;
+    let verified = Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep"]).arg(&app).status();
+    if !verified.is_ok_and(|s| s.success()) {
+        return Err("the update's signature is not valid".into());
+    }
+    match team_of(&codesign_info(&app)) {
+        Some(t) if t == team => {}
+        other => return Err(format!("the update is signed by {}, not by this app's team {team}", other.as_deref().unwrap_or("no team"))),
+    }
+    let spctl = Command::new("/usr/sbin/spctl").args(["-a", "-t", "exec", "-vv"]).arg(&app).output();
+    let said = spctl.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
+    if !notarized(&said) {
+        return Err("Gatekeeper doesn't accept the update as notarized".into());
+    }
+    Ok(())
+}
+
+fn codesign_info(app: &Path) -> String {
+    Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=2"])
+        .arg(app)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+        .unwrap_or_default()
+}
+
+/// The Developer ID team in `codesign -dv` output; none for ad-hoc signatures.
+pub fn team_of(info: &str) -> Option<String> {
+    info.lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != "not set")
+        .map(str::to_string)
+}
+
+/// Whether `spctl -a -vv` accepted the app as a notarized Developer ID app.
+pub fn notarized(spctl: &str) -> bool {
+    let mut lines = spctl.lines().map(str::trim);
+    lines.clone().next().is_some_and(|l| l.ends_with(": accepted")) && lines.any(|l| l == "source=Notarized Developer ID")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn team_comes_from_codesign_and_ad_hoc_has_none() {
+        let signed = "Executable=/A/Yoke.app/Contents/MacOS/yoke\nIdentifier=is.yoke.app\nTeamIdentifier=ABCDE12345\nSealed Resources version=2";
+        assert_eq!(team_of(signed).as_deref(), Some("ABCDE12345"));
+        assert_eq!(team_of("Signature=adhoc\nTeamIdentifier=not set"), None);
+        assert_eq!(team_of("code object is not signed at all"), None);
+    }
+
+    #[test]
+    fn only_a_notarized_developer_id_app_passes() {
+        assert!(notarized("/t/Yoke.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: X (T)"));
+        assert!(!notarized("/t/Yoke.app: accepted\nsource=Unnotarized Developer ID"));
+        assert!(!notarized("/t/Yoke.app: rejected\nsource=Notarized Developer ID"));
+        assert!(!notarized(""));
+    }
+
+    #[test]
+    fn outcomes_reach_the_ui_tagged() {
+        let json = |o: Outcome| serde_json::to_string(&o).unwrap();
+        assert_eq!(json(Outcome::UpToDate), r#"{"kind":"up-to-date"}"#);
+        assert_eq!(json(Outcome::Ready { version: "0.2.0".into() }), r#"{"kind":"ready","version":"0.2.0"}"#);
+        assert_eq!(json(Outcome::Error { message: "x".into() }), r#"{"kind":"error","message":"x"}"#);
+    }
+}

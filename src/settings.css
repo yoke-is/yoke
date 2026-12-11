@@ -16,3 +16,4 @@
 .settings .try-log li.me { background: var(--ink); color: var(--paper); align-self: flex-end; }
 .settings .try-log li.note { background: none; color: var(--ink-2); padding: 0 2px; }
 .settings .try-log li.error { background: #fdecea; color: var(--danger); }
+.settings label.check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
