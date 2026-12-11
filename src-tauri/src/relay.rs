@@ -277,6 +277,14 @@ fn session(
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
                             online.store(true, Ordering::Relaxed);
+                            // Invites outlive the backlog: catch anyone whose `member` frame aged out.
+                            if let Err(e) = lock().refresh(members) {
+                                eprintln!("yoke: listing room members: {e}");
+                            }
+                            changed();
+                        }
+                        Ok(f) if f.kind == "member" => {
+                            lock().on_frame(f, sous, members);
                             changed();
                         }
                         Ok(f) => {
