@@ -15,10 +15,26 @@ Needs Rust (stable), Node 20+, and the Tauri CLI (`cargo install tauri-cli --ver
 ```sh
 npm install
 cargo tauri dev --features voice     # run with hot reload
-cargo tauri build --features voice   # unsigned Yoke.app in src-tauri/target/release/bundle/macos/
+cargo tauri build --features voice   # ad-hoc signed Yoke.app and DMG under src-tauri/target/release/bundle/
 ```
 
-Leave out `--features voice` for a build without voice input (see below).
+Leave out `--features voice` for a build without voice input (see below). Add `--bundles app` to
+skip the DMG; building it arranges its window through Finder, which macOS asks you to allow once.
+
+## Signed releases
+
+A build for other Macs is signed with a Developer ID certificate, notarized by Apple and stapled,
+so Gatekeeper opens it without a warning. On your Mac, with the certificate in your keychain and a
+`notarytool` keychain profile named `yoke-notary` (the script prints how to create one):
+
+```sh
+APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]
+```
+
+It builds with voice, signs, checks the signature, notarizes the DMG, staples the app and the DMG,
+and checks Gatekeeper accepts both. The [Release workflow](.github/workflows/release.yml) does the
+same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
+file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
