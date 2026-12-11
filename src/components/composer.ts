@@ -9,6 +9,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
+import { toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -113,10 +114,10 @@ function build(): Built {
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
-        if (state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-        if (failed) {
-          console.error("send failed", failed.error);
-          if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, "It didn't send.");
+        if (failed) console.error("send failed", failed.error);
+        if (state.projects.some((x) => x.id === p.id)) {
+          drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
+          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error).message);
         }
         render();
         return;
