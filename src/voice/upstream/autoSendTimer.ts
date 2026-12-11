@@ -2,8 +2,9 @@
 // Original paths: apps/desktop/src/voice/autoSendTimer.ts and (the threshold floor) sendMode.ts
 // Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-sparkle
 // at the repository root. "Sparkle" is a trademark of its owners; Yoke does not use it.
-// Modified for Yoke: trimmed to the parts Yoke uses (no pause/restart, no announcements), the
-// threshold floor moved in from sendMode.ts, and comments rewritten.
+// Modified for Yoke: trimmed to the parts Yoke uses (no restart, no announcements), the
+// threshold floor moved in from sendMode.ts, and comments rewritten. The pause (pausedAt,
+// clockAt, pauseCountdown, resumeCountdown) is from drodio/sparkle @ 6fe7be4d.
 
 // The Speak-mode auto-send countdown: a MOVING THRESHOLD, not a fixed delay.
 //
@@ -93,8 +94,16 @@ export interface AutoSendState {
    * {@link THRESHOLD_DROP_GRACE_MS} window closes. Absolute, so a second drop can't extend it.
    */
   fireNoEarlierThan: number | null;
+  /** When the clock was frozen by the user working in the box; null while it runs. Every reader
+   *  of elapsed time measures at {@link clockAt}, so nothing drains or goes stale while paused. */
+  pausedAt: number | null;
   /** The user typed into this draft; it keeps the typed-edit floor until the draft is sent. */
   handEdited: boolean;
+}
+
+/** The instant the clock reads: frozen while paused, `now` otherwise. */
+function clockAt(state: AutoSendState, now: number): number {
+  return state.pausedAt ?? now;
 }
 
 /** The threshold this state is measured against; every reader goes through here. */
@@ -109,6 +118,7 @@ export function initialState(): AutoSendState {
     tier: "verylow",
     silenceStartedAt: null,
     fireNoEarlierThan: null,
+    pausedAt: null,
     handEdited: false,
   };
 }
@@ -139,7 +149,7 @@ export function noteTranscript(
   const tier = confidence(transcript);
   const next: AutoSendState = { ...state, transcript, tier };
   if (next.silenceStartedAt === null) return next;
-  const elapsed = now - next.silenceStartedAt;
+  const elapsed = clockAt(next, now) - next.silenceStartedAt;
   if (elapsed < settleThresholdMs(tier, next.handEdited)) next.fireNoEarlierThan = null;
   else if (state.fireNoEarlierThan === null) next.fireNoEarlierThan = now + THRESHOLD_DROP_GRACE_MS;
   return next;
@@ -168,7 +178,29 @@ export function noteSpeechResumed(state: AutoSendState): AutoSendState {
 /** Silence accumulated so far, or 0 when no clock runs. */
 export function elapsedMs(state: AutoSendState, now: number): number {
   if (state.silenceStartedAt === null) return 0;
-  return Math.max(0, now - state.silenceStartedAt);
+  return Math.max(0, clockAt(state, now) - state.silenceStartedAt);
+}
+
+/**
+ * The user is working in the box: freeze the clock without cancelling it. Idempotent, so a
+ * second gesture can't move the freeze later and hand back silence counted in between.
+ */
+export function pauseCountdown(state: AutoSendState, now: number): AutoSendState {
+  if (state.pausedAt !== null) return state;
+  return { ...state, pausedAt: now };
+}
+
+/**
+ * Unfreeze. A running countdown restarts from a full threshold rather than where it stopped:
+ * the draft changed while it was frozen, and a send the instant the user stops typing would be
+ * a surprise.
+ */
+export function resumeCountdown(state: AutoSendState, now: number): AutoSendState {
+  if (state.pausedAt === null) return state;
+  if (state.phase !== "counting" || state.silenceStartedAt === null) {
+    return { ...state, pausedAt: null };
+  }
+  return { ...state, pausedAt: null, silenceStartedAt: now, fireNoEarlierThan: null };
 }
 
 /** The user typed into the draft: floor its threshold until it is sent. Starts no clock. */
@@ -180,8 +212,9 @@ export function noteHandEdit(state: AutoSendState): AutoSendState {
 /** Time until the send fires, floored at 0; `Infinity` when nothing is counting. */
 export function remainingMs(state: AutoSendState, now: number): number {
   if (state.phase !== "counting" || state.silenceStartedAt === null) return Infinity;
-  const byThreshold = state.silenceStartedAt + thresholdFor(state) - now;
-  const byGrace = state.fireNoEarlierThan === null ? -Infinity : state.fireNoEarlierThan - now;
+  const at = clockAt(state, now);
+  const byThreshold = state.silenceStartedAt + thresholdFor(state) - at;
+  const byGrace = state.fireNoEarlierThan === null ? -Infinity : state.fireNoEarlierThan - at;
   // The grace can only delay a send, never bring it forward.
   return Math.max(0, Math.max(byThreshold, byGrace));
 }
@@ -191,7 +224,7 @@ export function remainingFraction(state: AutoSendState, now: number): number {
   if (state.phase !== "counting" || state.silenceStartedAt === null) return 1;
   const total = thresholdFor(state);
   if (total <= 0) return 0;
-  const left = Math.max(0, state.silenceStartedAt + total - now);
+  const left = Math.max(0, state.silenceStartedAt + total - clockAt(state, now));
   return Math.min(1, left / total);
 }
 
@@ -210,6 +243,7 @@ export function evaluate(state: AutoSendState, now: number): AutoSendDecision {
   if (state.phase !== "counting" || state.silenceStartedAt === null) {
     return { action: "wait", state };
   }
+  if (state.pausedAt !== null) return { action: "wait", state };
   // The draft was emptied mid-countdown: never send an empty message.
   if (state.transcript.trim() === "") {
     return {

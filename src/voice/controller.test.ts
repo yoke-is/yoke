@@ -139,16 +139,72 @@ describe("Speak mode", () => {
     expect(c.view().countdown).toBeNull();
   });
 
-  it("typing cancels the countdown", async () => {
+  it("typing pauses the countdown, then restarts it from a full wait", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship it." });
     fb.emit({ type: "speech-end" });
-    expect(c.view().countdown).not.toBeNull();
+    advance(1_500);
     c.typed("Ship it. Actually wait");
-    expect(c.view().countdown).toBeNull();
+    expect(c.view().countdown).toMatchObject({ paused: true });
+    expect(barState(c.view()).caption).toBe("Paused while you type");
+    for (let i = 0; i < 20; i++) {
+      advance(500);
+      c.typed(`Ship it. Actually wait ${i}`);
+    }
+    c.typed("Ship it. Actually wait, ship the memo.");
+    advance(900);
+    expect(sent).toEqual([]);
+    expect(c.view().countdown).toMatchObject({ paused: true });
+    advance(200);
+    expect(c.view().countdown).toMatchObject({ paused: false });
+    // Hand-edited: the 2 s full-stop wait is floored at 4 s, counted from the restart.
+    expect(c.view().countdown!.remainingMs).toBeGreaterThan(3_800);
+    advance(3_700);
+    expect(sent).toEqual([]);
+    advance(400);
+    expect(sent).toEqual(["Ship it. Actually wait, ship the memo."]);
+  });
+
+  it("moving the caret pauses the countdown too", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    advance(1_500);
+    c.gesture();
+    advance(900);
+    c.gesture();
+    advance(900);
+    expect(sent).toEqual([]);
+    expect(c.view().countdown).toMatchObject({ paused: true });
+    advance(200);
+    // Not hand-edited, so the full-stop wait stays 2 s.
+    expect(c.view().countdown!.remainingMs).toBeLessThanOrEqual(2_000);
+    advance(2_100);
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
+  it("typing into an idle box starts no countdown; the next pause sends with the 4 s floor", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    c.typed("Ship the memo.");
     advance(60_000);
     expect(sent).toEqual([]);
-    expect(c.view().draft).toBe("Ship it. Actually wait");
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "partial", text: "Today." });
+    fb.emit({ type: "speech-end" });
+    advance(3_800);
+    expect(sent).toEqual([]);
+    advance(300);
+    expect(sent).toEqual(["Ship the memo. Today."]);
+  });
+
+  it("waits longer for a sentence that doesn't sound finished", async () => {
+    const { fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo and" });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    advance(11_000);
+    expect(sent).toEqual(["Ship the memo and"]);
   });
 
   it("talking again cancels the countdown", async () => {
@@ -230,11 +286,9 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
   });
 
-  it("after typing, says to press Send rather than pause", async () => {
-    const { c, fb } = await setup("speak");
+  it("after typing, a pause still sends", async () => {
+    const { c } = await setup("speak");
     c.typed("Ship the memo today");
-    expect(barState(c.view()).hint).toBe("press Send");
-    fb.emit({ type: "partial", text: "and the deck." });
     expect(barState(c.view()).hint).toBe("pause to send");
   });
 
@@ -303,6 +357,81 @@ describe("hands-free sends (yoke-07q)", () => {
 
   it("logs only names the Rust side accepts", () => {
     expect({ events: [...LOG_EVENTS], fields: [...LOG_FIELDS] }).toEqual(voiceLog);
+  });
+});
+
+describe('spoken "send it"', () => {
+  const say = (fb: Awaited<ReturnType<typeof setup>>["fb"], text: string) => {
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text });
+    fb.emit({ type: "speech-end" });
+  };
+
+  it("at the end of an utterance, sends at once without the command", async () => {
+    const { fb, sent } = await setup("speak");
+    say(fb, "Ship the memo today. Send it.");
+    await flush();
+    expect(sent).toEqual(["Ship the memo today."]);
+    expect(fb.logged).toContain("send-command");
+  });
+
+  it("after a comma, drops the comma too", async () => {
+    const { fb, sent } = await setup("speak");
+    say(fb, "Ship the memo, send it");
+    await flush();
+    expect(sent).toEqual(["Ship the memo"]);
+  });
+
+  it("as its own utterance, sends what is already in the box", async () => {
+    const { c, fb, sent } = await setup("speak");
+    c.typed("Ship the memo");
+    say(fb, "Send it.");
+    await flush();
+    expect(sent).toEqual(["Ship the memo"]);
+    expect(c.view().draft).toBe("");
+  });
+
+  it("sends even with Auto-send off: it was asked for", async () => {
+    const { fb, sent } = await setup("speak", { autoSend: false });
+    say(fb, "Ship the memo. Send it.");
+    await flush();
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
+  it("alone in an empty box, sends nothing and leaves the box empty", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    say(fb, "Send it.");
+    await flush();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("");
+  });
+
+  it("is ordinary words mid-sentence, inside a clause, or asked", async () => {
+    for (const text of ["Send it to Bob tomorrow.", "Can you send it", "Did you send it?"]) {
+      const { c, fb, sent } = await setup("speak");
+      say(fb, text);
+      await flush();
+      expect(sent).toEqual([]);
+      expect(c.view().draft).toBe(text);
+      expect(fb.logged).not.toContain("send-command");
+    }
+  });
+
+  it("waits for the real pause, not the 8 s segment cut", async () => {
+    const { c, fb, sent } = await setup("speak");
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "partial", text: "Ship the memo. Send it" });
+    fb.emit({ type: "speech-end" });
+    await flush();
+    expect(sent).toEqual([]);
+    fb.emit({ type: "partial", text: "to Bob." });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo. Send it to Bob.");
   });
 });
 

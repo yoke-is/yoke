@@ -40,6 +40,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Reco
   return e;
 }
 
+/** Keys that move the caret or selection without typing: they pause the countdown like typing. */
+const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
 const localPrefs: Prefs = {
   get: (k) => {
     try {
@@ -187,7 +190,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     autosize();
     controller.typed(text.value);
   });
+  text.addEventListener("pointerdown", () => controller.gesture());
   text.addEventListener("keydown", (e) => {
+    if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     if (!disabled) controller.sendNow();
