@@ -84,6 +84,10 @@ describe("parseMarkdown inline", () => {
     expect(fast("*a ".repeat(20000))).toBeLessThan(1500);
     expect(fast("*a [ ".repeat(4000))).toBeLessThan(1500);
     expect(fast("*a ` ".repeat(4000))).toBeLessThan(1500);
+    // Backtick runs of distinct lengths, so none ever closes.
+    expect(fast(Array.from({ length: 300 }, (_, k) => "*a " + "`".repeat(k + 1)).join(" "))).toBeLessThan(1500);
+    expect(fast("[ ".repeat(60000))).toBeLessThan(1500);
+    expect(fast("**x " + "*a [ ".repeat(20000) + "**")).toBeLessThan(1500);
   });
 
   it("takes markers literally after 200 unclosed openers in one run of text", () => {

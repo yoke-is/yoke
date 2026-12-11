@@ -138,10 +138,23 @@ interface Scan {
   s: string;
   links: Map<number, Link | null>;
   codes: Map<number, number>;
+  /** For each position, the index of the next `]` that comes before the next newline, or -1. */
+  bracket: Int32Array;
+}
+
+function newScan(s: string): Scan {
+  const bracket = new Int32Array(s.length + 1).fill(-1);
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s[i];
+    bracket[i] = c === "]" ? i : c === "\n" ? -1 : (bracket[i + 1] ?? -1);
+  }
+  return { s, links: new Map(), codes: new Map(), bracket };
 }
 
 /** A safe link starting at `at`: its full match and target, or null. */
 function linkAt(scan: Scan, at: number): Link | null {
+  // No `]` on this line: no link, without running the regex to the end of it.
+  if ((scan.bracket[at] ?? -1) === -1) return null;
   let link = scan.links.get(at);
   if (link === undefined) {
     LINK.lastIndex = at;
@@ -209,10 +222,10 @@ function closer(scan: Scan, start: number, delim: string): number {
 // text, further openers of that kind are taken literally, which keeps pathological input linear.
 const MAX_FAILED_OPENERS = 200;
 
-export function parseInline(s: string): Inline[] {
+/** `failed` is shared with nested calls, so nesting can't multiply the budget. */
+export function parseInline(s: string, failed = new Map<string, number>()): Inline[] {
   const out: Inline[] = [];
-  const failed = new Map<string, number>();
-  const scan: Scan = { s, links: new Map(), codes: new Map() };
+  const scan = newScan(s);
   let buf = "";
   const flush = () => {
     if (buf) out.push({ kind: "text", text: buf });
@@ -247,7 +260,7 @@ export function parseInline(s: string): Inline[] {
       const link = linkAt(scan, i);
       if (link) {
         flush();
-        out.push({ kind: "link", href: link.href, children: parseInline(link.label) });
+        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed) });
         i += link.length;
         continue;
       }
@@ -260,7 +273,7 @@ export function parseInline(s: string): Inline[] {
       if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();
-        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j)) });
+        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed) });
         i = j + delim.length;
       } else {
         buf += delim;
