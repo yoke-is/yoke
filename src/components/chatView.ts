@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
+import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
@@ -120,13 +121,10 @@ function waitingLine(lead: string, since: number, problem: string | null): HTMLE
   );
 }
 
-/** Reply text as paragraphs, with the project's bead ids as chips that open the card. */
+/** Reply text as Markdown, with the project's bead ids as chips that open the card. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return text.split(/\n{2,}/).map((para) => {
-    const runs = splitBeadIds(para, known);
-    return h("p", {}, ...runs.map((r) => (r.bead ? beadChip(r.text) : r.text)));
-  });
+  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text) : r.text)));
 }
 
 function beadChip(id: string): HTMLElement {

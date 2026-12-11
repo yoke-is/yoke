@@ -6,6 +6,7 @@ import { render, state } from "../app";
 import { chat, sendMessage, threadTurns } from "../chat";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
+import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
 import { chiefLabel, elapsed, type Turn } from "../thread";
 import { SEND_FAILED } from "../voice/backend";
@@ -114,7 +115,7 @@ function turnEl(t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
-        ...r.text.split(/\n{2,}/).map((para) => h("p", {}, para)),
+        ...markdown(r.text),
       ),
     );
   }

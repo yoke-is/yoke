@@ -71,6 +71,12 @@ input, select { font: inherit; color: inherit; }
 .msg .who b { font-weight: 600; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
+.msg li { margin: 0 0 2px; overflow-wrap: anywhere; }
+.msg code { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; background: var(--side); border-radius: 4px; padding: 0 4px; }
+.msg pre { margin: 0 0 8px; padding: 10px 12px; background: var(--side); border-radius: 8px; overflow-x: auto; max-width: 62ch; }
+.msg pre code { background: none; padding: 0; white-space: pre; }
+.msg a { color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.other { border-left: 2px solid var(--rule); padding-left: 14px; }

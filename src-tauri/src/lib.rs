@@ -3,6 +3,7 @@ pub mod bots;
 pub mod bridge;
 pub mod chat;
 pub mod exec;
+pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod store;
@@ -143,6 +144,15 @@ async fn beads_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::Bead>> {
     blocking(&b, move |b| Ok(beads::list(b, &b.store().get_project(&id)?)?)).await
 }
 
+/// Open an http(s) link from a reply in the default browser.
+#[tauri::command]
+async fn open_url(url: String) -> R<()> {
+    tauri::async_runtime::spawn_blocking(move || links::open(&url))
+        .await
+        .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
+        .map_err(UiError::from)
+}
+
 #[tauri::command]
 async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
     blocking(&b, move |b| Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)).await
@@ -223,6 +233,7 @@ pub fn run() {
             chat_record,
             beads_list,
             bead_show,
+            open_url,
             get_settings,
             set_bot_alias,
             remove_bot_alias,

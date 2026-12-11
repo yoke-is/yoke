@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+
+const text = (t: string): Inline => ({ kind: "text", text: t });
+const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
+
+describe("parseMarkdown blocks", () => {
+  it("splits paragraphs on blank lines and keeps single line breaks", () => {
+    expect(parseMarkdown("one\ntwo\n\nthree")).toEqual([para(text("one\ntwo")), para(text("three"))]);
+  });
+
+  it("reads bullet and numbered lists, with wrapped item lines", () => {
+    expect(parseMarkdown("- a\n- b\n  more\n\n1. x\n2) y")).toEqual([
+      { kind: "ul", items: [[text("a")], [text("b more")]] },
+      { kind: "ol", start: 1, items: [[text("x")], [text("y")]] },
+    ]);
+  });
+
+  it("keeps a numbered list's start, and a list right after a paragraph line", () => {
+    expect(parseMarkdown("Steps:\n3. c\n4. d")).toEqual([
+      para(text("Steps:")),
+      { kind: "ol", start: 3, items: [[text("c")], [text("d")]] },
+    ]);
+  });
+
+  it("keeps fenced code verbatim, language tag dropped, unclosed fence runs to the end", () => {
+    expect(parseMarkdown("```ts\nconst a = **1**;\n\n<b>x</b>\n```\nafter")).toEqual([
+      { kind: "code", text: "const a = **1**;\n\n<b>x</b>" },
+      para(text("after")),
+    ]);
+    expect(parseMarkdown("```\nopen")).toEqual([{ kind: "code", text: "open" }]);
+  });
+
+  it("shows a heading as a bold paragraph", () => {
+    expect(parseMarkdown("## Summary\nbody")).toEqual([
+      para({ kind: "strong", children: [text("Summary")] }),
+      para(text("body")),
+    ]);
+  });
+
+  it("is empty for blank input", () => {
+    expect(parseMarkdown("  \n\n ")).toEqual([]);
+  });
+});
+
+describe("parseMarkdown inline", () => {
+  const inline = (s: string) => (parseMarkdown(s)[0] as { inline: Inline[] }).inline;
+
+  it("reads bold, italic and inline code, nested", () => {
+    expect(inline("a **b *c*** and `d*e*` _f_")).toEqual([
+      text("a "),
+      { kind: "strong", children: [text("b "), { kind: "em", children: [text("c")] }] },
+      text(" and "),
+      { kind: "code", text: "d*e*" },
+      text(" "),
+      { kind: "em", children: [text("f")] },
+    ]);
+  });
+
+  it("closes a single marker past an inner double one", () => {
+    expect(inline("*a **b** c*")).toEqual([
+      { kind: "em", children: [text("a "), { kind: "strong", children: [text("b")] }, text(" c")] },
+    ]);
+  });
+
+  it("leaves snake_case, lone stars and unclosed markers as text", () => {
+    expect(inline("snake_case_name and 2 * 3 and **open")).toEqual([text("snake_case_name and 2 * 3 and **open")]);
+  });
+
+  it("reads http(s) links and keeps any other scheme as text", () => {
+    expect(inline("see [the PR](https://github.com/yoke-is/yoke/pull/1) now")).toEqual([
+      text("see "),
+      { kind: "link", href: "https://github.com/yoke-is/yoke/pull/1", children: [text("the PR")] },
+      text(" now"),
+    ]);
+    expect(inline("[x](javascript:alert(1))")).toEqual([text("[x](javascript:alert(1))")]);
+    expect(inline("[x](file:///etc/passwd)")).toEqual([text("[x](file:///etc/passwd)")]);
+  });
+
+  it("never reads HTML: tags stay text", () => {
+    expect(inline('<img src=x onerror="alert(1)"> <b>hi</b>')).toEqual([text('<img src=x onerror="alert(1)"> <b>hi</b>')]);
+  });
+
+  it("honours backslash escapes", () => {
+    expect(inline("\\*not em\\* and \\`tick")).toEqual([text("*not em* and `tick")]);
+  });
+});
+
+describe("safeHref", () => {
+  it("allows only http and https", () => {
+    expect(safeHref("https://yoke.is/a?b=1")).toBe("https://yoke.is/a?b=1");
+    expect(safeHref("http://localhost:1420/")).toBe("http://localhost:1420/");
+    for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc", "/relative", "mailto:a@b", "JAVASCRIPT:x"]) {
+      expect(safeHref(bad)).toBeNull();
+    }
+  });
+});

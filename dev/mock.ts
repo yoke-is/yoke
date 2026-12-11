@@ -167,6 +167,9 @@ mockIPC(async (cmd, args) => {
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       return (await beads()).map((b) => bead(b as Record<string, unknown>));
+    case "open_url":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
+      return null;
     case "bead_show": {
       const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
