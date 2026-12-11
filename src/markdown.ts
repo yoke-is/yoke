@@ -128,18 +128,40 @@ const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.tes
 
 const LINK = /\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
 
-/** A safe link starting at `at`: its full match and target, or null. */
-function linkAt(s: string, at: number): { length: number; label: string; href: string } | null {
-  LINK.lastIndex = at;
-  const m = LINK.exec(s);
-  const href = m ? safeHref(m[2] ?? "") : null;
-  return m && href ? { length: m[0].length, label: m[1] ?? "", href } : null;
+type Link = { length: number; label: string; href: string };
+
+/**
+ * One run of inline text and what has been worked out about it by position, so repeated
+ * closer scans look at each `[` and each backtick run once.
+ */
+interface Scan {
+  s: string;
+  links: Map<number, Link | null>;
+  codes: Map<number, number>;
 }
 
-/** Where a backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
-function codeEnd(s: string, at: number, n: number): number {
-  const m = new RegExp(`(?<!\`)\`{${n}}(?!\`)`).exec(s.slice(at + n));
-  return m ? at + n + m.index + n : -1;
+/** A safe link starting at `at`: its full match and target, or null. */
+function linkAt(scan: Scan, at: number): Link | null {
+  let link = scan.links.get(at);
+  if (link === undefined) {
+    LINK.lastIndex = at;
+    const m = LINK.exec(scan.s);
+    const href = m ? safeHref(m[2] ?? "") : null;
+    link = m && href ? { length: m[0].length, label: m[1] ?? "", href } : null;
+    scan.links.set(at, link);
+  }
+  return link;
+}
+
+/** Where the backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
+function codeEnd(scan: Scan, at: number, n: number): number {
+  let end = scan.codes.get(at);
+  if (end === undefined) {
+    const m = new RegExp(`(?<!\`)\`{${n}}(?!\`)`).exec(scan.s.slice(at + n));
+    end = m ? at + n + m.index + n : -1;
+    scan.codes.set(at, end);
+  }
+  return end;
 }
 
 /**
@@ -147,7 +169,8 @@ function codeEnd(s: string, at: number, n: number): number {
  * escapes, code spans and links are skipped, and markers of the same kind inside must pair up
  * ("**b *c***" closes on the last two; a single marker never closes on half of a double one).
  */
-function closer(s: string, start: number, delim: string): number {
+function closer(scan: Scan, start: number, delim: string): number {
+  const s = scan.s;
   const ch = delim[0] ?? "*";
   let inner = 0;
   for (let j = start; j < s.length; j++) {
@@ -159,12 +182,12 @@ function closer(s: string, start: number, delim: string): number {
     if (c === "`") {
       let n = 1;
       while (s[j + n] === "`") n++;
-      const end = codeEnd(s, j, n);
+      const end = codeEnd(scan, j, n);
       j = (end === -1 ? j + n : end) - 1;
       continue;
     }
     if (c === "[") {
-      const link = linkAt(s, j);
+      const link = linkAt(scan, j);
       if (link) j += link.length - 1;
       continue;
     }
@@ -189,6 +212,7 @@ const MAX_FAILED_OPENERS = 200;
 export function parseInline(s: string): Inline[] {
   const out: Inline[] = [];
   const failed = new Map<string, number>();
+  const scan: Scan = { s, links: new Map(), codes: new Map() };
   let buf = "";
   const flush = () => {
     if (buf) out.push({ kind: "text", text: buf });
@@ -206,7 +230,7 @@ export function parseInline(s: string): Inline[] {
     if (c === "`") {
       let n = 1;
       while (s[i + n] === "`") n++;
-      const end = codeEnd(s, i, n);
+      const end = codeEnd(scan, i, n);
       if (end !== -1) {
         flush();
         let code = s.slice(i + n, end - n);
@@ -220,7 +244,7 @@ export function parseInline(s: string): Inline[] {
       continue;
     }
     if (c === "[") {
-      const link = linkAt(s, i);
+      const link = linkAt(scan, i);
       if (link) {
         flush();
         out.push({ kind: "link", href: link.href, children: parseInline(link.label) });
@@ -232,7 +256,7 @@ export function parseInline(s: string): Inline[] {
       const delim = s[i + 1] === c ? c + c : c;
       const opens =
         !isSpace(s[i + delim.length]) && !(c === "_" && isWord(s[i - 1])) && (failed.get(delim) ?? 0) < MAX_FAILED_OPENERS;
-      const j = opens ? closer(s, i + delim.length, delim) : -1;
+      const j = opens ? closer(scan, i + delim.length, delim) : -1;
       if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();

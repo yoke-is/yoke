@@ -69,17 +69,28 @@ describe("parseMarkdown inline", () => {
     ]);
   });
 
-  it("stays fast on many unpaired markers", () => {
-    const long = "*foo " + "**bold** ".repeat(5000);
+  // Each of these took seconds while closing emphasis was quadratic; linear runs take milliseconds.
+  const fast = (src: string) => {
     const t = performance.now();
-    inline(long);
-    expect(performance.now() - t).toBeLessThan(500);
+    inline(src);
+    return performance.now() - t;
+  };
+
+  it("stays fast on many unpaired markers", () => {
+    expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(1500);
   });
 
-  it("stays fast on many openers that never close", () => {
-    const t = performance.now();
-    inline("*a ".repeat(20000));
-    expect(performance.now() - t).toBeLessThan(500);
+  it("stays fast on many openers that never close, with brackets and backticks", () => {
+    expect(fast("*a ".repeat(20000))).toBeLessThan(1500);
+    expect(fast("*a [ ".repeat(4000))).toBeLessThan(1500);
+    expect(fast("*a ` ".repeat(4000))).toBeLessThan(1500);
+  });
+
+  it("takes markers literally after 200 unclosed openers in one run of text", () => {
+    // Each "*p" sees an odd number of markers before every possible closer, so none can close.
+    const src = (openers: number) => "*p * ".repeat(openers) + "* and *this*";
+    expect(inline(src(199)).at(-1)).toEqual({ kind: "em", children: [text("this")] });
+    expect(inline(src(200))).toEqual([text(src(200))]);
   });
 
   it("doesn't close emphasis inside a link destination", () => {
