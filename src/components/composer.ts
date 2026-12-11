@@ -32,6 +32,8 @@ function choicesFor(query: string): Choice[] {
 
 interface Built {
   wrap: HTMLElement;
+  /** Says whose words are in the box while a project switch settles. */
+  note: HTMLElement;
   vc: VoiceComposer;
   text: HTMLTextAreaElement;
 }
@@ -69,12 +71,15 @@ async function switchTo(b: Built) {
   try {
     while (current && shown && current.id !== shown.id) {
       const old = current;
+      b.note.textContent = `Finishing what you said to ${old.name}…`;
+      b.note.hidden = false;
       const words = await b.vc.controller.handOff();
       if (state.projects.some((x) => x.id === old.id)) drafts.set(old.id, words);
       take(b, shown);
     }
   } finally {
     switching = false;
+    b.note.hidden = true;
     b.vc.setDisabled(false);
   }
 }
@@ -95,13 +100,13 @@ function build(): Built {
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const p = current;
-      if (!p) throw { kind: "send", message: "No project is open." };
+      if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       // The controller sends one at a time.
       if (await sendMessage(p, text)) return;
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
-        drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
+        if (state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
         render();
         return;
       }
@@ -169,6 +174,7 @@ function build(): Built {
     true,
   );
 
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, vc.el)), vc, text };
+  const note = h("p", { class: "handoff note", hidden: "" });
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text };
   return b;
 }

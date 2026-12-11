@@ -95,8 +95,11 @@ export class VoiceController {
   /** Set after a failed start so the mic isn't retried in a loop; cleared by a user action. */
   private micFailed = false;
   private pttSendPending = false;
-  /** A send is in flight; another (typed, auto or push to talk) waits for it. */
+  /** A send is in flight; another one asked for meanwhile runs when it settles. */
   private sending = false;
+  private sendQueued = false;
+  /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
+  private handingOff = false;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
   private destroyed = false;
@@ -216,13 +219,18 @@ export class VoiceController {
    */
   async handOff(): Promise<string> {
     const wasMuted = this.s.muted;
+    this.handingOff = true;
     this.s.pttHeld = false;
     this.pttSendPending = false;
     if (this.s.mode === "speak") this.s.muted = true;
-    await this.syncMic();
-    if (this.pendingFinal) {
-      await this.pendingFinal;
-      this.pendingFinal = null;
+    try {
+      await this.syncMic();
+      if (this.pendingFinal) {
+        await this.pendingFinal;
+        this.pendingFinal = null;
+      }
+    } finally {
+      this.handingOff = false;
     }
     const draft = this.s.draft;
     this.s.draft = "";
@@ -290,8 +298,8 @@ export class VoiceController {
 
   /** Advance the countdown; the composer calls this every 100 ms. */
   tick(): void {
-    // Hold a countdown that ends mid-send; it fires once the send settles.
-    if (this.sending) return;
+    // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
+    if (this.sending || this.handingOff) return;
     const d = evaluate(this.timer, this.o.now());
     this.timer = d.state;
     if (d.action === "fire") {
@@ -472,8 +480,13 @@ export class VoiceController {
   }
 
   private async doSend(): Promise<void> {
+    if (this.handingOff) return;
+    if (this.sending) {
+      this.sendQueued = true;
+      return;
+    }
     const text = this.s.draft.trim();
-    if (!text || this.sending) return;
+    if (!text) return;
     this.sending = true;
     this.s.draft = "";
     this.timer = noteManualSend(this.timer);
@@ -494,6 +507,10 @@ export class VoiceController {
       this.changed();
     } finally {
       this.sending = false;
+      if (this.sendQueued) {
+        this.sendQueued = false;
+        void this.doSend();
+      }
     }
   }
 

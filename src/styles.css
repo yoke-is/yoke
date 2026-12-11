@@ -88,6 +88,7 @@ input, select { font: inherit; color: inherit; }
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
+.composer-wrap .handoff { margin: 0 4px 6px; }
 .vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; }
 .mentions li { padding: 5px 8px; border-radius: 5px; }

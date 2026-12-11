@@ -443,6 +443,19 @@ describe("handing off to another conversation", () => {
     expect(c.view().listening).toBe(true);
   });
 
+  it("holds the countdown while waiting for the last words", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship it" });
+    fb.emit({ type: "speech-end" });
+    const handed = c.handOff();
+    await flush();
+    fb.emit({ type: "partial", text: "today." });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    fb.emit({ type: "final", text: "" });
+    expect(await handed).toBe("Ship it today.");
+  });
+
   it("stays muted if it was muted, and drops a held push to talk", async () => {
     const speak = await setup("speak");
     speak.c.micButton();
@@ -464,6 +477,29 @@ describe("handing off to another conversation", () => {
 });
 
 describe("one send at a time", () => {
+  it("queues a send asked for while one is in flight", async () => {
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    let finish: () => void = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => {
+        sent.push(t);
+        return new Promise<void>((r) => (finish = r));
+      },
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.typed("first");
+    c.sendNow();
+    c.typed("second");
+    c.sendNow();
+    expect(sent).toEqual(["first"]);
+    finish();
+    await flush();
+    expect(sent).toEqual(["first", "second"]);
+  });
+
   it("doesn't start a second send, or auto-send, while one is in flight", async () => {
     const fb = fakeBackend();
     let now = 1_000_000;
