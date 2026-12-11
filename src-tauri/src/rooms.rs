@@ -55,11 +55,16 @@ impl Rooms {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Some(project) = name.strip_suffix(".json") else { continue };
-            // A removed project's room is closed by `close`; one left over isn't reconnected.
-            if self.bridge.store().get_project(project).is_err() {
-                continue;
-            }
+            let gone = self.bridge.store().get_project(project).is_err();
             match HostRoom::load(&self.dir, project) {
+                // Its project was removed before closing it finished: finish now.
+                Ok(Some(mut h)) if gone => {
+                    std::thread::spawn(move || {
+                        if let Err(e) = h.shut(&Api::new(&h.room), true) {
+                            eprintln!("yoke: closing a removed project's room: {e}");
+                        }
+                    });
+                }
                 Ok(Some(h)) => self.start(h),
                 Ok(None) => {}
                 Err(e) => eprintln!("yoke: room for {project}: {e}"),
@@ -116,6 +121,9 @@ impl Rooms {
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
+        if h.is_closed() {
+            return None;
+        }
         Some(RoomView { online: online.load(Ordering::Relaxed), hold: h.room.hold, members: h.room.members.clone(), held: h.room.held.clone() })
     }
 
@@ -165,8 +173,10 @@ impl Rooms {
         let told = h.shut(&api, force);
         if h.is_closed() {
             drop(h);
-            if let Some(l) = self.live.lock().unwrap().remove(project) {
-                l.stop.store(true, Ordering::Relaxed);
+            let mut live = self.live.lock().unwrap();
+            // Only this room: one made since then stays.
+            if live.get(project).is_some_and(|l| Arc::ptr_eq(&l.room, &room)) {
+                live.remove(project).unwrap().stop.store(true, Ordering::Relaxed);
             }
         }
         told
