@@ -57,6 +57,12 @@ export function observe(s: AutoRetire, project: string, list: AgentState[], now:
   return due;
 }
 
+/** A new delay starts every clock over, so a shorter one can't retire long-idle agents at once, unwarned. */
+export function setDelay(s: AutoRetire, ms: number) {
+  if (s.delayMs !== ms) s.idleSince.clear();
+  s.delayMs = ms;
+}
+
 /** Ms left before `cook` is retired; null when it won't be (off, kept, working, the Concierge). */
 export function retiresIn(s: AutoRetire, project: string, cook: string, now: number): number | null {
   const k = clockKey(project, cook);

@@ -112,6 +112,14 @@ export async function loadProjects() {
 // Latest refresh per project; an older one that finishes late is dropped.
 const refreshSeq = new Map<string, number>();
 
+/** Store a status read begun now unless a refresh started since has the newer one. */
+export function statusWriter(id: string) {
+  const seq = refreshSeq.get(id) ?? 0;
+  return (st: KitchenStatus) => {
+    if ((refreshSeq.get(id) ?? 0) === seq) state.status.set(id, st);
+  };
+}
+
 export async function refreshProject(id: string) {
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);

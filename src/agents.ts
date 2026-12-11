@@ -1,9 +1,9 @@
 // Agent state beyond `kitchen status`: display names given in Yoke, and the
 // per-project brief (active tickets' first lines, each cook's last report).
 
-import { call, refreshProject, render, showNotice, state } from "./app";
+import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
+import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
-import { unknownTickets } from "./agentLogic";
 import type { AgentState, KitchenStatus, UiError } from "./logic";
 
 export interface Brief {
@@ -68,22 +68,32 @@ let sweeping = false;
 export async function sweepIdle(now = Date.now()) {
   if (sweeping || state.role !== "host") return;
   sweeping = true;
+  const said: string[] = [];
   await Promise.allSettled(
     state.projects.map(async (p) => {
+      const publish = statusWriter(p.id);
       const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+      publish(st);
+      // Only a fresh read moves the clocks: a cached one would hide the gaps.
       for (const cook of observe(autoRetire, p.id, st.agents, now)) {
         // Keep or the switch may have changed while an earlier retire ran.
         if (!autoRetire.on || autoRetire.kept.has(clockKey(p.id, cook))) continue;
+        const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
         // Not warned: the backend refuses one that picked up work since this read.
         const err = await retireAgent(p.id, cook, false);
-        showNotice(err ? `Couldn't auto-retire ${cook}: ${err.message}` : `Retired ${cook} in ${p.name}: idle ${shortTime(autoRetire.delayMs)}.`);
+        // A failed one waits a whole delay before the next try.
+        if (err) autoRetire.idleSince.delete(clockKey(p.id, cook));
+        said.push(err ? `Couldn't auto-retire ${shown}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${shortTime(autoRetire.delayMs)}.`);
       }
     }),
   );
   sweeping = false;
+  if (said.length) showNotice(said.join(" "));
+  render();
 }
 
 export function startAutoRetire() {
+  void sweepIdle();
   window.setInterval(() => void sweepIdle(), 60_000);
 }
 
