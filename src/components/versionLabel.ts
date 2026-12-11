@@ -6,7 +6,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterCheck, checkDue, failedCheckBase, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
-const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, dismissed: null as string | null };
+const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, failures: 0, dismissed: null as string | null };
 
 /** How often to check; test builds shorten it and restart from the prompt by themselves. */
 interface Schedule {
@@ -30,7 +30,8 @@ export async function checkForUpdate(manual: boolean) {
   } catch (e) {
     outcome = { kind: "error", message: message(e) };
   }
-  if (!manual && outcome.kind === "error") updates.lastCheck = failedCheckBase(Date.now(), schedule.check_ms, 5 * 60_000);
+  updates.failures = outcome.kind === "error" ? updates.failures + 1 : 0;
+  if (!manual && outcome.kind === "error") updates.lastCheck = failedCheckBase(Date.now(), schedule.check_ms, 5 * 60_000, updates.failures);
   updates.state = afterCheck(updates.state, manual, outcome);
   render();
 }

@@ -18,10 +18,14 @@ use tauri::async_runtime::Mutex;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// A downloaded, vetted update waiting for a restart. The lock also makes overlapping checks
-/// (launch and a click) share one download: the second waits, then finds it staged.
+/// A downloaded, vetted update waiting for a restart, and a lock that makes overlapping checks
+/// (a timer and a click) share one download. The update's own lock is held only briefly, so a
+/// restart never waits for a check still downloading.
 #[derive(Default)]
-pub struct Staged(Mutex<Option<(Update, Vec<u8>)>>);
+pub struct Staged {
+    update: Mutex<Option<(Update, Vec<u8>)>>,
+    checking: Mutex<()>,
+}
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -55,20 +59,21 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 
 #[tauri::command]
 pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
-    let mut slot = staged.0.lock().await;
-    let held = slot.as_ref().map(|(update, _)| update.version.clone());
-    let found = fetch(&app, held.as_deref()).await.map(|got| {
-        got.map(|(update, bytes)| {
+    let _one_at_a_time = staged.checking.lock().await;
+    let held = staged.update.lock().await.as_ref().map(|(update, _)| update.version.clone());
+    let found = match fetch(&app, held.as_deref()).await {
+        Ok(Some((update, bytes))) => {
             let version = update.version.clone();
-            *slot = Some((update, bytes));
-            version
-        })
-    });
+            *staged.update.lock().await = Some((update, bytes));
+            Ok(Some(version))
+        }
+        other => other.map(|_| None),
+    };
     Ok(report(held, found))
 }
 
 /// What a check says, given the version already staged and what this check newly staged: a
-/// staged update stays ready when nothing newer turns up or the check fails.
+/// staged update stays ready unless the feed offers a different release (newer, or a rollback).
 fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcome {
     match (found, held) {
         (Ok(Some(version)), _) | (Ok(None) | Err(_), Some(version)) => Outcome::Ready { version },
@@ -80,7 +85,7 @@ fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcom
 /// Replace the bundle with the staged update and start it.
 #[tauri::command]
 pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
-    let slot = staged.0.lock().await;
+    let slot = staged.update.lock().await;
     let (update, bytes) = slot.clone().ok_or("no update is ready")?;
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
@@ -101,13 +106,16 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Opt
         .map_err(|e| s(&e))?
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
     // A stalled connection (a Mac asleep mid-download) must not hold the staged-update lock forever.
-    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(600)).build().map_err(|e| s(&e))?;
-    let Some(update) = updater.check().await.map_err(|e| s(&e))? else {
+    let limit = std::time::Duration::from_secs(600);
+    let updater = app.updater_builder().timeout(limit).build().map_err(|e| s(&e))?;
+    let Some(mut update) = updater.check().await.map_err(|e| s(&e))? else {
         return Ok(None);
     };
     if held == Some(update.version.as_str()) {
         return Ok(None);
     }
+    // The check's timeout doesn't carry over to the download.
+    update.timeout = Some(limit);
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| s(&e))?;
     let copy = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || vet(&copy, &team))
@@ -240,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_update_gives_way_only_to_a_newer_one() {
+    fn a_staged_update_gives_way_only_to_another_release_from_the_feed() {
         let ready = |v: &str| Outcome::Ready { version: v.into() };
         assert_eq!(report(Some("0.2.0".into()), Ok(Some("0.3.0".into()))), ready("0.3.0"));
         assert_eq!(report(Some("0.2.0".into()), Ok(None)), ready("0.2.0"));
