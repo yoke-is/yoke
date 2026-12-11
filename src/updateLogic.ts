@@ -49,3 +49,14 @@ export function afterCheck(current: UpdateState, manual: boolean, outcome: Outco
   const shown = manual || (current.phase === "checking" && current.manual);
   return { phase: "done", manual: shown, outcome };
 }
+
+/** Whether a background check is due: `every` has passed since the last check, or the timer
+ *  stalled for several ticks, which means the Mac slept and has just woken. */
+export function checkDue(now: number, lastCheck: number, lastTick: number, every: number, tick: number): boolean {
+  return now - lastCheck >= every || now - lastTick > 3 * tick;
+}
+
+/** The version the update prompt offers: a ready update, unless "Later" set that version aside. */
+export function promptFor(s: UpdateState, dismissed: string | null): string | null {
+  return s.phase === "done" && s.outcome.kind === "ready" && s.outcome.version !== dismissed ? s.outcome.version : null;
+}
