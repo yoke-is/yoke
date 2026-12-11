@@ -115,6 +115,8 @@ export interface EnterOutcome {
  * What to say, and whether to offer Press Enter, after an Enter failed: a
  * timeout may have landed (offering another would be blind); can't reach is
  * worth a retry; anything else (kitchen refused: the line isn't on screen) is final.
+ * Accepted risk: ssh also reports "unreachable" when a connection drops after the
+ * remote press ran; the retry's --expect on the typed line usually refuses then.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
   if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };

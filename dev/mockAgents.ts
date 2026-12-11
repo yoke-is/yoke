@@ -61,11 +61,12 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       if (a.text.includes("TIMEOUTPRESS")) return { sent: false, detail: "timed out: kitchen press", kind: "timeout" };
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" } : { sent: true, detail: null, kind: null };
     case "agent_press":
-      // `?pressfail=timeout|unreachable`: the first Press Enter fails that way (a retry works).
+      // `?pressfail=timeout|unreachable|failed`: the first Press Enter of the page fails that way.
       if (params.has("pressfail") && !pressFailed) {
         pressFailed = true;
-        const kind = params.get("pressfail") ?? "unreachable";
-        throw { kind, message: kind === "timeout" ? "timed out: kitchen press" : "can't reach imac: ssh: connect timed out" };
+        const asked = params.get("pressfail");
+        const kind = asked === "timeout" || asked === "failed" ? asked : "unreachable";
+        throw { kind, message: kind === "timeout" ? "timed out: kitchen press" : kind === "failed" ? "command failed: kitchen press: expected text not found" : "can't reach imac: ssh: connect timed out" };
       }
       // A line no longer on screen is refused, as kitchen's --expect does.
       if (!a.text.trim() || a.text.includes("GONE")) throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
