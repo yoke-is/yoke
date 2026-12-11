@@ -25,6 +25,12 @@ describe("routeBot", () => {
     expect(routeBot("@grok4 hi", none)).toEqual({ kind: "setup", alias: "grok4" });
   });
 
+  it("never mistakes an object's built-in names for configured aliases", () => {
+    expect(routeBot("@constructor hi", grok)).toBeNull();
+    expect(routeBot("@__proto__ hi", grok)).toBeNull();
+    expect(routeBot("@toString hi", grok)).toBeNull();
+  });
+
   it("leaves other text and other mentions to the kitchen router", () => {
     expect(routeBot("hello @grok", grok)).toBeNull();
     expect(routeBot("@AP hello", grok)).toBeNull();
@@ -78,7 +84,7 @@ function rig(responses: { send?: () => unknown; polls: (() => unknown)[] }) {
 const reply = (uid: string, body: string) => ({ uid, body, sender: { display_name: "Grok" }, created_at: null });
 
 describe("runBotExchange", () => {
-  it("sends, then shows each reply once, polling from the baseline", async () => {
+  it("sends, then shows each reply once, polling from our message, then the baseline", async () => {
     const r = rig({
       polls: [
         () => [],
@@ -88,7 +94,7 @@ describe("runBotExchange", () => {
     });
     await runBotExchange("grok", "hello", r.deps, r.emit, () => r.calls.length >= 5);
     expect(r.calls[0]).toEqual(["bot_send", { alias: "grok", text: "hello" }]);
-    expect(r.calls[1]).toEqual(["bot_poll", { alias: "grok", baseline: "msg_2" }]);
+    expect(r.calls[1]).toEqual(["bot_poll", { alias: "grok", after: ["msg_3", "msg_2"] }]);
     const replies = r.events.filter((e) => e.kind === "reply").map((e) => (e.kind === "reply" ? [e.from, e.message.body] : null));
     expect(replies).toEqual([
       ["Grok", "Hi!"],

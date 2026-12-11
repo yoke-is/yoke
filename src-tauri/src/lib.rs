@@ -156,10 +156,10 @@ async fn bot_send(b: State<'_, Bridge>, alias: String, text: String) -> R<bots::
 }
 
 #[tauri::command]
-async fn bot_poll(b: State<'_, Bridge>, alias: String, baseline: Option<String>) -> R<Vec<bots::BotMessage>> {
+async fn bot_poll(b: State<'_, Bridge>, alias: String, after: Vec<String>) -> R<Vec<bots::BotMessage>> {
     blocking(&b, move |b| {
         let (plow, chat) = bots::for_alias(b, &alias)?;
-        Ok(plow.replies(&chat, baseline.as_deref())?)
+        Ok(plow.replies(&chat, &after)?)
     })
     .await
 }

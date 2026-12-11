@@ -131,6 +131,13 @@ pub struct BotSent {
     pub outcome_unknown: bool,
 }
 
+impl BotSent {
+    /// Where replies start: after our own message, else after the baseline.
+    pub fn boundaries(&self) -> Vec<String> {
+        self.sent_uid.iter().chain(self.baseline.iter()).cloned().collect()
+    }
+}
+
 /// `plow` as this Mac's agent line.
 pub struct Plow {
     pub program: String,
@@ -200,12 +207,14 @@ impl Plow {
         })
     }
 
-    /// Messages in `chat` newer than `baseline` that didn't come from this
-    /// Mac's agent line, oldest first.
-    pub fn replies(&self, chat: &str, baseline: Option<&str>) -> Result<Vec<BotMessage>> {
+    /// Messages in `chat` newer than the first of `after` found on the page
+    /// (see `BotSent::boundaries`) that didn't come from this Mac's agent line,
+    /// oldest first.
+    pub fn replies(&self, chat: &str, after: &[String]) -> Result<Vec<BotMessage>> {
         check_chat(chat)?;
         let (_, v) = self.call(&["chat", "read", chat, "--limit", READ_LIMIT], None)?;
-        Ok(replies_after(&v, baseline))
+        let after: Vec<&str> = after.iter().map(String::as_str).collect();
+        Ok(replies_after(&v, &after))
     }
 }
 
@@ -239,10 +248,17 @@ fn messages(page: &Value) -> Vec<Raw> {
         .unwrap_or_default()
 }
 
-fn replies_after(page: &Value, baseline: Option<&str>) -> Vec<BotMessage> {
-    let mut out: Vec<BotMessage> = messages(page)
+/// With no boundary (the chat was empty) every inbound message counts. A
+/// boundary that has scrolled off the page yields nothing, so old messages
+/// never come back as new replies.
+fn replies_after(page: &Value, after: &[&str]) -> Vec<BotMessage> {
+    let all = messages(page);
+    if !after.is_empty() && !all.iter().any(|m| after.contains(&m.uid.as_str())) {
+        return Vec::new();
+    }
+    let mut out: Vec<BotMessage> = all
         .into_iter()
-        .take_while(|m| Some(m.uid.as_str()) != baseline)
+        .take_while(|m| !after.contains(&m.uid.as_str()))
         .filter(|m| m.direction != "outbound")
         .map(|m| m.msg)
         .collect();
@@ -301,17 +317,31 @@ mod tests {
 
     #[test]
     fn replies_are_inbound_messages_after_the_baseline_oldest_first() {
-        let r = replies_after(&page(), Some("msg_2"));
+        let r = replies_after(&page(), &["msg_2"]);
         let bodies: Vec<_> = r.iter().map(|m| m.body.as_str()).collect();
         assert_eq!(bodies, vec!["Hi! I'm Grok.", "and another thing"]);
         assert_eq!(r[0].created_at.as_deref(), Some("2026-12-11T07:00:02Z"));
     }
 
     #[test]
+    fn replies_count_from_our_own_message_when_plow_confirmed_it() {
+        // msg_4 arrived between our baseline read (msg_2) and our send (msg_3)… here
+        // simulated by asking for replies after msg_4's predecessor: only later ones count.
+        let r = replies_after(&page(), &["msg_4", "msg_2"]);
+        let bodies: Vec<_> = r.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, vec!["and another thing"]);
+    }
+
+    #[test]
+    fn a_boundary_missing_from_the_page_returns_nothing_not_old_messages() {
+        assert!(replies_after(&page(), &["msg_gone"]).is_empty());
+    }
+
+    #[test]
     fn an_empty_chat_has_no_baseline_and_every_inbound_message_counts() {
-        assert_eq!(replies_after(&page(), None).len(), 3);
-        assert!(replies_after(&json!({"messages": []}), None).is_empty());
-        assert!(replies_after(&json!({}), Some("x")).is_empty());
+        assert_eq!(replies_after(&page(), &[]).len(), 3);
+        assert!(replies_after(&json!({"messages": []}), &[]).is_empty());
+        assert!(replies_after(&json!({}), &["x"]).is_empty());
     }
 
     #[test]
@@ -390,7 +420,7 @@ esac
         assert_eq!(sent.baseline.as_deref(), Some("msg_2"));
         assert_eq!(sent.sent_uid.as_deref(), Some("msg_3"));
         assert!(!sent.outcome_unknown);
-        let replies = plow.replies(CHAT, sent.baseline.as_deref()).unwrap();
+        let replies = plow.replies(CHAT, &sent.boundaries()).unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].body, "Hi! I am Grok.");
         assert_eq!(replies[0].sender, json!({"display_name": "Grok"}));
@@ -426,6 +456,21 @@ esac
         assert!(sent.outcome_unknown);
         assert_eq!(sent.sent_uid, None);
         assert_eq!(sent.baseline.as_deref(), Some("msg_2"));
+    }
+
+    #[test]
+    fn a_failed_read_stops_the_send_before_anything_is_posted() {
+        let dir = tempfile::tempdir().unwrap();
+        let plow = Plow { program: stub(dir.path(), 0), home: None };
+        // The stub refuses an unknown chat read the same way plow does.
+        fs::write(
+            dir.path().join("plow"),
+            format!("#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\necho '{{\"error\":{{\"code\":\"no_credential\",\"message\":\"none\"}}}}' >&2\nexit 2\n", dir.path().join("argv.log").display()),
+        )
+        .unwrap();
+        assert!(matches!(plow.send(CHAT, "hello"), Err(BridgeError::Invalid(_))));
+        let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert!(!log.contains("send"), "{log}");
     }
 
     #[test]

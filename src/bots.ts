@@ -36,7 +36,7 @@ export function routeBot(text: string, settings: BotSettings): BotRoute | null {
   if (!m) return null;
   const alias = m[1].toLowerCase();
   const body = text.trimStart().slice(m[0].length).trim();
-  if (alias in settings.aliases) return { kind: "bot", alias, body };
+  if (Object.hasOwn(settings.aliases, alias)) return { kind: "bot", alias, body };
   if (alias.startsWith("grok")) return { kind: "setup", alias };
   return null;
 }
@@ -128,7 +128,8 @@ export async function runBotExchange(
     await deps.sleep(POLL_EVERY_MS);
     if (cancelled()) return;
     try {
-      const msgs = await deps.call<BotMessage[]>("bot_poll", { alias, baseline: sent.baseline });
+      const after = [sent.sent_uid, sent.baseline].filter((x): x is string => x !== null);
+      const msgs = await deps.call<BotMessage[]>("bot_poll", { alias, after });
       lastError = null;
       for (const m of msgs) {
         if (seen.has(m.uid)) continue;

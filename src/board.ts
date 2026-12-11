@@ -49,6 +49,10 @@ class Board {
   private timer: number | undefined;
   private inflight = false;
   private stopped = false;
+  /** `bd init` is running: polls pause and the button stays disabled. */
+  private initing = false;
+  /** Focus the drawer's close button only when a bead is first opened. */
+  private focusDrawer = false;
 
   constructor(
     readonly project: Project,
@@ -70,7 +74,7 @@ class Board {
   }
 
   async refresh() {
-    if (this.inflight || this.stopped) return;
+    if (this.inflight || this.stopped || this.initing) return;
     this.inflight = true;
     try {
       const beads = await this.call<Bead[]>("beads_list", { id: this.project.id });
@@ -81,8 +85,10 @@ class Board {
       if (changed) this.render();
     } catch (e) {
       if (this.stopped) return;
-      this.error = asUiError(e);
-      this.render();
+      const err = asUiError(e);
+      const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
+      this.error = err;
+      if (!same) this.render();
     } finally {
       this.inflight = false;
     }
@@ -90,6 +96,7 @@ class Board {
 
   async open(id: string) {
     this.detail = { id, data: null };
+    this.focusDrawer = true;
     this.render();
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
@@ -107,8 +114,18 @@ class Board {
 
   render() {
     const scroll = [...this.el.querySelectorAll<HTMLElement>(".lane-cards")].map((l) => l.scrollTop);
+    const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
+    const active = document.activeElement;
+    const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.closest(".drawer") !== null;
     this.el.replaceChildren(...this.body());
     this.el.querySelectorAll<HTMLElement>(".lane-cards").forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
+    const drawer = this.el.querySelector<HTMLElement>(".drawer");
+    if (drawer) {
+      drawer.scrollTop = drawerScroll;
+      const close = drawer.querySelector<HTMLElement>("button.close");
+      if (this.focusDrawer || focusedClose) close?.focus();
+      this.focusDrawer = false;
+    }
   }
 
   private body(): Node[] {
@@ -233,7 +250,6 @@ class Board {
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
-    queueMicrotask(() => close.focus());
     return panel;
   }
 
@@ -243,17 +259,23 @@ class Board {
 
   private errorState(e: UiError): HTMLElement {
     if (isNoBeads(e.message)) {
-      const init = h("button", { type: "button" }, "Run bd init");
+      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : "Run bd init");
+      init.disabled = this.initing;
       init.addEventListener("click", async () => {
-        init.disabled = true;
+        if (this.initing) return;
+        this.initing = true;
+        this.render();
+        let ok = true;
         try {
           await this.call("bd_init", { id: this.project.id });
         } catch (err) {
+          ok = false;
           this.error = asUiError(err);
-          this.render();
-          return;
+        } finally {
+          this.initing = false;
         }
-        this.refresh();
+        this.render();
+        if (ok) this.refresh();
       });
       return this.state("No beads in this folder yet.", `${this.project.folder} has no .beads database. Set it up to track tasks here.`, init);
     }

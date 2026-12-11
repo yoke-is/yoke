@@ -127,6 +127,9 @@ mockIPC(async (cmd, args) => {
     case "bot_poll":
       botPolls += 1;
       return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
+    case "bd_init":
+      await new Promise((r) => setTimeout(r, 9000));
+      throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "plugin:dialog|open":
       return "/Users/me/projects/new-thing";
     default:
