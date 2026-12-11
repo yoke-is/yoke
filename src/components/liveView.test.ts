@@ -107,4 +107,39 @@ describe("live view", () => {
     expect(press.hidden).toBe(false);
     lv.closeLive();
   });
+
+  it("says when an Enter failed for good, with no Press Enter to offer", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_type") return { sent: false, detail: "timed out", kind: "timeout" };
+      if (cmd === "agent_press") return Promise.reject({ kind: "failed", message: "kitchen press: expected text not found" });
+      return cmd === "agent_peek" ? { state: "busy", lines: ["x"] } : null;
+    });
+    const { lv, el } = await open();
+    const input = el.querySelector<HTMLInputElement>(".live-input")!;
+    const press = el.querySelector<HTMLButtonElement>(".live-press")!;
+    const why = () => el.querySelector(".live-note span")!.textContent;
+    input.value = "deploy";
+    input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(why()).toMatch(/Enter may have gone through/));
+    expect(press.hidden).toBe(true);
+    lv.closeLive();
+  });
+
+  it("shows a Press Enter that failed for good and drops the button", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_type") return { sent: false, detail: "can't reach imac", kind: "unreachable" };
+      if (cmd === "agent_press") return Promise.reject({ kind: "failed", message: "kitchen press: expected text not found" });
+      return cmd === "agent_peek" ? { state: "busy", lines: ["x"] } : null;
+    });
+    const { lv, el } = await open();
+    const input = el.querySelector<HTMLInputElement>(".live-input")!;
+    const press = el.querySelector<HTMLButtonElement>(".live-press")!;
+    input.value = "deploy";
+    input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(press.hidden).toBe(false));
+    press.click();
+    await vi.waitFor(() => expect(el.querySelector(".live-note span")!.textContent).toMatch(/Enter wasn't pressed/));
+    expect(press.hidden).toBe(true);
+    lv.closeLive();
+  });
 });
