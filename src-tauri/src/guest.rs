@@ -832,6 +832,32 @@ mod tests {
     }
 
     #[test]
+    fn a_message_from_a_sender_the_host_hasnt_listed_waits_for_admit_and_isnt_resent() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        g.queue("hi before the host has me listed", None).unwrap();
+        let mut seq = 0;
+        let send = relayed(vec![g.unacked()[0].1.clone()], "m1", &mut seq).remove(0);
+        // The host can't read its member list: the message is held, not refused.
+        let acks = h.on_frame(send.clone(), &sous, &crate::room::tests::FakeMembers(Vec::new()));
+        for f in relayed(acks, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Waiting));
+        assert!(g.unacked().is_empty(), "the host has it: not sent again");
+        assert!(sous.sent.borrow().is_empty());
+        // Admit sends it on, once.
+        let (frames, r) = h.admit("m1", &sous, &sam());
+        r.unwrap();
+        for f in relayed(frames, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(matches!(g.j.outbox[0].ack, Some(Ack::Sent { .. })));
+        assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
     fn a_wrong_key_fails_closed_and_strangers_frames_are_ignored() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
