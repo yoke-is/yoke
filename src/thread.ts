@@ -210,11 +210,16 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
 }
 
 /**
- * Whether text may name a bead not yet known: `<prefix>-<suffix>` for a prefix
- * the project's beads use; with no beads known yet, any `word-x1…` token.
+ * Whether text may name a bead not yet known: a token shaped like a bead id
+ * (as `beadIdsIn` reads them) that isn't known and starts with a prefix the
+ * project's beads use; with no beads known yet, any such token with a digit.
  */
 export function mayNameBeads(text: string, known: Iterable<string>): boolean {
-  const prefixes = new Set([...known].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean));
-  if (!prefixes.size) return /\b[A-Za-z]\w*-\w*\d\w*\b/.test(text);
-  return [...text.matchAll(/\b([A-Za-z][\w-]*)-[a-z0-9]{3,}\b/g)].some((m) => prefixes.has(m[1]));
+  const ids = new Set(known);
+  const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
+  for (const [t] of text.matchAll(/[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g)) {
+    if (ids.has(t)) continue;
+    if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /\d/.test(t.slice(t.indexOf("-")))) return true;
+  }
+  return false;
 }

@@ -130,8 +130,9 @@ describe("mergePolled", () => {
     expect(grew).toBe(false);
   });
   it("keeps a second same-key line the snapshot lacks", () => {
-    const { thread } = mergePolled([bot("bot", 6)], [bot("bot", 6), bot("bot", 6)]);
+    const { thread, grew } = mergePolled([bot("bot", 6)], [bot("bot", 6), bot("bot", 6)]);
     expect(thread).toHaveLength(2);
+    expect(grew).toBe(false);
   });
   it("grows when the snapshot brings a reply, without duplicating", () => {
     const { thread, grew } = mergePolled([sent("A"), bot("me", 5), reply], [sent("A"), bot("me", 5)]);
@@ -145,6 +146,10 @@ describe("mayNameBeads", () => {
     const known = ["yoke-7k2", "yoke-7k2.4"];
     expect(mayNameBeads("filed yoke-abc", known)).toBe(true);
     expect(mayNameBeads("a well-known thing", known)).toBe(false);
+    expect(mayNameBeads("filed yoke-abc-style fix", known)).toBe(true);
+  });
+  it("skips ids it already knows", () => {
+    expect(mayNameBeads("yoke-7k2.4 is in progress under yoke-7k2", ["yoke-7k2", "yoke-7k2.4"])).toBe(false);
   });
   it("with no beads known, wants a digit in the suffix", () => {
     expect(mayNameBeads("see yoke-7k2", [])).toBe(true);
