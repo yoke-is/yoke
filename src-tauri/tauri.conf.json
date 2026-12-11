@@ -44,5 +44,14 @@
       "signingIdentity": "-",
       "hardenedRuntime": true
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYxMDg4NzA4NjdFNzVGRTQKUldUa1grZG5DSWNJWWNVbUsyZEo2VlhEclMyYW1oNE1Lb2dtb2k5TzlZSXB5cjVVYlEwQUlDTGEK",
+      "endpoints": [
+        "https://github.com/yoke-is/yoke/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
   }
 }

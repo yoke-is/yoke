@@ -15,6 +15,7 @@ import { loadAliases } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
+import { startUpdates } from "./components/versionLabel";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -61,4 +62,5 @@ void loadAliases();
 startLights();
 startPolling();
 installDragToChat();
+void startUpdates();
 setInterval(tickClocks, 1000);

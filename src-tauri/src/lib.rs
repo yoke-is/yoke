@@ -8,6 +8,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod store;
+pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 
@@ -165,16 +166,26 @@ async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::B
     blocking(&b, move |b| Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)).await
 }
 
-/// What the Settings screen shows: bot aliases, Plow home and tool paths.
+/// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
     bots: bots::BotSettings,
     tools: store::ToolPaths,
+    auto_update: bool,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
-    blocking(&b, |b| Ok(SettingsView { bots: bots::load(b.store())?, tools: b.config().tools })).await
+    blocking(&b, |b| {
+        let c = b.config();
+        Ok(SettingsView { bots: bots::load(b.store())?, tools: c.tools, auto_update: !c.no_auto_update })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
 }
 
 #[tauri::command]
@@ -259,7 +270,12 @@ pub fn run() {
     // The tool lookup can take seconds (a login shell); the window shouldn't wait.
     let b = Arc::clone(&bridge);
     std::thread::spawn(move || b.resolve_tools());
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(bridge).manage(threads);
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(bridge)
+        .manage(threads)
+        .manage(updater::Staged::default());
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
@@ -283,6 +299,10 @@ pub fn run() {
             remove_bot_alias,
             set_plow_home,
             set_tool_path,
+            set_auto_update,
+            updater::app_version,
+            updater::update_check,
+            updater::update_restart,
             bot_send,
             bot_poll,
             agent_aliases,
