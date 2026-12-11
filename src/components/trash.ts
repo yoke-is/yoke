@@ -7,14 +7,14 @@ import { button, h } from "../dom";
 
 let asking: string | null = null;
 
-/** `label` names the target ("Retire app") and keys the open question. */
-export function trashButton(label: string, question: string, yes: string, act: () => void | Promise<void>): HTMLElement {
+/** `key` identifies the target (unique across projects); `label` names it ("Retire app"). */
+export function trashButton(key: string, label: string, question: string, yes: string, act: () => void | Promise<void>): HTMLElement {
   const answer = (go: boolean) => {
     asking = null;
     render();
     if (go) void act();
   };
-  if (asking === label) {
+  if (asking === key) {
     return h(
       "span",
       { class: "ask-del", role: "group", "aria-label": question },
@@ -23,7 +23,7 @@ export function trashButton(label: string, question: string, yes: string, act: (
       button("Cancel", () => answer(false)),
     );
   }
-  const b = withContext(button(trashIcon(), () => ((asking = label), render()), "trash"), controlContext(label));
+  const b = withContext(button(trashIcon(), () => ((asking = key), render()), "trash"), controlContext(label));
   b.setAttribute("aria-label", label);
   b.setAttribute("title", label);
   return b;

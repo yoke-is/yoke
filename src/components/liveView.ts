@@ -219,14 +219,17 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
     const file = [...(ev.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
     if (!file) return;
     ev.preventDefault();
+    // A line whose Enter failed keeps its Press Enter through a paste.
+    const before = { msg: text.textContent ?? "", pending: unsent !== "" };
+    if (busy) return say("Still sending: paste the image again in a moment.", before.pending);
     void act(async () => {
-      say("Saving the image…", false);
+      say("Saving the image…", before.pending);
       try {
         const path = await call<string>("agent_paste_image", { id: p.id, cook, base64: await base64Of(file), ext: file.type.slice(6).replace("jpeg", "jpg") });
         insertAtCaret(input, path);
-        say("", false);
+        say(before.msg, before.pending);
       } catch (e) {
-        say(`Couldn't paste the image: ${(e as UiError).message}`, false);
+        say(`Couldn't paste the image: ${(e as UiError).message}`, before.pending);
       }
     });
   });

@@ -44,7 +44,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
   // Retiring is the host's (D9); the Concierge is never retired, nor a working agent mid-ticket.
-  const retire = state.role === "guest" || sous || r.busy ? null : trashButton(`Retire ${shown}`, `Retire ${shown}? Kitchen clocks it out.`, "Retire", () => clockOut(p, a.name, shown));
+  const retire = state.role === "guest" || sous || r.busy ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, `Retire ${shown}? Kitchen clocks it out.`, "Retire", () => clockOut(p, a.name, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
