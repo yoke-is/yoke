@@ -11,7 +11,7 @@ import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
 import { selectionTagLine } from "./drag/tag";
-import { needsSetup } from "./setup";
+import { startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 
 export function viewerOf(v: GuestView): Author {
@@ -75,6 +75,7 @@ export function welcome(start: () => void): HTMLElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
+    hostError = null;
     try {
       await call("choose_host");
     } catch (e) {
@@ -83,9 +84,8 @@ export function welcome(start: () => void): HTMLElement {
       render();
       return;
     }
-    render();
-    // A Mac without the tools gets the setup checklist first, before the window's first render as host.
-    state.setup = await needsSetup();
+    // The setup checklist comes first, from the window's first render as host.
+    void startSetup();
     state.role = "host";
     start();
   };
@@ -99,7 +99,7 @@ export function welcome(start: () => void): HTMLElement {
       h("h2", {}, "Host a room"),
       h("p", { class: "note" }, "Run your agents on this Mac, with kitchen, Claude Code and bd, and invite others to your projects."),
       hostError ? h("p", { class: "error" }, hostError) : null,
-      h("div", { class: "actions" }, button(hosting ? "Checking this Mac…" : "Host on this Mac", () => void host(), "btn")),
+      h("div", { class: "actions" }, button("Host on this Mac", () => void host(), "btn")),
     ),
     form,
   );

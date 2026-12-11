@@ -25,22 +25,20 @@ let signingIn = false;
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 const PENDING = "yoke.setupPending";
 
-/** Whether this Mac needs setup, after choosing to host (or couldn't be checked, so the error shows).
- *  Pending from the start, so quitting during the check still resumes it. */
-export async function needsSetup(): Promise<boolean> {
+/** After choosing to host: the checklist, with a folder to open even when every tool is there.
+ *  Pending until a folder is opened or setup is skipped, so a later launch resumes it. */
+export async function startSetup() {
   localStorage.setItem(PENDING, "1");
-  const ok = await refreshSetup();
-  const needed = !ok || steps.some((s) => !s.done);
-  if (!needed) localStorage.removeItem(PENDING);
-  return needed;
-}
-
-/** At launch, a setup left unfinished comes back until a folder is opened or it is skipped. */
-export async function resumeSetup() {
-  if (!localStorage.getItem(PENDING)) return;
+  steps = [];
+  error = checkError = null;
   state.setup = true;
   render();
   await refreshSetup();
+}
+
+/** At launch, a setup left unfinished comes back. */
+export async function resumeSetup() {
+  if (localStorage.getItem(PENDING)) await startSetup();
 }
 
 export async function refreshSetup(): Promise<boolean> {
@@ -139,7 +137,7 @@ export function setupView(): HTMLElement {
     { class: "add-form setup" },
     h("h2", {}, "Host setup"),
     h("p", { class: "note" }, "Yoke runs your agents with kitchen, Claude Code, bd and tmux. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
-    h("ul", { class: "setup-steps" }, ...steps.map(row)),
+    steps.length === 0 && !checkError ? h("p", { class: "note" }, "Checking this Mac…") : h("ul", { class: "setup-steps" }, ...steps.map(row)),
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
