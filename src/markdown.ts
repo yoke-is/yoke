@@ -27,6 +27,43 @@ export function safeHref(href: string): string | null {
   }
 }
 
+/**
+ * A bare http(s) URL starting at `at`, as a link to itself, or null. It must start a word, and
+ * sentence punctuation after it (".", ",", a closing ")" with no "(" inside, quotes) is left out.
+ */
+export function bareUrlAt(s: string, at: number): { href: string; length: number } | null {
+  if (isWord(s[at - 1]) || !/^https?:\/\//i.test(s.slice(at, at + 8))) return null;
+  let url = /^[^\s<>"`]+/.exec(s.slice(at))?.[0] ?? "";
+  for (;;) {
+    const last = url.at(-1) ?? "";
+    const unbalanced = (last === ")" && count(url, "(") < count(url, ")")) || (last === "]" && count(url, "[") < count(url, "]"));
+    if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) break;
+    url = url.slice(0, -1);
+  }
+  const href = /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null;
+  return href ? { href, length: url.length } : null;
+}
+
+const count = (s: string, c: string) => s.split(c).length - 1;
+
+/** Just the links in plain text (Markdown links and bare URLs); everything else stays text. */
+export function linksIn(s: string): Inline[] {
+  const out: Inline[] = [];
+  const scan = newScan(s);
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const md = s[i] === "[" ? linkAt(scan, i) : null;
+    const bare = md ? null : bareUrlAt(s, i);
+    if (!md && !bare) continue;
+    if (i > start) out.push({ kind: "text", text: s.slice(start, i) });
+    out.push(md ? { kind: "link", href: md.href, children: [{ kind: "text", text: md.label }] } : { kind: "link", href: bare!.href, children: [{ kind: "text", text: s.slice(i, i + bare!.length) }] });
+    i += (md ? md.length : bare!.length) - 1;
+    start = i + 1;
+  }
+  if (start < s.length) out.push({ kind: "text", text: s.slice(start) });
+  return out;
+}
+
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
@@ -216,6 +253,11 @@ function closer(scan: Scan, start: number, delim: string): number {
       if (link) j += link.length - 1;
       continue;
     }
+    const bare = c === "h" || c === "H" ? bareUrlAt(s, j) : null;
+    if (bare) {
+      j += bare.length - 1;
+      continue;
+    }
     if (c !== ch) continue;
     const closes =
       j > start &&
@@ -235,7 +277,7 @@ function closer(scan: Scan, start: number, delim: string): number {
 const MAX_FAILED_OPENERS = 200;
 
 /** `failed` is shared with nested calls, so nesting can't multiply the budget. */
-export function parseInline(s: string, failed = new Map<string, number>()): Inline[] {
+export function parseInline(s: string, failed = new Map<string, number>(), autolink = true): Inline[] {
   const out: Inline[] = [];
   const scan = newScan(s);
   let buf = "";
@@ -272,10 +314,18 @@ export function parseInline(s: string, failed = new Map<string, number>()): Inli
       const link = linkAt(scan, i);
       if (link) {
         flush();
-        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed) });
+        // A link's label never holds another link.
+        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed, false) });
         i += link.length;
         continue;
       }
+    }
+    const bare = autolink && (c === "h" || c === "H") ? bareUrlAt(s, i) : null;
+    if (bare) {
+      flush();
+      out.push({ kind: "link", href: bare.href, children: [{ kind: "text", text: s.slice(i, i + bare.length) }] });
+      i += bare.length;
+      continue;
     }
     if (c === "*" || c === "_") {
       const delim = s[i + 1] === c ? c + c : c;
@@ -285,7 +335,7 @@ export function parseInline(s: string, failed = new Map<string, number>()): Inli
       if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();
-        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed) });
+        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed, autolink) });
         i = j + delim.length;
       } else {
         buf += delim;
