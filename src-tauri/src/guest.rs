@@ -22,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::Message;
 
 /// No presence or other frame from the host for this long while connected:
-/// "Host offline". The host beats about every 20 s.
+/// "Host offline". Room contract: the host beats at most every 20 s (now 5 s,
+/// `relay::PRESENCE_EVERY`), and a beat can wait behind a slow kitchen read on
+/// the host's socket loop, so this allows for a late beat as well as a missed one.
 pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
