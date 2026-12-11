@@ -82,7 +82,11 @@ async function poll(id: string) {
 }
 
 function open(id: string): Turn[] {
-  return threadTurns(id).filter((t) => !t.answered && Date.now() - t.at < POLL_FOR_MS);
+  return threadTurns(id).filter((t) => !t.answered && inWindow(t) && state.projects.some((p) => p.id === t.to));
+}
+
+export function inWindow(t: Turn): boolean {
+  return Date.now() - t.at < POLL_FOR_MS;
 }
 
 /** Poll every thread with an open message; keep the answering kitchens' state fresh. */

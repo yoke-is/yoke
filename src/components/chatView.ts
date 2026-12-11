@@ -1,5 +1,5 @@
 import { initBeads, state } from "../app";
-import { askAgain, chat, threadTurns } from "../chat";
+import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -73,7 +73,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: t.label, to: "me", text: r.text }));
   }
   const wait = waitState(t, Date.now());
-  if (!target && !t.answered) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
+  if (!target && !t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   else if (wait === "working") f.append(working(t, target));
   else if (wait === "slow") {
     f.append(

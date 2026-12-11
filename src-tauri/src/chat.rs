@@ -109,10 +109,11 @@ impl Threads {
         }
         let _done = Done(&self.polling, thread);
         let mut errors = Vec::new();
-        let known: HashSet<String> = bridge.store().load_projects()?.unwrap_or_default().into_iter().map(|p| p.id).collect();
+        // Unreadable projects.json: poll everything, each message reports its own error.
+        let known: Option<HashSet<String>> = bridge.store().load_projects().ok().flatten().map(|ps| ps.into_iter().map(|p| p.id).collect());
         for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
             // Its project was removed from Yoke: nowhere to look, and no point retrying.
-            if !known.contains(&to) {
+            if known.as_ref().is_some_and(|k| !k.contains(&to)) {
                 continue;
             }
             if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
