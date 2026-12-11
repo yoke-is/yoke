@@ -141,13 +141,7 @@ impl KitchenBridge {
     /// Resolution is best effort: a failure leaves those tools unset, and calls
     /// that need them report `MissingTool`.
     pub fn open(store: Store) -> Self {
-        let (config, persist) = match store.load_config_or_reset() {
-            Ok(c) => (c, true),
-            Err(e) => {
-                eprintln!("yoke: can't read config, using defaults without saving: {e}");
-                (Config::default(), false)
-            }
-        };
+        let (config, persist) = load_config(&store);
         Self::build(store, config, store::home().join(".yoke/ssh"), persist)
     }
 
@@ -196,6 +190,7 @@ impl KitchenBridge {
             .any(|t| c.tools.get(t).is_some() && !is_executable(c.tools.get(t)));
         let core_missing = ["kitchen", "bd", "ssh"].into_iter().any(|t| c.tools.get(t).is_none());
         if broken || core_missing {
+            *self.last_lookup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             let found = resolve_tools_locally();
             let found = match found {
                 Ok(f) => f,
@@ -245,14 +240,15 @@ impl KitchenBridge {
         if name.starts_with('/') {
             return Ok(name.to_string());
         }
-        if let Some(p) = self.tools(host)?.get(name) {
+        let usable = |p: Option<&str>| host != LOCAL || is_executable(p);
+        if let Some(p) = self.tools(host)?.get(name).filter(|p| usable(Some(p))) {
             return Ok(p.to_string());
         }
         if host == LOCAL {
             // Installed since the last lookup? Look again, at most once a
             // minute; concurrent callers wait for one lookup and share it.
             let mut last = self.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = self.tools(LOCAL)?.get(name) {
+            if let Some(p) = self.tools(LOCAL)?.get(name).filter(|p| is_executable(Some(p))) {
                 return Ok(p.to_string());
             }
             if last.is_none_or(|t| t.elapsed() >= RELOOKUP_EVERY) {
@@ -260,12 +256,12 @@ impl KitchenBridge {
                 if let Ok(found) = resolve_tools_locally() {
                     let mut c = self.config.lock().unwrap();
                     for t in ["kitchen", "bd", "plow", "ssh"] {
-                        if c.tools.get(t).is_none() {
+                        if !is_executable(c.tools.get(t)) {
                             c.tools.set(t, found.get(t).map(str::to_string));
                         }
                     }
                     let _ = self.save_config(&c);
-                    if let Some(p) = c.tools.get(name) {
+                    if let Some(p) = c.tools.get(name).filter(|p| is_executable(Some(p))) {
                         return Ok(p.to_string());
                     }
                 }
@@ -276,6 +272,9 @@ impl KitchenBridge {
 
     /// Run `argv` on `host` (`"local"` or an ssh host) in `cwd` (default `/`).
     /// `argv[0]` may be a tool name (`kitchen`, `bd`, `plow`) or an absolute path.
+    /// On a remote host the command's own exit codes 96, 97 and 255 come back
+    /// as 254: those three are reserved for "program missing", "folder missing"
+    /// and "ssh failed".
     pub fn run(&self, host: &str, cwd: Option<&str>, argv: &[String], timeout: Duration) -> Result<Output> {
         let (first, rest) = argv
             .split_first()
@@ -559,6 +558,18 @@ const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
 mkdir -p "$d/shown" || exit 1
 for n; do mv -f "$d/$n" "$d/shown/$n" || exit 1; done
 "#;
+
+/// Config plus whether it may be saved: not when `config.json` exists but
+/// couldn't be read, so a passing problem can't wipe the user's settings.
+fn load_config(store: &Store) -> (Config, bool) {
+    match store.load_config_or_reset() {
+        Ok(c) => (c, true),
+        Err(e) => {
+            eprintln!("yoke: can't read config, using defaults without saving: {e}");
+            (Config::default(), false)
+        }
+    }
+}
 
 fn resolve_tools_locally() -> Result<ToolPaths> {
     let args = vec!["-s".to_string()];
@@ -1073,17 +1084,26 @@ HOME={home} exec /bin/sh -s
 
     #[test]
     fn an_unreadable_config_is_never_overwritten() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("support"));
         fs::create_dir_all(store.dir()).unwrap();
         let cfg = store.dir().join("config.json");
-        fs::write(&cfg, r#"{"user_name":"Keep Me"}"#).unwrap();
-        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).unwrap();
-        let b = KitchenBridge::open(store);
-        assert!(!b.persist);
-        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(fs::read_to_string(&cfg).unwrap(), r#"{"user_name":"Keep Me"}"#);
+        // A directory where the file should be: unreadable even for root.
+        fs::create_dir_all(&cfg).unwrap();
+        let (config, persist) = load_config(&store);
+        assert!(!persist);
+        assert_eq!(config, Config::default());
+        let b = KitchenBridge::build(store, config, dir.path().join("control"), persist);
+        b.save_config(&Config { user_name: "x".into(), ..Default::default() }).unwrap();
+        assert!(cfg.is_dir());
+    }
+
+    #[test]
+    fn a_missing_absolute_path_keeps_the_host_cache() {
+        let rig = Rig::new();
+        let err = rig.bridge.run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT).unwrap_err();
+        assert!(matches!(err, BridgeError::MissingTool(_)));
+        assert!(rig.bridge.config().remote_tools.contains_key("box"));
     }
 
     #[test]
