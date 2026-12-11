@@ -180,7 +180,7 @@ function takeControl(p: Project, cook: string): HTMLElement {
   const press = h("button", { type: "button", class: "btn live-press", hidden: "" }, "Press Enter");
   const note = h("p", { class: "live-note", role: "status" }, text, press);
   let busy = false;
-  /** The line whose Enter failed; Press Enter only fires while it's still on screen. */
+  /** The line whose Enter failed; Press Enter expects its tail on screen. */
   let unsent = "";
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
@@ -230,7 +230,11 @@ function takeControl(p: Project, cook: string): HTMLElement {
         unsent = "";
         say("", false);
       } catch (e) {
-        say(`Enter didn't go through: ${(e as UiError).message}`, true);
+        const err = e as UiError;
+        // A timed-out press may have landed: don't offer another Enter blind.
+        const maybeLanded = err.kind === "timeout";
+        if (maybeLanded) unsent = "";
+        say(maybeLanded ? `Enter may have gone through (${err.message}). Check the screen.` : `Enter didn't go through: ${err.message}`, !maybeLanded);
       }
     }),
   );

@@ -138,8 +138,9 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
-/// Kitchen presses only while that line is still on screen, so an Enter that
-/// did land earlier can't be followed by a second one on whatever comes next.
+/// Kitchen presses only while the line's tail is visible, which narrows (but
+/// can't rule out, if that text still shows elsewhere) an Enter landing on
+/// whatever the agent shows next.
 pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<()> {
     check_cook(cook)?;
     let typed = tail(text.trim(), EXPECT_CHARS);

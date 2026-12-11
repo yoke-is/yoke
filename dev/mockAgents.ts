@@ -61,6 +61,8 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     case "agent_press":
       // `?pressfail=1`: Press Enter fails too, to try that path.
       if (params.has("pressfail")) throw { kind: "timeout", message: "timed out: kitchen press" };
+      // A line no longer on screen is refused, as kitchen's --expect does.
+      if (!a.text.trim() || a.text.includes("GONE")) throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
       return null;
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
