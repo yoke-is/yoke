@@ -29,7 +29,7 @@
 .live .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #faf9f6; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
 .live .live-error { margin: 0; padding: 0 16px; color: var(--danger); font-size: 12px; }
 .live .live-error:empty { display: none; }
-.live footer { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
+.live footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
 .live .switch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .live .live-type { flex: 1; display: flex; gap: 8px; }
 .live .live-type[hidden] { display: none; }
@@ -41,3 +41,7 @@
 .proj .light.green { background: #2f9e5b; }
 .proj .light.yellow { background: #e8b400; }
 .proj .light.red { background: var(--danger); }
+.live .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
+.live .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }
+.live .live-press { padding: 3px 10px; font-size: 12px; }
+.live .live-press[hidden] { display: none; }

@@ -55,7 +55,7 @@ export function openLive(p: Project, cook: string) {
   const header = h("p", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
-  const control = takeControl(p, cook, error);
+  const control = takeControl(p, cook);
   const el = withContext(
     h(
       "section",
@@ -150,10 +150,9 @@ async function peek() {
       void refreshBrief(l.project.id);
     }
     l.lastState = s.state;
-    if (l.error.dataset.from === "peek") l.error.textContent = "";
+    l.error.textContent = "";
   } catch (e) {
     if (live !== l) return;
-    l.error.dataset.from = "peek";
     l.error.textContent = `Can't read ${l.cook}'s screen: ${(e as UiError).message}`;
   } finally {
     l.peeking = false;
@@ -167,50 +166,64 @@ function trimBlankTail(lines: string[]): string[] {
   return lines.slice(0, n);
 }
 
-/** Finish a typed line whose Enter failed. */
-function pressEnter(p: Project, cook: string, error: HTMLElement): HTMLButtonElement {
-  const b = button("Press Enter", async () => {
-    b.disabled = true;
-    try {
-      await call("agent_press", { id: p.id, cook });
-      error.textContent = "";
-      void peek();
-    } catch (e) {
-      error.textContent = `Enter didn't go through: ${(e as UiError).message}`;
-    }
-  }, "btn live-press");
-  return b;
-}
-
-/** Off by default; on, a one-line input that types into the agent and presses Enter. */
-function takeControl(p: Project, cook: string, error: HTMLElement): HTMLElement {
+/**
+ * Off by default; on, a one-line input that types into the agent and presses
+ * Enter. Its own notice line (peek errors use the other one) carries a Press
+ * Enter button when the Enter after typing failed. One action at a time.
+ */
+function takeControl(p: Project, cook: string): HTMLElement {
   const toggle = h("input", { type: "checkbox", role: "switch", "aria-label": "Take control" });
   const input = h("input", { class: "live-input", placeholder: `Type a line for ${cook}, then Enter`, "aria-label": `Line to type into ${cook}` });
   const send = h("button", { type: "submit", class: "btn" }, "Send");
   const form = h("form", { class: "live-type", hidden: "" }, input, send);
+  const text = h("span", {});
+  const press = h("button", { type: "button", class: "btn live-press", hidden: "" }, "Press Enter");
+  const note = h("p", { class: "live-note", role: "status" }, text, press);
+  let busy = false;
+  const act = async (work: () => Promise<void>) => {
+    if (busy) return;
+    busy = true;
+    send.disabled = press.disabled = true;
+    try {
+      await work();
+    } finally {
+      busy = false;
+      send.disabled = press.disabled = false;
+      void peek();
+    }
+  };
+  const say = (msg: string, offerEnter: boolean) => {
+    text.textContent = msg;
+    press.hidden = !offerEnter;
+  };
   toggle.addEventListener("change", () => {
     form.hidden = !toggle.checked;
     if (toggle.checked) input.focus();
   });
-  form.addEventListener("submit", async (ev) => {
+  form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    const text = input.value.trim();
-    if (!text || send.disabled) return;
-    send.disabled = true;
-    try {
-      const t = await call<Typed>("agent_type", { id: p.id, cook, text });
-      // Typed either way: the line is in the agent's box, so don't offer it again.
-      input.value = "";
-      error.dataset.from = "type";
-      error.textContent = typedNotice(cook, t);
-      if (!t.sent) error.append(" ", pressEnter(p, cook, error));
-      void peek();
-    } catch (e) {
-      error.dataset.from = "type";
-      error.textContent = `It didn't type: ${(e as UiError).message}`;
-    } finally {
-      send.disabled = false;
-    }
+    const line = input.value.trim();
+    if (!line) return;
+    void act(async () => {
+      try {
+        const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
+        // Typed either way: the line is in the agent's box, so don't offer it again.
+        input.value = "";
+        say(typedNotice(cook, t), !t.sent);
+      } catch (e) {
+        say(`It didn't type: ${(e as UiError).message}`, false);
+      }
+    });
   });
-  return h("footer", {}, h("label", { class: "switch" }, toggle, h("span", {}, "Take control")), form);
+  press.addEventListener("click", () =>
+    void act(async () => {
+      try {
+        await call("agent_press", { id: p.id, cook });
+        say("", false);
+      } catch (e) {
+        say(`Enter didn't go through: ${(e as UiError).message}`, true);
+      }
+    }),
+  );
+  return h("footer", {}, note, h("label", { class: "switch" }, toggle, h("span", {}, "Take control")), form);
 }
