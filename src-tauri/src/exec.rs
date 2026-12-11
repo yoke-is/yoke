@@ -126,7 +126,7 @@ pub fn run(spec: Spec) -> Result<Output, ExecError> {
         Ok(None) => {
             let _ = child.kill();
             let _ = child.wait();
-            settle(&err_buf);
+            settle(&[&err_buf]);
             return Err(ExecError::Timeout {
                 after: spec.timeout,
                 stderr: take(&err_buf.0),
@@ -138,8 +138,7 @@ pub fn run(spec: Spec) -> Result<Output, ExecError> {
             return Err(ExecError::Spawn(e.to_string()));
         }
     };
-    settle(&out_buf);
-    settle(&err_buf);
+    settle(&[&out_buf, &err_buf]);
     Ok(Output {
         code: status.code(),
         stdout: take(&out_buf.0),
@@ -166,11 +165,10 @@ fn drain<R: Read + Send + 'static>(mut r: R) -> Drained {
     (buf, done)
 }
 
-fn settle(d: &Drained) {
-    for _ in 0..50 {
-        if *d.1.lock().unwrap() {
-            return;
-        }
+/// Wait for the pipes to reach end-of-file, at most one second in all.
+fn settle(pipes: &[&Drained]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while pipes.iter().any(|d| !*d.1.lock().unwrap()) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -226,7 +224,9 @@ mod tests {
         let started = std::time::Instant::now();
         let out = sh("(sleep 5 &) ; echo hi", Duration::from_secs(4)).unwrap();
         assert_eq!(out.stdout.trim(), "hi");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // One second of grace for the pipes, shared by stdout and stderr, plus slack for a
+        // slow machine; well short of the grandchild's five seconds.
+        assert!(started.elapsed() < Duration::from_millis(2500));
     }
 
     #[test]
