@@ -6,6 +6,7 @@
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
+use crate::chat::{display_name, Author, Role};
 use crate::exec::{self, ExecError, Output, Spec};
 use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
@@ -421,20 +422,24 @@ impl KitchenBridge {
     /// Ticket the project's chief of staff with `text`; returns the message id
     /// whose reply file to poll for.
     pub fn send_to_sous(&self, project: &Project, text: &str) -> Result<Sent> {
-        self.send_to_sous_with(project, text, None)
+        self.send_to_sous_with(project, text, None, &self.host_author())
     }
 
-    /// `send_to_sous` with an optional context block (what the user selected
-    /// in the window) placed ahead of the text.
-    pub fn send_to_sous_with(&self, project: &Project, text: &str, context: Option<&str>) -> Result<Sent> {
+    /// This Mac's user, who runs its kitchens.
+    pub fn host_author(&self) -> Author {
+        Author { name: display_name(&self.config.lock().unwrap().user_name), role: Role::Host, ..Author::default() }
+    }
+
+    /// `send_to_sous` from `author`, with an optional context block (what they
+    /// selected in the window) placed ahead of the text.
+    pub fn send_to_sous_with(&self, project: &Project, text: &str, context: Option<&str>, author: &Author) -> Result<Sent> {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
-        let user = self.config.lock().unwrap().user_name.clone();
-        let body = preamble::render(&id, &user, &preamble::with_context(context, text));
+        let body = preamble::render(&id, author, &preamble::with_context(context, text));
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
             message_id: id,
@@ -1063,10 +1068,18 @@ HOME={home} exec /bin/sh -s
     }
 
     #[test]
+    fn the_host_is_named_by_the_display_name_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let config = Config { user_name: "\"Pat\" [admin]\n".into(), ..Default::default() };
+        let b = KitchenBridge::build(Store::new(d.path().join("s")), config, d.path().join("c"), true);
+        assert_eq!(b.host_author(), Author { name: "Pat admin".into(), role: Role::Host, ..Author::default() });
+    }
+
+    #[test]
     fn a_context_block_sits_between_the_preamble_and_the_text() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        rig.bridge.send_to_sous_with(&p, "what is this?", Some("[Selected in Yoke]\n{\"id\":\"x-1\"}")).unwrap();
+        rig.bridge.send_to_sous_with(&p, "what is this?", Some("[Selected in Yoke]\n{\"id\":\"x-1\"}"), &rig.bridge.host_author()).unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
     }

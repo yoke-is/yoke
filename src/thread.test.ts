@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { mayNameBeads, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
+import { HOST, isMine, authorName, mayNameBeads, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -87,6 +87,20 @@ describe("turns", () => {
     const [t] = turns([bot("me", 1, "@grok hi"), bot("note", 2, "No reply yet."), bot("bot", 3, "Hey")]);
     expect(t).toMatchObject({ bot: "grok", label: "@grok", answered: true, text: "@grok hi" });
     expect(t.replies.map((r) => [r.text, r.from, r.note])).toEqual([["No reply yet.", "me", true], ["Hey", "Grok", false]]);
+  });
+  it("reads a message with no author as the host's, and draws \"me\" per viewer", () => {
+    const sam: Author = { id: "m1", name: "Sam", role: "guest" };
+    const by = (id: string, author: Author): ChatEvent => ({ type: "sent", id, at: 2, text: "q", to: "Y", label: "AD", author });
+    const [old, fromSam, fromPat] = turns([sent("A", 1), by("B", sam), by("C", { name: "Pat", role: "host" })]);
+    expect(old.author).toEqual(HOST);
+    expect([old, fromSam, fromPat].map((t) => isMine(t, HOST))).toEqual([true, false, true]);
+    expect([old, fromSam, fromPat].map((t) => isMine(t, sam))).toEqual([false, true, false]);
+    expect(isMine(fromSam, { id: "m2", name: "Alex", role: "guest" })).toBe(false);
+    // Two guests may share a name; the member id tells them apart.
+    expect(isMine(fromSam, { id: "m2", name: "Sam", role: "guest" })).toBe(false);
+    expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Host", "Sam", "Pat"]);
+    const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
+    expect(isMine(meGuest, HOST)).toBe(false);
   });
   it("shows a reply file recorded twice only once", () => {
     const r = reply("A", 9, true);
