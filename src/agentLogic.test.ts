@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -172,6 +172,18 @@ describe("agentTone", () => {
     expect(agentTone(agent("idle", "waiting on a login"))).toBe("problem");
     expect(agentTone(agent("paused"))).toBe("problem");
     expect(agentTone(agent("dead"))).toBe("problem");
+  });
+
+  it("names the state in a word: blocked wins over busy or idle, else kitchen's own word", () => {
+    const named = (state: string, blocked: unknown = null) => stateWord({ name: "a", role: "eng", state, active: null, blocked });
+    expect([named("busy"), named("idle"), named("busy", { reason: "prompt" }), named("idle", "login"), named("paused"), named("dead")]).toEqual([
+      "working",
+      "idle",
+      "blocked",
+      "blocked",
+      "paused",
+      "dead",
+    ]);
   });
 });
 
