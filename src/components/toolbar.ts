@@ -1,17 +1,17 @@
-import symbolUrl from "../assets/yoke-symbol.svg";
 import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
-import { button, h, img } from "../dom";
-import { conciergeName } from "../agentLogic";
-import { kitchenLabel } from "../logic";
+import { button, h } from "../dom";
+import { agentTone, conciergeName, kindOf } from "../agentLogic";
+import { kitchenLabel, type Project } from "../logic";
+import { kindIcon } from "./kindIcon";
 
-/** Shared by chat and board: rake mark + title, Chat | Board. */
+/** Shared by chat and board: the Concierge's mark + project, Chat | Board. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   if (state.mode.kind === "add" || state.mode.kind === "settings") {
-    return h("header", { class: "bar" }, img(symbolUrl, "mark"), h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
+    return h("header", { class: "bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
   }
-  if (!p) return h("header", { class: "bar" }, img(symbolUrl, "mark"), h("h1", {}, "Yoke"));
+  if (!p) return h("header", { class: "bar" }, h("h1", {}, "Yoke"));
 
   const toggle = h("div", { class: "modes", role: "group", "aria-label": "View" });
   for (const v of ["chat", "board"] as View[]) {
@@ -26,11 +26,21 @@ export function toolbar(): HTMLElement {
   return h(
     "header",
     { class: "bar" },
-    img(symbolUrl, "mark"),
+    conciergeMark(p),
     h("h1", {}, p.name),
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
     toggle,
     h("span", { class: "spacer" }),
   );
+}
+
+/** The Concierge's own agent icon, coloured by its state as in the agents list; a plain dot until its status is known. */
+function conciergeMark(p: Project): HTMLElement {
+  const st = state.status.get(p.id);
+  const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  const kind = kindOf(sous?.backend);
+  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
+  mark.setAttribute("title", conciergeName(p));
+  return h("span", { class: `concierge-mark ${sous ? agentTone(sous) : "idle"}` }, mark);
 }

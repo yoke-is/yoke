@@ -125,6 +125,21 @@ describe("agents panel", () => {
     expect([len(1), len(0.5), len(0)]).toEqual([64.4, 32.2, 0]);
   });
 
+  it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.projects = [p];
+    const status = app.state.status.get("p") as { agents: { role: string; state: string; backend?: string }[] };
+    status.agents[0].backend = "claude";
+    let mark = toolbar().querySelector(".concierge-mark")!;
+    expect(toolbar().querySelector("img")).toBeNull();
+    expect(mark.classList.contains("idle")).toBe(true);
+    expect(mark.querySelector(".kind svg")).not.toBeNull();
+    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge");
+    status.agents[0].state = "busy";
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect(mark.classList.contains("ok")).toBe(true);
+  });
+
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
