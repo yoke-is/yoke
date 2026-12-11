@@ -176,10 +176,11 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
 
   it("in Push to talk, a failed hold stays red after release, and the next hold tries the mic again", async () => {
     let starts = 0;
-    const { vc } = await mount("ptt", async () => {
+    const { vc, sent } = await mount("ptt", async () => {
       starts++;
       throw { kind: "failed", message: "The mic didn't start." };
     });
+    vc.controller.typed("Half a thought,");
     const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
     const hold = async () => {
       ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
@@ -195,10 +196,16 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     await hold();
     expect(starts).toBe(1);
     expect(mic(vc).ptt).toBe("error");
-    expect(vc.el.querySelector(".vc-banner")!.textContent).toContain("Try again");
+    const bannerEl = vc.el.querySelector<HTMLElement>(".vc-banner")!;
+    expect(bannerEl.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("The mic didn't start.");
+    expect([...bannerEl.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Try again")!.hidden).toBe(false);
     await hold();
     expect(starts).toBe(2);
     expect(mic(vc).ptt).toBe("error");
+    // Nothing was said, so the typed half isn't sent.
+    expect(sent).toEqual([]);
+    expect(vc.controller.view().draft).toBe("Half a thought,");
     vc.destroy();
   });
 
