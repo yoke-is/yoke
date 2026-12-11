@@ -127,7 +127,7 @@ jobs:
           rc=0
           result="$(scripts/notary.sh submit "${dmgs[0]}" --wait --output-format json)" || rc=$?
           echo "$result"
-          id="$(sed -nE 's/.*"id" *: *"([^"]+)".*/\1/p' <<<"$result" | head -1)"
+          id="$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).id ?? "") } catch { }' <<<"$result")"
           echo "DMG_SUBMISSION=$id" >> "$GITHUB_ENV"
           if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
             echo "::error::Apple did not accept the DMG${id:+ (submission $id)}"
@@ -154,7 +154,8 @@ jobs:
           id="${DMG_SUBMISSION:-}"
           if [ -z "$id" ]; then
             history="$(scripts/notary.sh history --output-format json 2>/dev/null)"
-            id="$(sed -nE 's/.*"id" *: *"([^"]+)".*/\1/p' <<<"$history" | head -1)"
+            id="$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).history?.[0]?.id ?? "") } catch { }' <<<"$history")"
+            [ -n "$id" ] && echo "No DMG submission in this run; newest submission in the account's history (may not be from this run, or the cause):"
           fi
           if [ -n "$id" ]; then scripts/notary.sh log "$id"; else echo "(no submission to show)"; fi
 

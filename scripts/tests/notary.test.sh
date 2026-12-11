@@ -70,6 +70,14 @@ check "preflight: API key from the secrets alone" \
   "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata)"
 check "preflight: Apple ID" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " "$(preflight "${AID[@]}")"
 check "preflight: no route is an error" error "$(preflight)"
+check "preflight: a key without its .p8 contents is an error" error "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I "${AID[@]}")"
+check "preflight: the .p8 is written, readable only by its owner" "keydata -rw-------" \
+  "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata >/dev/null; f="$tmp/runner/private_keys/AuthKey_K.p8"; echo "$(cat "$f") $(ls -l "$f" | cut -c1-10)")"
+version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+check "preflight: a tag matching the version" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " \
+  "$(preflight "${AID[@]}" GITHUB_REF="refs/tags/v$version" GITHUB_REF_NAME="v$version")"
+check "preflight: a tag not matching the version is an error" error \
+  "$(preflight "${AID[@]}" GITHUB_REF=refs/tags/v999.0.0 GITHUB_REF_NAME=v999.0.0)"
 check "preflight: a malformed identity is an error" error "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
