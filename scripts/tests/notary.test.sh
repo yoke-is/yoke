@@ -35,10 +35,13 @@ check "API key wins over Apple ID" "api-key" "$(notary "${API[@]}" "${AID[@]}" -
 check "empty values count as unset" "apple-id" "$(notary APPLE_API_KEY= APPLE_API_ISSUER= APPLE_API_KEY_PATH= "${AID[@]}" -- route)"
 check "a partial API key is an error, not a fallthrough" error "$(notary APPLE_API_KEY=K "${AID[@]}" -- route)"
 check "a partial Apple ID is an error" error "$(notary APPLE_ID=a APPLE_PASSWORD=pw -- route)"
+check "a partial Apple ID next to a complete API key is an error" error "$(notary "${API[@]}" APPLE_ID=a -- route)"
+check "no notarytool arguments is a usage error" "usage" "$(env -i PATH="$PATH" NOTARY_PROFILE=p bash scripts/notary.sh >/dev/null 2>&1; [ $? = 2 ] && echo usage)"
 check "a missing .p8 file is an error" error "$(notary APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_PATH="$tmp/none.p8" -- route)"
 
 check "profile args" "notarytool history --keychain-profile p" "$(notary NOTARY_PROFILE=p -- history)"
-check "API key args" "notarytool submit x.dmg --wait --key $tmp/AuthKey_K.p8 --key-id K --issuer I" "$(notary "${API[@]}" -- submit x.dmg --wait)"
+check "API key args, submit without S3 acceleration" "notarytool submit x.dmg --wait --no-s3-acceleration --key $tmp/AuthKey_K.p8 --key-id K --issuer I" "$(notary "${API[@]}" -- submit x.dmg --wait)"
+check "a caller's acceleration choice is kept" "notarytool submit x.dmg --s3-acceleration --keychain-profile p" "$(notary NOTARY_PROFILE=p -- submit x.dmg --s3-acceleration)"
 check "Apple ID args" "notarytool log 1 --apple-id a@example.com --password pw --team-id T" "$(notary "${AID[@]}" -- log 1)"
 
 shim() { NOTARY_SHIM_REAL_XCRUN="$tmp/fake-xcrun" scripts/ci/notary-shim/xcrun "$@"; }
@@ -46,5 +49,11 @@ check "shim adds --no-s3-acceleration to submit" "notarytool submit a.zip --wait
 check "shim leaves a caller's choice alone" "notarytool submit a.zip --s3-acceleration" "$(shim notarytool submit a.zip --s3-acceleration)"
 check "shim passes history through" "notarytool history" "$(shim notarytool history)"
 check "shim passes other tools through" "--find clang" "$(shim --find clang)"
+
+# verify-bundle.sh's argument handling needs no signed bundle.
+usage_exit() { scripts/verify-bundle.sh "$@" >/dev/null 2>&1; echo $?; }
+check "verify: --team without a value is a usage error" 2 "$(usage_exit "$tmp" --team)"
+check "verify: no app is a usage error" 2 "$(usage_exit --team T)"
+check "verify: an unknown option is a usage error" 2 "$(usage_exit --team T "$tmp" --bogus)"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }

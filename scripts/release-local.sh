@@ -35,6 +35,12 @@ team="${BASH_REMATCH[1]}"
 identities="$(security find-identity -v -p codesigning)"
 grep -qF "\"$identity\"" <<<"$identities" || die "no valid signing identity \"$identity\" in your keychains"
 
+# Checked again before notarizing; said now so a missing profile isn't news after the build.
+if ! NOTARY_PROFILE="$PROFILE" scripts/notary.sh history >/dev/null 2>&1; then
+  echo "release-local: WARNING: notarytool profile '$PROFILE' is missing or rejected; this run will" >&2
+  echo "release-local: build and sign, then stop before notarizing. See the top of this script." >&2
+fi
+
 bundle=src-tauri/target/release/bundle
 rm -rf "$bundle/macos" "$bundle/dmg"
 
@@ -73,9 +79,13 @@ EOF
   exit 1
 fi
 
-result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$dmg" --wait --output-format json)"
+rc=0
+result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$dmg" --wait --output-format json)" || rc=$?
 echo "$result"
-grep -q '"status" *: *"Accepted"' <<<"$result" || die "Apple did not accept the submission; see: scripts/notary.sh log <id> (with NOTARY_PROFILE=$PROFILE)"
+if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
+  id="$(sed -nE 's/.*"id" *: *"([^"]+)".*/\1/p' <<<"$result" | head -1)"
+  die "Apple did not accept the submission${id:+ $id}; for the reasons: NOTARY_PROFILE=$PROFILE scripts/notary.sh log ${id:-<id>}"
+fi
 
 echo "==> Stapling…"
 xcrun stapler staple "$app"
