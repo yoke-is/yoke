@@ -186,7 +186,10 @@ mockIPC(async (cmd, args) => {
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }] };
     }
     case "update_schedule":
-      return { check_ms: Number(params.get("check_ms") ?? 3_600_000), e2e_restart_ms: null };
+      // Stands in for the backend's first background check.
+      if (!updated && autoUpdate() && (params.get("update") ?? "ready") === "ready")
+        setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
+      return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
       return updated ? "0.2.0" : "0.1.0";
     case "update_check": {
