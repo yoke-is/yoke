@@ -1,7 +1,7 @@
 import { BOARD_COLUMNS, withContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./chatView";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 /**
  * Mockup C's look: epic cards in a strip across the top, then Backlog ·
@@ -23,7 +23,8 @@ export function boardView(p: Project): HTMLElement {
     "main",
     { class: "board" },
     problem ? unreachableBanner(p, problem) : null,
-    h("div", { class: "epics" }, noticeLine(), h("p", { class: "empty-note" }, "This build doesn't read the project's beads yet, so there are no epics or tasks to show.")),
+    noticeLine(),
+    h("div", { class: "epics" }, h("p", { class: "empty-note" }, "This build doesn't read the project's beads yet, so there are no epics or tasks to show.")),
     lanes,
   );
 }
