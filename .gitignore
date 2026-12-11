@@ -19,3 +19,6 @@ target/
 !.env.example
 *.pem
 *.key
+
+# Tauri
+src-tauri/gen/

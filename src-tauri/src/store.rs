@@ -1,0 +1,351 @@
+//! Plain-JSON state in app support: `config.json` (tool paths, user name) and
+//! `projects.json` (the sidebar). An optional `seed.json` there supplies the
+//! first-run projects.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub const LOCAL: &str = "local";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KitchenRef {
+    /// `"local"` or an ssh host (e.g. a Tailscale name).
+    pub host: String,
+    /// Kitchen name or id; empty means "discover on this host".
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    /// Absolute path on the kitchen's host.
+    pub folder: String,
+    pub kitchen: KitchenRef,
+}
+
+impl Project {
+    pub fn is_local(&self) -> bool {
+        self.kitchen.host == LOCAL
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ToolPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kitchen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
+}
+
+impl ToolPaths {
+    pub fn get(&self, tool: &str) -> Option<&str> {
+        match tool {
+            "kitchen" => self.kitchen.as_deref(),
+            "bd" => self.bd.as_deref(),
+            "plow" => self.plow.as_deref(),
+            "ssh" => self.ssh.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, tool: &str, path: Option<String>) {
+        match tool {
+            "kitchen" => self.kitchen = path,
+            "bd" => self.bd = path,
+            "plow" => self.plow = path,
+            "ssh" => self.ssh = path,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Config {
+    #[serde(default)]
+    pub user_name: String,
+    /// Tool paths on this Mac (resolved at startup, editable).
+    #[serde(default)]
+    pub tools: ToolPaths,
+    /// Tool paths per remote host.
+    #[serde(default)]
+    pub remote_tools: BTreeMap<String, ToolPaths>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ProjectsFile {
+    projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SeedProject {
+    pub name: String,
+    #[serde(default)]
+    pub folder: String,
+    pub kitchen: KitchenRef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SeedFile {
+    projects: Vec<SeedProject>,
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(dir: PathBuf) -> Self {
+        Store { dir }
+    }
+
+    /// `~/Library/Application Support/is.yoke.app`.
+    pub fn default_dir() -> PathBuf {
+        home().join("Library/Application Support/is.yoke.app")
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub fn load_config(&self) -> io::Result<Config> {
+        Ok(read_json(&self.path("config.json"))?.unwrap_or_default())
+    }
+
+    pub fn save_config(&self, c: &Config) -> io::Result<()> {
+        write_json(&self.path("config.json"), c)
+    }
+
+    /// `None` until the first save: that is the first-run signal.
+    pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
+        Ok(read_json::<ProjectsFile>(&self.path("projects.json"))?.map(|f| f.projects))
+    }
+
+    pub fn save_projects(&self, projects: &[Project]) -> io::Result<()> {
+        write_json(
+            &self.path("projects.json"),
+            &ProjectsFile {
+                projects: projects.to_vec(),
+            },
+        )
+    }
+
+    pub fn load_seed(&self) -> io::Result<Option<Vec<SeedProject>>> {
+        Ok(read_json::<SeedFile>(&self.path("seed.json"))?.map(|f| f.projects))
+    }
+
+    pub fn add_project(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+        let mut all = self.load_projects()?.unwrap_or_default();
+        let p = Project {
+            id: new_id(),
+            name: name.trim().to_string(),
+            folder: folder.to_string(),
+            kitchen,
+        };
+        validate(&p)?;
+        all.push(p.clone());
+        self.save_projects(&all)?;
+        Ok(p)
+    }
+
+    pub fn update_project(&self, p: &Project) -> io::Result<()> {
+        validate(p)?;
+        let mut all = self.load_projects()?.unwrap_or_default();
+        let slot = all
+            .iter_mut()
+            .find(|x| x.id == p.id)
+            .ok_or_else(|| not_found(&p.id))?;
+        *slot = p.clone();
+        self.save_projects(&all)
+    }
+
+    pub fn rename_project(&self, id: &str, name: &str) -> io::Result<Project> {
+        let mut p = self.get_project(id)?;
+        p.name = name.trim().to_string();
+        self.update_project(&p)?;
+        Ok(p)
+    }
+
+    /// Forget a project. Never touches its folder.
+    pub fn remove_project(&self, id: &str) -> io::Result<()> {
+        let mut all = self.load_projects()?.unwrap_or_default();
+        let before = all.len();
+        all.retain(|p| p.id != id);
+        if all.len() == before {
+            return Err(not_found(id));
+        }
+        self.save_projects(&all)
+    }
+
+    pub fn get_project(&self, id: &str) -> io::Result<Project> {
+        self.load_projects()?
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found(id))
+    }
+}
+
+pub fn new_id() -> String {
+    ulid::Ulid::new().to_string()
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn validate(p: &Project) -> io::Result<()> {
+    let bad = |m: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, m.to_string()));
+    if p.name.is_empty() {
+        return bad("project name is empty");
+    }
+    if !p.folder.is_empty() && !p.folder.starts_with('/') {
+        return bad("project folder must be an absolute path");
+    }
+    if p.kitchen.host.trim().is_empty() {
+        return bad("kitchen host is empty");
+    }
+    Ok(())
+}
+
+fn not_found(id: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, format!("no project {id}"))
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write via a temp file and rename so a crash never leaves half a file.
+fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().join("is.yoke.app"));
+        (d, s)
+    }
+
+    fn local(name: &str) -> KitchenRef {
+        KitchenRef {
+            host: LOCAL.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn first_run_has_no_projects_file() {
+        let (_d, s) = store();
+        assert_eq!(s.load_projects().unwrap(), None);
+    }
+
+    #[test]
+    fn add_rename_remove_persist_across_store_instances() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        let b = s.add_project("Beta", "/tmp/b", local("b")).unwrap();
+        s.rename_project(&a.id, "  Alpha 2 ").unwrap();
+        s.remove_project(&b.id).unwrap();
+
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        let all = reopened.load_projects().unwrap().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Alpha 2");
+        assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn remove_never_touches_the_folder() {
+        let (d, s) = store();
+        let folder = d.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("keep.txt"), "x").unwrap();
+        let p = s
+            .add_project("P", folder.to_str().unwrap(), local("p"))
+            .unwrap();
+        s.remove_project(&p.id).unwrap();
+        assert!(folder.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn rejects_empty_name_and_relative_folder() {
+        let (_d, s) = store();
+        assert!(s.add_project(" ", "/tmp", local("x")).is_err());
+        assert!(s.add_project("X", "relative/path", local("x")).is_err());
+    }
+
+    #[test]
+    fn removing_unknown_id_is_an_error() {
+        let (_d, s) = store();
+        s.save_projects(&[]).unwrap();
+        assert_eq!(s.remove_project("nope").unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn config_round_trips() {
+        let (_d, s) = store();
+        let mut c = Config {
+            user_name: "Pat".into(),
+            ..Default::default()
+        };
+        c.tools.kitchen = Some("/x/kitchen".into());
+        c.remote_tools.insert("imac".into(), ToolPaths { bd: Some("/y/bd".into()), ..Default::default() });
+        s.save_config(&c).unwrap();
+        assert_eq!(s.load_config().unwrap(), c);
+    }
+
+    #[test]
+    fn seed_file_is_read() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(
+            s.dir().join("seed.json"),
+            r#"{"projects":[{"name":"Remote","kitchen":{"host":"box"}}]}"#,
+        )
+        .unwrap();
+        let seed = s.load_seed().unwrap().unwrap();
+        assert_eq!(seed[0].kitchen.host, "box");
+        assert_eq!(seed[0].kitchen.name, "");
+        assert_eq!(seed[0].folder, "");
+    }
+
+    #[test]
+    fn corrupt_file_is_an_error_not_a_reset() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(s.dir().join("projects.json"), "{not json").unwrap();
+        assert_eq!(s.load_projects().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+}

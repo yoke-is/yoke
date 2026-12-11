@@ -1,0 +1,33 @@
+[package]
+name = "yoke"
+version = "0.1.0"
+description = "Yoke: a desktop home for your agent team"
+license = "MIT"
+edition = "2021"
+default-run = "yoke"
+
+[lib]
+name = "yoke_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "yoke"
+path = "src/main.rs"
+
+[[bin]]
+name = "yoke-roundtrip"
+path = "src/bin/yoke-roundtrip.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ulid = "1"
+wait-timeout = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
