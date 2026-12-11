@@ -137,6 +137,8 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
+    case "app_mode":
+      return { mode: "host", room: null };
     case "list_projects": {
       const p = load();
       save(p);
