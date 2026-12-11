@@ -13,7 +13,7 @@ import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { liveOverlay } from "./components/liveView";
-import { loadAliases } from "./agents";
+import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
@@ -68,6 +68,7 @@ function start() {
   if (state.role === "guest") watchGuest();
   else {
     void loadAliases();
+    startAutoRetire();
     watchRooms();
   }
   installDragToChat();

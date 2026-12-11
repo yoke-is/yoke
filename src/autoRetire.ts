@@ -1,0 +1,63 @@
+// Auto-retire: an agent idle with nothing queued for `delayMs` is clocked out
+// by the host app. Kitchen gives no idle-since time, so the clock starts when
+// Yoke first sees the agent idle and resets on any work. A kept (pinned) agent
+// and the Concierge are never retired.
+
+import { hasWork } from "./agentLogic";
+import type { AgentState } from "./logic";
+
+export interface AutoRetire {
+  on: boolean;
+  delayMs: number;
+  /** `project:cook` → when it was first seen idle. */
+  idleSince: Map<string, number>;
+  kept: Set<string>;
+}
+
+export const DEFAULT_DELAY_MS = 2 * 3600_000;
+/** The "retires in 9m" line shows in the last this-many ms. */
+export const SOON_MS = 10 * 60_000;
+const SETTINGS = "yoke.autoRetire";
+const KEPT = "yoke.kept";
+
+export const clockKey = (project: string, cook: string) => `${project}:${cook}`;
+
+export function loadAutoRetire(store: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): AutoRetire {
+  const s = JSON.parse(store?.getItem(SETTINGS) ?? "{}") as { on?: boolean; delayMs?: number };
+  return { on: s.on ?? true, delayMs: s.delayMs ?? DEFAULT_DELAY_MS, idleSince: new Map(), kept: new Set(JSON.parse(store?.getItem(KEPT) ?? "[]")) };
+}
+
+export function saveAutoRetire(s: AutoRetire, store: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
+  store?.setItem(SETTINGS, JSON.stringify({ on: s.on, delayMs: s.delayMs }));
+  store?.setItem(KEPT, JSON.stringify([...s.kept]));
+}
+
+/** Update the idle clocks from a status read; returns the cooks now due for retiring. */
+export function observe(s: AutoRetire, project: string, list: AgentState[], now: number): string[] {
+  const due: string[] = [];
+  for (const a of list) {
+    const k = clockKey(project, a.name);
+    // Working, queued, held or not plainly idle: the clock starts over.
+    if (a.role === "sous" || hasWork(a) || a.blocked || a.state !== "idle") {
+      s.idleSince.delete(k);
+      continue;
+    }
+    if (!s.idleSince.has(k)) s.idleSince.set(k, now);
+    if (s.on && !s.kept.has(k) && now - s.idleSince.get(k)! >= s.delayMs) due.push(a.name);
+  }
+  return due;
+}
+
+/** Ms left before `cook` is retired; null when it won't be (off, kept, working, the Concierge). */
+export function retiresIn(s: AutoRetire, project: string, cook: string, now: number): number | null {
+  const k = clockKey(project, cook);
+  const since = s.idleSince.get(k);
+  if (!s.on || since === undefined || s.kept.has(k)) return null;
+  return Math.max(0, s.delayMs - (now - since));
+}
+
+/** "1h 20m" · "9m" (rounded up, so it never says 0m early). */
+export function shortTime(ms: number): string {
+  const m = Math.ceil(ms / 60_000);
+  return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`;
+}
