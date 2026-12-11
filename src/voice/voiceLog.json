@@ -1,0 +1,22 @@
+{
+  "events": [
+    "speaking-on",
+    "speaking-off",
+    "partial",
+    "interim",
+    "speech-end",
+    "final",
+    "arm-skipped-speaking",
+    "arm-skipped-short",
+    "arm-skipped-handed-back",
+    "send-command",
+    "countdown-arm",
+    "countdown-cancel",
+    "countdown-fire",
+    "countdown-stale"
+  ],
+  "fields": [
+    "words",
+    "ms"
+  ]
+}

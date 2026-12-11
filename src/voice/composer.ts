@@ -40,6 +40,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Reco
   return e;
 }
 
+/** Keys that move the caret or selection without typing: they pause the countdown like typing. */
+const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
 const localPrefs: Prefs = {
   get: (k) => {
     try {
@@ -66,8 +69,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const stateEl = el("span", "vc-state");
   const stateDot = stateEl.appendChild(el("span", "vc-dot"));
   const stateText = stateEl.appendChild(el("span"));
+  const hintEl = el("span", "vc-hint");
   void stateDot;
-  listen.append(level, stateEl);
+  listen.append(level, stateEl, hintEl);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -97,7 +101,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
   row.append(modes, toggle, spacer, countdown, mic, sendBtn);
-  box.append(text, row);
+  const liveEl = el("div", "vc-live");
+  box.append(text, liveEl, row);
   root.append(listen, bannerEl, box);
 
   let disabled = false;
@@ -124,6 +129,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     stateText.textContent = bar.caption;
+    liveEl.textContent = v.interim;
+    liveEl.hidden = !v.interim;
+    text.classList.toggle("vc-hush", !!v.interim);
+    hintEl.textContent = bar.hint ?? "";
+    listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
       bars[i].style.height = `${Math.max(2, Math.round(h.height * 14))}px`;
@@ -180,7 +190,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     autosize();
     controller.typed(text.value);
   });
+  text.addEventListener("pointerdown", () => controller.gesture());
   text.addEventListener("keydown", (e) => {
+    if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     if (!disabled) controller.sendNow();
