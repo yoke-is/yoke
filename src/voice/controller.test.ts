@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { joinTranscript, VoiceController, type Mode } from "./controller";
 import { banner, barState } from "./present";
+import logEvents from "./logEvents.json";
 
 /** A backend whose calls are recorded and whose start/stop can be held open. */
 function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { kind: string; message: string } } = {}) {
@@ -70,9 +71,11 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
   const fb = fakeBackend(o);
   let now = 1_000_000;
   const sent: string[] = [];
+  let renders = 0;
   const c = new VoiceController({
     backend: fb.backend,
     send: (t) => void sent.push(t),
+    onChange: () => void renders++,
     now: () => now,
     prefs: prefs(mode, o.autoSend ?? true),
   });
@@ -89,7 +92,7 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
     now += ms;
     c.tick();
   };
-  return { c, fb, sent, advance, jump };
+  return { c, fb, sent, advance, jump, renders: () => renders };
 }
 
 describe("joinTranscript", () => {
@@ -235,6 +238,17 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(barState(c.view()).hint).toBe("pause to send");
   });
 
+  it("says press Send for words a failed send handed back", async () => {
+    const fb = fakeBackend();
+    const c = new VoiceController({ backend: fb.backend, send: () => Promise.reject(new Error("offline")), prefs: prefs("speak") });
+    await c.init();
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    c.sendNow();
+    await flush();
+    expect(c.view().draft).toBe("Ship the memo.");
+    expect(barState(c.view()).hint).toBe("press Send");
+  });
+
   it("logs an empty speech-end as nothing held back", async () => {
     const { fb } = await setup("speak");
     fb.emit({ type: "speech-end" });
@@ -242,10 +256,12 @@ describe("hands-free sends (yoke-07q)", () => {
   });
 
   it("logs a stale countdown once, not also as a cancel", async () => {
-    const { c, fb, sent, jump } = await setup("speak");
+    const { c, fb, sent, jump, renders } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship the memo." });
     fb.emit({ type: "speech-end" });
+    const before = renders();
     jump(10 * 60_000);
+    expect(renders()).toBe(before + 1);
     expect(sent).toEqual([]);
     expect(fb.logged.filter((l) => l.startsWith("countdown-")).map((l) => l.split(" ")[0])).toEqual(["countdown-arm", "countdown-stale"]);
     expect(c.view().countdown).toBeNull();
@@ -283,6 +299,8 @@ describe("hands-free sends (yoke-07q)", () => {
       "arm-skipped-short",
     ]);
     expect(fb.logged.join(" ")).not.toMatch(/memo|Ship|No\./);
+    // The Rust side accepts only the names in logEvents.json; anything else is dropped.
+    for (const line of fb.logged) expect(logEvents).toContain(line.split(" ")[0]);
   });
 });
 

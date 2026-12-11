@@ -345,9 +345,11 @@ export class VoiceController {
     this.timer = d.state;
     if (d.action === "fire") this.log("countdown-fire");
     else if (before === "counting" && d.state.phase !== "counting") {
-      // Ended by the timer itself (stale, or the draft was emptied), not by the user.
-      this.log(d.action === "stale" ? "countdown-stale" : "countdown-empty");
+      // Ended by the timer itself (stale after a sleep), not by the user: no cancel line.
+      if (d.action === "stale") this.log("countdown-stale");
       this.s.countdown = null;
+      this.changed();
+      return;
     }
     if (d.action === "fire") {
       void this.doSend();
@@ -544,6 +546,7 @@ export class VoiceController {
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";
+    this.s.typedLast = false;
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
@@ -562,6 +565,8 @@ export class VoiceController {
       // anything is sent again.
       this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
+      // Words handed back don't auto-send on a pause; only Send (or more speech) moves them.
+      this.s.typedLast = true;
       this.o.onDraftReplaced?.(this.s.draft);
       this.s.problem = { kind: "send", message: toVoiceError(e, SEND_FAILED).message };
       this.changed();
