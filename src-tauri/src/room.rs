@@ -237,6 +237,11 @@ impl HostRoom {
         Frame { v: 1, kind: kind.into(), body: Some(body), ..Frame::default() }
     }
 
+    /// Sealed `{host: "online"}`, so guests can tell when the host is away.
+    pub fn presence(&self) -> Frame {
+        self.out("presence", "host", &serde_json::json!({"host": "online"}))
+    }
+
     fn ack(&self, id: &str, ack: &Ack) -> Frame {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
