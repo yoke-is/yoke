@@ -177,7 +177,7 @@ class Board {
       ),
     );
     if (this.beads.length === 0) {
-      nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the chief of staff for something and it will show up here."));
+      nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     return nodes;

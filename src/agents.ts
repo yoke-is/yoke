@@ -1,7 +1,7 @@
 // Agent state beyond `kitchen status`: display names given in Yoke, and the
 // per-project brief (active tickets' first lines, each cook's last report).
 
-import { call, render } from "./app";
+import { call, refreshProject, render } from "./app";
 import { unknownTickets } from "./agentLogic";
 import type { AgentState, UiError } from "./logic";
 
@@ -33,6 +33,18 @@ export async function renameAgent(project: string, cook: string, alias: string):
     return null;
   } catch (e) {
     return e as UiError;
+  }
+}
+
+/** `kitchen clock-out` the cook, then read the project's agents again. */
+export async function retireAgent(project: string, cook: string): Promise<UiError | null> {
+  try {
+    await call("agent_retire", { id: project, cook });
+    return null;
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    void refreshProject(project);
   }
 }
 

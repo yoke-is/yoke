@@ -12,6 +12,8 @@ export interface Project {
   kitchen: KitchenRef;
   /** What the human calls this project's chief of staff (e.g. "AD"). */
   chief?: string;
+  /** The sidebar's second line; the kitchen's place when unset. */
+  subtitle?: string;
 }
 
 export interface AgentState {
@@ -23,6 +25,8 @@ export interface AgentState {
   active_seconds?: number | null;
   /** What runs it: "claude", "codex", … */
   backend?: string | null;
+  /** Why kitchen holds it, when it does. */
+  blocked?: unknown;
 }
 
 export interface KitchenStatus {
@@ -85,7 +89,8 @@ export function agentRow(a: AgentState): AgentRow {
   const busy = a.state === "busy";
   return {
     name: a.name,
-    role: a.role === "sous" ? "chief of staff" : a.role,
+    // The sous is named the Concierge; it carries no role label.
+    role: a.role === "sous" ? "" : a.role,
     busy,
     line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
   };

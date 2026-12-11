@@ -144,8 +144,8 @@ async fn add_project(b: State<'_, Bridge>, name: String, folder: String, host: S
 }
 
 #[tauri::command]
-async fn rename_project(b: State<'_, Bridge>, id: String, name: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().rename_project(&id, &name)?)).await
+async fn rename_project(b: State<'_, Bridge>, id: String, name: String, subtitle: Option<String>) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)).await
 }
 
 #[tauri::command]
@@ -421,13 +421,25 @@ async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<Str
     .await
 }
 
-/// Take control: type one line into a cook and press Enter.
+/// The live view's box: type one line into a cook and press Enter.
 #[tauri::command]
 async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<agents::Typed> {
     blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 
-/// Press Enter in a cook: finishes a Take control line whose Enter failed.
+/// Retire a cook (`kitchen clock-out`). The sous is never retired.
+#[tauri::command]
+async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
+    blocking(&b, move |b| Ok(agents::clock_out(b, &b.store().get_project(&id)?, &cook)?)).await
+}
+
+/// Save a pasted image where `cook` runs; returns its path, to type into the agent.
+#[tauri::command]
+async fn agent_paste_image(b: State<'_, Bridge>, id: String, cook: String, base64: String, ext: String) -> R<String> {
+    blocking(&b, move |b| Ok(agents::save_image(b, &b.store().get_project(&id)?, &cook, &base64, &ext)?)).await
+}
+
+/// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
     blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook, &text)?)).await
@@ -509,6 +521,8 @@ pub fn run() {
             agent_brief,
             agent_type,
             agent_press,
+            agent_retire,
+            agent_paste_image,
             room_view,
             room_create,
             room_invite,

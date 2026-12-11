@@ -7,6 +7,7 @@ import { botSuggestions } from "../bots";
 import { chat, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
+import { conciergeName } from "../agentLogic";
 import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
@@ -60,8 +61,8 @@ export function composer(p: Project): HTMLElement {
 function take(b: Built, p: Project) {
   current = p;
   setDraft(b, drafts.get(p.id) ?? "");
-  b.text.placeholder = `Message ${p.name}'s chief of staff — @ to ask another`;
-  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s chief of staff`, p));
+  b.text.placeholder = `Message ${conciergeName(p)} — @ to ask another`;
+  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
 
 /**

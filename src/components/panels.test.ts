@@ -1,0 +1,105 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn(async (..._a: unknown[]) => null as unknown);
+const app = {
+  call,
+  render: vi.fn(),
+  showNotice: vi.fn(),
+  refreshProject: vi.fn(async () => {}),
+  select: vi.fn(),
+  setMode: vi.fn(),
+  loadProjects: vi.fn(),
+  renameProject: vi.fn(),
+  removeProject: vi.fn(),
+  selectedProject: () => app.state.projects[0],
+  setView: vi.fn(),
+  state: { projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
+};
+vi.mock("../app", () => app);
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
+const click = (el: Element | null) => (el as HTMLElement).click();
+
+describe("agents panel", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    app.state.status = new Map([
+      ["p", { kitchen_id: "k", agents: [
+        { name: "sous", role: "sous", state: "idle", active: null },
+        { name: "app", role: "eng", state: "busy", active: "t1" },
+        { name: "rev", role: "reviewer", state: "idle", active: null },
+        { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
+      ] }],
+    ]);
+  });
+
+  async function panel() {
+    const { agentsPanel } = await import("./agentsPanel");
+    return agentsPanel(p as never);
+  }
+  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+
+  it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
+    const el = await panel();
+    const concierge = row(el, "Concierge");
+    expect(concierge.querySelector(".role")).toBeNull();
+    expect(el.textContent).not.toMatch(/chief of staff|sous/i);
+    expect(concierge.classList.contains("idle")).toBe(true);
+    expect(row(el, "app").classList.contains("ok")).toBe(true);
+    expect(row(el, "ops").classList.contains("problem")).toBe(true);
+  });
+
+  it("offers retiring an idle agent after a confirmation, never the Concierge or a working one", async () => {
+    let el = await panel();
+    expect(row(el, "Concierge").querySelector(".trash")).toBeNull();
+    expect(row(el, "app").querySelector(".trash")).toBeNull();
+    click(row(el, "rev").querySelector(".trash"));
+    expect(call).not.toHaveBeenCalledWith("agent_retire", expect.anything());
+    el = await panel();
+    expect(row(el, "rev").querySelector(".ask-del")!.textContent).toContain("Retire rev?");
+    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev" }));
+  });
+});
+
+describe("sidebar", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.state.projects = [p];
+    app.state.mode = { kind: "view" };
+    vi.clearAllMocks();
+  });
+
+  async function side() {
+    const { sidebar } = await import("./sidebar");
+    return sidebar();
+  }
+
+  it("has no Rename/Remove menu; a double-click edits name and subtitle in place", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.projects = [p];
+    expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
+    const el = await side();
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
+    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    app.state.mode = { kind: "rename", id: "p" };
+    const form = (await side()).querySelector<HTMLFormElement>("form.rename")!;
+    const [name, sub] = form.querySelectorAll("input");
+    name.value = "Yoke app";
+    sub.value = "Mac client";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(app.renameProject).toHaveBeenCalledWith("p", "Yoke app", "Mac client");
+  });
+
+  it("removes a project from the trash can only after a confirmation", async () => {
+    click((await side()).querySelector(".trash"));
+    expect(app.removeProject).not.toHaveBeenCalled();
+    const el = await side();
+    expect(el.querySelector(".ask-del")!.textContent).toContain("Forget Yoke?");
+    click([...el.querySelectorAll(".ask-del button")].find((b) => b.textContent === "Forget")!);
+    expect(app.removeProject).toHaveBeenCalledWith(p);
+  });
+});

@@ -28,7 +28,7 @@ function render() {
     keepingFocus(() => root.replaceChildren(welcome(start)));
     return;
   }
-  if (state.mode.kind === "view" || state.mode.kind === "confirm-remove") dropForms();
+  if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;

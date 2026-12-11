@@ -1,12 +1,13 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
-import { agents, ensureBrief, renameAgent } from "../agents";
-import { displayName, kindOf, workingLine } from "../agentLogic";
+import { agents, ensureBrief, renameAgent, retireAgent } from "../agents";
+import { agentName, agentTone, kindOf, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { liveCook, openLive } from "./liveView";
+import { trashButton } from "./trash";
 
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
@@ -26,7 +27,8 @@ export function agentsPanel(p: Project): HTMLElement {
 function row(p: Project, a: AgentState): HTMLElement {
   const r = agentRow(a);
   const kind = kindOf(a.backend);
-  const shown = displayName(a.name, agents.aliases[p.id]);
+  const shown = agentName(p, a, agents.aliases[p.id]);
+  const sous = a.role === "sous";
   const line = workingLine(a, agents.briefs.get(p.id)?.tickets);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
@@ -38,14 +40,26 @@ function row(p: Project, a: AgentState): HTMLElement {
   live?.setAttribute("aria-label", `Live view of ${shown}`);
   live?.setAttribute("title", "Live view");
   if (watching) live?.setAttribute("aria-pressed", "true");
+  const tone = agentTone(a);
+  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
+  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
+  // Retiring is the host's (D9); the Concierge is never retired, nor a working agent mid-ticket.
+  const retire = state.role === "guest" || sous || r.busy ? null : trashButton(`Retire ${shown}`, `Retire ${shown}? Kitchen clocks it out.`, "Retire", () => clockOut(p, a.name, shown));
   return h(
     "li",
-    { class: `agent${r.busy ? " busy" : " idle"}` },
-    kind ? kindIcon(kind) : h("span", { class: "kind" }),
-    h("span", { class: "who" }, r.busy ? h("span", { class: "dot busy" }) : null, nameCell(p, a.name, shown), h("span", { class: "role" }, r.role)),
-    live,
+    { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
+    mark,
+    h("span", { class: "who" }, sous ? h("span", { class: "name" }, shown) : nameCell(p, a.name, shown), r.role ? h("span", { class: "role" }, r.role) : null),
+    // The question takes its own line under the row.
+    h("span", { class: "acts" }, retire?.classList.contains("trash") ? retire : null, live),
     line ? h("span", { class: "now" }, line) : null,
+    retire?.classList.contains("ask-del") ? retire : null,
   );
+}
+
+async function clockOut(p: Project, cook: string, shown: string) {
+  const err = await retireAgent(p.id, cook);
+  if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
 }
 
 // The rename box survives re-renders (status refreshes) while it's open.

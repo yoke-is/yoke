@@ -274,6 +274,7 @@ mod tests {
             folder,
             kitchen: crate::store::KitchenRef { host: crate::store::LOCAL.into(), name: String::new() },
             chief: String::new(),
+            subtitle: String::new(),
         };
         let beads = list(&b, &p).unwrap();
         for x in &beads {

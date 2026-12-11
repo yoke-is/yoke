@@ -13,6 +13,7 @@ use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -96,6 +97,9 @@ pub struct AgentState {
     /// What runs the agent: `claude`, `codex`, …
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// Why kitchen is holding the agent; null when it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -416,6 +420,32 @@ impl KitchenBridge {
         Ok(out)
     }
 
+    /// Write `bytes` to a new private file named `name` in `host`'s temp folder; returns its path.
+    pub(crate) fn put_temp_file(&self, host: &str, name: &str, bytes: &[u8]) -> Result<String> {
+        use base64::Engine;
+        if host == LOCAL {
+            let path = std::env::temp_dir().join(name);
+            let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+            std::io::Write::write_all(&mut f, bytes)?;
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut body = String::with_capacity(b64.len() + b64.len() / 76 + 1);
+        for chunk in b64.as_bytes().chunks(76) {
+            body.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
+            body.push('\n');
+        }
+        let script = format!(
+            "f=\"${{TMPDIR:-/tmp}}\"/{n}\n(umask 077; /usr/bin/base64 --decode > \"$f\") <<'YOKE_END' || exit 1\n{body}YOKE_END\nprintf '%s' \"$f\"\n",
+            n = sh_quote(name)
+        );
+        let out = self.ssh(host, &script, CALL_TIMEOUT)?;
+        if !out.success() || out.stdout.trim().is_empty() {
+            return Err(BridgeError::Failed(format!("saving {name} on {host}: {}", out.stderr.trim())));
+        }
+        Ok(out.stdout.trim().to_string())
+    }
+
     pub(crate) fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
@@ -570,6 +600,7 @@ impl KitchenBridge {
                 folder: s.folder,
                 kitchen: s.kitchen,
                 chief: s.chief,
+                subtitle: String::new(),
             };
             // Best effort: an unreachable host keeps the project, unresolved.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
@@ -973,6 +1004,7 @@ pub(crate) mod tests {
             folder: "/x".into(),
             kitchen: KitchenRef { host: "imac".into(), name: "k".into() },
             chief: String::new(),
+            subtitle: String::new(),
         };
         let (k, agent) = chief_of_staff(&p);
         assert_eq!((k.host.as_str(), k.name.as_str(), agent), ("imac", "k", "sous"));
@@ -988,6 +1020,11 @@ pub(crate) mod tests {
 
     impl Rig {
         pub(crate) fn new() -> Rig {
+            Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}"#)
+        }
+
+        /// A rig whose `kitchen status` prints `status`.
+        pub(crate) fn with_status(status: &str) -> Rig {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let d = dir.path();
@@ -1006,7 +1043,7 @@ for a; do printf '%s\0' "$a"; done >> {log}
 printf '\036' >> {log}
 case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
-  status) echo '{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","active":null}}]}}' ;;
+  status) echo {status} ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   peek) case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
@@ -1022,7 +1059,8 @@ case "$1" in
   list) pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
-                    log = sh_quote(log.to_str().unwrap())
+                    log = sh_quote(log.to_str().unwrap()),
+                    status = sh_quote(status)
                 ),
             );
             let ssh = write(
@@ -1140,7 +1178,7 @@ HOME={home} exec /bin/sh -s
     fn kitchen_of_discovers_the_running_kitchen_and_keeps_a_rename() {
         let rig = Rig::new();
         let p = rig.project("box", "", "");
-        rig.bridge.store().rename_project(&p.id, "Renamed").unwrap();
+        rig.bridge.store().rename_project(&p.id, "Renamed", None).unwrap();
         let k = rig.bridge.kitchen_of(&p).unwrap();
         assert_eq!(k.name, "chef");
         let saved = rig.bridge.store().get_project(&p.id).unwrap();
