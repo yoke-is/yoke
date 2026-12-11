@@ -94,6 +94,10 @@ const MIC_PROBLEMS = new Set(["mic-denied", "mic-restricted", "mic-unanswered"])
  *  transcriber turned into a word stays in the box for the user to send or clear. */
 export const MIN_AUTO_SEND_WORDS = 2;
 
+/** How long a spoken "send it" waits before sending: a VAD segment closes after 0.25 s of
+ *  quiet, so "send it ... to the whole channel" must get a moment to go on. */
+export const SEND_COMMAND_WAIT_MS = 1_000;
+
 /** Quiet after the last keystroke or caret move before a paused countdown restarts. */
 export const TYPING_SETTLE_MS = 1_000;
 
@@ -174,6 +178,9 @@ export class VoiceController {
   private lastGestureAt: number | null = null;
   /** Where the words of the utterance in progress begin in the draft; null before its first. */
   private utteranceFrom: number | null = null;
+  /** A spoken "send it" waiting out SEND_COMMAND_WAIT_MS: the draft to send, and when it was said.
+   *  Speech, typing or a send cancels it, and the words stay in the draft as words. */
+  private command: { text: string; at: number } | null = null;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
   private destroyed = false;
@@ -278,6 +285,7 @@ export class VoiceController {
   typed(text: string): void {
     this.s.draft = text;
     this.utteranceFrom = null;
+    this.command = null;
     this.timer = noteHandEdit(noteTranscript(this.timer, text, this.o.now()));
     // An emptied box has nothing to count down for.
     if (!text.trim()) this.timer = noteSpeechResumed(this.timer);
@@ -326,6 +334,7 @@ export class VoiceController {
     this.s.draft = "";
     this.utteranceFrom = null;
     this.lastGestureAt = null;
+    this.command = null;
     // A failed send's error was about the old conversation.
     if (this.s.problem?.kind === "send") this.s.problem = null;
     // A pause from typing in the old conversation must not hold the next one's countdown.
@@ -410,6 +419,12 @@ export class VoiceController {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
     if (this.sending || this.handingOff) return;
     const now = this.o.now();
+    if (this.command && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
+      this.s.draft = this.command.text;
+      this.o.onDraftReplaced?.(this.s.draft);
+      void this.doSend();
+      return;
+    }
     if (this.lastGestureAt !== null && now - this.lastGestureAt >= TYPING_SETTLE_MS) {
       this.lastGestureAt = null;
       this.timer = resumeCountdown(this.timer, now);
@@ -443,7 +458,10 @@ export class VoiceController {
       case "speaking":
         this.s.speaking = e.speaking;
         this.log(e.speaking ? "speaking-on" : "speaking-off");
-        if (e.speaking) this.timer = noteSpeechResumed(this.timer);
+        if (e.speaking) {
+          this.timer = noteSpeechResumed(this.timer);
+          this.command = null;
+        }
         break;
       case "interim":
         this.log("interim", { words: wordCount(e.text) });
@@ -453,6 +471,7 @@ export class VoiceController {
         this.log("partial", { words: wordCount(e.text) });
         this.s.interim = "";
         this.utteranceFrom ??= this.s.draft.length;
+        this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
@@ -473,9 +492,7 @@ export class VoiceController {
         this.utteranceFrom = null;
         if (command !== null) {
           this.log("send-command");
-          this.s.draft = command;
-          this.o.onDraftReplaced?.(command);
-          void this.doSend();
+          this.command = { text: command, at: now };
         } else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
         // Words handed back by a failed send wait for Send unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
@@ -645,6 +662,7 @@ export class VoiceController {
     const era = this.handOffs;
     this.s.draft = "";
     this.utteranceFrom = null;
+    this.command = null;
     this.s.pauseWontSend = false;
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
@@ -698,9 +716,11 @@ export class VoiceController {
   private updateCountdown(): boolean {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
-    const next = Number.isFinite(left)
-      ? { remainingMs: left, fraction: remainingFraction(this.timer, now), paused: this.timer.pausedAt !== null }
-      : null;
+    const next = this.command
+      ? { remainingMs: Math.max(0, this.command.at + SEND_COMMAND_WAIT_MS - now), fraction: Math.max(0, 1 - (now - this.command.at) / SEND_COMMAND_WAIT_MS), paused: false }
+      : Number.isFinite(left)
+        ? { remainingMs: left, fraction: remainingFraction(this.timer, now), paused: this.timer.pausedAt !== null }
+        : null;
     const prev = this.s.countdown;
     this.s.countdown = next;
     if (!prev && next) this.log("countdown-arm", { ms: Math.round(next.remainingMs) });
