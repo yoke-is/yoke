@@ -62,6 +62,7 @@ preflight() { # VAR=… : prints the GITHUB_ENV it wrote, or "error"
   rm -rf "$envf" "$run"; mkdir -p "$run"
   env -i PATH="$PATH" GITHUB_ENV="$envf" RUNNER_TEMP="$run" GITHUB_REF=refs/heads/main \
     APPLE_CERTIFICATE=c APPLE_CERTIFICATE_PASSWORD=p "APPLE_SIGNING_IDENTITY=Developer ID Application: A B (TEAM123456)" \
+    TAURI_SIGNING_PRIVATE_KEY=k TAURI_SIGNING_PRIVATE_KEY_PASSWORD=kp \
     "$@" bash scripts/ci/release-preflight.sh >"$tmp/out" 2>&1 || { echo "error: $(grep -o '::error::.*' "$tmp/out" | head -1)"; return; }
   sed "s|$run|RUN|" "$envf" | tr '\n' ' '
 }
@@ -80,6 +81,8 @@ check "preflight: a tag matching the version" "TEAM=TEAM123456 NOTARY_ROUTE=appl
   "$(preflight "${AID[@]}" GITHUB_REF="refs/tags/v$version" GITHUB_REF_NAME="v$version")"
 check "preflight: a tag not matching the version is an error" "error: ::error::tag v999.0.0 does not match version $version in tauri.conf.json" \
   "$(preflight "${AID[@]}" GITHUB_REF=refs/tags/v999.0.0 GITHUB_REF_NAME=v999.0.0)"
+check "preflight: a missing updater key is an error" "error: ::error::missing secret TAURI_SIGNING_PRIVATE_KEY" \
+  "$(preflight TAURI_SIGNING_PRIVATE_KEY= "${AID[@]}")"
 check "preflight: a malformed identity is an error" "error: ::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\"" "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
 
 # check-entitlements.sh on ad-hoc-signed copies of a stub binary.

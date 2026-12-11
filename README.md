@@ -8,6 +8,12 @@ Yoke is the open-source multiplayer agent swarm harness, where a team of people 
 
 Yoke builds on existing open tools for agent work, such as [beads](https://github.com/gastownhall/beads) for the work graph and [kitchen](https://github.com/plow-pbc/kitchen) for running teams of coding agents.
 
+## Download
+
+[Download Yoke for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). It is signed and notarized by Apple; open the DMG and drag Yoke to Applications. The first time you use voice, macOS asks for microphone access.
+
+It's an early build: please report problems and ideas in [GitHub issues](https://github.com/yoke-is/yoke/issues). All releases are on the [releases page](https://github.com/yoke-is/yoke/releases).
+
 ## Build and run (macOS)
 
 Needs Rust (stable) and Node 20+. `npm install` brings the Tauri CLI, pinned to the version the

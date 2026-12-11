@@ -84,6 +84,9 @@ pub struct Config {
     /// Tool paths per remote host.
     #[serde(default)]
     pub remote_tools: BTreeMap<String, ToolPaths>,
+    /// Off switch for the update check at launch (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_update: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

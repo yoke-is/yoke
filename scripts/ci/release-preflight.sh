@@ -17,7 +17,7 @@ if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
 fi
 
 missing=0
-for s in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+for s in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
   [ -n "${!s:-}" ] || { echo "::error::missing secret $s"; missing=1; }
 done
 [ "$missing" = 0 ] || exit 1
