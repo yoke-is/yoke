@@ -79,6 +79,18 @@ const MODE_KEY = "yoke.voice.mode";
 const AUTO_KEY = "yoke.voice.autoSend";
 const MIC_PROBLEMS = new Set(["mic-denied", "mic-restricted", "mic-unanswered"]);
 
+/** A draft shorter than this many words never auto-sends: a stray "okay" or a cough the
+ *  transcriber turned into a word stays in the box for the user to send or clear. */
+export const MIN_AUTO_SEND_WORDS = 2;
+
+export function wordCount(text: string): number {
+  return text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+}
+
+export function tooShortToAutoSend(draft: string): boolean {
+  return wordCount(draft) < MIN_AUTO_SEND_WORDS;
+}
+
 export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
   if (!t) return draft;
@@ -326,6 +338,7 @@ export class VoiceController {
     if (this.sending || this.handingOff) return;
     const d = evaluate(this.timer, this.o.now());
     this.timer = d.state;
+    if (d.action !== "wait") this.log(d.action === "fire" ? "countdown-fire" : "countdown-stale");
     if (d.action === "fire") {
       void this.doSend();
       return;
@@ -343,18 +356,24 @@ export class VoiceController {
         break;
       case "speaking":
         this.s.speaking = e.speaking;
+        this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) this.timer = noteSpeechResumed(this.timer);
         break;
       case "partial":
+        this.log("partial", { words: wordCount(e.text) });
         this.s.draft = joinTranscript(this.s.draft, e.text);
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
       case "speech-end":
+        this.log("speech-end", { words: wordCount(this.s.draft) });
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
-        if (!this.s.speaking) this.timer = noteSpeechEnd(this.timer, now);
+        if (this.s.speaking) this.log("arm-skipped-speaking");
+        else if (this.timer.phase !== "disarmed" && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
+        else this.timer = noteSpeechEnd(this.timer, now);
         break;
       case "final":
+        this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
         for (const w of this.finalWaiters.splice(0)) w();
         break;
@@ -550,6 +569,11 @@ export class VoiceController {
     this.updateCountdown();
   }
 
+  /** Timeline line for the voice log: an event name and counts, never transcript text. */
+  private log(kind: string, data: Record<string, number> = {}): void {
+    this.o.backend.log?.(kind, data);
+  }
+
   /** Returns whether the countdown view changed. */
   private updateCountdown(): boolean {
     const now = this.o.now();
@@ -557,6 +581,8 @@ export class VoiceController {
     const next = Number.isFinite(left) ? { remainingMs: left, fraction: remainingFraction(this.timer, now) } : null;
     const prev = this.s.countdown;
     this.s.countdown = next;
+    if (!prev && next) this.log("countdown-arm", { ms: Math.round(next.remainingMs) });
+    else if (prev && !next && this.timer.phase !== "disarmed" && !this.sending) this.log("countdown-cancel");
     if (!prev || !next) return prev !== next;
     return Math.ceil(prev.remainingMs / 1000) !== Math.ceil(next.remainingMs / 1000) || Math.abs(prev.fraction - next.fraction) > 0.01;
   }

@@ -41,6 +41,8 @@ export interface VoiceBackend {
   stop(): Promise<string>;
   openSettings(): Promise<void>;
   onEvent(cb: (e: VoiceEvent) => void): Promise<() => void>;
+  /** Append a line to the voice timeline log. Best effort; names and counts only. */
+  log?(kind: string, data: Record<string, number>): void;
 }
 
 export const VOICE_EVENT = "voice://event";
@@ -73,5 +75,6 @@ export function tauriVoiceBackend(): VoiceBackend {
     stop: () => call<string>("voice_stop"),
     openSettings: () => call<void>("voice_open_settings"),
     onEvent: (cb) => listen<VoiceEvent>(VOICE_EVENT, (e) => cb(e.payload)),
+    log: (kind, data) => void invoke("voice_log", { kind, data }).catch(() => {}),
   };
 }
