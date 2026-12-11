@@ -18,6 +18,9 @@ use std::sync::{Arc, Mutex};
 pub const SAMPLE_RATE: u32 = 16_000;
 const WINDOW: usize = 512;
 
+/// How long the VAD waits in silence before it closes a segment.
+pub const MIN_SILENCE_SECONDS: f32 = 0.25;
+
 /// Buffers a stream of samples into exactly-512-sample windows (Silero's required size).
 #[derive(Default)]
 pub struct WindowBuffer {
@@ -128,7 +131,7 @@ impl VadSession {
         let sv = SileroVadModelConfig {
             model: Some(m.vad.to_string_lossy().into_owned()),
             threshold: 0.5,
-            min_silence_duration: 0.25,
+            min_silence_duration: MIN_SILENCE_SECONDS,
             min_speech_duration: 0.25,
             max_speech_duration: 8.0,
             ..Default::default()

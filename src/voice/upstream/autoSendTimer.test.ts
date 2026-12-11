@@ -14,6 +14,8 @@ import {
   noteSpeechResumed,
   noteManualSend,
   noteHandEdit,
+  pauseCountdown,
+  resumeCountdown,
   elapsedMs,
   remainingMs,
   remainingFraction,
@@ -391,5 +393,36 @@ describe("a draft the user typed into waits at least the normal rung", () => {
     expect(fired.action).toBe("fire");
     expect(fired.state.handEdited).toBe(false);
     expect(noteManualSend(typed).handEdited).toBe(false);
+  });
+});
+
+describe("pauseCountdown / resumeCountdown", () => {
+  const counting = (at: number) =>
+    noteSpeechEnd(noteTranscript(setArmed(initialState(), true), "Ship the memo.", at), at);
+
+  it("freezes the clock: nothing drains, goes stale or fires while paused", () => {
+    const s = pauseCountdown(counting(0), 500);
+    expect(remainingMs(s, 500)).toBe(1_500);
+    expect(remainingMs(s, 120_000)).toBe(1_500);
+    expect(evaluate(s, 120_000).action).toBe("wait");
+  });
+
+  it("is idempotent: a later pause doesn't hand back silence", () => {
+    const s = pauseCountdown(pauseCountdown(counting(0), 500), 1_800);
+    expect(remainingMs(s, 1_800)).toBe(1_500);
+  });
+
+  it("resumes from a full threshold, not where it stopped", () => {
+    const s = resumeCountdown(pauseCountdown(counting(0), 1_900), 5_000);
+    expect(s.pausedAt).toBeNull();
+    expect(remainingMs(s, 5_000)).toBe(2_000);
+    expect(evaluate(s, 6_999).action).toBe("wait");
+    expect(evaluate(s, 7_000).action).toBe("fire");
+  });
+
+  it("starts nothing when no countdown was running", () => {
+    const s = resumeCountdown(pauseCountdown(setArmed(initialState(), true), 0), 1_000);
+    expect(s.phase).toBe("listening");
+    expect(s.pausedAt).toBeNull();
   });
 });

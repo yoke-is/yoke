@@ -2,7 +2,9 @@
 //! 16 kHz mono frames -> level meter + Silero VAD -> decode worker (Parakeet) -> events.
 //!
 //! Event order per closed segment is always `partial` then `speech-end`, so the auto-send
-//! countdown scores the sentence it is about to send.
+//! countdown scores the sentence it is about to send. While a segment is still open, its audio so
+//! far is decoded about every [`INTERIM_SAMPLES`] and sent as `interim`, so words show while the
+//! speaker is still talking; the segment's `partial` replaces them.
 
 use super::dsp::rms_level;
 use super::model::{self, ModelPaths, Progress};
@@ -18,6 +20,12 @@ pub const LEVEL_SAMPLES: usize = (SAMPLE_RATE as usize) * 40 / 1000;
 /// A mic that delivers only exact zeros for this long is treated as dead (macOS gives a denied
 /// app a working stream of zeros).
 const SILENT_MIC_SAMPLES: usize = (SAMPLE_RATE as usize) * 3 / 2;
+/// How much new open speech triggers another interim decode.
+pub const INTERIM_SAMPLES: usize = (SAMPLE_RATE as usize) * 4 / 5;
+/// Audio kept from before the VAD reports speech, which it does a window or two late.
+const PREROLL_SAMPLES: usize = (SAMPLE_RATE as usize) * 2 / 5;
+/// Quiet after which a segment the VAD never closed counts as over: well past its hangover.
+const UNCLOSED_QUIET_SAMPLES: usize = (SAMPLE_RATE as f32 * transcribe::MIN_SILENCE_SECONDS * 4.0) as usize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -25,6 +33,8 @@ pub enum VoiceEvent {
     Level { rms: f32 },
     Speaking { speaking: bool },
     Partial { text: String },
+    /// The words of the segment still open, so far; replaced by the next interim or partial.
+    Interim { text: String },
     SpeechEnd,
     Final { text: String },
     Warning { kind: String, message: String },
@@ -44,30 +54,99 @@ pub fn prepare(root: &Path, progress: &dyn Fn(Progress)) -> Result<(ModelPaths, 
     Ok((paths, decoder))
 }
 
+/// Work for the decode thread, in the order the audio arrived.
+#[derive(Debug, PartialEq)]
+pub enum Job {
+    Segment(Vec<f32>),
+    Interim(Vec<f32>),
+}
+
+/// The jobs worth running from what has queued up: every segment, and an interim only if it is
+/// the newest job (anything older is already covered by a later segment or interim).
+pub fn worth_running(mut batch: Vec<Job>) -> Vec<Job> {
+    let last = batch.len().saturating_sub(1);
+    let mut i = 0;
+    batch.retain(|j| {
+        i += 1;
+        matches!(j, Job::Segment(_)) || i - 1 == last
+    });
+    batch
+}
+
+/// The audio of the segment the VAD still has open, with a little from before its onset.
+#[derive(Default)]
+pub struct OpenSpeech {
+    buf: Vec<f32>,
+    shipped: usize,
+    /// Speech started and the VAD hasn't closed its segment yet (it may dip to silence meanwhile).
+    open: bool,
+    /// Samples since the VAD last reported speech.
+    quiet: usize,
+}
+
+impl OpenSpeech {
+    /// Add a frame; returns the open audio when enough new speech has come in to decode again.
+    pub fn push(&mut self, frame: &[f32], speaking: bool, closed: bool) -> Option<Vec<f32>> {
+        if closed {
+            self.buf.clear();
+            self.shipped = 0;
+            self.open = false;
+        }
+        self.quiet = if speaking { 0 } else { self.quiet + frame.len() };
+        // A segment the VAD never closed is over once it has been quiet well past its hangover.
+        self.open = speaking || (self.open && self.quiet < UNCLOSED_QUIET_SAMPLES);
+        self.buf.extend_from_slice(frame);
+        if !self.open {
+            let keep = self.buf.len().saturating_sub(PREROLL_SAMPLES);
+            self.buf.drain(..keep);
+            self.shipped = 0;
+            return None;
+        }
+        if speaking && self.buf.len() >= self.shipped + INTERIM_SAMPLES {
+            self.shipped = self.buf.len();
+            return Some(self.buf.clone());
+        }
+        None
+    }
+}
+
 pub struct Pipeline {
     vad: VadSession,
     sink: Sink,
-    worker: Option<(Sender<Vec<f32>>, JoinHandle<Vec<String>>)>,
+    worker: Option<(Sender<Job>, JoinHandle<Vec<String>>)>,
     meter: Meter,
     speaking: bool,
+    open: OpenSpeech,
 }
 
 impl Pipeline {
     pub fn new(paths: &ModelPaths, decoder: Arc<Decoder>, sink: Sink) -> Result<Self, String> {
         let vad = VadSession::new(paths)?;
-        let (tx, rx) = mpsc::channel::<Vec<f32>>();
+        let (tx, rx) = mpsc::channel::<Job>();
         let worker_sink = sink.clone();
         let handle = std::thread::Builder::new()
             .name("yoke-voice-decode".into())
             .spawn(move || {
                 let mut texts = Vec::new();
-                for segment in rx {
-                    let text = decoder.transcribe(&segment).trim().to_string();
-                    if !text.is_empty() {
-                        worker_sink(VoiceEvent::Partial { text: text.clone() });
-                        texts.push(text);
+                while let Ok(first) = rx.recv() {
+                    for job in worth_running(std::iter::once(first).chain(rx.try_iter()).collect()) {
+                        match job {
+                            Job::Segment(segment) => {
+                                let text = decoder.transcribe(&segment).trim().to_string();
+                                if !text.is_empty() {
+                                    worker_sink(VoiceEvent::Partial { text: text.clone() });
+                                    texts.push(text);
+                                }
+                                worker_sink(VoiceEvent::SpeechEnd);
+                            }
+                            Job::Interim(open) => {
+                                let text = decoder.transcribe(&open).trim().to_string();
+                                if !text.is_empty() {
+                                    worker_sink(VoiceEvent::Interim { text });
+                                }
+                            }
+                        }
                     }
-                    worker_sink(VoiceEvent::SpeechEnd);
                 }
                 texts
             })
@@ -78,6 +157,7 @@ impl Pipeline {
             worker: Some((tx, handle)),
             meter: Meter::default(),
             speaking: false,
+            open: OpenSpeech::default(),
         })
     }
 
@@ -90,7 +170,11 @@ impl Pipeline {
             self.speaking = speaking;
             (self.sink)(VoiceEvent::Speaking { speaking });
         }
+        let interim = self.open.push(frame, speaking, !segments.is_empty());
         self.ship(segments);
+        if let (Some(open), Some((tx, _))) = (interim, &self.worker) {
+            let _ = tx.send(Job::Interim(open));
+        }
     }
 
     /// End of input: flush the trailing segment, wait for decoding, emit `final`.
@@ -116,7 +200,7 @@ impl Pipeline {
     fn ship(&self, segments: Vec<Vec<f32>>) {
         if let Some((tx, _)) = &self.worker {
             for s in segments {
-                let _ = tx.send(s);
+                let _ = tx.send(Job::Segment(s));
             }
         }
     }
@@ -227,6 +311,62 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
         eprintln!("first load {first:?}, second {second:?}");
         assert!(second < std::time::Duration::from_millis(500), "second prepare reloaded: {second:?}");
+    }
+
+    #[test]
+    fn only_the_newest_interim_is_decoded_and_every_segment_is() {
+        let batch = vec![Job::Interim(vec![1.0]), Job::Segment(vec![2.0]), Job::Interim(vec![3.0]), Job::Interim(vec![4.0])];
+        assert_eq!(worth_running(batch), vec![Job::Segment(vec![2.0]), Job::Interim(vec![4.0])]);
+        let batch = vec![Job::Interim(vec![1.0]), Job::Segment(vec![2.0])];
+        assert_eq!(worth_running(batch), vec![Job::Segment(vec![2.0])]);
+    }
+
+    /// Long unbroken speech, the case where the VAD closes nothing for seconds, still yields
+    /// open audio to decode about every INTERIM_SAMPLES, preroll included.
+    #[test]
+    fn open_speech_is_shipped_while_talking_without_a_pause() {
+        let mut o = OpenSpeech::default();
+        assert_eq!(o.push(&[0.0; 16_000], false, false), None);
+        let frame = [0.1; 1_600];
+        let shipped: Vec<Vec<f32>> = (0..50).filter_map(|_| o.push(&frame, true, false)).collect();
+        // The first decode comes once the open audio (preroll + speech) reaches INTERIM_SAMPLES.
+        assert_eq!(shipped[0].len(), INTERIM_SAMPLES);
+        assert_eq!(&shipped[0][..PREROLL_SAMPLES], &[0.0; PREROLL_SAMPLES][..]);
+        assert!(shipped.windows(2).all(|w| w[1].len() == w[0].len() + INTERIM_SAMPLES));
+        assert_eq!(shipped.len(), (PREROLL_SAMPLES + 50 * 1_600) / INTERIM_SAMPLES);
+        // A dip in the VAD inside the segment keeps the audio; the next decode covers all of it.
+        let before = shipped.last().unwrap().len();
+        o.push(&[0.0; 1_600], false, false);
+        let after = (0..8).find_map(|_| o.push(&frame, true, false)).unwrap();
+        assert!(after.len() > before);
+        // A segment the VAD never closes ends after a second of quiet: back to preroll only.
+        for _ in 0..20 {
+            o.push(&[0.0; 1_600], false, false);
+        }
+        assert_eq!(o.buf.len(), PREROLL_SAMPLES);
+        // A closed segment starts the open audio over.
+        assert_eq!(o.push(&frame, true, true), None);
+    }
+
+    /// The real models on the replayed WAV: words arrive as `interim` before the first `partial`.
+    #[test]
+    #[ignore = "needs the downloaded models; set YOKE_MODEL_DIR or run after first download"]
+    fn interim_words_arrive_before_the_segment_closes() {
+        let root = model_root();
+        let (paths, decoder) = prepare(&root, &|_| {}).expect("models");
+        let wav = std::env::var("YOKE_TEST_WAV").map(Into::into).unwrap_or_else(|_| root.join(model::ASR_DIR).join("test_wavs/0.wav"));
+        let samples = read_wav(&wav).unwrap();
+        let (sink, events) = collecting_sink();
+        let mut p = Pipeline::new(&paths, decoder, sink).unwrap();
+        for chunk in samples.chunks(1600) {
+            p.push(chunk);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        p.finish();
+        let ev = events.lock().unwrap().clone();
+        let first_interim = ev.iter().position(|e| matches!(e, VoiceEvent::Interim { text } if !text.is_empty()));
+        let first_partial = ev.iter().position(|e| matches!(e, VoiceEvent::Partial { .. })).unwrap();
+        assert!(first_interim.is_some_and(|i| i < first_partial), "no interim before the first partial");
     }
 
     #[test]

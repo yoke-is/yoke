@@ -1,0 +1,121 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from "vitest";
+import type { VoiceBackend, VoiceEvent } from "./backend";
+import { createVoiceComposer } from "./composer";
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+/** The event shape of yoke-07q: about seven seconds of unbroken speech, so the VAD closes no
+ *  segment, then a pause. Interim decodes arrive every ~0.9 s while the speaker talks. */
+const unbrokenSpeech: VoiceEvent[] = [
+  { type: "speaking", speaking: true },
+  { type: "level", rms: 0.08 },
+  { type: "interim", text: "I should be able to" },
+  { type: "level", rms: 0.09 },
+  { type: "interim", text: "I should be able to just talk to it." },
+  { type: "interim", text: "I should be able to just talk to it. Here it is." },
+];
+
+async function mount() {
+  const sent: string[] = [];
+  const send = (t: string) => void sent.push(t);
+  let emit: (e: VoiceEvent) => void = () => {};
+  const backend: VoiceBackend = {
+    status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+    prepare: async () => {},
+    start: async () => "MacBook Microphone",
+    stop: async () => "",
+    openSettings: async () => {},
+    onEvent: async (cb) => ((emit = cb), () => {}),
+  };
+  const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "speak" : null), set: () => {} };
+  const vc = createVoiceComposer({ send, backend, prefs });
+  document.body.append(vc.el);
+  await vc.controller.init();
+  await flush();
+  const live = () => (vc.el.querySelector<HTMLElement>(".vc-live")!.hidden ? "" : vc.el.querySelector(".vc-live")!.textContent);
+  return { vc, sent, emit: (e: VoiceEvent) => emit(e), box: () => vc.el.querySelector("textarea")!.value, live };
+}
+
+describe("Speak mode composer (yoke-07q)", () => {
+  it("shows the words while they are still being spoken, before any pause", async () => {
+    const { live, emit } = await mount();
+    expect(live()).toBe("");
+    for (const e of unbrokenSpeech) emit(e);
+    expect(live()).toBe("I should be able to just talk to it. Here it is.");
+  });
+
+  it("commits the words to the draft at the pause, once", async () => {
+    const { box, live, emit } = await mount();
+    emit({ type: "partial", text: "First thing." });
+    for (const e of unbrokenSpeech) emit(e);
+    expect(box()).toBe("First thing.");
+    emit({ type: "speaking", speaking: false });
+    emit({ type: "partial", text: "I should be able to just talk to it, here it is." });
+    emit({ type: "speech-end" });
+    expect(box()).toBe("First thing. I should be able to just talk to it, here it is.");
+    expect(live()).toBe("");
+  });
+
+  it("typing edits the draft only; the spoken words follow it at the pause", async () => {
+    const { vc, box, emit } = await mount();
+    emit({ type: "partial", text: "First thing." });
+    for (const e of unbrokenSpeech) emit(e);
+    const text = vc.el.querySelector("textarea")!;
+    text.value = "First thing!";
+    text.dispatchEvent(new Event("input"));
+    emit({ type: "interim", text: "I should be able to just talk to it. Here it is. Yes" });
+    expect(box()).toBe("First thing!");
+    emit({ type: "partial", text: "I should be able to just talk to it. Here it is. Yes." });
+    expect(box()).toBe("First thing! I should be able to just talk to it. Here it is. Yes.");
+  });
+
+  it("Send sends the draft; words still being spoken become the next draft", async () => {
+    const { vc, sent, box, live, emit } = await mount();
+    emit({ type: "partial", text: "First thing." });
+    for (const e of unbrokenSpeech) emit(e);
+    vc.controller.sendNow();
+    await flush();
+    expect(sent).toEqual(["First thing."]);
+    expect(live()).not.toBe("");
+    emit({ type: "partial", text: "I should be able to just talk to it." });
+    expect(box()).toBe("I should be able to just talk to it.");
+  });
+
+  it("drops live words a pause decodes to nothing, or a stop leaves behind", async () => {
+    const { live, emit } = await mount();
+    emit({ type: "interim", text: "Hmm" });
+    emit({ type: "speech-end" });
+    expect(live()).toBe("");
+    emit({ type: "interim", text: "Hmm" });
+    emit({ type: "final", text: "" });
+    expect(live()).toBe("");
+  });
+
+  it("a pause after typing counts down at least 4 s, paused while typing goes on", async () => {
+    const { vc, emit } = await mount();
+    const text = vc.el.querySelector("textarea")!;
+    text.value = "Ship the memo.";
+    text.dispatchEvent(new Event("input"));
+    emit({ type: "speech-end" });
+    expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+    expect(vc.controller.view().countdown!.remainingMs).toBeGreaterThanOrEqual(4_000);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+  });
+
+  it("a click, a caret key or select-all in the box pauses a running countdown", async () => {
+    for (const fire of [
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new Event("pointerdown")),
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })),
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true })),
+    ]) {
+      const { vc, emit } = await mount();
+      emit({ type: "partial", text: "Ship the memo." });
+      emit({ type: "speech-end" });
+      expect(vc.controller.view().countdown).toMatchObject({ paused: false });
+      fire(vc.el.querySelector("textarea")!);
+      expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+    }
+  });
+});

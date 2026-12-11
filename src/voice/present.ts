@@ -1,8 +1,8 @@
 // What the listening bar and the composer's voice controls show, derived from the controller's
 // view in one place so it can be tested.
-import type { LevelSample, Mode, VoiceView } from "./controller";
+import { tooShortToAutoSend, type LevelSample, type Mode, type VoiceView } from "./controller";
 
-export type Tone = "idle" | "busy" | "live" | "hearing" | "muted" | "blocked" | "warn";
+export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";
 
 export interface BarState {
   visible: boolean;
@@ -10,6 +10,10 @@ export interface BarState {
   tone: Tone;
   /** Draw the level bars (only while the mic is open). */
   levels: boolean;
+  /** What a pause will do in Speak with Auto-send on; empty otherwise. */
+  hint?: string;
+  /** How much of the send countdown has run, 0..1, while one runs. */
+  progress?: number;
 }
 
 export const MODE_LABEL: Record<Mode, string> = { send: "Send", ptt: "Push to talk", speak: "Speak" };
@@ -39,7 +43,14 @@ export function barState(v: VoiceView): BarState {
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };
-    return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true };
+    if (v.countdown) {
+      const progress = 1 - v.countdown.fraction;
+      if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
+      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, hint: "talk or type to wait", progress };
+    }
+    // Quiet, with words not yet committed: the pause is being transcribed.
+    if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
+    return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true, hint: speakHint(v) };
   }
   if (v.mode === "ptt") return { visible: true, caption: "Hold ⌘ to talk", tone: "idle", levels: false };
   return { visible: true, caption: "Mic off", tone: "muted", levels: false };
@@ -58,6 +69,13 @@ export function levelHeight(rms: number): number {
   if (!(rms > 0)) return 0;
   const db = 20 * Math.log10(rms);
   return Math.min(1, Math.max(0, (db + 55) / 45));
+}
+
+function speakHint(v: VoiceView): string {
+  if (v.mode !== "speak" || !v.autoSend) return "";
+  if (v.draft.trim() && v.pauseWontSend) return "press Send";
+  if (v.draft.trim() && tooShortToAutoSend(v.draft) && !v.speaking) return "too short to auto-send: press Send";
+  return "pause to send";
 }
 
 export function countdownLabel(remainingMs: number): string {
