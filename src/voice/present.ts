@@ -107,6 +107,7 @@ export function banner(v: VoiceView): Banner | null {
     case "no-mic":
     case "model":
     case "stream":
+    case "failed":
       return { text: p.message, settings: false, retry: true };
     case "cancelled":
       return null;

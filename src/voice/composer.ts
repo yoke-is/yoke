@@ -87,8 +87,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const modeBtns = MODES.map((m) => {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
-    // The selected mode's button after a mic failure tries the mic again.
-    b.addEventListener("click", () => (b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
+    // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
+    b.addEventListener("click", () => (m === "speak" && b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
@@ -152,10 +152,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       btn.setAttribute("aria-pressed", String(v.mode === m));
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
-      btn.title = why ?? (m === "ptt" ? "Hold to talk, or hold ⌘" : "");
       // The selected voice mode carries the mic's state: amber live, red failed.
       const live = m === "speak" || (m === "ptt" && v.pttHeld);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
+      const failed = btn.dataset.mic === "error";
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -192,7 +193,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const pttBtn = modeBtns[MODES.indexOf("ptt")];
   let pressedAt = 0;
   pttBtn.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || controller.view().mode !== "ptt" || pttBtn.dataset.mic === "error" || disabled) return;
+    if (e.button !== 0 || controller.view().mode !== "ptt" || disabled) return;
     e.preventDefault();
     pttBtn.setPointerCapture?.(e.pointerId);
     pressedAt = Date.now();
