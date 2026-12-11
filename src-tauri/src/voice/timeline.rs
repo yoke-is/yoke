@@ -1,7 +1,7 @@
 //! The voice timeline log: one JSON line per voice event (speech start/end, countdown arm,
 //! cancel and fire), so a hands-free session that "heard me but did nothing" can be read back.
-//! Lines carry an event name and numbers only. The types make transcript text unloggable:
-//! the name must be a short kebab-case word and every other field is a number.
+//! Lines carry an event name from a fixed list and numeric fields from a fixed list, so no
+//! caller can put transcript text in the log.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -12,16 +12,29 @@ pub const FILE: &str = "voice.log";
 /// Past this size the log moves to `voice.log.1` (replacing the previous one) and starts over.
 pub const MAX_BYTES: u64 = 1 << 20;
 
-pub fn valid_kind(kind: &str) -> bool {
-    (1..=32).contains(&kind.len()) && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-}
+/// The events the UI logs (`src/voice/controller.ts`, `log(...)`).
+pub const EVENTS: &[&str] = &[
+    "speaking-on",
+    "speaking-off",
+    "partial",
+    "speech-end",
+    "final",
+    "arm-skipped-speaking",
+    "arm-skipped-short",
+    "countdown-arm",
+    "countdown-cancel",
+    "countdown-fire",
+    "countdown-stale",
+    "countdown-empty",
+];
+pub const FIELDS: &[&str] = &["words", "ms"];
 
 pub fn append(dir: &Path, kind: &str, data: &BTreeMap<String, f64>, unix_ms: u128) -> Result<(), String> {
-    if !valid_kind(kind) {
-        return Err(format!("bad event name {kind:?}"));
+    if !EVENTS.contains(&kind) {
+        return Err(format!("unknown voice event {kind:?}"));
     }
-    if let Some(k) = data.keys().find(|k| !valid_kind(k)) {
-        return Err(format!("bad field name {k:?}"));
+    if let Some(k) = data.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(format!("unknown field {k:?}"));
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(FILE);
@@ -60,8 +73,9 @@ mod tests {
     #[test]
     fn refuses_names_that_could_carry_text() {
         let d = dir();
-        assert!(append(&d, "Please send the memo", &BTreeMap::new(), 1).is_err());
-        assert!(append(&d, "partial", &BTreeMap::from([("hello world".to_string(), 1.0)]), 1).is_err());
+        assert!(append(&d, "ship-the-memo", &BTreeMap::new(), 1).is_err());
+        assert!(append(&d, "partial", &BTreeMap::from([("hello".to_string(), 1.0)]), 1).is_err());
+        assert!(append(&d, "partial", &BTreeMap::from([("event".to_string(), 1.0)]), 1).is_err());
         assert!(!d.join(FILE).exists());
     }
 

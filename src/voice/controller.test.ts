@@ -84,7 +84,12 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
       c.tick();
     }
   };
-  return { c, fb, sent, advance };
+  /** The clock moves with no ticks in between, as across a sleep. */
+  const jump = (ms: number) => {
+    now += ms;
+    c.tick();
+  };
+  return { c, fb, sent, advance, jump };
 }
 
 describe("joinTranscript", () => {
@@ -220,6 +225,30 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(counting.caption).toMatch(/^Sending in \d s$/);
     advance(1_000);
     expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
+  });
+
+  it("after typing, says to press Send rather than pause", async () => {
+    const { c, fb } = await setup("speak");
+    c.typed("Ship the memo today");
+    expect(barState(c.view()).hint).toBe("press Send");
+    fb.emit({ type: "partial", text: "and the deck." });
+    expect(barState(c.view()).hint).toBe("pause to send");
+  });
+
+  it("logs an empty speech-end as nothing held back", async () => {
+    const { fb } = await setup("speak");
+    fb.emit({ type: "speech-end" });
+    expect(fb.logged).toEqual(['speech-end {"words":0}']);
+  });
+
+  it("logs a stale countdown once, not also as a cancel", async () => {
+    const { c, fb, sent, jump } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    jump(10 * 60_000);
+    expect(sent).toEqual([]);
+    expect(fb.logged.filter((l) => l.startsWith("countdown-")).map((l) => l.split(" ")[0])).toEqual(["countdown-arm", "countdown-stale"]);
+    expect(c.view().countdown).toBeNull();
   });
 
   it("logs a timeline of names and counts, never the words", async () => {
