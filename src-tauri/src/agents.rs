@@ -137,16 +137,17 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     })
 }
 
-/// Press Enter in `cook` (finishing a line whose Enter failed), expecting a
-/// line just read from its screen.
-pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+/// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
+/// Kitchen presses only while that line is still on screen, so an Enter that
+/// did land earlier can't be followed by a second one on whatever comes next.
+pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<()> {
     check_cook(cook)?;
+    let typed = tail(text.trim(), EXPECT_CHARS);
+    if typed.is_empty() {
+        return Err(BridgeError::Invalid("No typed line to finish.".into()));
+    }
     let k = b.kitchen_of(project)?;
-    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
-    let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
-    };
-    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={expect}"), "--", cook, "Enter"])?;
+    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"])?;
     Ok(())
 }
 
@@ -399,12 +400,14 @@ mod tests {
     }
 
     #[test]
-    fn press_enter_expects_the_screen() {
+    fn press_enter_expects_the_typed_line_still_on_screen() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        press_enter(&rig.bridge, &p, "eng1").unwrap();
-        let calls = rig.calls();
-        assert_eq!(&calls[1], &["press", "--kitchen", "chef", "--expect=k/eng1 | eng | t1", "--", "eng1", "Enter"]);
+        press_enter(&rig.bridge, &p, "eng1", " -v please ").unwrap();
+        assert_eq!(&rig.calls()[0], &["press", "--kitchen", "chef", "--expect=-v please", "--", "eng1", "Enter"]);
+        assert!(press_enter(&rig.bridge, &p, "eng1", "FAILPRESS").is_err());
+        assert!(matches!(press_enter(&rig.bridge, &p, "eng1", "  "), Err(BridgeError::Invalid(_))));
+        assert_eq!(rig.calls().len(), 2);
     }
 
     #[test]

@@ -180,6 +180,8 @@ function takeControl(p: Project, cook: string): HTMLElement {
   const press = h("button", { type: "button", class: "btn live-press", hidden: "" }, "Press Enter");
   const note = h("p", { class: "live-note", role: "status" }, text, press);
   let busy = false;
+  /** The line whose Enter failed; Press Enter only fires while it's still on screen. */
+  let unsent = "";
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
     busy = true;
@@ -199,6 +201,11 @@ function takeControl(p: Project, cook: string): HTMLElement {
   toggle.addEventListener("change", () => {
     form.hidden = !toggle.checked;
     if (toggle.checked) input.focus();
+    else {
+      // Off means no way to send anything, a leftover Press Enter included.
+      unsent = "";
+      say("", false);
+    }
   });
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -209,6 +216,7 @@ function takeControl(p: Project, cook: string): HTMLElement {
         const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
+        unsent = t.sent ? "" : line;
         say(typedNotice(cook, t), !t.sent);
       } catch (e) {
         say(`It didn't type: ${(e as UiError).message}`, false);
@@ -218,7 +226,8 @@ function takeControl(p: Project, cook: string): HTMLElement {
   press.addEventListener("click", () =>
     void act(async () => {
       try {
-        await call("agent_press", { id: p.id, cook });
+        await call("agent_press", { id: p.id, cook, text: unsent });
+        unsent = "";
         say("", false);
       } catch (e) {
         say(`Enter didn't go through: ${(e as UiError).message}`, true);

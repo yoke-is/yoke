@@ -248,8 +248,8 @@ async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String
 
 /// Press Enter in a cook: finishes a Take control line whose Enter failed.
 #[tauri::command]
-async fn agent_press(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
-    blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook)?)).await
+async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
+    blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 
 pub fn run() {
