@@ -124,10 +124,11 @@ jobs:
           dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
           [ ${#dmgs[@]} -eq 1 ] || { echo "::error::expected one DMG, found ${#dmgs[@]}"; exit 1; }
           echo "DMG=${dmgs[0]}" >> "$GITHUB_ENV"
+          echo "DMG_SUBMITTED=1" >> "$GITHUB_ENV"
           rc=0
           result="$(scripts/notary.sh submit "${dmgs[0]}" --wait --output-format json)" || rc=$?
           echo "$result"
-          id="$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).id ?? "") } catch { }' <<<"$result")"
+          id="$(scripts/ci/submission-id.sh submit <<<"$result")"
           echo "DMG_SUBMISSION=$id" >> "$GITHUB_ENV"
           if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
             echo "::error::Apple did not accept the DMG${id:+ (submission $id)}"
@@ -154,8 +155,12 @@ jobs:
           id="${DMG_SUBMISSION:-}"
           if [ -z "$id" ]; then
             history="$(scripts/notary.sh history --output-format json 2>/dev/null)"
-            id="$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).history?.[0]?.id ?? "") } catch { }' <<<"$history")"
-            [ -n "$id" ] && echo "No DMG submission in this run; newest submission in the account's history (may not be from this run, or the cause):"
+            id="$(scripts/ci/submission-id.sh history <<<"$history")"
+            if [ -n "$id" ] && [ -n "${DMG_SUBMITTED:-}" ]; then
+              echo "The DMG was submitted but its id could not be read; newest submission in the account's history:"
+            elif [ -n "$id" ]; then
+              echo "No DMG submission in this run; newest submission in the account's history (may not be from this run, or the cause):"
+            fi
           fi
           if [ -n "$id" ]; then scripts/notary.sh log "$id"; else echo "(no submission to show)"; fi
 
