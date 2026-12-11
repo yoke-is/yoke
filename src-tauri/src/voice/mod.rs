@@ -1,0 +1,227 @@
+//! On-device voice input (cargo feature `voice`): mic capture at 16 kHz mono, Silero VAD for
+//! speech start/end, Parakeet (via sherpa-onnx) for transcription. No network after the
+//! one-time model download.
+//!
+//! The UI talks to it through the `voice_*` commands and one event channel, `voice://event`,
+//! whose payload is a [`engine::VoiceEvent`] tagged by `type`:
+//! `level`, `speaking`, `partial`, `speech-end`, `final`, `warning`, `model-progress`, `error`.
+
+pub mod capture;
+pub mod dsp;
+pub mod engine;
+pub mod model;
+pub mod permission;
+pub mod transcribe;
+
+use crate::UiError;
+use engine::{Pipeline, VoiceEvent};
+use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, State};
+
+pub const EVENT: &str = "voice://event";
+
+/// What the UI receives on `voice://event`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum UiEvent {
+    Voice(VoiceEvent),
+    Other(OtherEvent),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum OtherEvent {
+    ModelProgress { stage: &'static str, done: u64, total: u64 },
+    Error { message: String },
+}
+
+struct Session {
+    capture: capture::Capture,
+    done: mpsc::Receiver<String>,
+}
+
+#[derive(Default)]
+pub struct VoiceState {
+    session: Mutex<Option<Session>>,
+    /// Serializes starts; a second start waits, then finds the session already running.
+    starting: Mutex<()>,
+    /// Bumped by every stop, so a start still loading the model knows it was cancelled.
+    generation: AtomicU64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceStatus {
+    available: bool,
+    /// not-determined | denied | restricted | authorized
+    mic: &'static str,
+    /// System Settings lists Yoke under Microphone, so a link there leads somewhere.
+    settings_link: bool,
+    model_ready: bool,
+    model_loaded: bool,
+    listening: bool,
+}
+
+fn err(kind: &str, message: impl Into<String>) -> UiError {
+    UiError { kind: kind.into(), message: message.into() }
+}
+
+fn emit(app: &AppHandle, ev: UiEvent) {
+    let _ = app.emit(EVENT, ev);
+}
+
+/// Progress callback that emits at most every 100 ms (plus the last tick of each stage).
+fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
+    let last: Mutex<Option<Instant>> = Mutex::new(None);
+    move |p: model::Progress| {
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        let due = l.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) || p.done >= p.total;
+        if due {
+            *l = Some(Instant::now());
+            emit(&app, UiEvent::Other(OtherEvent::ModelProgress { stage: p.stage.as_str(), done: p.done, total: p.total }));
+        }
+    }
+}
+
+fn mic_gate() -> Result<(), UiError> {
+    permission::ensure_access_blocking().map_err(|message| {
+        let kind = match permission::status() {
+            permission::MicAuth::Denied => "mic-denied",
+            permission::MicAuth::Restricted => "mic-restricted",
+            _ => "mic-unanswered",
+        };
+        err(kind, message)
+    })
+}
+
+#[tauri::command]
+fn voice_status(state: State<'_, Arc<VoiceState>>) -> VoiceStatus {
+    let mic = permission::status();
+    VoiceStatus {
+        available: true,
+        mic: mic.as_str(),
+        settings_link: permission::settings_has_entry(mic),
+        model_ready: model::is_ready(&model::default_root()),
+        model_loaded: transcribe::decoder_loaded(),
+        listening: state.session.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+    }
+}
+
+/// Download (first run) and load the speech model, so the first hold doesn't wait for it.
+#[tauri::command]
+async fn voice_prepare(app: AppHandle) -> Result<(), UiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let progress = progress_emitter(app);
+        engine::prepare(&model::default_root(), &progress).map(|_| ()).map_err(|m| err("model", m))
+    })
+    .await
+    .map_err(|e| err("failed", e.to_string()))?
+}
+
+/// Open the mic and start listening. Returns the input device's name.
+#[tauri::command]
+async fn voice_start(app: AppHandle, state: State<'_, Arc<VoiceState>>) -> Result<String, UiError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || start(app, &state))
+        .await
+        .map_err(|e| err("failed", e.to_string()))?
+}
+
+fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
+    let gen = state.generation.load(Ordering::SeqCst);
+    let _starting = state.starting.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = state.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Ok(s.capture.device_name.clone());
+    }
+    mic_gate()?;
+    let progress = progress_emitter(app.clone());
+    let (paths, decoder) = engine::prepare(&model::default_root(), &progress).map_err(|m| err("model", m))?;
+    if state.generation.load(Ordering::SeqCst) != gen {
+        return Err(err("cancelled", "stopped before the microphone opened"));
+    }
+
+    let sink_app = app.clone();
+    let sink: engine::Sink = Arc::new(move |ev| emit(&sink_app, UiEvent::Voice(ev)));
+    let mut pipeline = Pipeline::new(&paths, decoder, sink).map_err(|m| err("model", m))?;
+    let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
+    let err_app = app.clone();
+    let capture = capture::Capture::start(frames_tx, move |message| {
+        eprintln!("yoke voice: {message}");
+        emit(&err_app, UiEvent::Other(OtherEvent::Error { message }));
+    })
+    .map_err(|m| err("no-mic", m))?;
+    let (done_tx, done_rx) = mpsc::channel::<String>();
+    std::thread::Builder::new()
+        .name("yoke-voice-pipeline".into())
+        .spawn(move || {
+            for frame in frames_rx {
+                pipeline.push(&frame);
+            }
+            let _ = done_tx.send(pipeline.finish());
+        })
+        .map_err(|e| err("failed", e.to_string()))?;
+    let device = capture.device_name.clone();
+    let mut slot = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    // Checked under the session lock that `stop` also takes, so a stop either sees this
+    // session or this start sees the stop.
+    if state.generation.load(Ordering::SeqCst) != gen {
+        drop(slot);
+        capture.stop();
+        let _ = done_rx.recv_timeout(Duration::from_secs(20));
+        return Err(err("cancelled", "stopped before the microphone opened"));
+    }
+    eprintln!("yoke voice: listening on {device}");
+    *slot = Some(Session { capture, done: done_rx });
+    Ok(device)
+}
+
+/// Close the mic, transcribe what is left and return the session's whole transcript. The last
+/// `partial` events and then `final` arrive before this returns.
+#[tauri::command]
+async fn voice_stop(state: State<'_, Arc<VoiceState>>) -> Result<String, UiError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || stop(&state))
+        .await
+        .map_err(|e| err("failed", e.to_string()))?
+}
+
+fn stop(state: &VoiceState) -> Result<String, UiError> {
+    let taken = {
+        let mut slot = state.session.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
+    let Some(session) = taken else {
+        return Ok(String::new());
+    };
+    session.capture.stop();
+    session
+        .done
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| err("timeout", "transcribing the last words took too long"))
+}
+
+/// Open System Settings at Privacy & Security > Microphone.
+#[tauri::command]
+fn voice_open_settings() -> Result<(), UiError> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .status()
+        .map_err(|e| err("failed", e.to_string()))
+        .and_then(|s| if s.success() { Ok(()) } else { Err(err("failed", format!("open exited with {s}"))) })
+}
+
+pub fn state() -> Arc<VoiceState> {
+    Arc::new(VoiceState::default())
+}
+
+/// The voice commands, for the app's invoke handler to route `voice_*` calls to.
+pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![voice_status, voice_prepare, voice_start, voice_stop, voice_open_settings]
+}
