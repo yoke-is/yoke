@@ -189,6 +189,8 @@ pub struct GuestView {
     pub removed: bool,
     /// Why frames can't be read (a wrong room key), if so.
     pub problem: Option<String>,
+    /// Beads the host's snapshot left out to fit a frame.
+    pub omitted_beads: u64,
     pub outbox: Vec<Pending>,
 }
 
@@ -440,6 +442,7 @@ impl GuestRoom {
             admitted: self.j.admitted,
             removed: self.j.removed,
             problem: self.problem.clone(),
+            omitted_beads: self.j.beads.as_ref().and_then(|b| b["omitted"].as_u64()).unwrap_or(0),
             outbox: self.j.outbox.clone(),
         }
     }
@@ -961,6 +964,20 @@ mod tests {
         for ok in ["localhost:8787", "127.0.0.1:8787", "192.168.1.5:8787", "100.109.68.74:8787"] {
             assert!(parse_link(&format!("http://{ok}/join/{ROOM}#k={key}&i=a"), "").is_ok(), "{ok}");
         }
+    }
+
+    #[test]
+    fn a_capped_beads_snapshot_says_how_many_it_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let big = "x".repeat(100 * 1024);
+        let board: Vec<_> = (0..4).map(|i| serde_json::json!({"id": format!("b-{i}"), "title": "t", "status": "open", "description": big})).collect();
+        let f = h.snapshot("beads", &serde_json::Value::Array(board)).unwrap();
+        let mut seq = 0;
+        g.on_frame(relayed(vec![f], HOST, &mut seq).remove(0), Instant::now());
+        let kept = g.beads().as_array().unwrap().len();
+        assert!(kept > 0 && kept < 4);
+        assert_eq!(g.view(Instant::now()).omitted_beads, 4 - kept as u64);
     }
 
     #[test]
