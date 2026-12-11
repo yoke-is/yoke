@@ -80,11 +80,12 @@ export async function sweepIdle(now = Date.now()) {
         const k = clockKey(p.id, cook);
         if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
+        const idle = shortTime(autoRetire.delayMs);
         // Not warned: the backend refuses one that picked up work since this read.
         const err = await retireAgent(p.id, cook, false);
         // A failed one waits a whole delay before the next try.
         if (err) autoRetire.idleSince.delete(k);
-        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${shortTime(autoRetire.delayMs)}`);
+        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${idle}`);
       }
     }),
   );

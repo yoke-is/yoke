@@ -71,8 +71,8 @@ describe("auto-retire sweep", () => {
     expect(published.at(-1)).toEqual(["b", idle]);
   });
 
-  it("stops for a Keep or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {
-    for (const change of ["keep", "delay"]) {
+  it("stops for a Keep, a switch-off or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {
+    for (const change of ["keep", "off", "delay"]) {
       vi.resetModules();
       const { autoRetire, sweepIdle } = await import("./agents");
       const { setDelay } = await import("./autoRetire");
@@ -84,6 +84,7 @@ describe("auto-retire sweep", () => {
         if (cmd === "agent_retire") {
           retired++;
           if (change === "keep") autoRetire.kept.add("b:r2");
+          else if (change === "off") autoRetire.on = false;
           else setDelay(autoRetire, 4 * 3600_000);
           throw { kind: "tool", message: "kitchen said no" };
         }
