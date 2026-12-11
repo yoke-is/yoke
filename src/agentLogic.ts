@@ -14,13 +14,13 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
   return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
 }
 
-/** A ticket in progress or queued: retiring it now loses work. */
 /** One word for an agent's state: "working", "idle", "blocked", else kitchen's own word. */
 export function stateWord(a: AgentState): string {
   const tone = agentTone(a);
   return tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state;
 }
 
+/** A ticket in progress or queued: retiring it now loses work. */
 export function hasWork(a: Pick<AgentState, "state" | "active" | "queued">): boolean {
   return a.state === "busy" || !!a.active || (a.queued ?? 0) > 0;
 }
