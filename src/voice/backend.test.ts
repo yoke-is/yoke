@@ -6,11 +6,13 @@ describe("toVoiceError", () => {
     expect(toVoiceError({ kind: "mic-denied", message: "Off." })).toEqual({ kind: "mic-denied", message: "Off." });
     expect(toVoiceError(new TypeError("Failed to fetch")).message).toBe("Failed to fetch");
     expect(toVoiceError("chat_send timed out").message).toBe("chat_send timed out");
+    expect(toVoiceError({ message: "From a command." })).toEqual({ kind: "failed", message: "From a command." });
   });
 
   it("says something readable when there is nothing to show", () => {
     for (const e of [undefined, null, "", "  ", new Error(""), { kind: "x", message: "" }]) {
       expect(toVoiceError(e).message).toBe("It didn't work.");
     }
+    expect(toVoiceError(undefined, "It didn't send.").message).toBe("It didn't send.");
   });
 });

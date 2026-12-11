@@ -117,7 +117,7 @@ function build(): Built {
         if (failed) console.error("send failed", failed.error);
         if (state.projects.some((x) => x.id === p.id)) {
           drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error).message);
+          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error, "It didn't send.").message);
         }
         render();
         return;

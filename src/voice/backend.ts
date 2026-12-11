@@ -46,12 +46,12 @@ export interface VoiceBackend {
 export const VOICE_EVENT = "voice://event";
 
 /** Any thrown value as a voice error with something readable to show. */
-export function toVoiceError(e: unknown): VoiceError {
-  const shown = (m: unknown) => (typeof m === "string" && m.trim() ? m : "It didn't work.");
-  if (e && typeof e === "object" && "kind" in e && "message" in e) {
-    return { kind: String((e as VoiceError).kind), message: shown((e as VoiceError).message) };
+export function toVoiceError(e: unknown, fallback = "It didn't work."): VoiceError {
+  const shown = (m: unknown) => (typeof m === "string" && m.trim() ? m : fallback);
+  if (e && typeof e === "object" && "message" in e) {
+    const kind = "kind" in e ? String((e as VoiceError).kind) : "failed";
+    return { kind, message: shown((e as { message: unknown }).message) };
   }
-  if (e instanceof Error) return { kind: "failed", message: shown(e.message) };
   return { kind: "failed", message: shown(e) };
 }
 

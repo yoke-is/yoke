@@ -519,7 +519,7 @@ export class VoiceController {
       this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
       this.o.onDraftReplaced?.(this.s.draft);
-      this.s.problem = { kind: "send", message: toVoiceError(e).message };
+      this.s.problem = { kind: "send", message: toVoiceError(e, "It didn't send.").message };
       this.changed();
     } finally {
       this.sending = false;
