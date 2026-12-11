@@ -21,6 +21,8 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const SSH_UNREACHABLE: i32 = 255;
 /// Exit code the remote wrapper uses when the project folder is missing.
 const NO_CWD: i32 = 97;
+/// What a remote command's own exit 255 becomes, so 255 always means ssh failed.
+const REMOTE_255: i32 = 254;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -123,20 +125,29 @@ pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
     control_dir: PathBuf,
+    seed_lock: Mutex<()>,
 }
 
 impl KitchenBridge {
     /// Load config, resolve this Mac's tools and the user's name, save.
+    /// Resolution is best effort: a failure leaves those tools unset, and calls
+    /// that need them report `MissingTool`.
     pub fn open(store: Store) -> Result<Self> {
-        let config = store.load_config()?;
-        let control_dir = store::home().join(".yoke/ssh");
+        let config = store.load_config_or_reset()?;
+        Ok(Self::with_config(store, config, store::home().join(".yoke/ssh")))
+    }
+
+    fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
         let b = KitchenBridge {
             store,
             config: Mutex::new(config),
             control_dir,
+            seed_lock: Mutex::new(()),
         };
-        b.resolve_local_tools()?;
-        Ok(b)
+        if let Err(e) = b.resolve_local_tools() {
+            eprintln!("yoke: tool resolution: {e}");
+        }
+        b
     }
 
     pub fn store(&self) -> &Store {
@@ -149,11 +160,24 @@ impl KitchenBridge {
 
     fn resolve_local_tools(&self) -> Result<()> {
         let mut c = self.config.lock().unwrap();
-        let missing = ["kitchen", "bd", "plow", "ssh"]
+        // A set path that broke, or a missing core tool, triggers a lookup. A
+        // missing optional tool (plow) alone does not, so startup stays fast.
+        let broken = ["kitchen", "bd", "plow", "ssh"]
             .into_iter()
-            .any(|t| !is_executable(c.tools.get(t)));
-        if missing {
-            let found = resolve_tools_locally()?;
+            .any(|t| c.tools.get(t).is_some() && !is_executable(c.tools.get(t)));
+        let core_missing = ["kitchen", "bd", "ssh"].into_iter().any(|t| c.tools.get(t).is_none());
+        if broken || core_missing {
+            let found = resolve_tools_locally();
+            let found = match found {
+                Ok(f) => f,
+                Err(e) => {
+                    if c.user_name.trim().is_empty() {
+                        c.user_name = full_user_name();
+                    }
+                    let _ = self.store.save_config(&c);
+                    return Err(e);
+                }
+            };
             for t in ["kitchen", "bd", "plow", "ssh"] {
                 if !is_executable(c.tools.get(t)) {
                     c.tools.set(t, found.get(t).map(str::to_string));
@@ -225,6 +249,11 @@ impl KitchenBridge {
         let out = self.ssh(host, &script, timeout)?;
         if out.code == Some(NO_CWD) {
             return Err(BridgeError::Invalid(format!("folder not found on {host}: {cwd}")));
+        }
+        if matches!(out.code, Some(126 | 127)) {
+            // The cached path went stale: look it up again on the next call.
+            self.config.lock().unwrap().remote_tools.remove(host);
+            return Err(BridgeError::MissingTool(format!("{first} on {host}: {}", out.stderr.trim())));
         }
         Ok(out)
     }
@@ -352,12 +381,14 @@ impl KitchenBridge {
             return Ok(project.kitchen.clone());
         }
         let found = self.discover(&project.kitchen.host)?;
-        let mut p = project.clone();
-        p.kitchen.name = found.name.clone();
-        if p.folder.is_empty() {
-            p.folder = found.cwd.clone().unwrap_or_default();
-        }
-        self.store.update_project(&p)?;
+        let p = self.store.modify_project(&project.id, |p| {
+            if p.kitchen.name.is_empty() {
+                p.kitchen.name = found.name.clone();
+            }
+            if p.folder.is_empty() {
+                p.folder = found.cwd.clone().unwrap_or_default();
+            }
+        })?;
         Ok(p.kitchen)
     }
 
@@ -372,6 +403,10 @@ impl KitchenBridge {
     /// Projects, writing the first-run set when there is none yet: `seed.json`
     /// in app support if present, else this Mac's running kitchens.
     pub fn ensure_seeded(&self) -> Result<Vec<Project>> {
+        if let Some(p) = self.store.load_projects()? {
+            return Ok(p);
+        }
+        let _seeding = self.seed_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = self.store.load_projects()? {
             return Ok(p);
         }
@@ -409,6 +444,10 @@ impl KitchenBridge {
                 }
             }
             projects.push(p);
+        }
+        let _g = self.store.lock();
+        if let Some(p) = self.store.load_projects()? {
+            return Ok(p);
         }
         self.store.save_projects(&projects)?;
         Ok(projects)
@@ -498,9 +537,14 @@ fn local_path(tools: &ToolPaths) -> String {
     exec::path_for(&all)
 }
 
-/// The script a remote host runs: cd, then exec the quoted argv.
+/// The script a remote host runs: cd, then the quoted argv. Its own exit 255
+/// is remapped so that 255 only ever means ssh itself failed.
 fn remote_script(cwd: &str, argv: &[String]) -> String {
-    format!("cd {} 2>/dev/null || exit {NO_CWD}\nexec {}\n", sh_quote(cwd), sh_join(argv))
+    format!(
+        "cd {} 2>/dev/null || exit {NO_CWD}\n{}\nrc=$?\n[ $rc -eq 255 ] && rc={REMOTE_255}\nexit $rc\n",
+        sh_quote(cwd),
+        sh_join(argv)
+    )
 }
 
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
@@ -711,7 +755,7 @@ mod tests {
     #[test]
     fn remote_script_quotes_cwd_and_args() {
         let s = remote_script("/Users/x/my proj", &["/bin/echo".into(), "it's $HOME".into()]);
-        assert_eq!(s, "cd '/Users/x/my proj' 2>/dev/null || exit 97\nexec /bin/echo 'it'\\''s $HOME'\n");
+        assert!(s.starts_with("cd '/Users/x/my proj' 2>/dev/null || exit 97\n/bin/echo 'it'\\''s $HOME'\n"));
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(remote_script("/", &["/bin/echo".into(), "it's $HOME\n`x`".into()]))
@@ -773,6 +817,206 @@ mod tests {
         };
         let (k, agent) = chief_of_staff(&p);
         assert_eq!((k.host.as_str(), k.name.as_str(), agent), ("imac", "k", "sous"));
+    }
+
+    /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
+    /// stub ssh runs the script locally with HOME set to the temp dir; host
+    /// "down" fails like an unreachable host.
+    struct Rig {
+        dir: tempfile::TempDir,
+        bridge: KitchenBridge,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            let write = |name: &str, body: String| {
+                let p = d.join(name);
+                fs::write(&p, body).unwrap();
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+                p.to_str().unwrap().to_string()
+            };
+            let log = d.join("kitchen.log");
+            let kitchen = write(
+                "kitchen",
+                format!(
+                    r#"#!/bin/sh
+for a; do printf '%s\0' "$a"; done >> {log}
+printf '\036' >> {log}
+case "$1" in
+  ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
+  status) echo '{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","active":null}}]}}' ;;
+  ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
+  fail255) echo boom >&2; exit 255 ;;
+esac
+"#,
+                    log = sh_quote(log.to_str().unwrap())
+                ),
+            );
+            let ssh = write(
+                "ssh",
+                format!(
+                    r#"#!/bin/sh
+while [ "$1" != "--" ]; do shift; done
+shift
+host="$1"
+if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
+HOME={home} exec /bin/sh -s
+"#,
+                    home = sh_quote(d.to_str().unwrap())
+                ),
+            );
+            let tools = ToolPaths {
+                kitchen: Some(kitchen.clone()),
+                bd: Some(kitchen.clone()),
+                plow: Some(kitchen.clone()),
+                ssh: Some(ssh),
+            };
+            let mut config = Config {
+                user_name: "Pat".into(),
+                tools: tools.clone(),
+                ..Default::default()
+            };
+            config.remote_tools.insert("box".into(), tools);
+            let store = Store::new(d.join("support"));
+            let bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            Rig { dir, bridge }
+        }
+
+        /// Each logged kitchen call as its argv (without argv[0]).
+        fn calls(&self) -> Vec<Vec<String>> {
+            fs::read_to_string(self.dir.path().join("kitchen.log"))
+                .unwrap_or_default()
+                .split('\x1e')
+                .filter(|l| !l.is_empty())
+                .map(|l| l.split('\0').filter(|a| !a.is_empty()).map(str::to_string).collect())
+                .collect()
+        }
+
+        fn project(&self, host: &str, kitchen: &str, folder: &str) -> Project {
+            self.bridge
+                .store()
+                .add_project("P", folder, KitchenRef { host: host.into(), name: kitchen.into() })
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn send_to_sous_tickets_the_sous_with_the_preamble() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let sent = rig.bridge.send_to_sous(&p, "it's $HOME `x`\nline two").unwrap();
+            assert!(sent.ticket.contains("t1"));
+            let calls = rig.calls();
+            let argv = &calls[0];
+            assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "sous"], "host {host}");
+            let body = &argv[5];
+            assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
+            assert!(body.contains("from Pat"));
+            assert!(body.ends_with("it's $HOME `x`\nline two\n"), "host {host}: {body:?}");
+        }
+    }
+
+    #[test]
+    fn blank_message_is_refused_before_any_call() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        assert!(matches!(rig.bridge.send_to_sous(&p, "  \n"), Err(BridgeError::Invalid(_))));
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn kitchen_of_discovers_the_running_kitchen_and_keeps_a_rename() {
+        let rig = Rig::new();
+        let p = rig.project("box", "", "");
+        rig.bridge.store().rename_project(&p.id, "Renamed").unwrap();
+        let k = rig.bridge.kitchen_of(&p).unwrap();
+        assert_eq!(k.name, "chef");
+        let saved = rig.bridge.store().get_project(&p.id).unwrap();
+        assert_eq!(
+            (saved.name.as_str(), saved.folder.as_str(), saved.kitchen.name.as_str()),
+            ("Renamed", "/work/chef", "chef")
+        );
+    }
+
+    #[test]
+    fn seeding_discovers_reachable_hosts_and_keeps_unreachable_ones() {
+        let rig = Rig::new();
+        fs::create_dir_all(rig.bridge.store().dir()).unwrap();
+        fs::write(
+            rig.bridge.store().dir().join("seed.json"),
+            r#"{"projects":[
+                {"name":"Here","folder":"/here","kitchen":{"host":"local","name":"mine"}},
+                {"name":"Box","kitchen":{"host":"box"}},
+                {"name":"Down","kitchen":{"host":"down"}}]}"#,
+        )
+        .unwrap();
+        let ps = rig.bridge.ensure_seeded().unwrap();
+        let view: Vec<_> = ps
+            .iter()
+            .map(|p| (p.name.as_str(), p.folder.as_str(), p.kitchen.name.as_str()))
+            .collect();
+        assert_eq!(view, vec![("Here", "/here", "mine"), ("Box", "/work/chef", "chef"), ("Down", "", "")]);
+        // Seeding happens once: the saved list is returned from then on.
+        let again = rig.bridge.ensure_seeded().unwrap();
+        assert_eq!(again, ps);
+    }
+
+    #[test]
+    fn seeding_without_seed_file_uses_running_local_kitchens() {
+        let rig = Rig::new();
+        let ps = rig.bridge.ensure_seeded().unwrap();
+        assert_eq!(ps.len(), 1);
+        assert_eq!((ps[0].name.as_str(), ps[0].folder.as_str()), ("Chef", "/work/chef"));
+    }
+
+    #[test]
+    fn errors_are_classified() {
+        let rig = Rig::new();
+        let down = rig.project("down", "k", "/x");
+        assert!(matches!(rig.bridge.status(&down), Err(BridgeError::Unreachable(_))));
+        // A remote command's own 255 is a failure, not "can't reach".
+        let out = rig.bridge.run("box", None, &["kitchen".into(), "fail255".into()], CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(matches!(
+            rig.bridge.run("box", Some("/no/such/dir"), &["kitchen".into()], CALL_TIMEOUT),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            rig.bridge.run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT),
+            Err(BridgeError::MissingTool(_))
+        ));
+    }
+
+    #[test]
+    fn status_parses_the_sous() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        assert_eq!(rig.bridge.status(&p).unwrap().sous().unwrap().state, "idle");
+        assert_eq!(&rig.calls()[0][..3], &["status", "--kitchen", "chef"]);
+    }
+
+    #[test]
+    fn replies_are_polled_and_acked_over_the_remote_path() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(format!("{ID}.1.md")), "working on it").unwrap();
+        fs::write(replies.join(format!("{ID}.md")), "Done.").unwrap();
+        let r = rig.bridge.poll_replies(&p, ID).unwrap();
+        assert_eq!(r.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["working on it", "Done."]);
+        let files: Vec<String> = r.iter().map(|r| r.file.clone()).collect();
+        rig.bridge.ack_replies(&p, ID, &files).unwrap();
+        assert!(rig.bridge.poll_replies(&p, ID).unwrap().is_empty());
+        assert!(replies.join(format!("shown/{ID}.md")).exists());
+        assert!(matches!(
+            rig.bridge.ack_replies(&p, ID, &["../../etc/passwd".into()]),
+            Err(BridgeError::Invalid(_))
+        ));
     }
 
     #[test]

@@ -5,7 +5,10 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type { KitchenStatus, Project } from "../src/logic";
 
 const KEY = "yoke-mock-projects";
-const unreachable = new URLSearchParams(location.search).has("unreachable");
+const params = new URLSearchParams(location.search);
+const unreachable = params.has("unreachable");
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+const slow = params.has("slow");
 
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" } },
@@ -26,7 +29,7 @@ const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ??
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
 
-mockIPC((cmd, args) => {
+mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
   switch (cmd) {
     case "list_projects": {
@@ -49,6 +52,7 @@ mockIPC((cmd, args) => {
     case "list_kitchens":
       return [{ id: "09d9", name: "yoke", cwd: "/Users/me/agents/yoke", running: true }];
     case "kitchen_status": {
+      if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };

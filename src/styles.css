@@ -60,3 +60,4 @@ button.link { background: none; border: 0; padding: 0; color: var(--ink); text-d
 .agents li.busy .dot { background: var(--amber); }
 .agents li.idle .dot { background: #9bc59d; }
 .notice { color: var(--ink-2); background: var(--side); border-radius: 6px; padding: 8px 12px; }
+.confirm { align-self: center; color: var(--ink-2); }

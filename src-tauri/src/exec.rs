@@ -132,7 +132,11 @@ pub fn run(spec: Spec) -> Result<Output, ExecError> {
                 stderr: take(&err_buf.0),
             });
         }
-        Err(e) => return Err(ExecError::Spawn(e.to_string())),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ExecError::Spawn(e.to_string()));
+        }
     };
     settle(&out_buf);
     settle(&err_buf);

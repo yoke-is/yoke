@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 pub const LOCAL: &str = "local";
 
@@ -100,11 +102,21 @@ struct SeedFile {
 
 pub struct Store {
     dir: PathBuf,
+    /// Serializes read-modify-write of the files; commands run on many threads.
+    lock: Mutex<()>,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Store { dir }
+        Store {
+            dir,
+            lock: Mutex::new(()),
+        }
+    }
+
+    /// Hold this across a load-change-save of `projects.json`.
+    pub fn lock(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `~/Library/Application Support/is.yoke.app`.
@@ -122,6 +134,20 @@ impl Store {
 
     pub fn load_config(&self) -> io::Result<Config> {
         Ok(read_json(&self.path("config.json"))?.unwrap_or_default())
+    }
+
+    /// Like `load_config`, but an unreadable file is moved aside to
+    /// `config.json.bad` (kept for the user) and defaults are used.
+    pub fn load_config_or_reset(&self) -> io::Result<Config> {
+        match self.load_config() {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let p = self.path("config.json");
+                eprintln!("yoke: {e}; moved aside to config.json.bad");
+                fs::rename(&p, p.with_extension("json.bad"))?;
+                Ok(Config::default())
+            }
+            other => other,
+        }
     }
 
     pub fn save_config(&self, c: &Config) -> io::Result<()> {
@@ -147,6 +173,7 @@ impl Store {
     }
 
     pub fn add_project(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+        let _g = self.lock();
         let mut all = self.load_projects()?.unwrap_or_default();
         let p = Project {
             id: new_id(),
@@ -160,26 +187,27 @@ impl Store {
         Ok(p)
     }
 
-    pub fn update_project(&self, p: &Project) -> io::Result<()> {
-        validate(p)?;
+    /// Apply `change` to the stored project `id` (re-read under the lock, so a
+    /// concurrent edit to other fields is never undone) and return the result.
+    pub fn modify_project(&self, id: &str, change: impl FnOnce(&mut Project)) -> io::Result<Project> {
+        let _g = self.lock();
         let mut all = self.load_projects()?.unwrap_or_default();
-        let slot = all
-            .iter_mut()
-            .find(|x| x.id == p.id)
-            .ok_or_else(|| not_found(&p.id))?;
+        let slot = all.iter_mut().find(|x| x.id == id).ok_or_else(|| not_found(id))?;
+        let mut p = slot.clone();
+        change(&mut p);
+        validate(&p)?;
         *slot = p.clone();
-        self.save_projects(&all)
+        self.save_projects(&all)?;
+        Ok(p)
     }
 
     pub fn rename_project(&self, id: &str, name: &str) -> io::Result<Project> {
-        let mut p = self.get_project(id)?;
-        p.name = name.trim().to_string();
-        self.update_project(&p)?;
-        Ok(p)
+        self.modify_project(id, |p| p.name = name.trim().to_string())
     }
 
     /// Forget a project. Never touches its folder.
     pub fn remove_project(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
         let mut all = self.load_projects()?.unwrap_or_default();
         let before = all.len();
         all.retain(|p| p.id != id);
@@ -241,7 +269,12 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     fs::write(&tmp, bytes)?;
@@ -339,6 +372,50 @@ mod tests {
         assert_eq!(seed[0].kitchen.host, "box");
         assert_eq!(seed[0].kitchen.name, "");
         assert_eq!(seed[0].folder, "");
+    }
+
+    #[test]
+    fn concurrent_renames_and_adds_lose_nothing() {
+        let (_d, s) = store();
+        let s = std::sync::Arc::new(s);
+        let base = s.add_project("Base", "/tmp/b", local("b")).unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let s = s.clone();
+                let id = base.id.clone();
+                std::thread::spawn(move || {
+                    s.add_project(&format!("P{i}"), "/tmp/p", local("p")).unwrap();
+                    s.modify_project(&id, |p| p.folder = format!("/tmp/f{i}")).unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let all = s.load_projects().unwrap().unwrap();
+        assert_eq!(all.len(), 17);
+        assert_eq!(all[0].name, "Base");
+    }
+
+    #[test]
+    fn modify_rereads_so_other_fields_survive() {
+        let (_d, s) = store();
+        let p = s.add_project("Old", "/tmp/x", local("")).unwrap();
+        let stale = p.clone();
+        s.rename_project(&p.id, "New").unwrap();
+        // A writer holding a stale copy only changes the field it owns.
+        s.modify_project(&stale.id, |q| q.kitchen.name = "found".into()).unwrap();
+        let now = s.get_project(&p.id).unwrap();
+        assert_eq!((now.name.as_str(), now.kitchen.name.as_str()), ("New", "found"));
+    }
+
+    #[test]
+    fn corrupt_config_is_moved_aside_not_fatal() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.dir()).unwrap();
+        fs::write(s.dir().join("config.json"), "{oops").unwrap();
+        assert_eq!(s.load_config_or_reset().unwrap(), Config::default());
+        assert_eq!(fs::read_to_string(s.dir().join("config.json.bad")).unwrap(), "{oops");
     }
 
     #[test]

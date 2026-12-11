@@ -20,7 +20,7 @@ interface KitchenInfo {
   running: boolean;
 }
 
-type Mode = { kind: "view" } | { kind: "add" } | { kind: "rename"; id: string };
+type Mode = { kind: "view" } | { kind: "add" } | { kind: "rename"; id: string } | { kind: "confirm-remove"; id: string };
 
 const state = {
   projects: [] as Project[],
@@ -32,6 +32,7 @@ const state = {
 };
 
 const app = document.getElementById("app")!;
+let notice: string | null = null;
 
 function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -70,13 +71,19 @@ async function loadProjects() {
   if (state.selected) refreshProject(state.selected);
 }
 
+// Latest refresh per project; an older one that finishes late is dropped.
+const refreshSeq = new Map<string, number>();
+
 async function refreshProject(id: string) {
-  state.status.set(id, "loading");
+  const seq = (refreshSeq.get(id) ?? 0) + 1;
+  refreshSeq.set(id, seq);
+  if (!state.status.has(id)) state.status.set(id, "loading");
   render();
   const [st, beads] = await Promise.allSettled([
     call<KitchenStatus>("kitchen_status", { id }),
     call<boolean>("has_beads", { id }),
   ]);
+  if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
   // Discovery may have filled in a remote project's kitchen and folder.
@@ -91,12 +98,25 @@ async function refreshProject(id: string) {
 function select(id: string) {
   state.selected = id;
   state.mode = { kind: "view" };
+  notice = null;
   render();
   refreshProject(id);
 }
 
+// The open add or rename form is built once and reused, so a background
+// refresh that re-renders never wipes what the user is typing.
+let openForm: { key: string; el: HTMLElement } | null = null;
+
+function cachedForm(key: string, build: () => HTMLElement): HTMLElement {
+  if (openForm?.key !== key) openForm = { key, el: build() };
+  return openForm.el;
+}
+
 function render() {
+  if (state.mode.kind === "view") openForm = null;
+  const focused = document.activeElement;
   app.replaceChildren(h("div", { class: "shell" }, sidebar(), main(), agentsPanel()));
+  if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
 }
 
 function sidebar(): HTMLElement {
@@ -104,7 +124,7 @@ function sidebar(): HTMLElement {
   for (const p of state.projects) {
     const li = h("li", { class: p.id === state.selected ? "active" : "" });
     if (state.mode.kind === "rename" && state.mode.id === p.id) {
-      li.append(renameForm(p));
+      li.append(cachedForm(`rename:${p.id}`, () => renameForm(p)));
     } else {
       const name = button(p.name, () => select(p.id), "project");
       name.title = kitchenLabel(p);
@@ -162,14 +182,13 @@ function renameForm(p: Project): HTMLElement {
   return form;
 }
 
-let notice: string | null = null;
 function alertInline(msg: string) {
   notice = msg;
   render();
 }
 
 function main(): HTMLElement {
-  if (state.mode.kind === "add") return h("main", { class: "main" }, addForm());
+  if (state.mode.kind === "add") return h("main", { class: "main" }, cachedForm("add", addForm));
   const p = state.projects.find((x) => x.id === state.selected);
   if (!p) {
     return h("main", { class: "main empty" }, h("p", {}, "No projects yet. Add one to start."));
@@ -193,7 +212,22 @@ function main(): HTMLElement {
           notice = null;
           render();
         }),
-        button("Remove", () => removeProject(p), "danger"),
+        ...(state.mode.kind === "confirm-remove" && state.mode.id === p.id
+          ? [
+              h("span", { class: "confirm" }, "Forget this project? Its folder stays."),
+              button("Forget", () => removeProject(p), "danger"),
+              button("Cancel", () => {
+                state.mode = { kind: "view" };
+                render();
+              }),
+            ]
+          : [
+              button("Remove", () => {
+                state.mode = { kind: "confirm-remove", id: p.id };
+                notice = null;
+                render();
+              }, "danger"),
+            ]),
       ),
     ),
     h(
@@ -248,6 +282,7 @@ async function removeProject(p: Project) {
     alertInline((e as UiError).message);
     return;
   }
+  state.mode = { kind: "view" };
   notice = `Removed “${p.name}” from Yoke. Its folder is untouched.`;
   state.status.delete(p.id);
   loadProjects();
