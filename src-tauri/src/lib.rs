@@ -81,11 +81,16 @@ async fn rename_project(b: State<'_, Bridge>, id: String, name: String) -> R<Pro
 }
 
 #[tauri::command]
-async fn remove_project(b: State<'_, Bridge>, id: String) -> R<()> {
+async fn remove_project(b: State<'_, Bridge>, r: State<'_, Arc<rooms::Rooms>>, id: String) -> R<()> {
+    let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        // Its room goes with it: guests are removed and the key is forgotten.
+        if let Err(e) = r.close(&id) {
+            eprintln!("yoke: closing the removed project's room: {e}");
+        }
         Ok(())
     })
     .await
@@ -294,25 +299,29 @@ async fn room_invite(r: RoomsState<'_>, id: String) -> R<String> {
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `hold` on or off, `approve`/`discard` a held message.
+/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
 #[tauri::command]
 async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<String>, msg: Option<String>, on: Option<bool>) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
+        if act == "close" {
+            r.close(&id)?;
+            return Ok(None);
+        }
         r.with(&id, |h, sous, api| match act.as_str() {
-            "refresh" => Ok(((), {
-                h.refresh(api);
-                Vec::new()
-            })),
-            "admit" => Ok(((), h.admit(&m, sous, api)?)),
-            "revoke" => h.revoke(&m, api).map(|()| ((), Vec::new())),
-            "hold" => Ok(((), {
-                h.set_hold(on.unwrap_or(false));
-                Vec::new()
-            })),
-            "approve" => Ok(((), h.approve(&m, &msg, sous))),
-            "discard" => Ok(((), h.discard(&m, &msg))),
-            other => Err(format!("unknown room action {other:?}")),
+            "refresh" => (h.refresh(api), Vec::new()),
+            "admit" => {
+                let (frames, done) = h.admit(&m, sous, api);
+                (done, frames)
+            }
+            "revoke" => (h.revoke(&m, api), Vec::new()),
+            "hold" => (Ok(h.set_hold(on.unwrap_or(false))), Vec::new()),
+            "approve" => {
+                let (frames, done) = h.approve(&m, &msg, sous);
+                (done, frames)
+            }
+            "discard" => (Ok(()), h.discard(&m, &msg)),
+            other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
     })

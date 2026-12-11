@@ -85,6 +85,7 @@ export function roomFacts(p: Project): HTMLElement {
   hold.checked = r.hold;
   hold.addEventListener("change", () => act(p, "hold", { on: hold.checked }));
   const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
+  const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   return h(
     "dd",
     { class: "room" },
@@ -95,6 +96,8 @@ export function roomFacts(p: Project): HTMLElement {
       tag(button("Copy invite link", () => invite(p), "link"), "Copy a single-use invite link to this room"),
       " · ",
       button("Check for guests", () => act(p, "refresh"), "link"),
+      " · ",
+      tag(button("Close room", () => act(p, "close"), "link"), "Close this room: remove its guests and forget its key"),
     ),
     h("label", {}, hold, " Hold guest messages for my approval"),
     ...r.members.map((m) =>
@@ -114,8 +117,10 @@ export function roomFacts(p: Project): HTMLElement {
         { class: "room-held" },
         h("b", {}, `${nameOf(x.member)}: `),
         x.text,
+        // What goes to the sous ahead of the text: the host approves all of it.
+        x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link"),
+        admitted(x.member) ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
         " · ",
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
       ),

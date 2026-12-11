@@ -75,6 +75,7 @@ input, select { font: inherit; color: inherit; }
 .facts dd.room { display: grid; gap: 4px; word-break: normal; }
 .room-held { color: var(--ink, inherit); }
 .room-note { color: var(--faint); }
+.room-context { margin: 2px 0; white-space: pre-wrap; font-size: 12px; color: var(--faint); }
 .thread .facts { margin-bottom: 28px; padding-bottom: 20px; border-bottom: 1px solid var(--rule); font-size: 12.5px; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
