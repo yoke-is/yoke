@@ -116,6 +116,16 @@ export type LogEvent = (typeof LOG_EVENTS)[number];
 export const LOG_FIELDS = ["words", "ms"] as const;
 export type LogData = Partial<Record<(typeof LOG_FIELDS)[number], number>>;
 
+/** `text` after its leading words match `taken` (ignoring case and punctuation); null when the
+ *  decoder revised those words, so what follows can't be placed. */
+export function afterTaken(text: string, taken: string): string | null {
+  const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const t = taken.split(/\s+/).filter(Boolean);
+  const w = text.trim().split(/\s+/).filter(Boolean);
+  if (w.length < t.length || t.some((x, i) => norm(x) !== norm(w[i]))) return null;
+  return w.slice(t.length).join(" ");
+}
+
 export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
   if (!t) return draft;
@@ -144,9 +154,9 @@ export class VoiceController {
   private handOffs = 0;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
-  /** The open segment's interim words were taken into the draft or a send (by typing over them
-   *  or pressing Send), so its later interims and its partial would repeat them: drop them. */
-  private segmentTaken = false;
+  /** Interim words of the open segment already taken into the draft or a send (by typing over
+   *  them or pressing Send). Its later interims and its partial add only what follows them. */
+  private taken: string | null = null;
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
@@ -248,8 +258,7 @@ export class VoiceController {
   /** The textarea changed by typing. Typing cancels a running countdown. */
   typed(text: string): void {
     // An edit takes the box as it stands, words still being spoken included.
-    if (this.s.interim) this.segmentTaken = true;
-    this.s.interim = "";
+    this.take();
     this.s.draft = text;
     this.s.pauseWontSend = text.trim() !== "";
     const now = this.o.now();
@@ -403,25 +412,22 @@ export class VoiceController {
         break;
       case "interim":
         this.log("interim", { words: wordCount(e.text) });
-        if (this.segmentTaken) break;
-        this.s.interim = e.text.trim();
+        this.s.interim = this.taken === null ? e.text.trim() : (afterTaken(e.text, this.taken) ?? "");
         this.o.onDraftReplaced?.(joinTranscript(this.s.draft, this.s.interim));
         break;
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
         this.s.interim = "";
-        if (this.segmentTaken) {
-          this.segmentTaken = false;
-          break;
-        }
-        this.s.draft = joinTranscript(this.s.draft, e.text);
+        const fresh = this.taken === null ? e.text : (afterTaken(e.text, this.taken) ?? "");
+        this.taken = null;
+        this.s.draft = joinTranscript(this.s.draft, fresh);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
       case "speech-end":
         this.log("speech-end", { words: wordCount(this.s.draft) });
-        this.segmentTaken = false;
+        this.taken = null;
         if (this.s.interim) {
           // The segment decoded to nothing: drop the words that stood in for it.
           this.s.interim = "";
@@ -435,7 +441,7 @@ export class VoiceController {
       case "final":
         this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
-        this.segmentTaken = false;
+        this.taken = null;
         if (this.s.interim) {
           this.s.interim = "";
           this.o.onDraftReplaced?.(this.s.draft);
@@ -594,11 +600,8 @@ export class VoiceController {
       return;
     }
     // Send what the box shows, words still being spoken included.
-    if (this.s.interim) {
-      this.s.draft = joinTranscript(this.s.draft, this.s.interim);
-      this.s.interim = "";
-      this.segmentTaken = true;
-    }
+    if (this.s.interim) this.s.draft = joinTranscript(this.s.draft, this.s.interim);
+    this.take();
     const text = this.s.draft.trim();
     if (!text) return;
     this.sending = true;
@@ -641,6 +644,14 @@ export class VoiceController {
     const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted;
     this.timer = setArmed(this.timer, on);
     this.updateCountdown();
+  }
+
+  /** The live words on screen become part of the draft or send; remember them so the segment's
+   *  later text adds only what follows. */
+  private take(): void {
+    if (!this.s.interim) return;
+    this.taken = joinTranscript(this.taken ?? "", this.s.interim);
+    this.s.interim = "";
   }
 
   /** Timeline line for the voice log: an event name and counts, never transcript text. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
+import { afterTaken, joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
 import { banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -101,6 +101,17 @@ describe("joinTranscript", () => {
     expect(joinTranscript("Hello.", " world ")).toBe("Hello. world");
     expect(joinTranscript("Hello. ", "world")).toBe("Hello. world");
     expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
+  });
+});
+
+describe("afterTaken", () => {
+  it("returns what follows the taken words, ignoring case and punctuation", () => {
+    expect(afterTaken("Ship it, then the deck.", "ship it")).toBe("then the deck.");
+    expect(afterTaken("Ship it.", "Ship it")).toBe("");
+  });
+  it("returns null when the decoder revised the taken words", () => {
+    expect(afterTaken("Skip it, then the deck.", "Ship it")).toBeNull();
+    expect(afterTaken("Ship", "Ship it")).toBeNull();
   });
 });
 
