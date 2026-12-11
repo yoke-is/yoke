@@ -122,8 +122,15 @@ export function wordCount(text: string): number {
   return text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
+/** Words said while listening, not asking: a draft of only these is stray speech. */
+const FILLER = new Set(["yeah", "yes", "yep", "yup", "mm", "mmm", "hm", "hmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "uh-huh", "uh", "huh", "um", "umm", "okay", "ok", "right", "sure", "oh", "ah"]);
+
+export function fillerOnly(text: string): boolean {
+  return text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).every((w) => FILLER.has(w.replace(/^-+|-+$/g, "")));
+}
+
 export function tooShortToAutoSend(draft: string): boolean {
-  return wordCount(draft) < MIN_AUTO_SEND_WORDS;
+  return wordCount(draft) < MIN_AUTO_SEND_WORDS || fillerOnly(draft);
 }
 
 /** Every event and field name the voice log takes; the Rust side reads the same lists from
@@ -425,6 +432,11 @@ export class VoiceController {
     if (this.command?.at != null && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
       this.s.draft = this.s.draft.slice(0, this.s.draft.length - this.command.cut).replace(/[\s,;:]+$/, "");
       this.o.onDraftReplaced?.(this.s.draft);
+      if (fillerOnly(this.s.draft)) {
+        this.command = null;
+        this.log("arm-skipped-short");
+        return;
+      }
       void this.doSend();
       return;
     }
