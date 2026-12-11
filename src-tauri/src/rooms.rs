@@ -4,7 +4,7 @@
 use crate::bridge::KitchenBridge;
 use crate::chat::Threads;
 use crate::relay::{self, Api};
-use crate::room::{self, AppSous, Frame, Held, HostRoom, Member, Members};
+use crate::room::{self, AppSous, Frame, Held, HostRoom, Member};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,6 +13,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Notify = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The error `create` gives when a saved room exists but can't be read.
+pub const UNREADABLE: &str = "this project's saved room couldn't be read";
 
 struct Live {
     room: Arc<Mutex<HostRoom>>,
@@ -95,7 +98,7 @@ impl Rooms {
             return Ok(v);
         }
         if room::path(&self.dir, project).exists() {
-            return Err("this project's saved room couldn't be read; close it first".into());
+            return Err(UNREADABLE.into());
         }
         let base = relay::base();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
@@ -121,6 +124,10 @@ impl Rooms {
     pub fn with<T>(&self, project: &str, f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> (Result<T, String>, Vec<Frame>)) -> Result<T, String> {
         let (room, outbox, _) = self.live(project).ok_or("this project has no room")?;
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
+        // Closed while this waited for the lock.
+        if h.is_closed() {
+            return Err("this project has no room".into());
+        }
         let sous = AppSous { bridge: &self.bridge, threads: &self.threads, project: project.into() };
         let api = Api::new(&h.room);
         let (t, frames) = f(&mut h, &sous, &api);
@@ -155,17 +162,12 @@ impl Rooms {
         };
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         let api = Api::new(&h.room);
-        let told = h.refresh(&api).and_then(|()| {
-            h.room.members.iter().try_for_each(|m| api.revoke(&m.id))?;
-            h.room.invites.iter().try_for_each(|i| api.drop_invite(i))
-        });
-        if told.is_err() && !force {
-            return told.map_err(|e| format!("the room is still open: {e}"));
-        }
-        h.close().map_err(|e| e.to_string())?;
-        drop(h);
-        if let Some(l) = self.live.lock().unwrap().remove(project) {
-            l.stop.store(true, Ordering::Relaxed);
+        let told = h.shut(&api, force);
+        if h.is_closed() {
+            drop(h);
+            if let Some(l) = self.live.lock().unwrap().remove(project) {
+                l.stop.store(true, Ordering::Relaxed);
+            }
         }
         told
     }

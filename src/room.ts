@@ -32,6 +32,8 @@ const notes = new Map<string, string>();
 const loading = new Set<string>();
 /** Projects whose "Close room" was clicked once and awaits the second click. */
 const closing = new Set<string>();
+/** Projects with a saved room that can't be read, so none can be made. */
+const unreadable = new Set<string>();
 
 async function run(p: Project, f: () => Promise<RoomView | null | void>) {
   notes.delete(p.id);
@@ -40,6 +42,7 @@ async function run(p: Project, f: () => Promise<RoomView | null | void>) {
     if (v !== undefined) rooms.set(p.id, v);
   } catch (e) {
     notes.set(p.id, (e as UiError).message);
+    if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
     // Part of it may have happened (an admit whose message failed): show the room as it is.
     rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
   }
@@ -84,7 +87,18 @@ export function roomFacts(p: Project): HTMLElement {
   if (!r) {
     const start = button("Invite someone to this project", () => run(p, () => call<RoomView>("room_create", { id: p.id })), "link");
     // A saved room that can't be read blocks a new one until it is forgotten.
-    const forget = note ? button("Forget saved room", () => act(p, "close"), "link") : null;
+    const forget = !unreadable.has(p.id)
+      ? null
+      : closing.has(p.id)
+        ? h(
+            "span",
+            {},
+            "Forget it? Its guests can't be removed from the relay without it. ",
+            button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
+            " · ",
+            button("Keep it", () => (closing.delete(p.id), render()), "link"),
+          )
+        : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
     return h("dd", {}, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
