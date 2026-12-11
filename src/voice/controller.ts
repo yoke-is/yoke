@@ -54,8 +54,9 @@ export interface VoiceView {
   /** Recent mic levels, oldest first; `speech` marks readings taken while speech was detected. */
   levels: LevelSample[];
   draft: string;
-  /** The last change to the draft was typing, so a pause won't send it (only speech arms). */
-  typedLast: boolean;
+  /** The draft was typed or handed back by a failed send: a pause won't send it, only Send
+   *  or more speech will. */
+  pauseWontSend: boolean;
   countdown: { remainingMs: number; fraction: number } | null;
 }
 
@@ -92,6 +93,22 @@ export function wordCount(text: string): number {
 export function tooShortToAutoSend(draft: string): boolean {
   return wordCount(draft) < MIN_AUTO_SEND_WORDS;
 }
+
+/** Every event name the voice log takes; the Rust side reads the same list from logEvents.json. */
+export const LOG_EVENTS = [
+  "speaking-on",
+  "speaking-off",
+  "partial",
+  "speech-end",
+  "final",
+  "arm-skipped-speaking",
+  "arm-skipped-short",
+  "countdown-arm",
+  "countdown-cancel",
+  "countdown-fire",
+  "countdown-stale",
+] as const;
+export type LogEvent = (typeof LOG_EVENTS)[number];
 
 export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
@@ -141,7 +158,7 @@ export class VoiceController {
       pttHeld: false,
       levels: [],
       draft: "",
-      typedLast: false,
+      pauseWontSend: false,
       countdown: null,
     };
   }
@@ -221,7 +238,7 @@ export class VoiceController {
   /** The textarea changed by typing. Typing cancels a running countdown. */
   typed(text: string): void {
     this.s.draft = text;
-    this.s.typedLast = text.trim() !== "";
+    this.s.pauseWontSend = text.trim() !== "";
     const now = this.o.now();
     this.timer = noteSpeechResumed(noteHandEdit(noteTranscript(this.timer, text, now)));
     this.updateCountdown();
@@ -374,7 +391,7 @@ export class VoiceController {
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
         this.s.draft = joinTranscript(this.s.draft, e.text);
-        this.s.typedLast = false;
+        this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
@@ -546,7 +563,7 @@ export class VoiceController {
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";
-    this.s.typedLast = false;
+    this.s.pauseWontSend = false;
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
@@ -566,7 +583,7 @@ export class VoiceController {
       this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
       // Words handed back don't auto-send on a pause; only Send (or more speech) moves them.
-      this.s.typedLast = true;
+      this.s.pauseWontSend = true;
       this.o.onDraftReplaced?.(this.s.draft);
       this.s.problem = { kind: "send", message: toVoiceError(e, SEND_FAILED).message };
       this.changed();
@@ -586,7 +603,7 @@ export class VoiceController {
   }
 
   /** Timeline line for the voice log: an event name and counts, never transcript text. */
-  private log(kind: string, data: Record<string, number> = {}): void {
+  private log(kind: LogEvent, data: Record<string, number> = {}): void {
     this.o.backend.log?.(kind, data);
   }
 

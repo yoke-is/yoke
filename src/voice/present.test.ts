@@ -17,7 +17,7 @@ const base: VoiceView = {
   pttHeld: false,
   levels: [],
   draft: "",
-  typedLast: false,
+  pauseWontSend: false,
   countdown: null,
 };
 

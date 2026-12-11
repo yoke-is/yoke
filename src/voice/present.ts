@@ -70,7 +70,7 @@ export function levelHeight(rms: number): number {
 
 function speakHint(v: VoiceView): string {
   if (v.mode !== "speak" || !v.autoSend) return "";
-  if (v.draft.trim() && v.typedLast) return "press Send";
+  if (v.draft.trim() && v.pauseWontSend) return "press Send";
   if (v.draft.trim() && tooShortToAutoSend(v.draft) && !v.speaking) return "too short to auto-send: press Send";
   return "pause to send";
 }
