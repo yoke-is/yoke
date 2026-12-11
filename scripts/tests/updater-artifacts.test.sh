@@ -16,7 +16,7 @@ cat > "$tmp/build/Yoke.app/Contents/Info.plist" <<'EOF'
 <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>1.2.3</string></dict></plist>
 EOF
 echo stub > "$tmp/build/Yoke.app/Contents/MacOS/yoke"
-CI=true npx tauri signer generate -w "$tmp/key" -p testpw --ci >/dev/null 2>&1
+CI=true npx tauri signer generate -w "$tmp/key" -p testpw --ci >/dev/null 2>&1 || { echo "FAIL could not generate a test key"; exit 1; }
 export TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=testpw
 
 run() { scripts/updater-artifacts.sh "$@" >/dev/null 2>"$tmp/err"; echo $?; }
@@ -36,7 +36,8 @@ check "latest.json has an RFC 3339 date" yes "$(manifest 'm.pub_date' | grep -qE
 run "$tmp/build/Yoke.app/" "$tmp/out" http://127.0.0.1:8765/ >/dev/null
 check "a URL base replaces the release URL" "http://127.0.0.1:8765/$name" "$(manifest 'm.platforms["darwin-aarch64"].url')"
 
-check "a wrong key password fails" 1 "$(TAURI_SIGNING_PRIVATE_KEY_PASSWORD=nope run "$tmp/build/Yoke.app" "$tmp/out2" >/dev/null; [ -e "$tmp/out2/latest.json" ] && echo 0 || echo 1)"
+check "a wrong key password fails, saying so" "1 yes no" \
+  "$(TAURI_SIGNING_PRIVATE_KEY_PASSWORD=nope run "$tmp/build/Yoke.app" "$tmp/out2") $(grep -qi 'wrong password' "$tmp/err" && echo yes) $([ -e "$tmp/out2/latest.json" ] && echo yes || echo no)"
 check "not an app is an error" 1 "$(run "$tmp" "$tmp/out")"
 check "no arguments is a usage error" 2 "$(run)"
 

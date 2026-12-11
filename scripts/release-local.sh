@@ -2,6 +2,7 @@
 # Build Yoke (with voice), sign it with your Developer ID, notarize and staple it, on this Mac.
 #
 #   APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]
+#     [--test-config JSON] [--update-url URL_BASE]
 #
 # Needs:
 #   - that identity in your keychain (`security find-identity -v -p codesigning` lists it);
@@ -19,19 +20,26 @@
 # auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
-# Optional: YOKE_BUILD_CONFIG is JSON (or a file) merged into tauri.conf.json for this build,
-# and UPDATE_URL_BASE replaces the release URL in latest.json; both are for test builds.
+# Test builds only: --test-config merges JSON (or a file) into tauri.conf.json, and
+# --update-url replaces the release URL in latest.json. A run with either says so and lists
+# nothing to upload.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PROFILE="${NOTARY_PROFILE:-yoke-notary}"
-install=0
-for a in "$@"; do
-  case "$a" in
+install=0 test_config="" update_url=""
+usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
     --install) install=1 ;;
-    *) echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install]" >&2; exit 2 ;;
+    --test-config) [ $# -ge 2 ] || usage; test_config="$2"; shift ;;
+    --update-url) [ $# -ge 2 ] || usage; update_url="$2"; shift ;;
+    *) usage ;;
   esac
+  shift
 done
+test_build=""
+[ -n "$test_config$update_url" ] && test_build=1 && echo "release-local: TEST BUILD (--test-config / --update-url): not for release" >&2
 
 die() { echo "release-local: $*" >&2; exit 1; }
 
@@ -68,7 +76,7 @@ env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
   -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
   APPLE_SIGNING_IDENTITY="$identity" CI=true \
-  npx tauri build --features voice ${YOKE_BUILD_CONFIG:+--config "$YOKE_BUILD_CONFIG"}
+  npx tauri build --features voice ${test_config:+--config "$test_config"}
 
 shopt -s nullglob
 apps=("$bundle"/macos/*.app)
@@ -108,8 +116,8 @@ xcrun stapler staple "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg" --notarized
 
 echo "==> Making the auto-update files…"
-TAURI_SIGNING_PRIVATE_KEY_PATH="$updater_key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$updater_pw" \
-  scripts/updater-artifacts.sh "$app" "$bundle/updater" ${UPDATE_URL_BASE:+"$UPDATE_URL_BASE"}
+env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH="$updater_key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$updater_pw" \
+  scripts/updater-artifacts.sh "$app" "$bundle/updater" ${update_url:+"$update_url"}
 unset updater_pw
 
 if [ "$install" = 1 ]; then
@@ -123,5 +131,9 @@ echo
 echo "Signed, notarized and stapled:"
 echo "  $app"
 echo "  $dmg"
-echo "To upload to the release, with the DMG also as Yoke.dmg:"
-for f in "$dmg" "$bundle"/updater/*; do echo "  $f"; done
+if [ -n "$test_build" ]; then
+  echo "TEST BUILD: not for release. Update files: $bundle/updater"
+else
+  echo "To upload to the release, with the DMG also as Yoke.dmg:"
+  for f in "$dmg" "$bundle"/updater/*; do echo "  $f"; done
+fi
