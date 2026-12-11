@@ -72,12 +72,13 @@ impl Rooms {
     /// rooms of removed ones; `notify(project)` when a guest changed one.
     pub fn start_saved(&self, notify: Notify) {
         let _ = self.notify.set(notify);
+        // Read, checked and started under one lock, so a close or resume can't interleave.
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let projects = self.bridge.store().load_projects();
         if let Err(e) = &projects {
             eprintln!("yoke: the project list couldn't be read ({e}), so no room was connected; opening one resumes it");
         }
         let (start, close) = saved(&self.dir, projects);
-        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         for h in start {
             // One `create` resumed meanwhile stays.
             if self.live(&h.room.project).is_none() {
@@ -192,21 +193,28 @@ impl Rooms {
     /// `removed` project the connection stops anyway, and the next launch
     /// finishes the close.
     pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
-        let one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((room, _, _)) = self.live(project) else {
-            // Held throughout, so a `create` can't resume this record meanwhile.
-            let _one = one;
-            // Not running: a readable record is closed on the relay. An unreadable
-            // one is forgotten only on the host's confirmed "Forget saved room";
-            // a removed project's is kept, so a later launch can try again.
-            return match HostRoom::load(&self.dir, project) {
-                Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
-                Ok(None) => Ok(()),
-                Err(e) if removed => Err(format!("its saved room couldn't be read: {e}")),
-                Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
-            };
+        // A live room closes without waiting on another project's create.
+        let room = match self.live(project) {
+            Some((room, _, _)) => room,
+            None => {
+                // Held throughout, so a `create` can't resume this record meanwhile.
+                let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+                match self.live(project) {
+                    Some((room, _, _)) => room,
+                    // Not running: a readable record is closed on the relay. An
+                    // unreadable one is forgotten only on the host's confirmed
+                    // "Forget saved room"; a removed project's is kept for a later try.
+                    None => {
+                        return match HostRoom::load(&self.dir, project) {
+                            Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
+                            Ok(None) => Ok(()),
+                            Err(e) if removed => Err(format!("its saved room couldn't be read: {e}")),
+                            Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
+                        }
+                    }
+                }
+            }
         };
-        drop(one);
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         let api = Api::new(&h.room);
         let told = h.shut(&api, removed);
@@ -268,6 +276,20 @@ mod tests {
         assert_eq!(saved["room"], "r", "the same room, not a new one");
         let stop = r.live.lock().unwrap().get("P").map(|l| Arc::clone(&l.stop));
         stop.unwrap().store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn launch_leaves_a_room_already_resumed_in_place() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let p = r.bridge.store().add_project("P", "/f", KitchenRef { host: "local".into(), name: "k".into() }).unwrap();
+        HostRoom::new(d.path(), room::new_room(&p.id, NOWHERE, "r", "t", 0)).unwrap();
+        r.create(&p.id).unwrap();
+        let first = r.live(&p.id).unwrap().0;
+        r.start_saved(Arc::new(|_: &str| {}));
+        let (now, _, _) = r.live(&p.id).unwrap();
+        assert!(Arc::ptr_eq(&first, &now));
+        r.close(&p.id, true).unwrap_err();
     }
 
     #[test]
