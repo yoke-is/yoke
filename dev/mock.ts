@@ -80,6 +80,8 @@ const find = (id: unknown) => load().find((p) => p.id === id);
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
+// The recording is one utterance: a mic reopened later hears silence.
+let replayed = false;
 
 mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
@@ -89,7 +91,8 @@ mockIPC(async (cmd, args) => {
         return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
       case "voice_start":
         voiceTimers.forEach(clearTimeout);
-        voiceTimers = (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        replayed = true;
         return "MacBook Pro Microphone";
       case "voice_stop":
         voiceTimers.forEach(clearTimeout);

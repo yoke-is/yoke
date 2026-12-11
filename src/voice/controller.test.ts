@@ -425,3 +425,77 @@ describe("sending", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("handing off to another conversation", () => {
+  it("waits for the last words, returns the draft, then listens again", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "partial", text: "File the countdown" });
+    const handed = c.handOff();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+    // Words still being transcribed when the mic closed belong to this draft.
+    fb.emit({ type: "partial", text: "as its own task." });
+    fb.emit({ type: "final", text: "" });
+    expect(await handed).toBe("File the countdown as its own task.");
+    expect(c.view().draft).toBe("");
+    await flush();
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(2);
+    expect(c.view().listening).toBe(true);
+  });
+
+  it("stays muted if it was muted, and drops a held push to talk", async () => {
+    const speak = await setup("speak");
+    speak.c.micButton();
+    await flush();
+    speak.fb.emit({ type: "final", text: "" });
+    expect(await speak.c.handOff()).toBe("");
+    expect(speak.c.view().muted).toBe(true);
+
+    const ptt = await setup("ptt");
+    ptt.c.pttDown();
+    await flush();
+    const handed = ptt.c.handOff();
+    await flush();
+    ptt.fb.emit({ type: "final", text: "" });
+    await handed;
+    expect(ptt.c.view().pttHeld).toBe(false);
+    expect(ptt.c.view().listening).toBe(false);
+  });
+});
+
+describe("one send at a time", () => {
+  it("doesn't start a second send, or auto-send, while one is in flight", async () => {
+    const fb = fakeBackend();
+    let now = 1_000_000;
+    const sent: string[] = [];
+    let finish: () => void = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => {
+        sent.push(t);
+        return new Promise<void>((r) => (finish = r));
+      },
+      now: () => now,
+      prefs: prefs("speak"),
+    });
+    await c.init();
+    await flush();
+    c.typed("first");
+    c.sendNow();
+    fb.emit({ type: "partial", text: "second" });
+    fb.emit({ type: "speech-end" });
+    c.sendNow();
+    for (let t = 0; t < 20_000; t += 100) {
+      now += 100;
+      c.tick();
+    }
+    expect(sent).toEqual(["first"]);
+    finish();
+    await flush();
+    for (let t = 0; t < 20_000; t += 100) {
+      now += 100;
+      c.tick();
+    }
+    expect(sent).toEqual(["first", "second"]);
+  });
+});

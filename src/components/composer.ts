@@ -37,28 +37,51 @@ interface Built {
 }
 
 let built: Built | null = null;
+/** The project the composer writes to; lags `shown` while a switch settles. */
 let current: Project | null = null;
+let shown: Project | null = null;
+let switching = false;
 const drafts = new Map<string, string>();
 
 export function composer(p: Project): HTMLElement {
   built ??= build();
-  if (current?.id !== p.id) {
-    if (current) {
-      drafts.set(current.id, built.text.value);
-      settleVoice(built.vc);
-    }
-    current = p;
-    setDraft(built, drafts.get(p.id) ?? "");
-    built.text.placeholder = `Message ${p.name}'s chief of staff — @ to ask another`;
-    withContext(built.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s chief of staff`, p));
-  }
+  shown = p;
+  if (!current) take(built, p);
+  else if (current.id !== p.id && !switching) void switchTo(built);
   return built.wrap;
+}
+
+function take(b: Built, p: Project) {
+  current = p;
+  setDraft(b, drafts.get(p.id) ?? "");
+  b.text.placeholder = `Message ${p.name}'s chief of staff — @ to ask another`;
+  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s chief of staff`, p));
+}
+
+/**
+ * Move the composer to the shown project. Words still being transcribed for the old
+ * one go into its draft (the box is disabled meanwhile, briefly), then the new
+ * project's draft comes in. Repeats if the user switched again while it settled.
+ */
+async function switchTo(b: Built) {
+  switching = true;
+  b.vc.setDisabled(true);
+  try {
+    while (current && shown && current.id !== shown.id) {
+      const old = current;
+      const words = await b.vc.controller.handOff();
+      if (state.projects.some((x) => x.id === old.id)) drafts.set(old.id, words);
+      take(b, shown);
+    }
+  } finally {
+    switching = false;
+    b.vc.setDisabled(false);
+  }
 }
 
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
-  if (current && !keep.has(current.id)) current = null;
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
@@ -67,36 +90,14 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
-/**
- * Leaving a project mid-dictation: words spoken for it mustn't land in the next
- * one. A held push to talk is dropped, and Speak is muted while an utterance
- * may be under way (speech, a countdown, or an unsent draft, since a sentence
- * can pause); the mic button turns it back on. The draft swap cancels a countdown.
- */
-function settleVoice(vc: VoiceComposer) {
-  const v = vc.controller.view();
-  vc.controller.pttAbandon();
-  const midUtterance = v.speaking || v.countdown !== null || v.draft.trim() !== "";
-  if (v.mode === "speak" && !v.muted && midUtterance) vc.controller.micButton();
-}
-
 function build(): Built {
   const vc = createVoiceComposer({
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const p = current;
       if (!p) throw { kind: "send", message: "No project is open." };
-      const hadFocus = document.activeElement === b.text;
-      // One send at a time: a second could race the first and swallow its handback.
-      vc.setDisabled(true);
-      let ok: boolean;
-      try {
-        ok = await sendMessage(p, text);
-      } finally {
-        vc.setDisabled(false);
-        if (hadFocus) vc.focus();
-      }
-      if (ok) return;
+      // The controller sends one at a time.
+      if (await sendMessage(p, text)) return;
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
