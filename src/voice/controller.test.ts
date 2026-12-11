@@ -542,6 +542,18 @@ describe("one send at a time", () => {
     expect(c.view().problem?.message).toBe("nope");
   });
 
+  it("keeps a send that fails after a hand-off out of the next draft", async () => {
+    const { c, settle } = await gated("send");
+    c.typed("for project A");
+    c.sendNow();
+    await c.handOff();
+    c.typed("project B's draft");
+    settle.fail({ kind: "send", message: "nope" });
+    await flush();
+    expect(c.view().draft).toBe("project B's draft");
+    expect(c.view().problem).toBeNull();
+  });
+
   it("doesn't start a second send, or auto-send, while one is in flight", async () => {
     const fb = fakeBackend();
     let now = 1_000_000;

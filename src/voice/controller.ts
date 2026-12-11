@@ -64,6 +64,8 @@ export interface Prefs {
 
 export interface ControllerOptions {
   backend: VoiceBackend;
+  /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
+   *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
   onChange?: (v: VoiceView) => void;
   /** Called when the draft changes from outside the text box (a partial, or a send); the
@@ -101,6 +103,8 @@ export class VoiceController {
   private sendQueued = false;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
   private handingOff = false;
+  /** Bumped by each hand-off; a send that settles in a later one doesn't touch the draft. */
+  private handOffs = 0;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
   private destroyed = false;
@@ -221,6 +225,7 @@ export class VoiceController {
   async handOff(): Promise<string> {
     const wasMuted = this.s.muted;
     this.handingOff = true;
+    this.handOffs += 1;
     // A queued send's words go back with the draft; it mustn't send the next one.
     this.sendQueued = false;
     this.s.pttHeld = false;
@@ -491,6 +496,7 @@ export class VoiceController {
     const text = this.s.draft.trim();
     if (!text) return;
     this.sending = true;
+    const era = this.handOffs;
     this.s.draft = "";
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
@@ -503,6 +509,9 @@ export class VoiceController {
         this.changed();
       }
     } catch (e) {
+      // Handed off meanwhile: this draft belongs to another conversation now, and the
+      // caller's `send` is responsible for the failed words.
+      if (era !== this.handOffs) return;
       // Give the words back rather than lose them, and let the user see why before
       // anything is sent again.
       this.sendQueued = false;
