@@ -20,18 +20,19 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # dev-tools also builds the command-line checks, which the app bundle leaves out.
       matrix:
         include:
           - name: default features
-            features: ""
+            features: "--features dev-tools"
           # Compiles and tests the on-device voice code; the tests that need model files are ignored.
           - name: voice
-            features: "--features voice"
+            features: "--features voice,dev-tools"
     steps:
       - uses: actions/checkout@v4
       # The UI is the same in both legs; it is built and tested once.
       - uses: actions/setup-node@v4
-        if: matrix.features == ''
+        if: matrix.name == 'default features'
         with:
           node-version: 22
           cache: npm
@@ -41,12 +42,12 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.name }}
       - run: npm ci
-        if: matrix.features == ''
+        if: matrix.name == 'default features'
       - name: UI build (typecheck + bundle)
-        if: matrix.features == ''
+        if: matrix.name == 'default features'
         run: npm run build
       - name: UI tests
-        if: matrix.features == ''
+        if: matrix.name == 'default features'
         run: npm test
       - name: Rust build
         working-directory: src-tauri

@@ -14,22 +14,27 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "yoke"
 path = "src/main.rs"
 
+# Command-line checks for development. They need the `dev-tools` feature, so the app
+# bundle (which only takes binaries whose features are on) ships `yoke` alone.
 [[bin]]
 name = "yoke-roundtrip"
 path = "src/bin/yoke-roundtrip.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "yoke-chat"
 path = "src/bin/yoke-chat.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "yoke-live"
 path = "src/bin/yoke-live.rs"
+required-features = ["dev-tools"]
 
 [[bin]]
 name = "yoke-voice-probe"
 path = "src/bin/yoke-voice-probe.rs"
-required-features = ["voice"]
+required-features = ["voice", "dev-tools"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -63,6 +68,7 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
 
 [features]
 default = []
+dev-tools = []
 voice = ["dep:cpal", "dep:sherpa-onnx", "dep:ureq", "dep:bzip2", "dep:tar", "dep:sha2", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation"]
 
 [dev-dependencies]

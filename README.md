@@ -29,9 +29,12 @@ creates projects from an optional `seed.json` there, or else from the kitchens r
 on this Mac. It reaches agents only through the `kitchen`, `bd` and `ssh` commands
 already on your Mac; it holds no API keys.
 
-To check the kitchen bridge end to end:
-`src-tauri/target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and
-prints the reply it writes to `~/.yoke/replies/<message-id>.md`.
+Command-line checks (not in the app bundle) build with the `dev-tools` feature:
+`cd src-tauri && cargo build --features dev-tools`. Then, to check the kitchen bridge end to end,
+`target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and prints the reply
+it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
+sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
+drives the agent live view (peek, brief, type).
 
 ## Voice (on-device, optional)
 
@@ -44,7 +47,7 @@ The first time you use it, Yoke downloads the published model files (about 480 M
 cargo tauri build --features voice                         # Yoke.app with voice
 cd src-tauri && cargo test --features voice                # unit tests
 cargo test --features voice -- --ignored                   # + model tests (needs the models)
-cargo run --features voice --bin yoke-voice-probe -- wav FILE.wav   # pipeline events as JSON
+cargo run --features voice,dev-tools --bin yoke-voice-probe -- wav FILE.wav   # pipeline events as JSON
 ```
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/voice.html (it replays
