@@ -97,8 +97,6 @@ export class VoiceController {
   private pttSendPending = false;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
-  /** Close and reopen the mic on the next sync (after a stream error). */
-  private restart = false;
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
@@ -190,7 +188,6 @@ export class VoiceController {
     if (!this.s.available) return;
     this.s.problem = null;
     this.micFailed = false;
-    this.restart = this.s.listening;
     if (this.s.mode === "ptt") void this.prepareModel();
     void this.refreshStatus().then(() => this.syncMic());
     this.changed();
@@ -306,7 +303,9 @@ export class VoiceController {
         break;
       case "error":
         this.s.problem = { kind: "stream", message: e.message };
+        // Close the dead stream now; "Try again" opens a fresh one.
         this.micFailed = true;
+        void this.syncMic();
         break;
     }
     this.updateCountdown();
@@ -389,11 +388,7 @@ export class VoiceController {
           }
           this.s.starting = false;
           this.s.model = null;
-        } else if ((!want || this.restart) && this.s.listening) {
-          if (this.restart) {
-            this.restart = false;
-            this.resync = true;
-          }
+        } else if (!want && this.s.listening) {
           // Registered before stopping: Tauri doesn't order events against command replies.
           const final = this.waitForFinal();
           try {

@@ -330,6 +330,8 @@ describe("review fixes", () => {
   it("Try again after a stream error restarts the mic", async () => {
     const { c, fb } = await setup("speak");
     fb.emit({ type: "error", message: "microphone stream error: device unplugged" });
+    await flush();
+    expect(c.view().listening).toBe(false);
     expect(banner(c.view())).toMatchObject({ retry: true });
     c.retry();
     await flush();
@@ -338,6 +340,26 @@ describe("review fixes", () => {
     expect(fb.calls.filter((x) => x === "start")).toHaveLength(2);
     expect(c.view().problem).toBeNull();
     expect(c.view().listening).toBe(true);
+  });
+
+  it("Try again in Push to talk reloads the model after a failed prepare", async () => {
+    const fb = fakeBackend();
+    let prepares = 0;
+    fb.backend.prepare = async () => {
+      prepares += 1;
+      if (prepares === 1) throw { kind: "model", message: "speech model download failed" };
+    };
+    const c = new VoiceController({ backend: fb.backend, send: () => {}, prefs: prefs("ptt") });
+    await c.init();
+    await flush();
+    expect(c.view().problem?.kind).toBe("model");
+    expect(banner(c.view())).toMatchObject({ retry: true });
+    c.retry();
+    await flush();
+    await flush();
+    expect(prepares).toBe(2);
+    expect(c.view().problem).toBeNull();
+    expect(fb.calls).not.toContain("start");
   });
 
   it("a send failure banner clears on the next successful send", async () => {
