@@ -3,14 +3,16 @@
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+import { afterCheck, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 const updates = { version: "", state: { phase: "idle" } as UpdateState };
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 export async function checkForUpdate(manual: boolean) {
-  if (manual || updates.state.phase === "idle") updates.state = { phase: "checking", manual };
+  const start = startCheck(updates.state, manual);
+  if (!start) return;
+  updates.state = start;
   render();
   let outcome: Outcome;
   try {

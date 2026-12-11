@@ -57,15 +57,23 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Stage
 #[tauri::command]
 pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
     let slot = staged.0.lock().await;
-    let (update, bytes) = slot.as_ref().ok_or("no update is ready")?;
-    update.install(bytes).map_err(|e| e.to_string())?;
+    let (update, bytes) = slot.clone().ok_or("no update is ready")?;
+    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     app.restart()
 }
 
 async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
-    let team = app_bundle()
-        .and_then(|b| team_of(&codesign_info(&b)))
+    let own = tauri::async_runtime::spawn_blocking(|| {
+        let exe = std::env::current_exe().ok()?;
+        team_of(&codesign_info(&bundle_of(&exe)?))
+    });
+    let team = own
+        .await
+        .map_err(|e| s(&e))?
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
     let updater = app.updater().map_err(|e| s(&e))?;
     let Some(update) = updater.check().await.map_err(|e| s(&e))? else {
@@ -79,11 +87,18 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>
     Ok(Some((update, bytes)))
 }
 
-/// `…/Yoke.app` when running from an app bundle.
-fn app_bundle() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+/// The app bundle holding `exe` (`X.app/Contents/MacOS/exe`), if it is in one.
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let app = exe.ancestors().nth(3)?;
     (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+/// The app at the top of an unpacked update.
+fn app_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|x| x == "app") && p.is_dir())
 }
 
 /// Unpack the update and check what Gatekeeper and codesign say about it.
@@ -103,11 +118,7 @@ fn vet(tar_gz: &[u8], team: &str) -> Result<(), String> {
     if !untar.is_ok_and(|s| s.success()) {
         return Err("the update could not be unpacked".into());
     }
-    let app = std::fs::read_dir(&dir.0)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.extension().is_some_and(|x| x == "app"))
-        .ok_or("the update holds no app")?;
+    let app = app_in(&dir.0).ok_or("the update holds no app")?;
     let verified = Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep"]).arg(&app).status();
     if !verified.is_ok_and(|s| s.success()) {
         return Err("the update's signature is not valid".into());
@@ -166,6 +177,27 @@ mod tests {
         assert!(!notarized("/t/Yoke.app: accepted\nsource=Unnotarized Developer ID"));
         assert!(!notarized("/t/Yoke.app: rejected\nsource=Notarized Developer ID"));
         assert!(!notarized(""));
+    }
+
+    #[test]
+    fn the_bundle_is_three_levels_above_the_binary() {
+        let p = |s: &str| bundle_of(Path::new(s));
+        assert_eq!(p("/Applications/Yoke.app/Contents/MacOS/yoke"), Some(PathBuf::from("/Applications/Yoke.app")));
+        assert_eq!(p("/repo/src-tauri/target/debug/yoke"), None);
+        assert_eq!(p("/yoke"), None);
+    }
+
+    #[test]
+    fn the_unpacked_update_must_hold_an_app_folder() {
+        let dir = std::env::temp_dir().join(format!("yoke-app-in-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("update.tar.gz"), b"x").unwrap();
+        std::fs::write(dir.join("Fake.app"), b"a file, not a bundle").unwrap();
+        assert_eq!(app_in(&dir), None);
+        std::fs::create_dir_all(dir.join("Yoke.app/Contents")).unwrap();
+        assert_eq!(app_in(&dir), Some(dir.join("Yoke.app")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

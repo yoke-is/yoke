@@ -36,6 +36,13 @@ export function updateNote(s: UpdateState): UpdateNote {
   }
 }
 
+/** The state when a check starts: a click shows "Checking…"; a launch check stays quiet; and
+ *  nothing starts once a restart is under way. */
+export function startCheck(current: UpdateState, manual: boolean): UpdateState | null {
+  if (current.phase === "restarting") return null;
+  return manual || current.phase === "idle" ? { phase: "checking", manual } : current;
+}
+
 /** The state after a check finishes. A click that is still waiting keeps the answer visible
  *  even when an automatic check returns first. */
 export function afterCheck(current: UpdateState, manual: boolean, outcome: Outcome): UpdateState {

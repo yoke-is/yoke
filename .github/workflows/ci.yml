@@ -55,6 +55,7 @@ jobs:
         run: |
           bash scripts/tests/notary.test.sh
           bash scripts/tests/import-certificate.test.sh
+          bash scripts/tests/updater-artifacts.test.sh
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
