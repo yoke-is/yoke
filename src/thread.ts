@@ -46,11 +46,15 @@ export interface Turn {
   author: Author;
 }
 
-/** "me" when `viewer` wrote it, else the author's name: how a turn is drawn and described. */
-export function whoSent(t: Turn, viewer: Author): string {
+/** Whether `viewer` wrote the turn, so it is drawn as "me". */
+export function isMine(t: Turn, viewer: Author): boolean {
   const a = t.author;
-  if (a.role === viewer.role && (a.role === "host" || a.name === viewer.name)) return "me";
-  return a.name || (a.role === "host" ? "Host" : "Guest");
+  return a.role === viewer.role && (a.role === "host" || a.name === viewer.name);
+}
+
+/** How a turn someone else wrote names them. */
+export function authorName(a: Author): string {
+  return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
 }
 
 /** After this long with no answer the thread says so and offers "Ask again". */

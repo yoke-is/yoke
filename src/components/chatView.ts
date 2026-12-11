@@ -4,7 +4,7 @@ import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, whoSent, type Mentionable, type Turn } from "../thread";
+import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
@@ -22,7 +22,7 @@ export function chatView(p: Project): HTMLElement {
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
-  const sentNew = turns.length > s.turns;
+  const sentNew = turns.length > s.turns && isMine(turns[turns.length - 1], chat.viewer);
   s.turns = turns.length;
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
   queueMicrotask(() => {
@@ -59,11 +59,13 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const target = state.projects.find((x) => x.id === t.to);
   const elsewhere = t.to !== p.id;
-  const author = whoSent(t, chat.viewer);
+  const mine = isMine(t, chat.viewer);
+  // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
+  const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   const sent = h(
     "div",
-    { class: author === "me" ? "msg me" : "msg them" },
-    author === "me" ? null : h("div", { class: "who" }, h("b", {}, author), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
+    { class: mine ? "msg me" : "msg them" },
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
     t.context ? selectionTagLine(t.context) : null,
     h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
   );
@@ -91,7 +93,8 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "working") f.append(working(t, target));
-  else if (wait === "slow") {
+  // Asking again resends as the viewer, so only for their own messages.
+  else if (wait === "slow" && mine) {
     f.append(
       h(
         "div",
