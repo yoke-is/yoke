@@ -569,26 +569,32 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"beads": beads, "omitted": omitted})
 }
 
-/// An event small enough for one frame: an overlong text is cut, saying so.
+/// An event small enough for one frame: an oversized context is left out,
+/// then an overlong text cut, each saying so.
 fn fit_event(mut e: Event) -> Event {
-    let max = MAX_PLAIN - 4_000;
-    if serde_json::to_string(&e).map_or(0, |s| s.len()) <= MAX_PLAIN {
-        return e;
+    const CUT: &str = "\n\n[Cut here: too long to share with the room.]";
+    let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
+    if matches!(&e, Event::Sent { context: Some(_), .. }) && size(&e) > MAX_PLAIN {
+        if let Event::Sent { text, context, .. } = &mut e {
+            *context = None;
+            text.push_str("\n\n[Its context was too long to share with the room.]");
+        }
     }
-    let cut = |t: &mut String| {
-        let mut end = max.min(t.len());
-        while !t.is_char_boundary(end) {
+    // Escaping makes the JSON longer than the text, so measure and cut until it fits.
+    let mut cut = false;
+    while size(&e) > MAX_PLAIN {
+        let over = size(&e) - MAX_PLAIN + CUT.len() + 16;
+        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = &mut e;
+        if cut {
+            text.truncate(text.len() - CUT.len());
+        }
+        let mut end = text.len().saturating_sub(over);
+        while !text.is_char_boundary(end) {
             end -= 1;
         }
-        t.truncate(end);
-        t.push_str("\n\n[Cut here: too long to share with the room.]");
-    };
-    match &mut e {
-        Event::Sent { text, context, .. } => {
-            *context = None;
-            cut(text)
-        }
-        Event::Reply { text, .. } | Event::Bot { text, .. } => cut(text),
+        text.truncate(end);
+        text.push_str(CUT);
+        cut = true;
     }
     e
 }
@@ -962,6 +968,28 @@ pub(crate) mod tests {
         assert!(out[0].body.as_ref().unwrap().len() <= 256 * 1024);
         let (_, plain) = h.key.open("event", "r1", out[0].body.as_deref().unwrap()).unwrap();
         assert!(matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]")));
+    }
+
+    #[test]
+    fn an_event_full_of_escaped_characters_or_a_huge_context_still_fits() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let escaped = Event::Reply { id: "T".into(), at: 1, file: "T.md".into(), seq: None, is_final: true, text: "\"\n\u{1}".repeat(70_000) };
+        let f = &h.broadcast(&[escaped])[0];
+        assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
+        let sent = Event::Sent { id: "U".into(), at: 2, text: "short and whole".into(), to: "P".into(), label: "P".into(), context: Some("c".repeat(300_000)), author: Default::default() };
+        let d2 = tempfile::tempdir().unwrap();
+        let mut h = host_room(d2.path());
+        let f = h.broadcast(&[sent]).pop().unwrap();
+        assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
+        let (_, plain) = h.key.open("event", "r1", f.body.as_deref().unwrap()).unwrap();
+        match serde_json::from_slice(&plain).unwrap() {
+            Event::Sent { text, context, .. } => {
+                assert!(context.is_none());
+                assert!(text.starts_with("short and whole") && !text.contains("Cut here") && text.contains("context was too long"));
+            }
+            e => panic!("{e:?}"),
+        }
     }
 
     #[test]
