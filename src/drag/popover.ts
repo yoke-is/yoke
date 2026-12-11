@@ -41,6 +41,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   document.body.append(el);
 
   let vc: VoiceComposer | null = null;
+  const token = {};
   let closed = false;
   let shown = "";
 
@@ -64,7 +65,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   void (async () => {
     // One composer owns the mic and ⌘ at a time.
-    await parkComposer();
+    await parkComposer(token);
     if (closed) return;
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
@@ -91,11 +92,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     window.clearInterval(timer);
     el.remove();
     onClosed();
-    if (vc) {
+    await unparkComposer(token, async () => {
+      if (!vc) return;
       await vc.controller.release();
       vc.destroy();
-    }
-    unparkComposer();
+    });
   }
 
   return { el, close };

@@ -88,31 +88,52 @@ async function switchTo(b: Built) {
   }
 }
 
-/**
- * Hand the mic to another composer: keep this one's words in its project's
- * draft (waiting for any still being transcribed), then tear it down so two
- * composers never listen or hear ⌘ at once.
- */
-export async function parkComposer(): Promise<void> {
-  if (parked) return;
-  parked = true;
-  // A project switch in progress still writes to the built composer.
-  while (switching) await new Promise((r) => setTimeout(r, 50));
-  const b = built;
-  if (!b) return;
-  built = null;
-  const p = current;
-  current = null;
-  const words = await b.vc.controller.release();
-  if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
-  b.vc.destroy();
+/** Who has the mic while parked; only they can give it back. */
+let owner: object | null = null;
+/** Parks and unparks run one after another, each to the end, so the mic never has two holders. */
+let micQueue: Promise<void> = Promise.resolve();
+
+function queued(step: () => Promise<void>): Promise<void> {
+  micQueue = micQueue.then(step).catch((e) => console.error("composer hand-over failed", e));
+  return micQueue;
 }
 
-/** Bring the main composer back (built afresh on the next render). */
-export function unparkComposer() {
-  if (!parked) return;
-  parked = false;
-  render();
+/**
+ * Hand the mic to another composer (`by`): keep this one's words in its
+ * project's draft (waiting for any still being transcribed), then tear it down
+ * so two composers never listen or hear ⌘ at once. Resolves when the mic is free.
+ */
+export function parkComposer(by: object): Promise<void> {
+  owner = by;
+  return queued(async () => {
+    if (parked) return;
+    parked = true;
+    // A project switch in progress still writes to the built composer.
+    while (switching) await new Promise((r) => setTimeout(r, 50));
+    const b = built;
+    built = null;
+    const p = current;
+    current = null;
+    render();
+    if (!b) return;
+    const words = await b.vc.controller.release();
+    if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
+    b.vc.destroy();
+  });
+}
+
+/**
+ * Give the mic back: after `before` (the borrower letting go of it), the main
+ * composer is built afresh, unless another borrower has parked it since.
+ */
+export function unparkComposer(by: object, before: () => Promise<void>): Promise<void> {
+  return queued(async () => {
+    await before();
+    if (owner !== by || !parked) return;
+    owner = null;
+    parked = false;
+    render();
+  });
 }
 
 /** Forget drafts of projects that are gone. */

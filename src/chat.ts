@@ -102,7 +102,8 @@ export async function sendMessage(p: Project, text: string, context?: string): P
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
-  else return sendBot(p, t.alias, context ? `${context}\n\n${t.body}` : t.body, text);
+  else if (context) chat.sendError.set(p.id, `A selection goes to a chief of staff, not @${t.alias}. Ask @${t.alias} from the chat.`);
+  else return sendBot(p, t.alias, t.body, text);
   render();
   return false;
 }

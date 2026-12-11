@@ -48,6 +48,8 @@ export function installDragToChat(): void {
   let start: Point | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
+  /** Esc ended a drag with the button still down: its release mustn't click. */
+  let cancelled = false;
 
   const drawn = (r: Rect) => {
     box!.style.left = `${r.left}px`;
@@ -108,6 +110,11 @@ export function installDragToChat(): void {
   window.addEventListener(
     "pointerup",
     (e) => {
+      if (cancelled) {
+        cancelled = false;
+        swallowClick();
+        return;
+      }
       if (!start) return;
       if (!box) {
         start = null;
@@ -134,7 +141,14 @@ export function installDragToChat(): void {
     true,
   );
 
-  window.addEventListener("pointercancel", endDrag, true);
+  window.addEventListener(
+    "pointercancel",
+    () => {
+      cancelled = false;
+      endDrag();
+    },
+    true,
+  );
   // A pressed image or link would start the browser's own drag instead.
   window.addEventListener("dragstart", (e) => {
     if (start) e.preventDefault();
@@ -145,7 +159,7 @@ export function installDragToChat(): void {
       if (e.key !== "Escape") return;
       if (box) {
         endDrag();
-        swallowClick();
+        cancelled = true;
       } else if (popover) {
         e.preventDefault();
         dismiss();
