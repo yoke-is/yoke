@@ -1,3 +1,7 @@
+Yoke includes code adapted from the Sparkle desktop client (Apache License 2.0); the license
+is at LICENSES/Apache-2.0.txt. Each such file names its origin in its header. The upstream
+NOTICE follows unchanged.
+
 Sparkle
 Copyright 2026 Sparkle
 

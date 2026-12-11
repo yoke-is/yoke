@@ -16,7 +16,7 @@ pub mod transcribe;
 use crate::UiError;
 use engine::{Pipeline, VoiceEvent};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +42,8 @@ pub enum OtherEvent {
 struct Session {
     capture: capture::Capture,
     done: mpsc::Receiver<String>,
+    /// Cleared when the UI is no longer waiting for this session, so its late events are dropped.
+    live: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -144,7 +146,13 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     }
 
     let sink_app = app.clone();
-    let sink: engine::Sink = Arc::new(move |ev| emit(&sink_app, UiEvent::Voice(ev)));
+    let live = Arc::new(AtomicBool::new(true));
+    let sink_live = Arc::clone(&live);
+    let sink: engine::Sink = Arc::new(move |ev| {
+        if sink_live.load(Ordering::SeqCst) {
+            emit(&sink_app, UiEvent::Voice(ev))
+        }
+    });
     let mut pipeline = Pipeline::new(&paths, decoder, sink).map_err(|m| err("model", m))?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
@@ -169,12 +177,13 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     // session or this start sees the stop.
     if state.generation.load(Ordering::SeqCst) != gen {
         drop(slot);
+        live.store(false, Ordering::SeqCst);
         capture.stop();
         let _ = done_rx.recv_timeout(Duration::from_secs(20));
         return Err(err("cancelled", "stopped before the microphone opened"));
     }
     eprintln!("yoke voice: listening on {device}");
-    *slot = Some(Session { capture, done: done_rx });
+    *slot = Some(Session { capture, done: done_rx, live });
     Ok(device)
 }
 
@@ -198,10 +207,13 @@ fn stop(state: &VoiceState) -> Result<String, UiError> {
         return Ok(String::new());
     };
     session.capture.stop();
-    session
-        .done
-        .recv_timeout(Duration::from_secs(20))
-        .map_err(|_| err("timeout", "transcribing the last words took too long"))
+    let result = session.done.recv_timeout(Duration::from_secs(20)).map_err(|e| match e {
+        mpsc::RecvTimeoutError::Timeout => err("timeout", "transcribing the last words took too long"),
+        mpsc::RecvTimeoutError::Disconnected => err("failed", "the speech pipeline stopped unexpectedly"),
+    });
+    // Whatever arrives after this belongs to no session the UI is waiting on.
+    session.live.store(false, Ordering::SeqCst);
+    result
 }
 
 /// Open System Settings at Privacy & Security > Microphone.

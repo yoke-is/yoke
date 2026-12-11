@@ -66,7 +66,8 @@ export interface ControllerOptions {
   backend: VoiceBackend;
   send: (text: string) => void | Promise<void>;
   onChange?: (v: VoiceView) => void;
-  /** Called when a partial lands, so the composer can show it without clobbering the caret. */
+  /** Called when the draft changes from outside the text box (a partial, or a send); the
+   *  composer replaces the box's text and puts the caret at the end. */
   onDraftReplaced?: (draft: string) => void;
   now?: () => number;
   prefs?: Prefs;
@@ -96,6 +97,8 @@ export class VoiceController {
   private pttSendPending = false;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
+  /** Close and reopen the mic on the next sync (after a stream error). */
+  private restart = false;
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
@@ -143,7 +146,8 @@ export class VoiceController {
     this.destroyed = true;
     this.unlisten?.();
     this.unlisten = null;
-    if (this.s.listening) void this.o.backend.stop().catch(() => {});
+    // Through syncMic, so a start still in flight is stopped once it finishes.
+    void this.syncMic();
   }
 
   // ---- user actions ----
@@ -172,18 +176,24 @@ export class VoiceController {
   micButton(): void {
     if (!this.s.available) return;
     if (this.s.mode === "send") return this.setMode("speak");
-    if (this.micFailed || (this.s.problem && MIC_PROBLEMS.has(this.s.problem.kind))) {
-      this.micFailed = false;
-      this.s.problem = null;
-      void this.refreshStatus().then(() => this.syncMic());
-      return;
-    }
+    if (this.micFailed || (this.s.problem && MIC_PROBLEMS.has(this.s.problem.kind))) return this.retry();
     if (this.s.mode === "speak") {
       this.s.muted = !this.s.muted;
       this.armTimer();
       void this.syncMic();
       this.changed();
     }
+  }
+
+  /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
+  retry(): void {
+    if (!this.s.available) return;
+    this.s.problem = null;
+    this.micFailed = false;
+    this.restart = this.s.listening;
+    if (this.s.mode === "ptt") void this.prepareModel();
+    void this.refreshStatus().then(() => this.syncMic());
+    this.changed();
   }
 
   /** The textarea changed by typing. Typing cancels a running countdown. */
@@ -281,7 +291,8 @@ export class VoiceController {
         this.o.onDraftReplaced?.(this.s.draft);
         break;
       case "speech-end":
-        this.timer = noteSpeechEnd(this.timer, now);
+        // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
+        if (!this.s.speaking) this.timer = noteSpeechEnd(this.timer, now);
         break;
       case "final":
         this.s.speaking = false;
@@ -295,6 +306,7 @@ export class VoiceController {
         break;
       case "error":
         this.s.problem = { kind: "stream", message: e.message };
+        this.micFailed = true;
         break;
     }
     this.updateCountdown();
@@ -377,7 +389,11 @@ export class VoiceController {
           }
           this.s.starting = false;
           this.s.model = null;
-        } else if (!want && this.s.listening) {
+        } else if ((!want || this.restart) && this.s.listening) {
+          if (this.restart) {
+            this.restart = false;
+            this.resync = true;
+          }
           // Registered before stopping: Tauri doesn't order events against command replies.
           const final = this.waitForFinal();
           try {
@@ -438,11 +454,15 @@ export class VoiceController {
     this.changed();
     try {
       await this.o.send(text);
+      if (this.s.problem?.kind === "send") {
+        this.s.problem = null;
+        this.changed();
+      }
     } catch (e) {
       // Give the words back rather than lose them.
       this.s.draft = joinTranscript(text, this.s.draft);
       this.o.onDraftReplaced?.(this.s.draft);
-      this.s.problem = toVoiceError(e);
+      this.s.problem = { kind: "send", message: toVoiceError(e).message };
       this.changed();
     }
   }

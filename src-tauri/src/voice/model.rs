@@ -342,6 +342,8 @@ fn unpack(tarball: &Path, dest: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
             return Err("unpack failed: the archive has a path outside its folder".into());
         }
     }
+    let done = archive.into_inner().into_inner().done;
+    progress(done);
     Ok(())
 }
 

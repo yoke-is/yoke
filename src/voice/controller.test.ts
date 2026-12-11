@@ -302,6 +302,75 @@ describe("a mic error while permission reads as granted", () => {
   });
 });
 
+describe("review fixes", () => {
+  it("a speech-end while still speaking (the 8 s segment cap) does not start the countdown", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "partial", text: "This is a long sentence that keeps going." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text: "And then it ends." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+  });
+
+  it("destroy during a start that is still running closes the mic once it opens", async () => {
+    const { c, fb } = await setup("ptt");
+    fb.gateStart();
+    c.pttDown();
+    await flush();
+    c.destroy();
+    fb.releaseStart();
+    await flush();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+  });
+
+  it("Try again after a stream error restarts the mic", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "error", message: "microphone stream error: device unplugged" });
+    expect(banner(c.view())).toMatchObject({ retry: true });
+    c.retry();
+    await flush();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(2);
+    expect(c.view().problem).toBeNull();
+    expect(c.view().listening).toBe(true);
+  });
+
+  it("a send failure banner clears on the next successful send", async () => {
+    const fb = fakeBackend();
+    let fail = true;
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => (fail ? Promise.reject({ kind: "unreachable", message: "kitchen unreachable" }) : Promise.resolve()),
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.typed("hello");
+    c.sendNow();
+    await flush();
+    expect(c.view().problem?.kind).toBe("send");
+    fail = false;
+    c.sendNow();
+    await flush();
+    expect(c.view().problem).toBeNull();
+  });
+
+  it("turning Auto-send off mid-countdown cancels it", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.setAutoSend(false);
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("sending", () => {
   it("gives the words back if the send fails", async () => {
     const fb = fakeBackend();
@@ -315,7 +384,7 @@ describe("sending", () => {
     c.sendNow();
     await flush();
     expect(c.view().draft).toBe("hello");
-    expect(c.view().problem?.kind).toBe("unreachable");
+    expect(c.view().problem).toEqual({ kind: "send", message: "kitchen unreachable" });
   });
 
   it("does not send an empty draft", async () => {

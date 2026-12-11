@@ -188,7 +188,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   sendBtn.addEventListener("click", () => controller.sendNow());
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
   settingsBtn.addEventListener("click", () => controller.openSettings());
-  retryBtn.addEventListener("click", () => controller.micButton());
+  retryBtn.addEventListener("click", () => controller.retry());
   mic.addEventListener("click", () => {
     if (controller.view().mode !== "ptt") controller.micButton();
   });

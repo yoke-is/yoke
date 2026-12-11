@@ -88,7 +88,8 @@ fn main() {
             let mic = permission::status();
             line(t0, "mic-permission", serde_json::json!({ "mic": mic.as_str() }));
             if args.iter().any(|a| a == "--request") {
-                permission::ensure_access_blocking()?;
+                // Off the main thread, as the permission module requires.
+                std::thread::spawn(permission::ensure_access_blocking).join().map_err(|_| "permission thread panicked")??;
             } else if let permission::MicGate::Blocked(m) = permission::decide(mic) {
                 return Err(m.to_string());
             }
