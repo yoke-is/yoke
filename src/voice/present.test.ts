@@ -67,6 +67,9 @@ describe("banner", () => {
     expect(banner({ ...denied, settingsLink: false })?.settings).toBe(false);
     expect(banner({ ...base, problem: { kind: "mic-unanswered", message: "" } })).toMatchObject({ settings: false, retry: true });
     expect(banner({ ...base, problem: { kind: "failed", message: "The mic didn't start." } })).toMatchObject({ retry: true });
+    // Push to talk retries by holding, except a model that failed to load.
+    expect(banner({ ...base, mode: "ptt", problem: { kind: "failed", message: "" } })).toMatchObject({ retry: false });
+    expect(banner({ ...base, mode: "ptt", problem: { kind: "model", message: "" } })).toMatchObject({ retry: true });
     expect(banner(base)).toBeNull();
   });
 });

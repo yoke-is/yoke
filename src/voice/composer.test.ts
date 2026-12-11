@@ -199,7 +199,8 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     const bannerEl = vc.el.querySelector<HTMLElement>(".vc-banner")!;
     expect(bannerEl.hidden).toBe(false);
     expect(bannerEl.textContent).toContain("The mic didn't start.");
-    expect([...bannerEl.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Try again")!.hidden).toBe(false);
+    // Holding is the retry here; a Try again link would only hide the error.
+    expect([...bannerEl.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Try again")!.hidden).toBe(true);
     await hold();
     expect(starts).toBe(2);
     expect(mic(vc).ptt).toBe("error");
