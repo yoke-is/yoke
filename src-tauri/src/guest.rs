@@ -473,6 +473,7 @@ impl GuestRoom {
             folder: String::new(),
             kitchen: KitchenRef { host: "the host's Mac".into(), name: "kitchen".into() },
             chief: chief.unwrap_or_default(),
+            subtitle: String::new(),
         }
     }
 

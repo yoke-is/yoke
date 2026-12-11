@@ -14,7 +14,7 @@ const app = {
   removeProject: vi.fn(),
   selectedProject: () => app.state.projects[0],
   setView: vi.fn(),
-  state: { projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
+  state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
 
@@ -103,6 +103,18 @@ describe("sidebar", () => {
     sub.value = "Mac client";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(app.renameProject).toHaveBeenCalledWith("p", "Yoke app", "Mac client");
+  });
+
+  it("gives a guest no trash cans, rename or live view (D9)", async () => {
+    app.state.role = "guest";
+    const el = await side();
+    expect(el.querySelector(".trash")).toBeNull();
+    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    expect(app.setMode).not.toHaveBeenCalled();
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect(panel.querySelectorAll(".trash, .live-btn")).toHaveLength(0);
+    app.state.role = "host";
   });
 
   it("removes a project from the trash can only after a confirmation", async () => {
