@@ -67,10 +67,22 @@ export function orderAgents(agents: AgentState[]): AgentState[] {
   return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-export function agentLine(a: AgentState): string {
-  const who = a.role === "sous" ? `${a.name} (chief of staff)` : a.name;
-  const doing = a.state === "busy" && a.active ? `working on ${a.active}` : a.state || "unknown";
-  return `${who} · ${doing}`;
+export interface AgentRow {
+  name: string;
+  role: string;
+  busy: boolean;
+  /** What it's doing; empty when idle (idle is shown by styling, not words). */
+  line: string;
+}
+
+export function agentRow(a: AgentState): AgentRow {
+  const busy = a.state === "busy";
+  return {
+    name: a.name,
+    role: a.role === "sous" ? "chief of staff" : a.role,
+    busy,
+    line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
+  };
 }
 
 /** Tauri rejects with our UiError object, or a plain string for IPC failures. */

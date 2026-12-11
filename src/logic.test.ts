@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  agentLine,
+  agentRow,
   isUnreachable,
   kitchenLabel,
   orderAgents,
@@ -43,9 +43,10 @@ describe("agents", () => {
     const order = orderAgents([a("zed", "eng", "idle"), a("bee", "eng", "busy", "t1"), a("sous", "sous", "idle"), a("amy", "eng", "idle")]);
     expect(order.map((x) => x.name)).toEqual(["sous", "bee", "amy", "zed"]);
   });
-  it("describes what an agent is doing", () => {
-    expect(agentLine(a("sous", "sous", "idle"))).toBe("sous (chief of staff) · idle");
-    expect(agentLine(a("app", "eng", "busy", "424d9c61"))).toBe("app · working on 424d9c61");
+  it("says what a working agent is doing and nothing for an idle one", () => {
+    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "chief of staff", busy: false, line: "" });
+    expect(agentRow(a("app", "eng", "busy", "424d9c61"))).toEqual({ name: "app", role: "eng", busy: true, line: "Working on 424d9c61" });
+    expect(agentRow(a("app", "eng", "busy")).line).toBe("Working");
   });
 });
 
