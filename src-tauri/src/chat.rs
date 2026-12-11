@@ -56,7 +56,8 @@ pub fn display_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
             || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
-                | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}')
+                | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{17B4}' | '\u{17B5}' | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
     };
     let selector = |c: char| matches!(c, '\u{180B}'..='\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
     let unseen = |c: char| matches!(c, ' ' | '\u{200C}' | '\u{200D}') || selector(c);
@@ -335,7 +336,7 @@ mod tests {
         assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
         assert_eq!(display_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
         assert_eq!(display_name("[ ]"), "");
-        for blank in ["\u{206A}", "\u{180B}", "\u{200B}\u{2060}", "\u{3164}\u{3164}", "\u{200D}", "\u{E0041}\u{E0042}"] {
+        for blank in ["\u{17B4}", "\u{1D173}", "\u{E0FFF}", "\u{206A}", "\u{180B}", "\u{200B}\u{2060}", "\u{3164}\u{3164}", "\u{200D}", "\u{E0041}\u{E0042}"] {
             assert_eq!(display_name(blank), "", "{blank:?}");
         }
         assert_eq!(display_name("S\u{200B}am\u{202E}\u{061C}x\u{1b}[0m"), "Samx 0m");
