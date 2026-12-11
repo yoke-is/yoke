@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -25,6 +25,8 @@ const NO_CWD: i32 = 97;
 const REMOTE_255: i32 = 254;
 /// Exit code the remote wrapper uses when the cached program path isn't executable.
 const STALE_TOOL: i32 = 96;
+/// Least time between two on-demand lookups of a missing local tool.
+const RELOOKUP_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -128,6 +130,10 @@ pub struct KitchenBridge {
     config: Mutex<Config>,
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
+    /// False when config.json exists but couldn't be read: then it's never
+    /// overwritten, so a passing problem can't wipe the user's settings.
+    persist: bool,
+    last_lookup: Mutex<Option<Instant>>,
 }
 
 impl KitchenBridge {
@@ -135,24 +141,42 @@ impl KitchenBridge {
     /// Resolution is best effort: a failure leaves those tools unset, and calls
     /// that need them report `MissingTool`.
     pub fn open(store: Store) -> Self {
-        let config = store.load_config_or_reset().unwrap_or_else(|e| {
-            eprintln!("yoke: can't read config, using defaults: {e}");
-            Config::default()
-        });
-        Self::with_config(store, config, store::home().join(".yoke/ssh"))
+        let (config, persist) = match store.load_config_or_reset() {
+            Ok(c) => (c, true),
+            Err(e) => {
+                eprintln!("yoke: can't read config, using defaults without saving: {e}");
+                (Config::default(), false)
+            }
+        };
+        Self::build(store, config, store::home().join(".yoke/ssh"), persist)
     }
 
+    #[cfg(test)]
     fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
+        Self::build(store, config, control_dir, true)
+    }
+
+    fn build(store: Store, config: Config, control_dir: PathBuf, persist: bool) -> Self {
         let b = KitchenBridge {
             store,
             config: Mutex::new(config),
             control_dir,
             seed_lock: Mutex::new(()),
+            persist,
+            last_lookup: Mutex::new(None),
         };
         if let Err(e) = b.resolve_local_tools() {
             eprintln!("yoke: tool resolution: {e}");
         }
         b
+    }
+
+    fn save_config(&self, c: &Config) -> std::io::Result<()> {
+        if self.persist {
+            self.store.save_config(c)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn store(&self) -> &Store {
@@ -179,7 +203,7 @@ impl KitchenBridge {
                     if c.user_name.trim().is_empty() {
                         c.user_name = full_user_name();
                     }
-                    let _ = self.store.save_config(&c);
+                    let _ = self.save_config(&c);
                     return Err(e);
                 }
             };
@@ -192,7 +216,7 @@ impl KitchenBridge {
         if c.user_name.trim().is_empty() {
             c.user_name = full_user_name();
         }
-        self.store.save_config(&c)?;
+        self.save_config(&c)?;
         Ok(())
     }
 
@@ -213,7 +237,7 @@ impl KitchenBridge {
         let tools = parse_resolved(&out.stdout);
         let mut c = self.config.lock().unwrap();
         c.remote_tools.insert(host.to_string(), tools.clone());
-        self.store.save_config(&c)?;
+        self.save_config(&c)?;
         Ok(tools)
     }
 
@@ -225,13 +249,25 @@ impl KitchenBridge {
             return Ok(p.to_string());
         }
         if host == LOCAL {
-            // Installed since the last lookup? Look once more before giving up.
-            if let Ok(found) = resolve_tools_locally() {
-                let mut c = self.config.lock().unwrap();
-                if let Some(p) = found.get(name) {
-                    c.tools.set(name, Some(p.to_string()));
-                    let _ = self.store.save_config(&c);
-                    return Ok(p.to_string());
+            // Installed since the last lookup? Look again, at most once a
+            // minute; concurrent callers wait for one lookup and share it.
+            let mut last = self.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = self.tools(LOCAL)?.get(name) {
+                return Ok(p.to_string());
+            }
+            if last.is_none_or(|t| t.elapsed() >= RELOOKUP_EVERY) {
+                *last = Some(Instant::now());
+                if let Ok(found) = resolve_tools_locally() {
+                    let mut c = self.config.lock().unwrap();
+                    for t in ["kitchen", "bd", "plow", "ssh"] {
+                        if c.tools.get(t).is_none() {
+                            c.tools.set(t, found.get(t).map(str::to_string));
+                        }
+                    }
+                    let _ = self.save_config(&c);
+                    if let Some(p) = c.tools.get(name) {
+                        return Ok(p.to_string());
+                    }
                 }
             }
         }
@@ -266,12 +302,15 @@ impl KitchenBridge {
         if out.code == Some(NO_CWD) {
             return Err(BridgeError::Invalid(format!("folder not found on {host}: {cwd}")));
         }
-        if out.code == Some(STALE_TOOL) {
+        if out.code == Some(STALE_TOOL) && !first.starts_with('/') {
             // The cached path went stale: look it up again on the next call.
             let mut c = self.config.lock().unwrap();
             c.remote_tools.remove(host);
-            let _ = self.store.save_config(&c);
+            let _ = self.save_config(&c);
             return Err(BridgeError::MissingTool(format!("{program} on {host} (moved or removed)")));
+        }
+        if out.code == Some(STALE_TOOL) {
+            return Err(BridgeError::MissingTool(format!("{program} on {host}")));
         }
         Ok(out)
     }
@@ -556,14 +595,15 @@ fn local_path(tools: &ToolPaths) -> String {
 }
 
 /// The script a remote host runs: check the program, cd, run the quoted argv.
-/// Its own exit 255 is remapped so that 255 only ever means ssh itself failed.
+/// The command's own exits 255, 96 and 97 become 254, so those codes only ever
+/// mean ssh failed, the program is missing, or the folder is missing.
 /// The braces make the shell read the whole script before running anything,
 /// and the command gets /dev/null as stdin: the script itself arrives on the
 /// shell's stdin, and a command reading it would eat the rest of the script.
 fn remote_script(cwd: &str, argv: &[String]) -> String {
     let program = argv.first().map(String::as_str).unwrap_or("");
     format!(
-        "{{\n[ -x {p} ] || exit {STALE_TOOL}\ncd {c} 2>/dev/null || exit {NO_CWD}\n{cmd} </dev/null\nrc=$?\n[ $rc -eq 255 ] && rc={REMOTE_255}\nexit $rc\n}}\n",
+        "{{\n[ -x {p} ] || exit {STALE_TOOL}\ncd {c} 2>/dev/null || exit {NO_CWD}\n{cmd} </dev/null\nrc=$?\ncase $rc in 255|{STALE_TOOL}|{NO_CWD}) rc={REMOTE_255} ;; esac\nexit $rc\n}}\n",
         p = sh_quote(program),
         c = sh_quote(cwd),
         cmd = sh_join(argv)
@@ -874,6 +914,7 @@ case "$1" in
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
+  exit96) exit 96 ;;
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap())
@@ -1020,6 +1061,29 @@ HOME={home} exec /bin/sh -s
         let rig = Rig::new();
         let out = rig.bridge.run("box", None, &["kitchen".into(), "eatstdin".into()], CALL_TIMEOUT).unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
+    }
+
+    #[test]
+    fn a_commands_own_exit_96_is_not_a_stale_path() {
+        let rig = Rig::new();
+        let out = rig.bridge.run("box", None, &["kitchen".into(), "exit96".into()], CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(rig.bridge.config().remote_tools.contains_key("box"));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("support"));
+        fs::create_dir_all(store.dir()).unwrap();
+        let cfg = store.dir().join("config.json");
+        fs::write(&cfg, r#"{"user_name":"Keep Me"}"#).unwrap();
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).unwrap();
+        let b = KitchenBridge::open(store);
+        assert!(!b.persist);
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), r#"{"user_name":"Keep Me"}"#);
     }
 
     #[test]
