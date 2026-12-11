@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yoke mockup A (chosen): Quiet desk, board</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="a.css">
+<style>.window { grid-template-columns: 232px 1fr 320px; }</style>
+</head>
+<body>
+<div class="window">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <nav class="side" aria-label="Projects">
+    <h2>Projects</h2>
+    <a class="proj" aria-current="true"><img src="assets/yoke-symbol.svg" alt=""><span class="name">Yoke</span><span class="dot busy"></span><span class="sub">yoke kitchen, this Mac</span></a>
+    <a class="proj"><span class="mono">P</span><span class="name">Pool House iMac</span><span class="dot idle"></span><span class="sub">imac</span></a>
+    <a class="proj"><span class="mono">S</span><span class="name">Site</span><span class="dot idle"></span><span class="sub">site kitchen, this Mac</span></a>
+    <div class="grow"></div>
+    <button class="add"><span>+</span>Add project</button>
+  </nav>
+
+  <header class="bar">
+    <h1>Yoke</h1>
+    <span class="meta">14 tasks in 2 epics</span>
+    <span class="spacer"></span>
+    <div class="modes" role="group" aria-label="View"><button aria-pressed="false">Chat</button><button aria-pressed="true">Board</button></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" aria-pressed="true" aria-label="Show details">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+    </button>
+  </header>
+
+  <main class="board-wrap">
+    <div class="filter">
+      <span>Showing</span>
+      <button class="pill">All tasks</button>
+      <button class="pill on">Voice composer, 3 of 5</button>
+      <button class="pill">Board, 1 of 4</button>
+      <span class="spacer"></span>
+      <span>Updated 4 s ago</span>
+    </div>
+    <div class="board">
+      <section class="lane">
+        <h3>Backlog <span>2</span></h3>
+        <div class="card"><span class="chip">yoke-7k2.6</span><p class="t">Scale the auto-send countdown with transcript confidence</p><div class="m">Filed by AD, 7:55 AM</div></div>
+        <div class="card"><span class="chip">yoke-7k2.7</span><p class="t">Show a muted state on the listening bar</p><div class="m">Filed by AD, yesterday</div></div>
+      </section>
+      <section class="lane">
+        <h3>Blocked <span>1</span></h3>
+        <div class="card"><span class="chip">yoke-7k2.5</span><p class="t">Ask for microphone access on first use</p><p class="block-why">Waiting on the audio-input entitlement</p><div class="m">eng2</div></div>
+      </section>
+      <section class="lane">
+        <h3>In progress <span>1</span></h3>
+        <div class="card live sel"><span class="chip is-progress">yoke-7k2.4</span><p class="t">Detect when speech starts and stops</p><div class="m">eng1<span class="spacer"></span>Started 6:40 AM</div></div>
+      </section>
+      <section class="lane done">
+        <h3>Done <span>3</span></h3>
+        <div class="card"><span class="chip">yoke-7k2.3</span><p class="t">Push to talk while holding Command</p><div class="m">eng3, 6:58 AM</div></div>
+        <div class="card"><span class="chip">yoke-7k2.2</span><p class="t">Listening bar with live mic level</p><div class="m">eng2, 5:12 AM</div></div>
+        <div class="card"><span class="chip">yoke-7k2.1</span><p class="t">Capture the mic at 16 kHz mono</p><div class="m">eng1, 3:30 AM</div></div>
+      </section>
+    </div>
+  </main>
+
+  <aside class="detail" aria-label="Task details">
+    <span class="id">yoke-7k2.4, in voice composer</span>
+    <h2>Detect when speech starts and stops</h2>
+    <dl>
+      <dt>Status</dt><dd>In progress</dd>
+      <dt>Assignee</dt><dd>eng1</dd>
+      <dt>Epic</dt><dd>Voice composer, 3 of 5 done</dd>
+      <dt>Filed</dt><dd>By AD from your 11:02 PM message</dd>
+      <dt>Rule</dt><dd>Part of an epic with more than one surface</dd>
+    </dl>
+    <p class="desc">Run voice activity detection on the 16 kHz stream. Emit a speaking event when speech starts and ends so the listening bar and the Speak countdown can follow it.</p>
+    <h3>Comments</h3>
+    <div class="comment"><b>eng1</b><span>6:41 AM</span><br>Model loads in 40 ms. Wiring the events next.</div>
+    <div class="comment"><b>AD</b><span>7:44 AM</span><br>Keep the countdown out of this task; it's filed as yoke-7k2.6.</div>
+    <p class="ro">Read-only. Ask AD in chat to change a task.</p>
+  </aside>
+</div>
+</body>
+</html>

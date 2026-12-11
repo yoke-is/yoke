@@ -1,0 +1,69 @@
+/* Shared tokens and macOS window chrome for every Yoke mockup.
+   Colours come from the brand set and yoke.is: ink on white, amber as the only accent. */
+:root {
+  --ink: #15140F;
+  --amber: #FFB200;
+  --amber-press: #E8A000;
+  --amber-wash: #FFF4D6;
+  --white: #FFFFFF;
+  --muted: #55534B;
+  --faint: #8C8A82;
+  --rule: #E5E3DD;
+  --side: #F1F0EC;
+  --side-sel: #E2E0DA;
+  --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
+  --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 400 13px/1.45 var(--text);
+  color: var(--ink);
+  background: var(--white);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: default; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
+
+/* The window fills the 1440x900 frame. */
+.window { position: relative; width: 100vw; height: 100vh; display: grid; overflow: hidden; }
+
+.lights { position: absolute; top: 18px; left: 18px; display: flex; gap: 8px; z-index: 5; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.18); }
+.lights i:nth-child(1) { background: #FF5F57; }
+.lights i:nth-child(2) { background: #FEBC2E; }
+.lights i:nth-child(3) { background: #28C840; }
+
+/* Bead id chip: a reply that names a bead opens its card. */
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  font: 500 11.5px/1 var(--mono); padding: 3px 7px 3px 6px;
+  border-radius: 5px; background: var(--white); border: 1px solid var(--rule);
+  vertical-align: 1px; white-space: nowrap;
+}
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: currentColor; opacity: .35; }
+.chip.is-progress::before { background: var(--amber); opacity: 1; }
+
+/* Status dot for agents: working pulses nothing, it is just filled. */
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.idle { box-shadow: inset 0 0 0 1.5px var(--faint); }
+.dot.busy { background: var(--amber); }
+.dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px #C4352A; }
+
+/* Three-way voice mode control, used by every direction's composer. */
+.modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21,20,15,.06); }
+.modes button { white-space: nowrap; padding: 4px 11px; border-radius: 6px; font-weight: 500; color: var(--muted); }
+.modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21,20,15,.22); }
+
+.toggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--muted); }
+.toggle .sw { width: 26px; height: 15px; border-radius: 8px; background: #D7D5CF; position: relative; }
+.toggle .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--white); box-shadow: 0 0.5px 1.5px rgba(0,0,0,.3); }
+.toggle[aria-checked="true"] .sw { background: var(--ink); }
+.toggle[aria-checked="true"] .sw::after { left: 13px; }
+
+.partial { color: var(--faint); }
+.kbd { font: 500 11px/1 var(--text); padding: 2px 5px; border-radius: 4px; border: 1px solid var(--rule); color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

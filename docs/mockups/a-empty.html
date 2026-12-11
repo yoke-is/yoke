@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yoke mockup A (chosen): new project, empty</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="a.css">
+</head>
+<body>
+<div class="window no-panel">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <nav class="side" aria-label="Projects">
+    <h2>Projects</h2>
+    <a class="proj"><img src="assets/yoke-symbol.svg" alt=""><span class="name">Yoke</span><span class="dot busy"></span><span class="sub">yoke kitchen, this Mac</span></a>
+    <a class="proj"><span class="mono">P</span><span class="name">Pool House iMac</span><span class="dot idle"></span><span class="sub">imac</span></a>
+    <a class="proj"><span class="mono">S</span><span class="name">Site</span><span class="dot idle"></span><span class="sub">site kitchen, this Mac</span></a>
+    <a class="proj" aria-current="true"><span class="mono">R</span><span class="name">Recipes</span><span class="dot idle"></span><span class="sub">recipes kitchen, this Mac</span></a>
+    <div class="grow"></div>
+    <button class="add"><span>+</span>Add project</button>
+  </nav>
+
+  <header class="bar">
+    <h1>Recipes</h1>
+    <span class="meta">Chief of staff: sous of recipes</span>
+    <span class="spacer"></span>
+    <div class="modes" role="group" aria-label="View"><button aria-pressed="true">Chat</button><button aria-pressed="false">Board</button></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" aria-pressed="false" aria-label="Show agents">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+    </button>
+  </header>
+
+  <main class="main">
+    <div class="thread" style="display:grid">
+      <div class="state-block">
+        <img class="glyph" src="assets/yoke-symbol.svg" alt="">
+        <h2>Ask your chief of staff for something</h2>
+        <p>Type or speak below. The sous of the recipes kitchen answers here, and each request becomes a task on this project's board.</p>
+        <p>This folder doesn't track tasks yet. Turn on beads so requests can be filed as tasks.</p>
+        <div class="actions"><button class="btn primary">Turn on beads</button><button class="btn">Add the task rules to AGENTS.md</button></div>
+      </div>
+    </div>
+    <div class="composer-wrap">
+      <div class="col">
+        <div class="listen"><div class="level"></div><span class="state" style="color:var(--faint)">Mic off</span></div>
+        <div class="composer">
+          <div class="text"><span class="partial">Message the chief of staff, or @ someone else</span></div>
+          <div class="row">
+            <div class="modes" role="group" aria-label="Input mode"><button aria-pressed="true">Send</button><button aria-pressed="false">Push to talk</button><button aria-pressed="false">Speak</button></div>
+            <button class="toggle" role="switch" aria-checked="true"><span class="sw"></span>Auto-send</button>
+            <span class="spacer"></span>
+            <span class="countdown">Hold <span class="kbd">⌘</span> to talk</span>
+            <button class="send">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<script>
+  document.querySelector('.level').innerHTML = '<i style="height:2px"></i>'.repeat(48);
+</script>
+</body>
+</html>

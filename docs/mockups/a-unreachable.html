@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yoke mockup A (chosen): remote project can't be reached</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="a.css">
+</head>
+<body>
+<div class="window no-panel">
+  <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <nav class="side" aria-label="Projects">
+    <h2>Projects</h2>
+    <a class="proj"><img src="assets/yoke-symbol.svg" alt=""><span class="name">Yoke</span><span class="dot busy"></span><span class="sub">yoke kitchen, this Mac</span></a>
+    <a class="proj" aria-current="true"><span class="mono">P</span><span class="name">Pool House iMac</span><span class="dot off"></span><span class="sub warn">Can't reach imac</span></a>
+    <a class="proj"><span class="mono">S</span><span class="name">Site</span><span class="dot idle"></span><span class="sub">site kitchen, this Mac</span></a>
+    <div class="grow"></div>
+    <button class="add"><span>+</span>Add project</button>
+  </nav>
+
+  <header class="bar">
+    <h1>Pool House iMac</h1>
+    <span class="meta">Chief of staff: AP</span>
+    <span class="spacer"></span>
+    <div class="modes" role="group" aria-label="View"><button aria-pressed="true">Chat</button><button aria-pressed="false">Board</button></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" aria-pressed="false" aria-label="Show agents">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+    </button>
+  </header>
+
+  <main class="main" style="grid-template-rows:auto 1fr auto">
+    <div class="banner">
+      <span class="dot off"></span>
+      <span>Can't reach imac. The last try timed out after 10 s, at 7:58 AM.</span>
+      <span class="spacer"></span>
+      <button class="btn">Try again</button>
+    </div>
+    <div class="thread" style="display:grid">
+      <div class="state-block">
+        <h2>AP is on a Mac that isn't answering</h2>
+        <p>Yoke reaches this project over SSH through Tailscale. Check that imac is awake and on Tailscale, then try again. Your thread history is still here.</p>
+        <pre>ssh imac 'kitchen ls'
+ssh: connect to host imac port 22: Operation timed out</pre>
+        <div class="actions"><button class="btn primary">Try again</button><button class="btn">Edit project</button></div>
+      </div>
+    </div>
+    <div class="composer-wrap">
+      <div class="col">
+        <div class="listen"><div class="level"></div><span class="state" style="color:var(--faint)">Mic off</span></div>
+        <div class="composer disabled">
+          <div class="text"><span class="partial">You can message AP once imac answers</span></div>
+          <div class="row">
+            <div class="modes" role="group" aria-label="Input mode"><button aria-pressed="true">Send</button><button aria-pressed="false">Push to talk</button><button aria-pressed="false">Speak</button></div>
+            <button class="toggle" role="switch" aria-checked="true"><span class="sw"></span>Auto-send</button>
+            <span class="spacer"></span>
+            <button class="send" disabled>Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<script>
+  document.querySelector('.level').innerHTML = '<i style="height:2px"></i>'.repeat(48);
+</script>
+</body>
+</html>
