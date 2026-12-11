@@ -663,8 +663,12 @@ export class VoiceController {
       // Give the words back rather than lose them, and let the user see why before
       // anything is sent again.
       this.sendQueued = false;
-      this.s.draft = joinTranscript(text, this.s.draft);
-      this.utteranceFrom = null;
+      const spoken = this.s.draft;
+      this.s.draft = joinTranscript(text, spoken);
+      // Words spoken during the send now sit after the handed-back text.
+      // (A partial may have set it while `send` was awaited; TypeScript can't see that.)
+      const from = this.utteranceFrom as number | null;
+      if (from !== null) this.utteranceFrom = from + this.s.draft.length - spoken.length;
       // Words handed back don't auto-send on a pause; only Send (or more speech) moves them.
       this.s.pauseWontSend = true;
       this.o.onDraftReplaced?.(this.s.draft);
