@@ -19,4 +19,14 @@ describe("a guest's board", () => {
     expect(el.querySelector(".drawer")?.textContent).toContain("Brand blue.");
     expect(call.mock.calls.map((c) => c[0])).not.toContain("bead_show");
   });
+
+  it("opens a card asked for before the snapshot arrived, once it does", async () => {
+    let give: (b: unknown) => void = () => {};
+    const call = vi.fn(() => new Promise((r) => (give = r)));
+    const el = boardView(room, call as never, true);
+    await openBead("demo-1");
+    expect(el.textContent).not.toContain("isn't in what the host has shared");
+    give(beads);
+    await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Brand blue."));
+  });
 });

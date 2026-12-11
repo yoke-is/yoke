@@ -29,3 +29,20 @@ describe("welcome", () => {
     expect(again.querySelector<HTMLInputElement>("input[name=name]")!.value).toBe("Sam");
   });
 });
+
+describe("keepingFocus", () => {
+  it("gives focus and caret back to a field moved by a render", async () => {
+    const { keepingFocus } = await import("./dom");
+    const input = document.createElement("input");
+    input.value = "Sam Smith";
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    document.body.append(a, b);
+    a.append(input);
+    input.focus();
+    input.setSelectionRange(3, 3);
+    keepingFocus(() => b.replaceChildren(input));
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+  });
+});

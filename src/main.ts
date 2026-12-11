@@ -1,7 +1,7 @@
 import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, welcome } from "./guest";
-import { h } from "./dom";
+import { h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
@@ -25,13 +25,7 @@ let inSettings = false;
 function render() {
   if (state.role === "fresh") {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    const f = document.activeElement;
-    const caret = f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement ? [f.selectionStart, f.selectionEnd] : null;
-    root.replaceChildren(welcome(start));
-    if ((f instanceof HTMLInputElement || f instanceof HTMLTextAreaElement) && f.isConnected && f !== document.activeElement) {
-      f.focus();
-      if (caret) f.setSelectionRange(caret[0], caret[1]);
-    }
+    keepingFocus(() => root.replaceChildren(welcome(start)));
     return;
   }
   if (state.mode.kind === "view" || state.mode.kind === "confirm-remove") dropForms();

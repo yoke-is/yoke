@@ -105,13 +105,9 @@ class Board {
   async open(id: string) {
     this.detail = { id, data: null };
     this.focusDrawer = true;
+    // A guest's card is drawn from the snapshot as it is at each render.
+    if (this.room) return this.render();
     this.render();
-    const shared = this.room ? this.beads?.find((b) => b.id === id) : undefined;
-    if (this.room) {
-      this.detail.data = shared ? { bead: shared, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
-      this.render();
-      return;
-    }
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (this.detail?.id === id) this.detail.data = d;
@@ -119,6 +115,13 @@ class Board {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
     this.render();
+  }
+
+  /** A card from the host's snapshot: loading until it arrives. */
+  private shared(id: string): BeadDetail | UiError | null {
+    if (!this.beads) return null;
+    const bead = this.beads.find((b) => b.id === id);
+    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
   private close() {
@@ -176,7 +179,7 @@ class Board {
     if (this.beads.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the chief of staff for something and it will show up here."));
     }
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.detail.data));
+    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     return nodes;
   }
 
