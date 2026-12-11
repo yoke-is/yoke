@@ -994,7 +994,17 @@ mod tests {
 
     /// A relay stand-in: takes one socket, checks its auth frame, says hello, then runs `then`.
     fn stand_in(l: &std::net::TcpListener, then: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>)) {
-        let (tcp, _) = l.accept().unwrap();
+        // A guest that gave up instead of reconnecting fails here rather than hanging.
+        l.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let tcp = loop {
+            match l.accept() {
+                Ok((tcp, _)) => break tcp,
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => panic!("the guest didn't connect: {e}"),
+            }
+        };
+        tcp.set_nonblocking(false).unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
         let auth: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(auth["type"], "auth");

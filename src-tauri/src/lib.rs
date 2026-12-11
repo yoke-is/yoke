@@ -465,10 +465,10 @@ pub fn run() {
             let app = app.handle().clone();
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
-            // A first launch may choose to host: its rooms need the callback too.
-            if joined.mode() != guest::Mode::Guest {
-                std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
-            }
+            // Whatever the mode: a guest who leaves, or a first launch, may host in
+            // this same run, and its rooms need the callback. A guest has no
+            // projects or saved rooms, so this starts nothing for one.
+            std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
             Ok(())
         });
     #[cfg(feature = "voice")]
