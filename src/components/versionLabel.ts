@@ -8,7 +8,9 @@ import { afterCheck, checkDue, failedCheckBase, promptFor, woke, startCheck, upd
 
 const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, failures: 0, dismissed: null as string | null };
 
-/** How often to check; test builds shorten it and restart from the prompt by themselves. */
+/** How often to check; test builds shorten it and restart from the prompt by themselves. The
+ *  timer keeps running while the window is hidden because the window only throttles, never
+ *  suspends, background work (tauri.conf.json, macOS 14 and later). */
 interface Schedule {
   check_ms: number;
   e2e_restart_ms: number | null;
