@@ -54,6 +54,8 @@ export interface VoiceView {
   /** Recent mic levels, oldest first; `speech` marks readings taken while speech was detected. */
   levels: LevelSample[];
   draft: string;
+  /** Words still being spoken, shown after the draft until a pause commits them. */
+  interim: string;
   /** The draft was typed or handed back by a failed send: a pause won't send it, only Send
    *  or more speech will. */
   pauseWontSend: boolean;
@@ -100,6 +102,7 @@ export const LOG_EVENTS = [
   "speaking-on",
   "speaking-off",
   "partial",
+  "interim",
   "speech-end",
   "final",
   "arm-skipped-speaking",
@@ -161,6 +164,7 @@ export class VoiceController {
       pttHeld: false,
       levels: [],
       draft: "",
+      interim: "",
       pauseWontSend: false,
       countdown: null,
     };
@@ -240,6 +244,8 @@ export class VoiceController {
 
   /** The textarea changed by typing. Typing cancels a running countdown. */
   typed(text: string): void {
+    // An edit takes the box as it stands, words still being spoken included.
+    this.s.interim = "";
     this.s.draft = text;
     this.s.pauseWontSend = text.trim() !== "";
     const now = this.o.now();
@@ -391,8 +397,14 @@ export class VoiceController {
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) this.timer = noteSpeechResumed(this.timer);
         break;
+      case "interim":
+        this.log("interim", { words: wordCount(e.text) });
+        this.s.interim = e.text.trim();
+        this.o.onDraftReplaced?.(joinTranscript(this.s.draft, this.s.interim));
+        break;
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
+        this.s.interim = "";
         this.s.draft = joinTranscript(this.s.draft, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
@@ -400,6 +412,11 @@ export class VoiceController {
         break;
       case "speech-end":
         this.log("speech-end", { words: wordCount(this.s.draft) });
+        if (this.s.interim) {
+          // The segment decoded to nothing: drop the words that stood in for it.
+          this.s.interim = "";
+          this.o.onDraftReplaced?.(this.s.draft);
+        }
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) this.log("arm-skipped-speaking");
         else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
@@ -408,6 +425,7 @@ export class VoiceController {
       case "final":
         this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
+        this.s.interim = "";
         for (const w of this.finalWaiters.splice(0)) w();
         break;
       case "warning":

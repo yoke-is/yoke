@@ -17,6 +17,7 @@ const base: VoiceView = {
   pttHeld: false,
   levels: [],
   draft: "",
+  interim: "",
   pauseWontSend: false,
   countdown: null,
 };
@@ -30,6 +31,11 @@ describe("barState", () => {
   it("shows hearing vs listening from the VAD", () => {
     expect(barState({ ...base, speaking: true })).toMatchObject({ caption: "Hearing you", tone: "hearing", levels: true });
     expect(barState(base)).toMatchObject({ caption: "Listening", tone: "live", levels: true });
+  });
+
+  it("says it is transcribing between a pause and its committed words", () => {
+    expect(barState({ ...base, interim: "Ship the" })).toMatchObject({ caption: "Transcribing", tone: "busy", levels: true });
+    expect(barState({ ...base, interim: "Ship the", speaking: true }).caption).toBe("Hearing you");
   });
 
   it("shows model download progress", () => {

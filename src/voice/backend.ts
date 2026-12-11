@@ -20,6 +20,8 @@ export type VoiceEvent =
   | { type: "level"; rms: number }
   | { type: "speaking"; speaking: boolean }
   | { type: "partial"; text: string }
+  /** The words of the stretch still being spoken, so far; replaced by the next interim or partial. */
+  | { type: "interim"; text: string }
   | { type: "speech-end" }
   | { type: "final"; text: string }
   | { type: "warning"; kind: string; message: string }
