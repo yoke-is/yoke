@@ -55,6 +55,9 @@
 .vc-modes button { white-space: nowrap; padding: 4px 11px; border-radius: 6px; font-weight: 500; color: var(--vc-muted); background: none; border: 0; }
 .vc-modes button[aria-pressed="true"] { background: #fff; color: var(--vc-ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .vc-modes button:disabled { opacity: 0.45; }
+.vc-modes button[data-mode="ptt"] { touch-action: none; }
+.vc-modes button[data-mic="live"] { background: var(--vc-amber); color: var(--vc-ink); }
+.vc-modes button[data-mic="error"] { color: var(--vc-danger); box-shadow: inset 0 0 0 1.5px var(--vc-danger); }
 
 .vc-toggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--vc-muted); background: none; border: 0; padding: 0; }
 .vc-sw { width: 26px; height: 15px; border-radius: 8px; background: #d7d5cf; position: relative; }
@@ -65,9 +68,5 @@
 .vc-countdown { white-space: nowrap; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vc-muted); }
 .vc-ring { width: 18px; height: 18px; border-radius: 50%; background: #ecebe4; }
 
-.vc-mic { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 0; background: rgba(21, 20, 15, 0.07); color: var(--vc-ink); touch-action: none; }
-.vc-mic[data-state="live"] { background: var(--vc-amber); }
-.vc-mic[data-state="muted"] { background: var(--vc-ink); color: #fff; }
-.vc-mic[data-state="blocked"] { background: none; box-shadow: inset 0 0 0 1.5px var(--vc-danger); color: var(--vc-danger); }
 .vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: 7px; border: 0; }
 .vc-send:disabled { opacity: 0.4; }

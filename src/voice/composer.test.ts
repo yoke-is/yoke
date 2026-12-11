@@ -16,19 +16,19 @@ const unbrokenSpeech: VoiceEvent[] = [
   { type: "interim", text: "I should be able to just talk to it. Here it is." },
 ];
 
-async function mount() {
+async function mount(mode = "speak", start: VoiceBackend["start"] = async () => "MacBook Microphone") {
   const sent: string[] = [];
   const send = (t: string) => void sent.push(t);
   let emit: (e: VoiceEvent) => void = () => {};
   const backend: VoiceBackend = {
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
     prepare: async () => {},
-    start: async () => "MacBook Microphone",
+    start,
     stop: async () => "",
     openSettings: async () => {},
     onEvent: async (cb) => ((emit = cb), () => {}),
   };
-  const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "speak" : null), set: () => {} };
+  const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? mode : null), set: () => {} };
   const vc = createVoiceComposer({ send, backend, prefs });
   document.body.append(vc.el);
   await vc.controller.init();
@@ -117,5 +117,44 @@ describe("Speak mode composer (yoke-07q)", () => {
       fire(vc.el.querySelector("textarea")!);
       expect(vc.controller.view().countdown).toMatchObject({ paused: true });
     }
+  });
+});
+
+describe("mode buttons carry the mic's state (amber live, red failed)", () => {
+  const mic = (vc: { el: HTMLElement }) =>
+    Object.fromEntries([...vc.el.querySelectorAll<HTMLButtonElement>(".vc-modes button")].map((b) => [b.dataset.mode, b.dataset.mic ?? ""]));
+
+  it("has no separate mic button; Speak is amber the whole time it's the mode", async () => {
+    const { vc, emit } = await mount("speak");
+    expect(vc.el.querySelector(".vc-mic")).toBeNull();
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "live" });
+    emit({ type: "speaking", speaking: true });
+    expect(mic(vc).speak).toBe("live");
+    vc.controller.setMode("send");
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "" });
+    vc.destroy();
+  });
+
+  it("Push to talk is neutral, amber only while its button is held", async () => {
+    const { vc } = await mount("ptt");
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "" });
+    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+    expect(vc.controller.view().pttHeld).toBe(true);
+    expect(mic(vc).ptt).toBe("live");
+    ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+    await flush();
+    expect(mic(vc).ptt).toBe("");
+    vc.destroy();
+  });
+
+  it("shows a mic error red on the selected mode", async () => {
+    const { vc } = await mount("speak", async () => {
+      throw { kind: "mic-denied", message: "Microphone access was denied." };
+    });
+    await flush();
+    expect(vc.controller.view().problem?.kind).toBe("mic-denied");
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "error" });
+    vc.destroy();
   });
 });
