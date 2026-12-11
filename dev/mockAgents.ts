@@ -59,9 +59,13 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
       if (a.text.includes("TIMEOUTPRESS")) return { sent: false, detail: "timed out: kitchen press", kind: "timeout" };
-      return a.text.includes("FAILPRESS") ? { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" } : { sent: true, detail: null, kind: null };
+      // FAILPRESS: the Enter after typing can't reach the host (Press Enter offered);
+      // REFUSEPRESS: kitchen refuses it (final, like real kitchen's --expect).
+      if (a.text.includes("REFUSEPRESS")) return { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" };
+      return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_press":
-      // `?pressfail=timeout|unreachable|failed`: the first Press Enter of the page fails that way.
+      // `?pressfail=timeout|unreachable|failed` (anything else: unreachable): the first
+      // Press Enter of the page fails that way; later ones work.
       if (params.has("pressfail") && !pressFailed) {
         pressFailed = true;
         const asked = params.get("pressfail");

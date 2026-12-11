@@ -112,24 +112,24 @@ export interface EnterOutcome {
 }
 
 /**
- * What to say, and whether to offer Press Enter, after an Enter failed: a
- * timeout may have landed (offering another would be blind); can't reach is
- * worth a retry; anything else (kitchen refused: the line isn't on screen) is final.
+ * What to say, and whether to offer Press Enter, after an Enter failed (the one
+ * after typing, or Press Enter's). A timeout may have landed, so offering
+ * another would be blind; can't reach is worth a retry. Anything else is final:
+ * kitchen refusing means the typed line isn't on screen, so Enter isn't safe.
  * Accepted risk: ssh also reports "unreachable" when a connection drops after the
  * remote press ran; the retry's --expect on the typed line usually refuses then.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
   if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
   if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
-  return { text: `Enter didn't go through, and the line isn't waiting on the screen any more (${detail}).`, retry: false };
+  return { text: `Enter didn't go through (${detail}).`, retry: false };
 }
 
-/** After Take control typed a line: nothing when sent; a timed-out Enter may have landed. */
+/** After Take control typed a line: nothing when sent, else `enterFailed`'s rule. */
 export function typedOutcome(cook: string, t: Typed): EnterOutcome {
   if (t.sent) return { text: "", retry: false };
-  const detail = t.detail ?? "no detail";
-  if (t.kind === "timeout") return { text: `Typed into ${cook}; Enter timed out and may have gone through (${detail}). Check the screen.`, retry: false };
-  return { text: `Typed into ${cook}, but pressing Enter failed (${detail}). Press Enter to send it.`, retry: true };
+  const o = enterFailed(t.kind, t.detail ?? "no detail");
+  return { text: `Typed into ${cook}. ${o.text}`, retry: o.retry };
 }
 
 /** Follow the bottom of the screen unless the reader scrolled up to read. */
