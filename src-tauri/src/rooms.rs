@@ -7,12 +7,32 @@ use crate::relay::{self, Api};
 use crate::room::{self, AppSous, Frame, Held, HostRoom, Member};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Notify = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Saved rooms to connect (their project exists) and to close (it was
+/// removed). If the project list can't be read, neither: nothing is closed on
+/// a bad read.
+fn saved(dir: &Path, projects: std::io::Result<Option<Vec<crate::store::Project>>>) -> (Vec<HostRoom>, Vec<HostRoom>) {
+    let (mut start, mut close) = (Vec::new(), Vec::new());
+    let Ok(Some(projects)) = projects else { return (start, close) };
+    let Ok(entries) = std::fs::read_dir(dir.join("rooms")) else { return (start, close) };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(project) = name.strip_suffix(".json") else { continue };
+        match HostRoom::load(dir, project) {
+            Ok(Some(h)) if projects.iter().any(|p| p.id == project) => start.push(h),
+            Ok(Some(h)) => close.push(h),
+            Ok(None) => {}
+            Err(e) => eprintln!("yoke: room for {project}: {e}"),
+        }
+    }
+    (start, close)
+}
 
 /// The error `create` gives when a saved room exists but can't be read.
 pub const UNREADABLE: &str = "this project's saved room couldn't be read";
@@ -48,27 +68,20 @@ impl Rooms {
         Rooms { dir, bridge, threads, live: Mutex::new(HashMap::new()), notify: OnceLock::new(), creating: Mutex::new(()) }
     }
 
-    /// Connect every saved room; `notify(project)` when a guest changed one.
+    /// Connect every saved room of a known project, and finish closing the
+    /// rooms of removed ones; `notify(project)` when a guest changed one.
     pub fn start_saved(&self, notify: Notify) {
         let _ = self.notify.set(notify);
-        let Ok(entries) = std::fs::read_dir(self.dir.join("rooms")) else { return };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let Some(project) = name.strip_suffix(".json") else { continue };
-            let gone = self.bridge.store().get_project(project).is_err();
-            match HostRoom::load(&self.dir, project) {
-                // Its project was removed before closing it finished: finish now.
-                Ok(Some(mut h)) if gone => {
-                    std::thread::spawn(move || {
-                        if let Err(e) = h.shut(&Api::new(&h.room), true) {
-                            eprintln!("yoke: closing a removed project's room: {e}");
-                        }
-                    });
+        let (start, close) = saved(&self.dir, self.bridge.store().load_projects());
+        for h in start {
+            self.start(h);
+        }
+        for mut h in close {
+            std::thread::spawn(move || {
+                if let Err(e) = h.shut(&Api::new(&h.room), true) {
+                    eprintln!("yoke: closing a removed project's room: {e}");
                 }
-                Ok(Some(h)) => self.start(h),
-                Ok(None) => {}
-                Err(e) => eprintln!("yoke: room for {project}: {e}"),
-            }
+            });
         }
     }
 
@@ -158,20 +171,23 @@ impl Rooms {
 
     /// Close the room: remove every member and unused invite on the relay
     /// (their sockets close), stop its connection and forget its record, key and
-    /// token. If the relay can't be told, the room stays, unless `force` (its
-    /// project is gone): then it is forgotten here anyway, and the error returned.
-    pub fn close(&self, project: &str, force: bool) -> Result<(), String> {
+    /// token. If the relay can't be told, the room stays with its record. For a
+    /// `removed` project the connection stops anyway, and the next launch
+    /// finishes the close.
+    pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
         let Some((room, _, _)) = self.live(project) else {
-            // Not running: a record that couldn't be read, or none.
-            return match std::fs::remove_file(room::path(&self.dir, project)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-                _ => Ok(()),
+            // Not running: an unreadable record is forgotten (only the host's
+            // confirmed "Forget saved room" gets here), a readable one closed.
+            return match HostRoom::load(&self.dir, project) {
+                Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
+                Ok(None) => Ok(()),
+                Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
             };
         };
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         let api = Api::new(&h.room);
-        let told = h.shut(&api, force);
-        if h.is_closed() {
+        let told = h.shut(&api, removed);
+        if h.is_closed() || removed {
             drop(h);
             let mut live = self.live.lock().unwrap();
             // Only this room: one made since then stays.
@@ -180,5 +196,31 @@ impl Rooms {
             }
         }
         told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{KitchenRef, Project};
+
+    fn project(id: &str) -> Project {
+        Project { id: id.into(), name: id.into(), folder: "/f".into(), kitchen: KitchenRef { host: "local".into(), name: "k".into() }, chief: String::new() }
+    }
+
+    #[test]
+    fn saved_rooms_of_removed_projects_are_closed_but_never_on_a_bad_project_list() {
+        let d = tempfile::tempdir().unwrap();
+        for p in ["KEEP", "GONE"] {
+            HostRoom::new(d.path(), room::new_room(p, "http://relay.test", "r", "t", 0)).unwrap();
+        }
+        let ids = |v: &[HostRoom]| v.iter().map(|h| h.room.project.clone()).collect::<Vec<_>>();
+        let (start, close) = saved(d.path(), Ok(Some(vec![project("KEEP")])));
+        assert_eq!((ids(&start), ids(&close)), (vec!["KEEP".to_string()], vec!["GONE".to_string()]));
+        for bad in [Err(std::io::Error::other("torn")), Ok(None)] {
+            let (start, close) = saved(d.path(), bad);
+            assert!(start.is_empty() && close.is_empty());
+        }
+        assert!(room::path(d.path(), "GONE").exists());
     }
 }
