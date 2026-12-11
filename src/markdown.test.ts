@@ -109,6 +109,17 @@ describe("parseMarkdown inline", () => {
     ]);
   });
 
+  it("parses link edge cases", () => {
+    const link = (href: string, label: string): Inline => ({ kind: "link", href, children: [text(label)] });
+    expect(inline("x [a [b](https://x.test) y")).toEqual([text("x "), link("https://x.test", "a [b"), text(" y")]);
+    expect(inline("[](https://x.test)")).toEqual([text("[](https://x.test)")]);
+    expect(inline('[t](https://x.test/a "Title") z')).toEqual([link("https://x.test/a", "t"), text(" z")]);
+    expect(inline("[w](https://x.test/A_(b)) z")).toEqual([link("https://x.test/A_(b)", "w"), text(" z")]);
+    expect(inline("[a](javascript:x) [b](javascript:x)")).toEqual([text("[a](javascript:x) [b](javascript:x)")]);
+    // Two openers reaching the same "]" for an unsafe target: both stay text, cache or not.
+    expect(inline("[x [y](javascript:x)")).toEqual([text("[x [y](javascript:x)")]);
+  });
+
   it("leaves snake_case, lone stars and unclosed markers as text", () => {
     expect(inline("snake_case_name and 2 * 3 and **open")).toEqual([text("snake_case_name and 2 * 3 and **open")]);
   });

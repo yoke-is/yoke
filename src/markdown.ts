@@ -139,6 +139,7 @@ interface Scan {
   s: string;
   /** Destinations by the index of the `]` before them: every `[` sharing a `]` shares one match. */
   dests: Map<number, { end: number; href: string } | null>;
+  links: Map<number, Link>;
   codes: Map<number, number>;
   /** For each position, the index of the next `]` that comes before the next newline, or -1. */
   bracket: Int32Array;
@@ -150,7 +151,7 @@ function newScan(s: string): Scan {
     const c = s[i];
     bracket[i] = c === "]" ? i : c === "\n" ? -1 : (bracket[i + 1] ?? -1);
   }
-  return { s, dests: new Map(), codes: new Map(), bracket };
+  return { s, dests: new Map(), links: new Map(), codes: new Map(), bracket };
 }
 
 /**
@@ -168,7 +169,13 @@ function linkAt(scan: Scan, at: number): Link | null {
     dest = m && href ? { end: b + 1 + m[0].length, href } : null;
     scan.dests.set(b, dest);
   }
-  return dest ? { length: dest.end - at, label: scan.s.slice(at + 1, b), href: dest.href } : null;
+  if (!dest) return null;
+  let link = scan.links.get(at);
+  if (!link) {
+    link = { length: dest.end - at, label: scan.s.slice(at + 1, b), href: dest.href };
+    scan.links.set(at, link);
+  }
+  return link;
 }
 
 /** Where the backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
