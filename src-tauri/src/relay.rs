@@ -268,6 +268,12 @@ fn session(
             if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
                 return end(greeted, Err(e.to_string()));
             }
+            // Not stored by the relay, so sent outside the confirmed queue.
+            if greeted {
+                if let Err(e) = ws.send(Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default())) {
+                    return end(greeted, Err(e.to_string()));
+                }
+            }
         }
         match ws.read() {
             Ok(m) => {
@@ -276,6 +282,8 @@ fn session(
                     Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
+                            // Announce at once, not only at the next ping.
+                            pinged = Instant::now() - PING_EVERY;
                             online.store(true, Ordering::Relaxed);
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
@@ -455,5 +463,11 @@ mod tests {
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
         assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
+        // Each connection announces the host, sealed.
+        for got in [&relay.0, &relay.1] {
+            let p = got.iter().find(|f| f.kind == "presence").expect("a presence frame");
+            let (_, plain) = crate::seal::RoomKey::decode(&h.room.key).unwrap().open("presence", "r1", p.body.as_deref().unwrap()).unwrap();
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&plain).unwrap(), serde_json::json!({"host": "online"}));
+        }
     }
 }
