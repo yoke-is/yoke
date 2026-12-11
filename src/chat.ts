@@ -2,13 +2,20 @@
 
 import { call, refreshProject, render, state } from "./app";
 import type { Project, UiError } from "./logic";
-import { route, turns, type ChatEvent, type Turn } from "./thread";
+import type { Bead } from "./boardLogic";
+import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { NO_BOTS, route, turns, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
   /** Why a message's replies couldn't be checked on the last poll, by message id. */
   pollError: new Map<string, string>(),
   sendError: new Map<string, string>(),
+  bots: NO_BOTS as BotSettings,
+  /** Bot exchanges still listening for replies, by message id. */
+  live: new Set<string>(),
+  /** Each project's bead ids, so replies can show them as chips. */
+  beadIds: new Map<string, Set<string>>(),
 };
 
 const POLL_MS = 4000;
@@ -21,7 +28,27 @@ export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
 }
 
+export async function loadBots() {
+  try {
+    chat.bots = (await call<{ bots: BotSettings }>("get_settings")).bots;
+  } catch {
+    /* no bots then; @grok points at Settings */
+  }
+}
+
+export async function loadBeadIds(projectId: string) {
+  try {
+    const beads = await call<Bead[]>("beads_list", { id: projectId });
+    chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
+    render();
+  } catch {
+    /* no beads (yet): replies show plain ids */
+  }
+}
+
 export async function loadThreads(projects: Project[]) {
+  void loadBots();
+  for (const p of projects) void loadBeadIds(p.id);
   await Promise.all(
     projects
       .filter((p) => !chat.threads.has(p.id))
@@ -38,7 +65,53 @@ export async function loadThreads(projects: Project[]) {
 
 /** Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of staff). */
 export async function sendMessage(p: Project, text: string): Promise<boolean> {
-  return sendTo(p, route(text, p, state.projects).project, text);
+  const t = route(text, p, state.projects, chat.bots);
+  if (t.kind === "kitchen") return sendTo(p, t.project, text);
+  chat.sendError.delete(p.id);
+  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
+  else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+  else return sendBot(p, t.alias, t.body, text);
+  render();
+  return false;
+}
+
+async function record(p: Project, e: ChatEvent): Promise<boolean> {
+  try {
+    await call("chat_record", { id: p.id, event: e });
+  } catch (err) {
+    chat.sendError.set(p.id, `couldn't save to the thread: ${(err as UiError).message}`);
+    return false;
+  } finally {
+    // Shown either way: the exchange happened even if saving it didn't.
+    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    render();
+  }
+  return true;
+}
+
+/** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
+async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
+  const id = `bot${Date.now()}`;
+  const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
+  if (!(await record(p, line("me", "me", text)))) return false;
+  chat.live.add(id);
+  render();
+  const onEvent = (e: BotEvent) => {
+    if (e.kind === "reply") {
+      chat.live.delete(id);
+      void record(p, line("bot", e.from, e.message.body));
+    } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
+      // Only lines worth keeping: a plain "sent" is the waiting indicator, and
+      // "stopped listening" after replies says nothing new.
+      void record(p, line("note", "", eventLine(e)));
+    }
+  };
+  const deps = { call, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: Date.now };
+  void runBotExchange(alias, body, deps, onEvent).finally(() => {
+    chat.live.delete(id);
+    render();
+  });
+  return true;
 }
 
 /** Send the same text again to the same chief of staff. */
@@ -70,8 +143,11 @@ async function poll(id: string) {
     const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
     for (const m of ids) chat.pollError.delete(m);
     for (const [m, why] of errors) chat.pollError.set(m, why);
-    const changed = events.length !== (chat.threads.get(id)?.length ?? 0) || before !== JSON.stringify(errors);
+    const grew = events.length !== (chat.threads.get(id)?.length ?? 0);
+    const changed = grew || before !== JSON.stringify(errors);
     chat.threads.set(id, events);
+    // A reply may name beads filed since the last look.
+    if (grew) void loadBeadIds(id);
     if (changed) render();
   } catch (e) {
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);

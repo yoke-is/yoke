@@ -7,8 +7,8 @@ import { kitchenLabel } from "../logic";
 /** Shared by chat and board: rake mark + title, Chat | Board, project actions. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
-  if (state.mode.kind === "add") {
-    return h("header", { class: "bar" }, img(symbolUrl, "mark"), h("h1", {}, "Add a project"));
+  if (state.mode.kind === "add" || state.mode.kind === "settings") {
+    return h("header", { class: "bar" }, img(symbolUrl, "mark"), h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
   }
   if (!p) return h("header", { class: "bar" }, img(symbolUrl, "mark"), h("h1", {}, "Yoke"));
 

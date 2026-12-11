@@ -1,15 +1,23 @@
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
+import { beadIdsIn } from "./boardLogic";
+import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 
 export type ChatEvent =
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string }
-  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string };
+  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
+  /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
+  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string };
 
 export interface ReplyPart {
   at: number;
   text: string;
   isFinal: boolean;
+  /** Bot replies: who sent it, per Plow. */
+  from?: string;
+  /** A status line, not a reply. */
+  note?: boolean;
 }
 
 /** One message from the human and what came back for it. */
@@ -22,6 +30,8 @@ export interface Turn {
   label: string;
   replies: ReplyPart[];
   answered: boolean;
+  /** Set for a message to a bot (its alias); `to` is then empty. */
+  bot?: string;
 }
 
 /** After this long with no answer the thread says so and offers "Ask again". */
@@ -35,10 +45,19 @@ export function turns(events: ChatEvent[]): Turn[] {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false };
       byId.set(e.id, t);
       out.push(t);
+    } else if (e.type === "bot" && e.role === "me") {
+      // Bot exchanges are never polled for, so they count as answered.
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias };
+      byId.set(e.id, t);
+      out.push(t);
     }
   }
   const seen = new Set<string>();
   for (const e of events) {
+    if (e.type === "bot" && e.role !== "me") {
+      byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
+      continue;
+    }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
@@ -74,8 +93,13 @@ export interface Mentionable {
   label: string;
 }
 
-/** Where a message goes. Bots (chunk 4) add their own kind here. */
-export type Target = { kind: "kitchen"; project: string; label: string };
+/** Where a message goes. */
+export type Target =
+  | { kind: "kitchen"; project: string; label: string }
+  /** A Plow-chat bot; `body` is the text without the leading @alias. */
+  | { kind: "bot"; alias: string; body: string }
+  /** `@grok…` with no such bot configured. */
+  | { kind: "setup"; alias: string };
 
 export function chiefLabel(p: Project): string {
   return p.chief?.trim() || p.name;
@@ -103,10 +127,17 @@ export function mentionables(projects: Project[]): Mentionable[] {
 }
 
 // A handle ends in a word character, so "@AP." and "@AP," mean AP.
+export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
+
 const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
 
-/** The first @-mention of a known agent picks the target; otherwise the thread's own chief of staff. */
-export function route(text: string, here: Project, projects: Project[]): Target {
+/**
+ * A leading @bot mention goes to that bot; otherwise the first @-mention of a
+ * known chief of staff picks the target; otherwise the thread's own.
+ */
+export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS): Target {
+  const bot = routeBot(text, bots);
+  if (bot) return bot;
   const known = mentionables(projects);
   for (const m of text.matchAll(MENTION)) {
     const hit = known.find((k) => k.handle.toLowerCase() === m[2].toLowerCase());
@@ -139,4 +170,14 @@ export function splitMentions(text: string, known: Mentionable[]): { text: strin
   }
   if (last < text.length) out.push({ text: text.slice(last), mention: false });
   return out;
+}
+
+/** Text split into plain runs and the known bead ids it names, for chips. */
+export function splitBeadIds(text: string, known: Set<string>): { text: string; bead: boolean }[] {
+  const ids = beadIdsIn(text, known);
+  if (!ids.length) return [{ text, bead: false }];
+  const esc = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
+  // Whole ids only: not the front of a longer id (yoke-7k2 inside yoke-7k2.4).
+  const parts = text.split(new RegExp(`(?<![\\w.-])(${esc.join("|")})(?![\\w-]|\\.\\d)`));
+  return parts.map((t, i) => ({ text: t, bead: i % 2 === 1 })).filter((r) => r.text);
 }

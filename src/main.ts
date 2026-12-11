@@ -1,11 +1,13 @@
-import { loadProjects, onRender, refreshProject, selectedProject, state } from "./app";
+import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state } from "./app";
 import { h } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { dropComposers } from "./components/composer";
-import { startPolling } from "./chat";
+import { loadBots, startPolling } from "./chat";
+import { stopBoard } from "./board";
+import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { toolbar } from "./components/toolbar";
@@ -17,13 +19,21 @@ function render() {
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
-  if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
+  if (state.mode.kind !== "settings") closeSettings();
+  if (state.mode.kind === "settings") {
+    main = h("main", { class: "form-view" }, settingsView(call, () => {
+      setMode({ kind: "view" });
+      void loadBots();
+    }));
+  } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (!p) main = h("main", { class: "empty" }, h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"));
   else if (state.view === "board") main = boardView(p);
   else {
     main = chatView(p);
     panel = agentsPanel(p);
   }
+  // The board polls bd only while it's on screen.
+  if (!main.classList.contains("board")) stopBoard();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);

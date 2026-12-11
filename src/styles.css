@@ -9,10 +9,13 @@
   --rule: #e5e3dd;
   --side: #f1f0ec;
   --side-sel: #e2e0da;
-  --lane: #f7f6f3;
   --danger: #8a1c12;
   --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
   --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  /* Names the board and settings sheets use. */
+  --ink-2: var(--muted);
+  --line: var(--rule);
+  --paper: var(--white);
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -79,6 +82,9 @@ input, select { font: inherit; color: inherit; }
 .working .dots i:nth-child(2) { opacity: .6; }
 .working .dots i:nth-child(3) { opacity: .3; }
 .working .poll-error { color: var(--faint); }
+.working.note { color: var(--faint); }
+.msg .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
+.msg .chip:hover { background: var(--side-sel); }
 
 /* Composer; voice input fills the listen and controls slots */
 .composer-wrap { padding: 0 0 20px; }
@@ -114,14 +120,11 @@ button.link { text-decoration: underline; font-weight: 500; }
 .dot.busy { background: var(--amber); }
 .note { color: var(--faint); font-size: 12px; margin: 0; }
 
-/* Board view: epic strip on top (mockup C), lanes least to most done */
-.board { display: flex; flex-direction: column; }
-.epics { display: flex; gap: 10px; padding: 16px 20px 6px; overflow-x: auto; }
+/* Board view: board.css draws the board itself (mockup C) */
+.window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board > .notice { margin: 16px 20px 0; }
-.empty-note { color: var(--faint); margin: 4px 0; }
-.lanes { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; padding: 8px 20px 20px; min-height: 0; }
-.lane { background: var(--lane); border-radius: 10px; padding: 10px; }
-.lane h3 { margin: 2px 4px 4px; font: 600 13px/1 var(--text); }
+.board .board-view { margin: 0; flex: 1; }
+.form-view .settings { width: min(720px, 100% - 64px); margin-inline: auto; }
 
 /* Add-project form */
 .form-view { padding: 28px 0; }

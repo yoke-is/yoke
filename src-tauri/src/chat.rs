@@ -23,6 +23,10 @@ pub enum Event {
     Sent { id: String, at: u64, text: String, to: String, label: String },
     /// One reply file's text, for message `id`.
     Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
+    /// One line of an @-bot exchange over Plow, recorded by the UI as it
+    /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
+    /// message `id`) or "note" (a status line about it).
+    Bot { id: String, at: u64, alias: String, role: String, from: String, text: String },
 }
 
 /// A thread after a poll: everything recorded, plus the messages whose
@@ -91,6 +95,16 @@ impl Threads {
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(&e))?;
         Ok(e)
+    }
+
+    /// Record a bot-exchange line the UI saw (kitchen events come only from
+    /// `send` and `poll`).
+    pub fn record(&self, thread: &str, e: &Event) -> io::Result<()> {
+        if !matches!(e, Event::Bot { role, .. } if ["me", "bot", "note"].contains(&role.as_str())) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "only bot lines can be recorded"));
+        }
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, std::slice::from_ref(e))
     }
 
     /// Fetch new replies for the thread's open messages, record them, then move
@@ -255,6 +269,20 @@ mod tests {
         assert_eq!(blind.events.len(), polled.events.len());
         let failed: Vec<_> = blind.errors.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(failed, vec![b.as_str(), "GONE"]);
+    }
+
+    #[test]
+    fn bot_lines_are_recorded_and_never_polled() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let bot = |role: &str| Event::Bot { id: "B".into(), at: 1, alias: "grok".into(), role: role.into(), from: "Grok".into(), text: "hi".into() };
+        t.record("T", &bot("me")).unwrap();
+        t.record("T", &bot("bot")).unwrap();
+        assert!(t.record("T", &bot("sous")).is_err());
+        assert!(t.record("T", &sent("A", 1)).is_err());
+        let ev = t.load("T").unwrap();
+        assert_eq!(ev.len(), 2);
+        assert!(open_messages(&ev, 2).is_empty());
     }
 
     #[test]

@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
+import { splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
 const plain: Project = { id: "P", name: "Side Thing", folder: "/p", kitchen: { host: "local", name: "s" } };
 const all = [yoke, imac, plain];
+
+const to = (...a: Parameters<typeof route>) => {
+  const t = route(...a);
+  return t.kind === "kitchen" ? t.project : t.kind;
+};
 
 describe("route", () => {
   it("sends to the thread's own chief of staff by default", () => {
@@ -13,24 +18,30 @@ describe("route", () => {
   });
   it("sends @AP to the iMac's chief of staff, case-insensitively", () => {
     expect(route("@AP hello", yoke, all)).toEqual({ kind: "kitchen", project: "I", label: "AP" });
-    expect(route("ask @ap about it", yoke, all).project).toBe("I");
+    expect(to("ask @ap about it", yoke, all)).toBe("I");
   });
   it("knows projects without a chief name by their slug", () => {
     expect(route("@side-thing hi", yoke, all)).toEqual({ kind: "kitchen", project: "P", label: "Side Thing" });
-    expect(route("@pool-house-imac hi", yoke, all).project).toBe("I");
+    expect(to("@pool-house-imac hi", yoke, all)).toBe("I");
   });
   it("reads a mention before punctuation", () => {
-    expect(route("Ask @AP.", yoke, all).project).toBe("I");
-    expect(route("@AP, hi", yoke, all).project).toBe("I");
+    expect(to("Ask @AP.", yoke, all)).toBe("I");
+    expect(to("@AP, hi", yoke, all)).toBe("I");
     expect(splitMentions("Ask @AP.", mentionables(all))).toEqual([
       { text: "Ask ", mention: false },
       { text: "@AP", mention: true },
       { text: ".", mention: false },
     ]);
   });
+  it("sends a leading @grok to the bot, or to setup when none is configured", () => {
+    const bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    expect(route("@grok what's up", yoke, all, bots)).toEqual({ kind: "bot", alias: "grok", body: "what's up" });
+    expect(route("@grok hi", yoke, all)).toEqual({ kind: "setup", alias: "grok" });
+    expect(route("@AP hi", yoke, all, bots).kind).toBe("kitchen");
+  });
   it("ignores unknown mentions and e-mail addresses", () => {
-    expect(route("@nobody hi", yoke, all).project).toBe("Y");
-    expect(route("mail me@AP.com", yoke, all).project).toBe("Y");
+    expect(to("@nobody hi", yoke, all)).toBe("Y");
+    expect(to("mail me@AP.com", yoke, all)).toBe("Y");
   });
 });
 
@@ -65,6 +76,12 @@ describe("turns", () => {
       ["B", false, ["r6"]],
     ]);
   });
+  it("folds a bot exchange into one answered turn with replies and notes", () => {
+    const bot = (role: "me" | "bot" | "note", at: number, text: string): ChatEvent => ({ type: "bot", id: "B", at, alias: "grok", role, from: role === "bot" ? "Grok" : "me", text });
+    const [t] = turns([bot("me", 1, "@grok hi"), bot("note", 2, "No reply yet."), bot("bot", 3, "Hey")]);
+    expect(t).toMatchObject({ bot: "grok", label: "@grok", answered: true, text: "@grok hi" });
+    expect(t.replies.map((r) => [r.text, r.from, r.note])).toEqual([["No reply yet.", "me", true], ["Hey", "Grok", false]]);
+  });
   it("shows a reply file recorded twice only once", () => {
     const r = reply("A", 9, true);
     expect(turns([sent("A", 1), r, r])[0].replies).toHaveLength(1);
@@ -78,5 +95,21 @@ describe("turns", () => {
     expect(elapsed(45_000)).toBe("45 s");
     expect(elapsed(72_000)).toBe("1 min 12 s");
     expect(elapsed(3_780_000)).toBe("1 h 3 min");
+  });
+});
+
+describe("splitBeadIds", () => {
+  const known = new Set(["yoke-7k2", "yoke-7k2.4"]);
+  it("marks whole known ids, longest first, and leaves the rest", () => {
+    expect(splitBeadIds("Done: yoke-7k2.4, under yoke-7k2. Not yoke-7k2x or yoke-9.", known)).toEqual([
+      { text: "Done: ", bead: false },
+      { text: "yoke-7k2.4", bead: true },
+      { text: ", under ", bead: false },
+      { text: "yoke-7k2", bead: true },
+      { text: ". Not yoke-7k2x or yoke-9.", bead: false },
+    ]);
+  });
+  it("leaves text with no known ids alone", () => {
+    expect(splitBeadIds("nothing here", known)).toEqual([{ text: "nothing here", bead: false }]);
   });
 });

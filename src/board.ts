@@ -1,0 +1,329 @@
+// The board view: epics row across the top, Backlog · Blocked · In progress ·
+// Done below, read-only card detail. Owns its polling; main.ts mounts it.
+import "./board.css";
+import {
+  COLUMNS,
+  blockedWhy,
+  buildBoard,
+  columnOf,
+  isNoBeads,
+  sameBeads,
+  toggleFilter,
+  type Bead,
+  type BeadDetail,
+  type EpicSummary,
+} from "./boardLogic";
+import { isUnreachable, type Project, type UiError } from "./logic";
+
+export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+export const POLL_MS = 4000;
+/** Done can grow without end; show the most recent and count the rest. */
+const DONE_SHOWN = 40;
+
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...children: (Node | string | null | false | undefined)[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of children) if (c) el.append(c);
+  return el;
+}
+
+function asUiError(e: unknown): UiError {
+  if (e && typeof e === "object" && "message" in e) {
+    const o = e as { kind?: unknown; message?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+  }
+  return { kind: "failed", message: String(e) };
+}
+
+class Board {
+  readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  private beads: Bead[] | undefined;
+  private error: UiError | null = null;
+  private filter: string | null = null;
+  private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
+  private timer: number | undefined;
+  /** The poll in flight, if any; only its owner clears it. */
+  private inflight: object | null = null;
+  private stopped = false;
+  /** `bd init` is running: polls pause and the button stays disabled. */
+  private initing = false;
+  /** Bumped by `bd init`, so a poll that started before it is ignored. */
+  private generation = 0;
+  /** Focus the drawer's close button only when a bead is first opened. */
+  private focusDrawer = false;
+
+  constructor(
+    readonly project: Project,
+    private readonly call: Call,
+  ) {
+    this.render();
+  }
+
+  start() {
+    this.refresh();
+    this.timer = window.setInterval(() => {
+      if (!document.hidden) this.refresh();
+    }, POLL_MS);
+  }
+
+  stop() {
+    this.stopped = true;
+    window.clearInterval(this.timer);
+  }
+
+  async refresh() {
+    if (this.inflight || this.stopped || this.initing) return;
+    const token = {};
+    this.inflight = token;
+    const gen = this.generation;
+    try {
+      const beads = await this.call<Bead[]>("beads_list", { id: this.project.id });
+      if (this.stopped || gen !== this.generation) return;
+      const changed = !sameBeads(this.beads, beads) || this.error !== null;
+      this.beads = beads;
+      this.error = null;
+      if (changed) this.render();
+    } catch (e) {
+      if (this.stopped || gen !== this.generation) return;
+      const err = asUiError(e);
+      const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
+      this.error = err;
+      if (!same) this.render();
+    } finally {
+      if (this.inflight === token) this.inflight = null;
+    }
+  }
+
+  async open(id: string) {
+    this.detail = { id, data: null };
+    this.focusDrawer = true;
+    this.render();
+    try {
+      const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
+      if (this.detail?.id === id) this.detail.data = d;
+    } catch (e) {
+      if (this.detail?.id === id) this.detail.data = asUiError(e);
+    }
+    this.render();
+  }
+
+  private close() {
+    this.detail = null;
+    this.render();
+  }
+
+  render() {
+    const scroll = [...this.el.querySelectorAll<HTMLElement>(".lane-cards")].map((l) => l.scrollTop);
+    const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
+    const active = document.activeElement;
+    const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
+    this.el.replaceChildren(...this.body());
+    this.el.querySelectorAll<HTMLElement>(".lane-cards").forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
+    const drawer = this.el.querySelector<HTMLElement>(".drawer");
+    if (drawer) {
+      drawer.scrollTop = drawerScroll;
+      const close = drawer.querySelector<HTMLElement>("button.close");
+      if (this.focusDrawer || focusedClose) close?.focus({ preventScroll: true });
+      this.focusDrawer = false;
+    }
+  }
+
+  private body(): Node[] {
+    if (!this.project.folder) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (this.error) return [this.errorState(this.error)];
+    if (!this.beads) return [this.state("Loading tasks…")];
+    const model = buildBoard(this.beads, this.filter);
+    this.filter = model.filter;
+    const nodes: Node[] = [];
+    if (model.epics.length) nodes.push(h("div", { class: "epics" }, ...model.epics.map((e) => this.epicCard(e))));
+    const byId = new Map(this.beads.map((b) => [b.id, b]));
+    nodes.push(
+      h(
+        "div",
+        { class: "lanes" },
+        ...COLUMNS.map(({ key, title }) => {
+          const all = model.columns[key];
+          const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
+          return h(
+            "section",
+            { class: `lane lane-${key}`, "aria-label": title },
+            h("h3", {}, title, h("span", {}, String(all.length))),
+            h(
+              "div",
+              { class: "lane-cards" },
+              ...shown.map((b) => this.card(b, byId)),
+              all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
+              all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+            ),
+          );
+        }),
+      ),
+    );
+    if (this.beads.length === 0) {
+      nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the chief of staff for something and it will show up here."));
+    }
+    if (this.detail) nodes.push(this.drawer(this.detail.id, this.detail.data));
+    return nodes;
+  }
+
+  private epicCard(s: EpicSummary): HTMLElement {
+    const on = this.filter === s.epic.id;
+    const b = h(
+      "button",
+      {
+        type: "button",
+        class: `epic${on ? " on" : ""}`,
+        "aria-pressed": String(on),
+        title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
+        "data-yoke-context": JSON.stringify({ kind: "epic", id: s.epic.id, title: s.epic.title, done: s.done, total: s.total, blocked: s.blocked }),
+      },
+      h("p", { class: "t" }, s.epic.title),
+      h("div", { class: "p", "aria-hidden": "true" }, ...s.segments.map((seg) => h("i", { class: seg }))),
+      h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
+    );
+    b.addEventListener("click", () => {
+      this.filter = toggleFilter(this.filter, s.epic.id);
+      this.render();
+    });
+    return b;
+  }
+
+  private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    const live = b.status === "in_progress";
+    const blocked = columnOf(b, byId) === "blocked";
+    const epic = b.parent ? byId.get(b.parent) : undefined;
+    const el = h(
+      "button",
+      {
+        type: "button",
+        class: `card${live && !blocked ? " live" : ""}`,
+        "data-bead": b.id,
+        "data-yoke-context": JSON.stringify({ kind: "bead", id: b.id, title: b.title, status: b.status, epic: epic?.title ?? null }),
+      },
+      h("p", { class: "t" }, b.title || b.id),
+      blocked ? h("p", { class: "why" }, blockedWhy(b, byId)) : null,
+      h(
+        "div",
+        { class: "s" },
+        h("span", { class: `chip${live ? " is-progress" : ""}` }, b.id),
+        b.assignee ? h("span", {}, b.assignee) : null,
+      ),
+    );
+    el.addEventListener("click", () => this.open(b.id));
+    return el;
+  }
+
+  private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close" }, "×");
+    close.addEventListener("click", () => this.close());
+    let body: Node[];
+    if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
+    else if ("kind" in data) body = [h("p", { class: "error" }, data.message)];
+    else {
+      const b = data.bead;
+      const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
+      const known = byId.get(b.id) ?? b;
+      const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
+      const parent = known.parent ? byId.get(known.parent) : undefined;
+      body = [
+        h("h2", {}, b.title),
+        h(
+          "dl",
+          {},
+          h("dt", {}, "Status"),
+          h("dd", {}, `${lane} (${b.status})`),
+          h("dt", {}, "Assignee"),
+          h("dd", {}, b.assignee || "nobody yet"),
+          parent ? h("dt", {}, "Epic") : null,
+          parent ? h("dd", {}, parent.title) : null,
+          b.labels.length ? h("dt", {}, "Labels") : null,
+          b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
+        ),
+        b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        h("h3", {}, `Comments (${data.comments.length})`),
+        ...data.comments.map((c) =>
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
+        ),
+      ];
+    }
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), close), ...body);
+    panel.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") this.close();
+    });
+    return panel;
+  }
+
+  private state(title: string, sub?: string, action?: HTMLElement): HTMLElement {
+    return h("div", { class: "board-state" }, h("strong", {}, title), sub ? h("p", {}, sub) : null, action ?? null);
+  }
+
+  private errorState(e: UiError): HTMLElement {
+    if (isNoBeads(e.message)) {
+      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : "Run bd init");
+      init.disabled = this.initing;
+      init.addEventListener("click", async () => {
+        if (this.initing) return;
+        this.initing = true;
+        this.generation += 1;
+        this.render();
+        let ok = true;
+        try {
+          await this.call("bd_init", { id: this.project.id });
+        } catch (err) {
+          ok = false;
+          this.error = asUiError(err);
+        } finally {
+          this.initing = false;
+        }
+        if (ok) {
+          this.error = null;
+          this.beads = undefined;
+          this.generation += 1;
+          // The stale poll's result is dropped; let a fresh one start now.
+          this.inflight = null;
+        }
+        this.render();
+        if (ok) this.refresh();
+      });
+      return this.state("No beads in this folder yet.", `${this.project.folder} has no .beads database. Set it up to track tasks here.`, init);
+    }
+    const retry = h("button", { type: "button" }, "Try again");
+    retry.addEventListener("click", () => this.refresh());
+    if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
+    return this.state("Can't read this project's tasks.", e.message, retry);
+  }
+}
+
+function when(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+let current: Board | null = null;
+
+/** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
+export function boardView(project: Project, call: Call): HTMLElement {
+  if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
+  if (!current) {
+    current = new Board(project, call);
+    current.start();
+  }
+  return current.el;
+}
+
+export function stopBoard() {
+  current?.stop();
+  current = null;
+}
+
+/** Open a bead's card on the shown board (the chat's bead chips use this). */
+export function openBead(id: string) {
+  current?.open(id);
+}
+
+window.addEventListener("focus", () => current?.refresh());

@@ -12,6 +12,32 @@ const unreachable = params.has("unreachable");
 const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
+// `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
+const BOTS_KEY = "yoke-mock-bots";
+if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
+  localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
+}
+const bots = () => JSON.parse(localStorage.getItem(BOTS_KEY) ?? "null") ?? { aliases: {}, plow_home: null };
+const saveBots = (b: unknown) => localStorage.setItem(BOTS_KEY, JSON.stringify(b));
+let botPolls = 0;
+
+// Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
+// when present, re-read on every poll; else a small built-in set.
+async function beads(): Promise<unknown[]> {
+  const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
+  if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
+  return SAMPLE_BEADS;
+}
+const SAMPLE_BEADS = [
+  { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
+  { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
+  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
+  { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
+  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+];
+const bead = (b: Record<string, unknown>) => ({
+  description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
+});
 
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
@@ -89,8 +115,54 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
+    case "chat_record":
+      record(a.id, (args as { event: ChatEvent }).event);
+      return null;
     case "chat_poll":
       return { events: due(a.id), errors: [] };
+    case "beads_list":
+      if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+      return (await beads()).map((b) => bead(b as Record<string, unknown>));
+    case "bead_show": {
+      const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
+      if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
+      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }] };
+    }
+    case "get_settings":
+      return { bots: bots(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_bot_alias": {
+      const b = bots();
+      const alias = a.alias.replace(/^@/, "").toLowerCase();
+      if (!/^cht_/.test(a.chat)) throw { kind: "invalid", message: `a Plow chat uid looks like cht_…: "${a.chat}"` };
+      b.aliases[alias] = a.chat;
+      saveBots(b);
+      return b;
+    }
+    case "remove_bot_alias": {
+      const b = bots();
+      delete b.aliases[a.alias];
+      saveBots(b);
+      return b;
+    }
+    case "set_plow_home": {
+      const b = bots();
+      b.plow_home = a.path;
+      saveBots(b);
+      return b;
+    }
+    case "set_tool_path":
+      return {};
+    case "bot_send":
+      if (!(a.alias in bots().aliases)) throw { kind: "invalid", message: `@${a.alias} isn't set up: add its Plow chat in Settings` };
+      if (params.has("nocred")) throw { kind: "invalid", message: "Plow isn't set up on this Mac: this machine has no Plow agent credential" };
+      botPolls = 0;
+      return { chat: bots().aliases[a.alias], baseline: "msg_2", sent_uid: "msg_3", outcome_unknown: false };
+    case "bot_poll":
+      botPolls += 1;
+      return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
+    case "bd_init":
+      await new Promise((r) => setTimeout(r, 9000));
+      throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "plugin:dialog|open":
       return "/Users/me/projects/new-thing";
     default:

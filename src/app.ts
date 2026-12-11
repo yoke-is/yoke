@@ -17,7 +17,8 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "confirm-remove"; id: string };
+  | { kind: "confirm-remove"; id: string }
+  | { kind: "settings" };
 
 export const state = {
   projects: [] as Project[],

@@ -35,6 +35,7 @@ export function sidebar(): HTMLElement {
       button([h("span", {}, "+"), "Add project"], () => setMode({ kind: "add" }), "add"),
       controlContext("Add a project to Yoke"),
     ),
+    withContext(button([h("span", {}, "⚙"), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: bots and tool paths")),
   );
 }
 
