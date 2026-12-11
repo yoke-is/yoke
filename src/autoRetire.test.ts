@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retiresIn, shortTime, type AutoRetire } from "./autoRetire";
+import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retiresIn, setDelay, shortTime, type AutoRetire } from "./autoRetire";
 import type { AgentState } from "./logic";
 
 const H = 3600_000;
@@ -63,6 +63,14 @@ describe("auto-retire", () => {
     expect(watch(s, list, 3 * H + 2 * M, 5 * H + M)).toEqual(["pinned", "rev"]);
     expect(watch(s, list, 5 * H + 2 * M, 9 * H)).toContain("rev");
     expect(observe(s, "p", list, 9 * H + M)).not.toContain("sous");
+  });
+
+  it("starts every clock over on a new delay, so a shorter one retires nobody at once", () => {
+    const s = fresh();
+    watch(s, [agent("rev")], 0, 90 * M);
+    setDelay(s, H);
+    expect(observe(s, "p", [agent("rev")], 91 * M)).toEqual([]);
+    expect(retiresIn(s, "p", "rev", 91 * M)).toBe(H);
   });
 
   it("keeps clocks per project", () => {

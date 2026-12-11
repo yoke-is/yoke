@@ -1,7 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, retireAgent } from "../agents";
-import { clockKey, observe, retiresIn, shortTime, SOON_MS } from "../autoRetire";
+import { clockKey, retiresIn, shortTime, SOON_MS } from "../autoRetire";
 import { agentName, agentTone, hasWork, kindOf, retireQuestion, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -18,8 +18,6 @@ export function agentsPanel(p: Project): HTMLElement {
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (state.role !== "guest") ensureBrief(p.id, st.agents);
-    // Start or reset idle clocks from what's on screen; the minute sweep does the retiring.
-    if (state.role === "host") observe(autoRetire, p.id, st.agents, Date.now());
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = ul;
@@ -51,7 +49,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   const host = state.role !== "guest" && !sous;
   const retire = host ? trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, hasWork(a)), "Retire") : null;
   // Auto-retire: a ring that empties over the delay, words only in the last minutes.
-  const left = host ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
+  // The clock moves with the minute sweep; a row that shows work now shows no countdown.
+  const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   if (left !== null) {
     mark.classList.add("ring");

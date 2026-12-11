@@ -3,7 +3,7 @@ import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
-import { saveAutoRetire, shortTime } from "./autoRetire";
+import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -152,9 +152,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     delay.value = String(autoRetire.delayMs);
     const saveRetire = () => {
       autoRetire.on = retireBox.checked;
-      // A shorter delay mustn't retire long-idle agents at once, unwarned: every clock starts over.
-      if (autoRetire.delayMs !== Number(delay.value)) autoRetire.idleSince.clear();
-      autoRetire.delayMs = Number(delay.value);
+      setDelay(autoRetire, Number(delay.value));
       saveAutoRetire(autoRetire);
     };
     retireBox.addEventListener("change", saveRetire);

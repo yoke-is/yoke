@@ -79,13 +79,17 @@ describe("agents panel", () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
-    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() });
+    // Last read by the sweep long ago: rendering the cached status must not count as a reading.
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
     expect(row(el, "rev").querySelector(".kind")!.classList.contains("ring")).toBe(true);
     expect(row(el, "rev").querySelector(".now.soon")!.textContent).toBe("retires in 5m");
     expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
     expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
-    expect(row(el, "app").querySelector(".ring")).toBeNull();
+    // A row showing work shows no countdown, whatever the clock says.
+    autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
+    el = await panel();
+    expect(row(el, "app").querySelector(".ring, .now.soon")).toBeNull();
     click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now.soon")).toBeNull();
