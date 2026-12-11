@@ -62,11 +62,19 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: npm ci
-      - run: npx tauri build --features voice --no-bundle
+      # The tmux bundled in the app, from pinned sources (scripts/build-tmux.sh).
+      - run: scripts/build-tmux.sh
+      - run: npx tauri build --features voice --no-bundle --config src-tauri/tauri.bundle-tmux.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yoke-binary
           path: src-tauri/target/release/yoke
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yoke-tmux
+          path: src-tauri/binaries/tmux-aarch64-apple-darwin
           if-no-files-found: error
           retention-days: 1
 
@@ -105,6 +113,19 @@ jobs:
             || { echo "::error::the build artifact should hold only the yoke binary: $(ls -A "$from" | tr '\n' ' ')"; exit 1; }
           mkdir -p src-tauri/target/release
           install -m 755 "$from/yoke" src-tauri/target/release/yoke
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: yoke-tmux
+          path: ${{ runner.temp }}/yoke-tmux
+      # The same for the bundled tmux: one regular file.
+      - name: Put the bundled tmux in place
+        run: |
+          set -euo pipefail
+          from="$RUNNER_TEMP/yoke-tmux" name=tmux-aarch64-apple-darwin
+          [ "$(ls -A "$from")" = "$name" ] && [ -f "$from/$name" ] && [ ! -L "$from/$name" ] \
+            || { echo "::error::the tmux artifact should hold only $name: $(ls -A "$from" | tr '\n' ' ')"; exit 1; }
+          mkdir -p src-tauri/binaries
+          install -m 755 "$from/$name" src-tauri/binaries/$name
 
       - name: Preflight — tag, signing secrets, notarization route
         env:
@@ -180,7 +201,7 @@ jobs:
             apple-id) unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH ;;
             *) echo "::error::unexpected route $NOTARY_ROUTE"; exit 1 ;;
           esac
-          npx tauri bundle --features voice
+          npx tauri bundle --features voice --config src-tauri/tauri.bundle-tmux.json
 
       - name: Remove the temporary keychain
         if: always()

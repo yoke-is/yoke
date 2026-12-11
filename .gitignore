@@ -27,3 +27,6 @@ dev/peek.local.json
 
 # Progress notes stay local
 PRD/
+
+# The bundled tmux, built by scripts/build-tmux.sh
+src-tauri/binaries/

@@ -161,3 +161,9 @@ button.link { text-decoration: underline; font-weight: 500; }
 .welcome textarea { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: 7px; font: inherit; resize: vertical; }
 .msg.pending .bubble { opacity: 0.6; }
 .msg.pending .note { margin-top: 4px; }
+
+/* Host setup checklist */
+.setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
+.setup-steps li.done .note { opacity: 0.7; }
+.setup-mark { text-align: center; }

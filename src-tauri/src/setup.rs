@@ -1,0 +1,289 @@
+//! Host setup: what a fresh Mac needs before it can host, checked and
+//! installed one step at a time. kitchen, bd and Claude Code go into
+//! `~/.local/bin` from their own releases; tmux comes from the app bundle.
+
+use crate::bridge::{KitchenBridge, Result as BResult};
+use crate::store::{self, KitchenRef, Project, LOCAL};
+use minisign_verify::{PublicKey, Signature};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
+const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
+const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
+const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/latest/download";
+const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+/// Where a tmux is found when kitchen runs from Yoke: kitchen's own folder, then the system's.
+const TMUX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Step {
+    pub id: &'static str,
+    pub done: bool,
+    /// Where the tool is, or what is missing.
+    pub detail: String,
+}
+
+fn bin_dir() -> PathBuf {
+    store::home().join(".local/bin")
+}
+
+fn found(p: PathBuf) -> Option<PathBuf> {
+    p.is_file().then_some(p)
+}
+
+fn claude() -> Option<PathBuf> {
+    found(bin_dir().join("claude")).or_else(|| TMUX_DIRS.iter().find_map(|d| found(Path::new(d).join("claude"))))
+}
+
+fn tmux() -> Option<PathBuf> {
+    found(bin_dir().join("tmux")).or_else(|| TMUX_DIRS.iter().find_map(|d| found(Path::new(d).join("tmux"))))
+}
+
+/// The tmux inside Yoke.app, beside the app's own binary.
+fn bundled_tmux() -> Option<PathBuf> {
+    found(std::env::current_exe().ok()?.parent()?.join("tmux"))
+}
+
+fn signed_in(claude: &Path) -> bool {
+    std::process::Command::new(claude)
+        .args(["auth", "status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|v| v["loggedIn"] == true)
+}
+
+/// Every step, in order, with whether it is done.
+pub fn status(b: &KitchenBridge) -> Vec<Step> {
+    let tool = |t| b.tool(LOCAL, t).ok();
+    let step = |id, path: Option<String>, missing: &str| Step { id, done: path.is_some(), detail: path.unwrap_or_else(|| missing.into()) };
+    let claude = claude();
+    let show = |p: Option<PathBuf>| p.map(|p| p.display().to_string());
+    vec![
+        step("kitchen", tool("kitchen"), "not installed"),
+        step("bd", tool("bd"), "not installed"),
+        step("claude", show(claude.clone()), "not installed"),
+        step("tmux", show(tmux()), if bundled_tmux().is_some() { "not installed: Yoke has one to use" } else { "not installed: this build has none, so install it with Homebrew (brew install tmux)" }),
+        Step { id: "sign_in", done: claude.as_deref().is_some_and(signed_in), detail: "sign in to Claude, then come back".into() },
+    ]
+}
+
+/// Install or start one step. The tools land in `~/.local/bin`.
+pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
+    std::fs::create_dir_all(bin_dir()).map_err(|e| e.to_string())?;
+    match id {
+        "kitchen" => {
+            let path = install_kitchen(&bin_dir())?;
+            b.set_tool("kitchen", Some(&path)).map_err(|e| e.to_string())?;
+        }
+        "bd" => {
+            let path = install_bd(&bin_dir())?;
+            b.set_tool("bd", Some(&path)).map_err(|e| e.to_string())?;
+        }
+        "claude" => {
+            let args = ["-c".to_string(), CLAUDE_INSTALLER.to_string()];
+            let spec = crate::exec::Spec { program: "/bin/bash", args: &args, cwd: &store::home(), path: &crate::exec::path_for(&[]), stdin: None, timeout: Duration::from_secs(900) };
+            let out = crate::exec::run(spec).map_err(|e| format!("Claude Code's installer: {e:?}"))?;
+            if !out.success() || claude().is_none() {
+                return Err(format!("Claude Code's installer failed: {}", out.stderr.trim()));
+            }
+        }
+        "tmux" => {
+            let from = bundled_tmux().ok_or("this build has no bundled tmux: install it with Homebrew (brew install tmux)")?;
+            let to = bin_dir().join("tmux");
+            let _ = std::fs::remove_file(&to);
+            std::os::unix::fs::symlink(from, to).map_err(|e| e.to_string())?;
+        }
+        "sign_in" => {
+            let claude = claude().ok_or("install Claude Code first")?;
+            // Claude's sign-in runs in a terminal; Terminal opens a .command file without asking.
+            let script = store::home().join(".yoke/claude-sign-in.command");
+            std::fs::create_dir_all(script.parent().unwrap()).map_err(|e| e.to_string())?;
+            let body = format!("#!/bin/sh\n{} auth login\necho\necho 'Signed in? Go back to Yoke.'\n", crate::quote::sh_quote(&claude.display().to_string()));
+            std::fs::write(&script, body).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| e.to_string())?;
+            std::process::Command::new("/usr/bin/open").arg(&script).status().map_err(|e| e.to_string())?;
+        }
+        other => return Err(format!("no setup step {other}")),
+    }
+    Ok(())
+}
+
+/// Start the sous in `folder` and add it as a project. Claude's first-run
+/// screens are answered ahead: onboarding done and the folder trusted.
+pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
+    let claude_json = store::home().join(".claude.json");
+    let mut config = match std::fs::read_to_string(&claude_json) {
+        Ok(s) => serde_json::from_str(&s).map_err(|e| crate::bridge::BridgeError::Failed(format!("~/.claude.json can't be read: {e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    // Claude keys trusted folders by their real path.
+    let real = std::fs::canonicalize(folder).map_or(folder.to_string(), |p| p.display().to_string());
+    if trust(&mut config, &real) {
+        let tmp = claude_json.with_extension("json.yoke-tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&config).unwrap_or_default())?;
+        std::fs::rename(&tmp, &claude_json)?;
+    }
+    let args: Vec<String> = ["kitchen", "open", "--detach", "--no-wait"].map(String::from).into();
+    let out = b.run(LOCAL, Some(folder), &args, Duration::from_secs(120))?;
+    if !out.success() {
+        return Err(crate::bridge::BridgeError::Failed(format!("kitchen open: {}", out.stderr.trim())));
+    }
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let kitchen = b
+        .list_kitchens(LOCAL)?
+        .into_iter()
+        .find(|k| k.cwd.as_deref().is_some_and(|c| canon(c) == canon(folder)))
+        .ok_or_else(|| crate::bridge::BridgeError::Failed("the kitchen started but isn't listed".into()))?;
+    let name = Path::new(folder).file_name().map_or("Project".into(), |n| n.to_string_lossy().to_string());
+    Ok(b.store().add_project(&name, folder, KitchenRef { host: LOCAL.into(), name: kitchen.name })?)
+}
+
+/// Mark Claude's onboarding done and `folder` trusted; whether anything changed.
+fn trust(config: &mut serde_json::Value, folder: &str) -> bool {
+    let Some(c) = config.as_object_mut() else { return false };
+    let before = serde_json::Value::Object(c.clone());
+    c.insert("hasCompletedOnboarding".into(), true.into());
+    let projects = c.entry("projects").or_insert_with(|| serde_json::json!({}));
+    if let Some(p) = projects.as_object_mut() {
+        let entry = p.entry(folder).or_insert_with(|| serde_json::json!({}));
+        if let Some(e) = entry.as_object_mut() {
+            e.insert("hasTrustDialogAccepted".into(), true.into());
+        }
+    }
+    serde_json::Value::Object(c.clone()) != before
+}
+
+fn get(url: &str) -> Result<Vec<u8>, String> {
+    let r = ureq::get(url).timeout(Duration::from_secs(600)).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut body = Vec::new();
+    r.into_reader().take(400 << 20).read_to_end(&mut body).map_err(|e| format!("{url}: {e}"))?;
+    Ok(body)
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The sum `sums` (`<sha256>  <name>` lines) lists for `name`.
+fn sum_for<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+    sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name).map(|(s, _)| s))
+}
+
+/// `sums`, if kitchen's release key signed it.
+fn signed_sums(sums: &[u8], sig: &str) -> Result<String, String> {
+    let key = PublicKey::from_base64(KITCHEN_KEY).map_err(|e| e.to_string())?;
+    let sig = Signature::decode(sig).map_err(|e| format!("kitchen's signature can't be read: {e}"))?;
+    key.verify(sums, &sig, false).map_err(|_| "kitchen's SHA256SUMS isn't signed by its release key".to_string())?;
+    String::from_utf8(sums.to_vec()).map_err(|e| e.to_string())
+}
+
+fn arch(arm: &'static str, intel: &'static str) -> &'static str {
+    if std::env::consts::ARCH == "aarch64" { arm } else { intel }
+}
+
+/// Write `data` as an executable `dir/name`, replacing any old one in one step.
+fn place(dir: &Path, name: &str, data: &[u8]) -> Result<String, String> {
+    let tmp = dir.join(format!(".{name}.yoke-tmp"));
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let to = dir.join(name);
+    std::fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
+    Ok(to.display().to_string())
+}
+
+pub fn install_kitchen(dir: &Path) -> Result<String, String> {
+    let asset = format!("kitchen-darwin-{}", arch("arm64", "x86_64"));
+    let sums = signed_sums(&get(&format!("{KITCHEN_RELEASES}/SHA256SUMS"))?, &String::from_utf8_lossy(&get(&format!("{KITCHEN_RELEASES}/SHA256SUMS.minisig"))?))?;
+    let want = sum_for(&sums, &asset).ok_or(format!("kitchen's release lists no {asset}"))?.to_string();
+    let bin = get(&format!("{KITCHEN_RELEASES}/{asset}"))?;
+    if sha256(&bin) != want {
+        return Err(format!("{asset} doesn't match its signed checksum"));
+    }
+    place(dir, "kitchen", &bin)
+}
+
+/// bd's tarball for this Mac, named in its `checksums.txt`.
+fn bd_asset(sums: &str) -> Option<&str> {
+    let tail = format!("_darwin_{}.tar.gz", arch("arm64", "amd64"));
+    sums.lines().filter_map(|l| l.split_once("  ").map(|(_, n)| n)).find(|n| n.starts_with("beads_") && n.ends_with(&tail))
+}
+
+pub fn install_bd(dir: &Path) -> Result<String, String> {
+    let sums = String::from_utf8(get(&format!("{BD_RELEASES}/checksums.txt"))?).map_err(|e| e.to_string())?;
+    let asset = bd_asset(&sums).ok_or("bd's release has no build for this Mac")?;
+    let tarball = get(&format!("{BD_RELEASES}/{asset}"))?;
+    if Some(sha256(&tarball).as_str()) != sum_for(&sums, asset) {
+        return Err(format!("{asset} doesn't match its checksum"));
+    }
+    let work = tempfile_dir()?;
+    std::fs::write(work.join("bd.tar.gz"), &tarball).map_err(|e| e.to_string())?;
+    let ok = std::process::Command::new("/usr/bin/tar").args(["xzf", "bd.tar.gz", "./bd"]).current_dir(&work).status().map_err(|e| e.to_string())?;
+    let bin = std::fs::read(work.join("bd")).map_err(|e| format!("bd's tarball: {e}"));
+    let _ = std::fs::remove_dir_all(&work);
+    if !ok.success() {
+        return Err("bd's tarball couldn't be unpacked".into());
+    }
+    place(dir, "bd", &bin?)
+}
+
+fn tempfile_dir() -> Result<PathBuf, String> {
+    let d = std::env::temp_dir().join(format!("yoke-setup-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // kitchen v0.1.0-32's own SHA256SUMS and signature.
+    const SUMS: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS");
+    const SIG: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS.minisig");
+
+    #[test]
+    fn kitchens_sums_are_taken_only_with_its_release_signature() {
+        let sums = signed_sums(SUMS.as_bytes(), SIG).unwrap();
+        assert_eq!(sum_for(&sums, "kitchen-darwin-arm64"), Some("3a33466dee7f08c5c5960838c948e851bf8cd051785ba20f8b3cc83e4f5dc2a8"));
+        let forged = SUMS.replacen("3a33", "0a33", 1);
+        assert!(signed_sums(forged.as_bytes(), SIG).is_err());
+        assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
+    }
+
+    /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
+    #[test]
+    #[ignore]
+    fn kitchen_and_bd_install_from_their_releases_and_run() {
+        let d = tempfile::tempdir().unwrap();
+        for (path, version) in [(install_kitchen(d.path()).unwrap(), "kitchen "), (install_bd(d.path()).unwrap(), "bd version ")] {
+            let out = std::process::Command::new(&path).arg("--version").env("PATH", "/usr/bin:/bin").output().unwrap();
+            let line = String::from_utf8_lossy(&out.stdout).to_string();
+            println!("{path}: {}", line.trim());
+            assert!(line.starts_with(version), "{line}");
+        }
+    }
+
+    #[test]
+    fn bds_tarball_is_found_by_name_in_its_checksums() {
+        let sums = "aa  beads_1.4.0_darwin_amd64.tar.gz\nbb  beads_1.4.0_darwin_arm64.tar.gz\ncc  beads_1.4.0_linux_arm64.tar.gz\n";
+        let want = if std::env::consts::ARCH == "aarch64" { "beads_1.4.0_darwin_arm64.tar.gz" } else { "beads_1.4.0_darwin_amd64.tar.gz" };
+        assert_eq!(bd_asset(sums), Some(want));
+    }
+
+    #[test]
+    fn claudes_first_run_screens_are_answered_and_the_rest_kept() {
+        let mut c = serde_json::json!({"oauthAccount": {"x": 1}, "projects": {"/other": {"allowedTools": ["a"]}}});
+        assert!(trust(&mut c, "/work/app"));
+        assert_eq!(c["hasCompletedOnboarding"], true);
+        assert_eq!(c["projects"]["/work/app"]["hasTrustDialogAccepted"], true);
+        assert_eq!(c["projects"]["/other"]["allowedTools"][0], "a");
+        assert_eq!(c["oauthAccount"]["x"], 1);
+        assert!(!trust(&mut c, "/work/app"), "nothing to change the second time");
+    }
+}

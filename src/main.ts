@@ -1,6 +1,7 @@
 import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, welcome } from "./guest";
+import { refreshSetup, setupView } from "./setup";
 import { h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -26,6 +27,10 @@ function render() {
   if (state.role === "fresh") {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(welcome(start)));
+    return;
+  }
+  if (state.setup) {
+    root.replaceChildren(h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
   if (state.mode.kind === "view") dropForms();
@@ -81,6 +86,8 @@ async function boot() {
   if (m.mode === "guest" && m.room) becomeGuest(m.room);
   else state.role = m.mode === "guest" ? "fresh" : m.mode;
   window.addEventListener("focus", () => {
+    // Back from Claude's sign-in in Terminal.
+    if (state.setup) void refreshSetup();
     if (state.role !== "fresh" && state.selected && state.mode.kind === "view") refreshProject(state.selected);
   });
   if (state.role === "fresh") render();

@@ -11,6 +11,7 @@ import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
 import { selectionTagLine } from "./drag/tag";
+import { needsSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 
 export function viewerOf(v: GuestView): Author {
@@ -79,6 +80,8 @@ export function welcome(start: () => void): HTMLElement {
       return;
     }
     state.role = "host";
+    // A Mac without the tools gets the setup checklist first.
+    state.setup = await needsSetup();
     start();
   };
   return h(
