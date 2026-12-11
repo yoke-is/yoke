@@ -4,7 +4,7 @@ import { call, refreshProject, render, state } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import { mergePolled, mayNameBeads, NO_BOTS, route, turns, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -16,6 +16,8 @@ export const chat = {
   live: new Set<string>(),
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
+  /** Who is looking at the threads: their own messages are drawn as "me". */
+  viewer: HOST as Author,
 };
 
 const POLL_MS = 4000;

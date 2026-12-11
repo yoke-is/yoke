@@ -4,7 +4,7 @@ import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, type Mentionable, type Turn } from "../thread";
+import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
@@ -12,7 +12,7 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
 // browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; turns: number }>();
+const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; mine: number }>();
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -22,8 +22,9 @@ export function chatView(p: Project): HTMLElement {
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
-  const sentNew = turns.length > s.turns;
-  s.turns = turns.length;
+  const mine = turns.filter((t) => isMine(t, chat.viewer)).length;
+  const sentNew = mine > s.mine;
+  s.mine = mine;
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
@@ -35,7 +36,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, top: 0, atBottom: true, turns: 0 };
+    const made = { el, top: 0, atBottom: true, mine: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -59,13 +60,17 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const target = state.projects.find((x) => x.id === t.to);
   const elsewhere = t.to !== p.id;
-  const mine = h(
+  const mine = isMine(t, chat.viewer);
+  // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
+  const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
+  const sent = h(
     "div",
-    { class: "msg me" },
+    { class: mine ? "msg me" : "msg them" },
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
     t.context ? selectionTagLine(t.context) : null,
     h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
   );
-  f.append(withContext(mine, { kind: "chat-message", project: p.name, id: t.id, from: "me", to: t.label, text: t.text }));
+  f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   for (const r of t.replies) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
@@ -79,7 +84,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
       h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`)),
       ...paragraphs(p, r.text),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: "me", text: r.text }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: r.text }));
   }
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${t.label}`, t.at, null));
@@ -95,7 +100,8 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
         "div",
         { class: "working slow" },
         `No answer from ${t.label} after 10 minutes.`,
-        withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)),
+        // Asking again resends as the viewer, so only for their own messages.
+        mine ? withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)) : null,
       ),
     );
   }

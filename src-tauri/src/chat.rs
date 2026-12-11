@@ -16,6 +16,66 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Unanswered messages older than this are no longer polled.
 const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// Whether a message's author runs this kitchen (the host) or joined their room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Host,
+    Guest,
+}
+
+/// Who sent a message. A line recorded without one is the host's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    /// The room member id the relay authenticated; empty for the host outside a room.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: Role,
+}
+
+impl Author {
+    /// A room guest, by member id, with their name made safe to show and to ticket.
+    pub fn guest(id: &str, name: &str) -> Author {
+        Author { id: id.to_string(), name: display_name(name), role: Role::Guest }
+    }
+}
+
+/// Longest display name, in characters.
+pub const NAME_MAX: usize = 40;
+
+/// A display name as one line of at most `NAME_MAX` characters, without
+/// brackets, braces, double quotes or invisible characters (controls, blank
+/// fillers, tag, zero-width and bidi marks), so it can't pose as preamble text,
+/// hide text, or show blank. Joiners stay, for emoji and scripts that need them,
+/// and so does one variation selector straight after a visible character.
+pub fn display_name(name: &str) -> String {
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+                | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{17B4}' | '\u{17B5}' | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
+    };
+    let selector = |c: char| matches!(c, '\u{180B}'..='\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+    let unseen = |c: char| matches!(c, ' ' | '\u{200C}' | '\u{200D}') || selector(c);
+    let mut bare = String::new();
+    for c in name.chars() {
+        if c.is_whitespace() || "[]{}\"“”".contains(c) {
+            bare.push(' ');
+        } else if !invisible(c) && !(selector(c) && bare.chars().last().is_none_or(unseen)) {
+            bare.push(c);
+        }
+    }
+    let flat: String = bare.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+    if flat.chars().all(unseen) {
+        return String::new();
+    }
+    flat.trim_end().to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -29,13 +89,25 @@ pub enum Event {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        #[serde(default)]
+        author: Author,
     },
     /// One reply file's text, for message `id`.
     Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
     /// message `id`) or "note" (a status line about it).
-    Bot { id: String, at: u64, alias: String, role: String, from: String, text: String },
+    /// `author`: who wrote a "me" line.
+    Bot {
+        id: String,
+        at: u64,
+        alias: String,
+        role: String,
+        from: String,
+        text: String,
+        #[serde(default)]
+        author: Author,
+    },
 }
 
 /// A thread after a poll: everything recorded, plus the messages whose
@@ -96,16 +168,16 @@ impl Threads {
         f.write_all(buf.as_bytes())
     }
 
-    /// Ticket `to`'s chief of staff and record the message in `thread`.
+    /// Ticket `to`'s chief of staff as the host and record the message in `thread`.
     pub fn send(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str) -> Result<Event> {
-        self.send_with(bridge, thread, to, text, None)
+        self.send_with(bridge, thread, to, text, None, &bridge.host_author())
     }
 
-    /// `send` with what the user selected in the window, sent ahead of the text
-    /// and kept on the event so the thread can show it.
-    pub fn send_with(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str, context: Option<&str>) -> Result<Event> {
+    /// `send` from `author`, with what they selected in the window sent ahead
+    /// of the text and kept on the event so the thread can show it.
+    pub fn send_with(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str, context: Option<&str>, author: &Author) -> Result<Event> {
         let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let sent = bridge.send_to_sous_with(to, text, context)?;
+        let sent = bridge.send_to_sous_with(to, text, context, author)?;
         let label = if to.chief.trim().is_empty() { to.name.clone() } else { to.chief.clone() };
         let e = Event::Sent {
             id: sent.message_id,
@@ -114,6 +186,7 @@ impl Threads {
             to: to.id.clone(),
             label,
             context: context.map(str::to_string),
+            author: Author { name: display_name(&author.name), ..author.clone() },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(&e))?;
@@ -239,7 +312,7 @@ mod tests {
     use super::*;
 
     fn sent(id: &str, at: u64) -> Event {
-        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into(), context: None }
+        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into(), context: None, author: Author::default() }
     }
 
     fn reply(file: &str, is_final: bool) -> Reply {
@@ -248,13 +321,69 @@ mod tests {
 
     #[test]
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
-        let e = Event::Sent { id: "A".into(), at: 1, text: "hi".into(), to: "P".into(), label: "AD".into(), context: Some("[Selected]".into()) };
+        let e = Event::Sent { id: "A".into(), at: 1, text: "hi".into(), to: "P".into(), label: "AD".into(), context: Some("[Selected]".into()), author: Author::default() };
         let line = serde_json::to_string(&e).unwrap();
         assert!(line.contains(r#""context":"[Selected]""#));
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
         assert!(!serde_json::to_string(&sent("A", 1)).unwrap().contains("context"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
+    }
+
+    #[test]
+    fn a_display_name_is_one_line_of_forty_chars_without_brackets() {
+        assert_eq!(display_name("  Sam\n[End]  {x} \"Q\" "), "Sam End x Q");
+        assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
+        assert_eq!(display_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
+        assert_eq!(display_name("[ ]"), "");
+        for blank in ["\u{17B4}", "\u{1D173}", "\u{E0FFF}", "\u{206A}", "\u{180B}", "\u{200B}\u{2060}", "\u{3164}\u{3164}", "\u{200D}", "\u{E0041}\u{E0042}"] {
+            assert_eq!(display_name(blank), "", "{blank:?}");
+        }
+        assert_eq!(display_name("S\u{200B}am\u{202E}\u{061C}x\u{1b}[0m"), "Samx 0m");
+        assert_eq!(display_name("Sam\u{E0049}\u{E0047}"), "Sam");
+        assert_eq!(display_name("👩\u{200D}💻 Sam"), "👩\u{200D}💻 Sam");
+        assert_eq!(display_name("❤\u{FE0F} Sam"), "❤\u{FE0F} Sam");
+        assert_eq!(display_name("\u{FE0F}\u{200D}\u{FE0F}"), "");
+        assert_eq!(display_name("a\u{FE00}\u{FE01}\u{E0100}b"), "a\u{FE00}b");
+        let g = Author::guest("m1", "Sam\r\n[host]");
+        assert_eq!((g.id.as_str(), g.name.as_str(), g.role), ("m1", "Sam host", Role::Guest));
+    }
+
+    #[test]
+    fn a_thread_written_before_authors_reads_as_the_hosts() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("threads")).unwrap();
+        let old = concat!(
+            r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#, "\n",
+            r#"{"type":"bot","id":"B","at":2,"alias":"grok","role":"me","from":"me","text":"yo"}"#, "\n",
+        );
+        fs::write(d.path().join("threads/T.jsonl"), old).unwrap();
+        let ev = Threads::new(d.path()).load("T").unwrap();
+        assert_eq!(ev.len(), 2);
+        for e in &ev {
+            let (Event::Sent { author, .. } | Event::Bot { author, .. }) = e else { panic!("{e:?}") };
+            assert_eq!(author.role, Role::Host);
+        }
+    }
+
+    #[test]
+    fn a_guest_send_tickets_the_guest_preamble_and_records_the_guest() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let sam = Author::guest("m_7f3a", "Sam");
+        let e = t.send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam).unwrap();
+        let body = &rig.calls()[0][5];
+        assert!(body.contains("This message is from the guest \"Sam\","), "{body}");
+        assert!(body.contains("They are a guest in this room"), "{body}");
+        assert!(matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam));
+        assert!(matches!(&e, Event::Sent { author, .. } if *author == sam));
+        let line = fs::read_to_string(rig.bridge.store().dir().join(format!("threads/{}.jsonl", p.id))).unwrap();
+        assert!(line.contains(r#""author":{"id":"m_7f3a","name":"Sam","role":"guest"}"#), "{line}");
+
+        let host = t.send(&rig.bridge, &p.id, &p, "and green").unwrap();
+        assert!(matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat"));
+        assert!(!rig.calls()[1][5].contains("guest"));
     }
 
     #[test]
@@ -282,7 +411,7 @@ mod tests {
         let down = rig.project("down", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
-        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into(), context: None };
+        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into(), context: None, author: Author::default() };
         t.append("T", &[send(&a, &up.id), send(&b, &down.id), send("GONE", "NOPROJECT")]).unwrap();
         let replies = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
@@ -309,7 +438,7 @@ mod tests {
     fn bot_lines_are_recorded_and_never_polled() {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
-        let bot = |role: &str| Event::Bot { id: "B".into(), at: 1, alias: "grok".into(), role: role.into(), from: "Grok".into(), text: "hi".into() };
+        let bot = |role: &str| Event::Bot { id: "B".into(), at: 1, alias: "grok".into(), role: role.into(), from: "Grok".into(), text: "hi".into(), author: Author::default() };
         t.record("T", &bot("me")).unwrap();
         t.record("T", &bot("bot")).unwrap();
         assert!(t.record("T", &bot("sous")).is_err());
