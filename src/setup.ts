@@ -25,20 +25,22 @@ let signingIn = false;
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 const PENDING = "yoke.setupPending";
 
-/** Load the steps; whether any is left to do (or couldn't be checked, so the error shows). */
+/** Whether this Mac needs setup, after choosing to host (or couldn't be checked, so the error shows).
+ *  Pending from the start, so quitting during the check still resumes it. */
 export async function needsSetup(): Promise<boolean> {
+  localStorage.setItem(PENDING, "1");
   const ok = await refreshSetup();
   const needed = !ok || steps.some((s) => !s.done);
-  if (needed) localStorage.setItem(PENDING, "1");
+  if (!needed) localStorage.removeItem(PENDING);
   return needed;
 }
 
-/** At launch, only a setup left unfinished comes back; it's checked after the window starts. */
+/** At launch, a setup left unfinished comes back until a folder is opened or it is skipped. */
 export async function resumeSetup() {
   if (!localStorage.getItem(PENDING)) return;
-  state.setup = await needsSetup();
-  if (!state.setup) localStorage.removeItem(PENDING);
+  state.setup = true;
   render();
+  await refreshSetup();
 }
 
 export async function refreshSetup(): Promise<boolean> {

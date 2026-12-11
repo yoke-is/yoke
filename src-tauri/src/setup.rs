@@ -104,7 +104,7 @@ pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
         "claude" => {
             let args = ["-c".to_string(), CLAUDE_INSTALLER.to_string()];
             let spec = crate::exec::Spec { program: "/bin/bash", args: &args, cwd: &store::home(), path: &crate::exec::path_for(&[]), stdin: None, timeout: Duration::from_secs(900) };
-            let out = crate::exec::run(spec).map_err(|e| format!("Claude Code's installer: {e:?}"))?;
+            let out = crate::exec::run(spec).map_err(|e| format!("Claude Code's installer: {e}"))?;
             if !out.success() || claude().is_none() {
                 return Err(format!("Claude Code's installer failed: {}", out.stderr.trim()));
             }
@@ -328,6 +328,17 @@ mod tests {
         for dir in ["/opt/homebrew/bin", "/Users/x/go/bin", "/Users/x/.local/bin"] {
             assert!(path.split(':').any(|d| d == dir), "{dir} in {path}");
         }
+    }
+
+    #[test]
+    fn a_failed_config_write_leaves_no_copy_behind() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder where the file should be: the rename fails.
+        let target = d.path().join("claude.json");
+        std::fs::create_dir(&target).unwrap();
+        assert!(write_private(&target, &serde_json::json!({"secret": 1})).is_err());
+        let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("claude.json")]);
     }
 
     #[test]
