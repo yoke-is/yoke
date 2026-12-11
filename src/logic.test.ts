@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   agentRow,
+  beadsLabel,
+  problemDetail,
   isUnreachable,
   kitchenLabel,
   orderAgents,
@@ -47,6 +49,27 @@ describe("agents", () => {
     expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "chief of staff", busy: false, line: "" });
     expect(agentRow(a("app", "eng", "busy", "424d9c61"))).toEqual({ name: "app", role: "eng", busy: true, line: "Working on 424d9c61" });
     expect(agentRow(a("app", "eng", "busy")).line).toBe("Working");
+  });
+});
+
+describe("problemDetail", () => {
+  it("drops the can't-reach prefix the banner already says", () => {
+    expect(problemDetail("imac", "can't reach imac: ssh: timed out")).toBe("ssh: timed out");
+    expect(problemDetail("imac", "Can't reach imac: x")).toBe("x");
+  });
+  it("leaves other messages alone", () => {
+    expect(problemDetail("imac", "can't reach box: x")).toBe("can't reach box: x");
+    expect(problemDetail("imac", "timed out: imac")).toBe("timed out: imac");
+  });
+});
+
+describe("beadsLabel", () => {
+  it("states the plain setup state", () => {
+    expect(beadsLabel("/p", undefined)).toBe("checking…");
+    expect(beadsLabel("/p", true)).toBe("set up");
+    expect(beadsLabel("/p", false)).toBe("not set up");
+    expect(beadsLabel("", false)).toBe("no folder yet");
+    expect(beadsLabel("/p", { kind: "failed", message: "boom" })).toBe("can't check: boom");
   });
 });
 

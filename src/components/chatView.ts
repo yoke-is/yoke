@@ -1,22 +1,28 @@
 import { initBeads, refreshProject, state } from "../app";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isUnreachable, kitchenLabel, type Project, type UiError } from "../logic";
+import { beadsLabel, isUnreachable, kitchenLabel, problemDetail, type Project, type UiError } from "../logic";
 
 /** Mockup A's centred column. The thread and composer arrive with chat (chunk 2). */
 export function chatView(p: Project): HTMLElement {
-  const st = state.status.get(p.id);
-  const problem = st && typeof st === "object" && "kind" in st && isUnreachable(st) ? (st as UiError) : null;
+  const problem = unreachableProblem(p);
   return h(
     "main",
     { class: "chat" },
     problem ? unreachableBanner(p, problem) : null,
-    h(
-      "div",
-      { class: "thread" },
-      h("div", { class: "col" }, state.notice ? h("p", { class: "notice" }, state.notice) : null, facts(p)),
-    ),
+    h("div", { class: "thread" }, h("div", { class: "col" }, noticeLine(), facts(p))),
   );
+}
+
+/** The last action's result; shown in whichever view is open. */
+export function noticeLine(): HTMLElement | null {
+  return state.notice ? h("p", { class: "notice" }, state.notice) : null;
+}
+
+/** The project's kitchen error when it's "can't reach" (or a timeout). */
+export function unreachableProblem(p: Project): UiError | null {
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "kind" in st && isUnreachable(st) ? st : null;
 }
 
 export function unreachableBanner(p: Project, e: UiError): HTMLElement {
@@ -32,15 +38,10 @@ export function unreachableBanner(p: Project, e: UiError): HTMLElement {
   );
 }
 
-/** The error text without a leading "can't reach <host>:" the banner already says. */
-export function problemDetail(host: string, message: string): string {
-  const prefix = `can't reach ${host}:`;
-  return message.toLowerCase().startsWith(prefix) ? message.slice(prefix.length).trim() : message;
-}
-
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
-  const label = beadsLabel(p, beads);
+  const label = beadsLabel(p.folder, beads);
+  const canInit = beads === false && !!p.folder;
   return withContext(
     h(
       "dl",
@@ -54,18 +55,10 @@ function facts(p: Project): HTMLElement {
         "dd",
         {},
         label,
-        beads === false && p.folder
-          ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p))
-          : null,
+        canInit ? " · " : null,
+        canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
     ),
     factsContext(p, label),
   );
-}
-
-function beadsLabel(p: Project, beads: boolean | UiError | undefined): string {
-  if (beads === undefined) return "checking…";
-  if (beads === true) return "set up";
-  if (beads === false) return p.folder ? "not set up · " : "no folder yet";
-  return `can't check: ${beads.message}`;
 }

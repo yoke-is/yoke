@@ -97,3 +97,17 @@ export function toUiError(e: unknown): UiError {
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
 }
+
+/** The error text without a leading "can't reach <host>:" the banner already says. */
+export function problemDetail(host: string, message: string): string {
+  const prefix = `can't reach ${host}:`;
+  return message.toLowerCase().startsWith(prefix) ? message.slice(prefix.length).trim() : message;
+}
+
+/** Plain state of a project's beads setup, for screen and context alike. */
+export function beadsLabel(folder: string, beads: boolean | UiError | undefined): string {
+  if (beads === undefined) return "checking…";
+  if (beads === true) return "set up";
+  if (beads === false) return folder ? "not set up" : "no folder yet";
+  return `can't check: ${beads.message}`;
+}
