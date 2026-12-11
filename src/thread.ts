@@ -1,6 +1,6 @@
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
-import { BEAD_TOKEN, beadIdsIn } from "./boardLogic";
+import { beadIdsIn, beadTokens } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 
@@ -217,7 +217,7 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
 export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   const ids = new Set(known);
   const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
-  for (const [t] of text.matchAll(BEAD_TOKEN)) {
+  for (const t of beadTokens(text)) {
     if (ids.has(t)) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }

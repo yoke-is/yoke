@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
 import { mayNameBeads, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
 
@@ -147,6 +148,10 @@ describe("mayNameBeads", () => {
     expect(mayNameBeads("filed yoke-abc", known)).toBe(true);
     expect(mayNameBeads("a well-known thing", known)).toBe(false);
     expect(mayNameBeads("filed yoke-abc.", known)).toBe(true);
+  });
+  it("reads a hyphenated run after an id as one token, like the chips do", () => {
+    expect(beadIdsIn("filed yoke-abc-style fix", ["yoke-abc"])).toEqual([]);
+    expect(mayNameBeads("filed yoke-abc-style fix", ["yoke-abc"])).toBe(true);
   });
   it("skips ids it already knows", () => {
     expect(mayNameBeads("yoke-7k2.4 is in progress under yoke-7k2", ["yoke-7k2", "yoke-7k2.4"])).toBe(false);
