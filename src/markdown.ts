@@ -15,11 +15,12 @@ export type Block =
   | { kind: "ol"; start: number; items: Inline[][] }
   | { kind: "code"; text: string };
 
-/** The URL if it is http or https, else null. */
+/** The URL if it is a plain http(s) one, else null: the same rules the backend opens by. */
 export function safeHref(href: string): string | null {
+  if (href.length > 4096 || /[\s\x00-\x1f\x7f]/.test(href) || !/^https?:\/\//i.test(href)) return null;
   try {
-    const u = new URL(href);
-    return u.protocol === "http:" || u.protocol === "https:" ? href : null;
+    new URL(href);
+    return href;
   } catch {
     return null;
   }
@@ -40,7 +41,19 @@ function listItem(line: string): Item | null {
   return null;
 }
 
+// Replies are re-rendered on every render; parse each text once.
+const parsed = new Map<string, Block[]>();
+
 export function parseMarkdown(src: string): Block[] {
+  const hit = parsed.get(src);
+  if (hit) return hit;
+  if (parsed.size > 500) parsed.clear();
+  const blocks = parseBlocks(src);
+  parsed.set(src, blocks);
+  return blocks;
+}
+
+function parseBlocks(src: string): Block[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let para: string[] = [];
@@ -61,9 +74,13 @@ export function parseMarkdown(src: string): Block[] {
     const line = lines[i] ?? "";
     if (!line.trim()) {
       flushPara();
-      // A blank line between items of the same list doesn't end it.
-      const next = lines.slice(i + 1).find((l) => l.trim());
-      if (list && !(next && listItem(next)?.kind === list.kind)) flushList();
+      if (list) {
+        // A blank line between items of the same list doesn't end it.
+        let n = i + 1;
+        while (n < lines.length && !(lines[n] ?? "").trim()) n++;
+        const next = lines[n];
+        if (!(next !== undefined && listItem(next)?.kind === list.kind)) flushList();
+      }
       continue;
     }
     const fence = FENCE.exec(line);
@@ -108,28 +125,43 @@ const PUNCT = /[!-/:-@[-`{-~]/;
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-/** Unescaped occurrences of `ch` in `s`. */
-function count(s: string, ch: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === "\\") i++;
-    else if (s[i] === ch) n++;
-  }
-  return n;
+/** Where a backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
+function codeEnd(s: string, at: number, n: number): number {
+  const m = new RegExp(`(?<!\`)\`{${n}}(?!\`)`).exec(s.slice(at + n));
+  return m ? at + n + m.index + n : -1;
 }
 
-/** Where emphasis whose content starts at `start` closes with `delim`, or -1. */
+/**
+ * Where emphasis whose content starts at `start` closes with `delim`, or -1. One forward pass:
+ * escapes and code spans are skipped, and markers of the same kind inside must pair up
+ * ("**b *c***" closes on the last two; a single marker never closes on half of a double one).
+ */
 function closer(s: string, start: number, delim: string): number {
   const ch = delim[0] ?? "*";
-  for (let j = s.indexOf(delim, start + 1); j !== -1; j = s.indexOf(delim, j + 1)) {
-    if (s[j - 1] === "\\" || isSpace(s[j - 1])) continue;
-    if (ch === "_" && isWord(s[j + delim.length])) continue;
-    // Inner markers of the same kind must pair up: "**b *c***" closes on the last two, and a
-    // single marker never closes on half of an inner double one.
-    const inner = count(s.slice(start, j), ch);
-    if (inner % 2 !== 0) continue;
-    if (delim.length === 1 && s[j + 1] === ch) continue;
-    return j;
+  let inner = 0;
+  for (let j = start; j < s.length; j++) {
+    const c = s[j];
+    if (c === "\\") {
+      j++;
+      continue;
+    }
+    if (c === "`") {
+      let n = 1;
+      while (s[j + n] === "`") n++;
+      const end = codeEnd(s, j, n);
+      j = (end === -1 ? j + n : end) - 1;
+      continue;
+    }
+    if (c !== ch) continue;
+    const closes =
+      j > start &&
+      s.startsWith(delim, j) &&
+      !isSpace(s[j - 1]) &&
+      !(ch === "_" && isWord(s[j + delim.length])) &&
+      inner % 2 === 0 &&
+      !(delim.length === 1 && s[j + 1] === ch);
+    if (closes) return j;
+    inner++;
   }
   return -1;
 }
@@ -153,13 +185,13 @@ export function parseInline(s: string): Inline[] {
     if (c === "`") {
       let n = 1;
       while (s[i + n] === "`") n++;
-      const m = new RegExp(`(?<!\`)\`{${n}}(?!\`)`).exec(s.slice(i + n));
-      if (m) {
+      const end = codeEnd(s, i, n);
+      if (end !== -1) {
         flush();
-        let code = s.slice(i + n, i + n + m.index);
+        let code = s.slice(i + n, end - n);
         if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ")) code = code.slice(1, -1);
         out.push({ kind: "code", text: code });
-        i += n + m.index + n;
+        i = end;
       } else {
         buf += "`".repeat(n);
         i += n;

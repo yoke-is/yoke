@@ -63,6 +63,19 @@ describe("parseMarkdown inline", () => {
     ]);
   });
 
+  it("doesn't close emphasis inside a code span", () => {
+    expect(inline("*use `a*b` here*")).toEqual([
+      { kind: "em", children: [text("use "), { kind: "code", text: "a*b" }, text(" here")] },
+    ]);
+  });
+
+  it("stays fast on many unpaired markers", () => {
+    const long = "*foo " + "**bold** ".repeat(5000);
+    const t = performance.now();
+    inline(long);
+    expect(performance.now() - t).toBeLessThan(500);
+  });
+
   it("leaves snake_case, lone stars and unclosed markers as text", () => {
     expect(inline("snake_case_name and 2 * 3 and **open")).toEqual([text("snake_case_name and 2 * 3 and **open")]);
   });
@@ -90,7 +103,8 @@ describe("safeHref", () => {
   it("allows only http and https", () => {
     expect(safeHref("https://yoke.is/a?b=1")).toBe("https://yoke.is/a?b=1");
     expect(safeHref("http://localhost:1420/")).toBe("http://localhost:1420/");
-    for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc", "/relative", "mailto:a@b", "JAVASCRIPT:x"]) {
+    expect(safeHref("https://x.test/" + "a".repeat(4096))).toBeNull();
+    for (const bad of ["\x01https://x.test", "https://x.test/a\u0000b", " https://x.test", "javascript:alert(1)", "data:text/html,x", "file:///etc", "/relative", "mailto:a@b", "JAVASCRIPT:x"]) {
       expect(safeHref(bad)).toBeNull();
     }
   });

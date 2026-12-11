@@ -27,10 +27,15 @@ function inline(x: Inline, decorate: Decorate): Child[] {
     case "em":
       return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate)))];
     case "link": {
-      const a = h("a", { href: x.href, title: x.href }, ...x.children.flatMap((c) => inline(c, (t) => [t])));
+      // No href: the webview then has no URL to open in this window (context menu, drag).
+      const a = h("a", { role: "link", tabindex: "0", "data-href": x.href, title: x.href }, ...x.children.flatMap((c) => inline(c, (t) => [t])));
+      const open = () => void call("open_url", { url: x.href }).catch((err) => console.error("open link", err));
       a.addEventListener("click", (e) => {
         e.preventDefault();
-        void call("open_url", { url: x.href }).catch((err) => console.error("open link", err));
+        open();
+      });
+      a.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") open();
       });
       return [a];
     }
