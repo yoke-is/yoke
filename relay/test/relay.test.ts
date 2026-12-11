@@ -371,11 +371,13 @@ describe("sockets", () => {
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
       const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
       await relay.webSocketMessage(sock, "not json"); // the relay starts closing this socket
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "send", body: "while closing" }));
       const res = await relay.fetch(
         new Request(`https://room/members/${g.member}`, { method: "DELETE", headers: { authorization: `Bearer ${hostToken}` } }),
       );
       expect(res.status).toBe(204);
       expect((sock.deserializeAttachment() as Msg).member).toBeUndefined();
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "send", body: "after revoke" }));
     });
     await host.quiet();
   });
