@@ -235,7 +235,17 @@ mod tests {
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1500), "{took:?}");
+        // One second per pipe would take two.
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1900), "{took:?}");
+    }
+
+    #[test]
+    fn closed_pipes_return_at_once() {
+        let closed = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(true))) };
+        let (a, b) = (closed(), closed());
+        let started = std::time::Instant::now();
+        settle(&[&a, &b]);
+        assert!(started.elapsed() < Duration::from_millis(300));
     }
 
     #[test]
