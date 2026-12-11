@@ -37,6 +37,7 @@ const unreadable = new Set<string>();
 
 async function run(p: Project, f: () => Promise<RoomView | null | void>) {
   notes.delete(p.id);
+  unreadable.delete(p.id);
   try {
     const v = await f();
     if (v !== undefined) rooms.set(p.id, v);

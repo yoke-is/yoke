@@ -73,12 +73,16 @@ impl Rooms {
     pub fn start_saved(&self, notify: Notify) {
         let _ = self.notify.set(notify);
         let projects = self.bridge.store().load_projects();
-        if !matches!(projects, Ok(Some(_))) {
-            eprintln!("yoke: the project list couldn't be read, so no room was connected; opening one resumes it");
+        if let Err(e) = &projects {
+            eprintln!("yoke: the project list couldn't be read ({e}), so no room was connected; opening one resumes it");
         }
         let (start, close) = saved(&self.dir, projects);
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         for h in start {
-            self.start(h);
+            // One `create` resumed meanwhile stays.
+            if self.live(&h.room.project).is_none() {
+                self.start(h);
+            }
         }
         for mut h in close {
             std::thread::spawn(move || {
@@ -188,7 +192,10 @@ impl Rooms {
     /// `removed` project the connection stops anyway, and the next launch
     /// finishes the close.
     pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
+        let one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let Some((room, _, _)) = self.live(project) else {
+            // Held throughout, so a `create` can't resume this record meanwhile.
+            let _one = one;
             // Not running: a readable record is closed on the relay. An unreadable
             // one is forgotten only on the host's confirmed "Forget saved room";
             // a removed project's is kept, so a later launch can try again.
@@ -199,6 +206,7 @@ impl Rooms {
                 Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
             };
         };
+        drop(one);
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         let api = Api::new(&h.room);
         let told = h.shut(&api, removed);
