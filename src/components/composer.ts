@@ -21,6 +21,8 @@ interface Choice {
 }
 
 function choicesFor(query: string): Choice[] {
+  // A guest's messages all go to the room's sous; @-bots are the host's (D9).
+  if (state.role === "guest") return [];
   const kitchens = completions(query, mentionables(state.projects)).map((c) => ({
     insert: `@${c.handle} `,
     name: `@${c.handle}`,

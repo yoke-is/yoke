@@ -242,7 +242,7 @@ impl HostRoom {
         self.out("presence", "host", &serde_json::json!({"host": "online"}))
     }
 
-    fn ack(&self, id: &str, ack: &Ack) -> Frame {
+    pub(crate) fn ack(&self, id: &str, ack: &Ack) -> Frame {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
@@ -396,6 +396,8 @@ impl HostRoom {
             return (Vec::new(), Err("not a member of this room".into()));
         };
         m.admitted = true;
+        // A guest admitted after the last snapshot left the relay's backlog still gets one.
+        self.forget_snapshots();
         self.persist();
         if self.room.hold {
             let ids: Vec<String> = self.room.held.iter().filter(|h| h.member == member).map(|h| h.id.clone()).collect();
@@ -516,6 +518,11 @@ impl HostRoom {
         self.room.shown = events.len();
         self.persist();
         out
+    }
+
+    /// Send both snapshots again at the next round, changed or not.
+    pub fn forget_snapshots(&mut self) {
+        self.room.snapshots.clear();
     }
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.
@@ -677,8 +684,17 @@ impl Sous for AppSous<'_> {
     }
     fn agents(&self) -> Result<serde_json::Value, String> {
         let st = self.bridge.status(&self.project()?).map_err(|e| e.to_string())?;
-        serde_json::to_value(st).map_err(|e| e.to_string())
+        Ok(shared_agents(st))
     }
+}
+
+/// The agents snapshot guests see. It holds nothing that changes while an
+/// agent just keeps working, so an unchanged board sends no new frame and the
+/// relay's backlog stays room for the thread.
+/// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
+fn shared_agents(mut st: crate::bridge::KitchenStatus) -> serde_json::Value {
+    st.agents.iter_mut().for_each(|a| a.active_seconds = None);
+    serde_json::to_value(st).unwrap_or_default()
 }
 
 /// A new room's key and record. `shown`: the thread's length now; what was
@@ -793,6 +809,21 @@ pub(crate) mod tests {
         fn drop_invite(&self, id: &str) -> Result<(), String> {
             self.revoke(id)
         }
+    }
+
+    #[test]
+    fn a_busy_agent_that_is_still_busy_sends_no_new_agents_frame() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let busy = |secs: u64| {
+            let a: crate::bridge::AgentState = serde_json::from_value(serde_json::json!({
+                "name": "eng", "role": "cook", "state": "busy", "active": "T1", "active_seconds": secs
+            }))
+            .unwrap();
+            crate::bridge::KitchenStatus { kitchen_id: "k".into(), agents: vec![a] }
+        };
+        assert!(h.snapshot("agents", &shared_agents(busy(10))).is_some());
+        assert!(h.snapshot("agents", &shared_agents(busy(70))).is_none(), "only the clock moved");
     }
 
     #[test]

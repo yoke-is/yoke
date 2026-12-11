@@ -19,6 +19,21 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
   return b;
 }
 
+/**
+ * Run `f`, which may replace the element holding focus with itself elsewhere,
+ * and give focus and caret back to it if it is still on the page.
+ */
+export function keepingFocus(f: () => void) {
+  const el = document.activeElement;
+  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+  const caret = field ? [field.selectionStart, field.selectionEnd] : null;
+  f();
+  if (field && caret && field.isConnected && field !== document.activeElement) {
+    field.focus();
+    field.setSelectionRange(caret[0], caret[1]);
+  }
+}
+
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {
   return h("img", { src, class: cls, alt });
 }

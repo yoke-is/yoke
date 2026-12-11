@@ -16,12 +16,15 @@ use tungstenite::Message;
 pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
 const TICK: Duration = Duration::from_secs(4);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
+/// Unchanged snapshots go again this often (and on each connection), well
+/// inside the relay's backlog, so a guest back from days away isn't left stale.
+const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
-/// "host gone" window (15 s).
+/// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -193,9 +196,9 @@ pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: 
     }
 }
 
-type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
-fn connect(url: &str) -> Result<Socket, String> {
+pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
     let host = uri.host().ok_or("bad relay address")?;
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
@@ -249,6 +252,7 @@ fn session(
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
     let mut present = Instant::now();
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
+    let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -266,6 +270,11 @@ fn session(
             if let Err(e) = ws.send(presence()) {
                 return end(greeted, Err(e.to_string()));
             }
+        }
+        if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
+            resnapped = Instant::now();
+            lock().forget_snapshots();
+            snapped = Instant::now() - SNAPSHOT_EVERY;
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;

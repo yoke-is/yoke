@@ -20,7 +20,33 @@ export type Mode =
   | { kind: "confirm-remove"; id: string }
   | { kind: "settings" };
 
+/** A guest's joined room, as the backend reports it. */
+export interface Pending {
+  id: string;
+  text: string;
+  context?: string;
+  at: number;
+  ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
+}
+export interface GuestView {
+  room: string;
+  member: string;
+  name: string;
+  connected: boolean;
+  host_online: boolean;
+  admitted: boolean;
+  removed: boolean;
+  problem: string | null;
+  /** Beads the host's snapshot left out to fit. */
+  omitted_beads: number;
+  outbox: Pending[];
+}
+
 export const state = {
+  /** What this copy of Yoke is: it hosts projects, is a guest in a room, or hasn't chosen yet. */
+  role: "host" as "host" | "guest" | "fresh",
+  /** The joined room, for a guest. */
+  joined: null as GuestView | null,
   projects: [] as Project[],
   /** False until the first project list (or its error) arrives. */
   loaded: false,
