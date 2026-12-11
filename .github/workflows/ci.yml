@@ -31,6 +31,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run check:bundle
   build-and-test:
     name: build-and-test (${{ matrix.name }})
     runs-on: macos-latest

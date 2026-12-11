@@ -57,6 +57,7 @@ page hands it to the app as `yoke://join/<room>#k=…&i=…`.
 A guest who has redeemed but not been admitted can send `send` frames (the host
 holds them) and receives nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
-`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"not_admitted"}`.
+`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"not_admitted"|"held_full"}`;
+a held member may have at most 20 `send` frames waiting.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller.
