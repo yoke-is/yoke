@@ -47,7 +47,8 @@ class Board {
   private filter: string | null = null;
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   private timer: number | undefined;
-  private inflight = false;
+  /** The poll in flight, if any; only its owner clears it. */
+  private inflight: object | null = null;
   private stopped = false;
   /** `bd init` is running: polls pause and the button stays disabled. */
   private initing = false;
@@ -77,7 +78,8 @@ class Board {
 
   async refresh() {
     if (this.inflight || this.stopped || this.initing) return;
-    this.inflight = true;
+    const token = {};
+    this.inflight = token;
     const gen = this.generation;
     try {
       const beads = await this.call<Bead[]>("beads_list", { id: this.project.id });
@@ -93,7 +95,7 @@ class Board {
       this.error = err;
       if (!same) this.render();
     } finally {
-      this.inflight = false;
+      if (this.inflight === token) this.inflight = null;
     }
   }
 
@@ -282,7 +284,8 @@ class Board {
           this.error = null;
           this.beads = undefined;
           this.generation += 1;
-          this.inflight = false;
+          // The stale poll's result is dropped; let a fresh one start now.
+          this.inflight = null;
         }
         this.render();
         if (ok) this.refresh();

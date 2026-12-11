@@ -92,16 +92,19 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     Ok(out.stdout)
 }
 
-/// The first JSON array in `bd`'s output that parses, read from the start of
-/// a line beginning with `[` up to where the array ends: notice lines before
-/// or after it may hold brackets. `bd` prints nothing (or `null`) when there
-/// are no beads. Errors name what `bd` printed, or serde's reason.
+/// The JSON array in `bd`'s output, read from the start of a line beginning
+/// with `[` up to where the array ends: notice lines before or after it may
+/// hold brackets. The first non-empty array that parses wins (a notice like
+/// `[] nothing to import` can't hide the real one). `bd` prints nothing (or
+/// `null`) when there are no beads. Errors give serde's reason for the last
+/// candidate, which is the array when notices come first.
 fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Result<Vec<T>> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return Ok(Vec::new());
     }
-    let mut first_err = None;
+    let mut last_err = None;
+    let mut empty = false;
     let mut offset = 0;
     for line in trimmed.split_inclusive('\n') {
         let start = offset + (line.len() - line.trim_start().len());
@@ -111,14 +114,16 @@ fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Resu
         }
         let mut values = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Vec<T>>();
         match values.next() {
+            Some(Ok(v)) if v.is_empty() => empty = true,
             Some(Ok(v)) => return Ok(v),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-            }
+            Some(Err(e)) => last_err = Some(e),
             None => {}
         }
     }
-    Err(match first_err {
+    if empty {
+        return Ok(Vec::new());
+    }
+    Err(match last_err {
         Some(e) => BridgeError::Parse(format!("{what} json: {e}")),
         None => BridgeError::Parse(format!("{what}: {}", first_line(trimmed))),
     })
@@ -211,6 +216,11 @@ mod tests {
         // A broken array reports serde's reason, not just bd's first line.
         let broken = parse_list("[\n  {\"id\": \"a\",\n").unwrap_err();
         assert!(broken.to_string().contains("bd json:"), "{broken}");
+        let behind = parse_list("[warn] auto-import skipped\n[\n  {\"id\": \"a\",\n").unwrap_err();
+        assert!(behind.to_string().contains("EOF while parsing"), "{behind}");
+        let empty_notice = format!("[] nothing to import\n{LIST}\n");
+        assert_eq!(parse_list(&empty_notice).unwrap().len(), 4);
+        assert!(parse_list("[]\n").unwrap().is_empty());
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("null\n").unwrap().is_empty());
         assert!(parse_list("[]").unwrap().is_empty());
