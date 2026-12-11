@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
-vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) });
+vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { installAll, needsSetup, setupView } = await import("./setup");
+const { installAll, needsSetup, resumeSetup, setupView } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
@@ -46,10 +46,17 @@ describe("host setup", () => {
     expect(await needsSetup()).toBe(true);
   });
 
-  it("isn't offered again once finished or skipped", async () => {
+  it("comes back at launch only while unfinished, and never for a host who skipped it", async () => {
     app.call.mockResolvedValue(steps({}));
-    const skip = [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Skip")!;
-    skip.click();
-    expect(await needsSetup()).toBe(false);
+    stored.clear();
+    app.state.setup = false;
+    await resumeSetup();
+    expect(app.state.setup).toBe(false); // a host that never started setup isn't shown it
+    expect(await needsSetup()).toBe(true);
+    await resumeSetup();
+    expect(app.state.setup).toBe(true); // started, not finished: shown again
+    [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Skip")!.click();
+    await resumeSetup();
+    expect(app.state.setup).toBe(false);
   });
 });
