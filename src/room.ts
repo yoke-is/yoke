@@ -150,7 +150,12 @@ export function roomFacts(p: Project): HTMLElement {
         // What goes to the sous ahead of the text: the host approves all of it.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
+        admitted(x.member)
+          ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link")
+          : r.members.some((m) => m.id === x.member)
+            ? "waiting for Admit"
+            : // Joined since the member list was last read.
+              h("span", {}, "waiting for Admit · ", button("Check for guests", () => act(p, "refresh"), "link")),
         " · ",
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
       ),
