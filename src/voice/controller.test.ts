@@ -476,6 +476,22 @@ describe("handing off to another conversation", () => {
   });
 });
 
+describe("releasing the mic to another composer", () => {
+  it("keeps the last words and leaves the mic closed once it resolves", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "partial", text: "What is" });
+    const released = c.release();
+    await flush();
+    fb.emit({ type: "partial", text: "this card?" });
+    fb.emit({ type: "final", text: "" });
+    expect(await released).toBe("What is this card?");
+    await flush();
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(1);
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+    expect(c.view().listening).toBe(false);
+  });
+});
+
 describe("one send at a time", () => {
   it("queues a send asked for while one is in flight", async () => {
     const fb = fakeBackend();

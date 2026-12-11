@@ -1,0 +1,82 @@
+import { describe as group, expect, it } from "vitest";
+import type { YokeContext } from "../context";
+import { contextBlock, describe, intersects, isDrag, parseContextBlock, pick, rectOf, selectionTag } from "./selection";
+
+const bead: YokeContext = { kind: "bead", id: "yoke-7k2.6", title: "Scale the countdown", status: "open", column: "backlog", epic: "Voice composer", assignee: null };
+const add: YokeContext = { kind: "control", purpose: "Add a project to Yoke" };
+const view: YokeContext = { kind: "view", view: "board", project: "Yoke" };
+
+group("the gesture", () => {
+  it("is a click up to 6 px of travel and a drag past it", () => {
+    expect(isDrag({ x: 0, y: 0 }, { x: 6, y: 0 })).toBe(false);
+    expect(isDrag({ x: 0, y: 0 }, { x: 4, y: 4 })).toBe(false);
+    expect(isDrag({ x: 0, y: 0 }, { x: 5, y: 5 })).toBe(true);
+  });
+  it("draws the same rectangle whichever way it's dragged", () => {
+    const r = { left: 10, top: 20, right: 50, bottom: 80 };
+    expect(rectOf({ x: 10, y: 20 }, { x: 50, y: 80 })).toEqual(r);
+    expect(rectOf({ x: 50, y: 80 }, { x: 10, y: 20 })).toEqual(r);
+  });
+  it("counts overlap and touching edges, not near misses", () => {
+    const a = { left: 0, top: 0, right: 10, bottom: 10 };
+    expect(intersects(a, { left: 5, top: 5, right: 20, bottom: 20 })).toBe(true);
+    expect(intersects(a, { left: 10, top: 0, right: 20, bottom: 10 })).toBe(true);
+    expect(intersects(a, { left: 11, top: 0, right: 20, bottom: 10 })).toBe(false);
+  });
+});
+
+group("picking what was selected", () => {
+  const sel = { left: 100, top: 100, right: 200, bottom: 150 };
+  const at = (left: number, top: number, w = 50, h = 20) => ({ left, top, right: left + w, bottom: top + h });
+  it("keeps covered elements in order, without hidden ones or repeats", () => {
+    const got = pick(
+      [
+        { rect: { left: 0, top: 0, right: 1000, bottom: 800 }, ctx: view },
+        { rect: at(120, 110), ctx: bead },
+        { rect: at(400, 110), ctx: add },
+        { rect: at(130, 120, 0, 0), ctx: add },
+        { rect: at(140, 130), ctx: { ...bead } },
+      ],
+      sel,
+    );
+    expect(got).toEqual([view, bead]);
+  });
+  it("stops at the cap", () => {
+    const many = Array.from({ length: 10 }, (_, i) => ({ rect: at(110, 110), ctx: { kind: "control", purpose: `b${i}` } as YokeContext }));
+    expect(pick(many, sel, 3)).toHaveLength(3);
+  });
+});
+
+group("the context block", () => {
+  it("says what it is and lists one element per line", () => {
+    expect(contextBlock([bead, add], "Project “Yoke”, board view")).toBe(
+      [
+        "[Selected in Yoke]",
+        "Project “Yoke”, board view: the user dragged a box over part of the Yoke window and is asking about what it covers.",
+        "Each line below is one element under the box, as Yoke describes it (no screenshot):",
+        JSON.stringify(bead),
+        JSON.stringify(add),
+        "[End of selection]",
+      ].join("\n"),
+    );
+  });
+  it("reads back to the same elements", () => {
+    expect(parseContextBlock(contextBlock([bead, add], "x"))).toEqual([bead, add]);
+  });
+  it("reads nothing from text that isn't a block", () => {
+    expect(parseContextBlock(undefined)).toEqual([]);
+    expect(parseContextBlock('{"kind":"view"}')).toEqual([]);
+  });
+});
+
+group("the tag", () => {
+  it("names the most specific elements first and counts the rest", () => {
+    expect(selectionTag([view, add, bead])).toBe("yoke-7k2.6 Scale the countdown · Add a project to Yoke +1 more");
+    expect(selectionTag([add])).toBe("Add a project to Yoke");
+    expect(selectionTag([])).toBe("nothing with a description");
+  });
+  it("shortens long text", () => {
+    const msg: YokeContext = { kind: "chat-message", project: "Yoke", id: "m", from: "me", to: "AD", text: "a ".repeat(60) };
+    expect(describe(msg).length).toBeLessThanOrEqual(38);
+  });
+});

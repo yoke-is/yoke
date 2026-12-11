@@ -14,9 +14,25 @@ pub fn render(id: &str, user: &str, text: &str) -> String {
         .replace("{{text}}", text.trim_end())
 }
 
+/// The message text with a selection's context block ahead of it, as the
+/// sous reads it after the preamble. No block (or a blank one): the text alone.
+pub fn with_context(context: Option<&str>, text: &str) -> String {
+    match context.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => format!("{c}\n\n{}", text.trim_start()),
+        None => text.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_goes_ahead_of_the_text() {
+        assert_eq!(with_context(Some("[Selected]\nx\n"), "what is this?"), "[Selected]\nx\n\nwhat is this?");
+        assert_eq!(with_context(Some("  \n"), "hi"), "hi");
+        assert_eq!(with_context(None, "hi"), "hi");
+    }
 
     #[test]
     fn names_the_reply_file_and_version() {

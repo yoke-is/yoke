@@ -13,7 +13,9 @@ export type YokeContext =
   | { kind: "view"; view: View; project: string }
   | { kind: "project-facts"; project: string; chief_of_staff: string; folder: string; beads: string }
   | { kind: "status"; project: string; problem: string }
-  | { kind: "chat-message"; project: string; id: string; from: string; to: string; text: string };
+  | { kind: "chat-message"; project: string; id: string; from: string; to: string; text: string }
+  | { kind: "bead"; id: string; title: string; status: string; column: string; epic: string | null; assignee: string | null }
+  | { kind: "epic"; id: string; title: string; done: number; total: number; blocked: number };
 
 export const CONTEXT_ATTR = "data-yoke-context";
 
@@ -52,6 +54,19 @@ export function factsContext(p: Project, beads: string): YokeContext {
     folder: p.folder,
     beads,
   };
+}
+
+/** A task card on the board; `column` is the lane it shows in, `epic` its epic's title. */
+export function beadContext(
+  b: { id: string; title: string; status: string; assignee: string | null },
+  column: string,
+  epic: string | null,
+): YokeContext {
+  return { kind: "bead", id: b.id, title: b.title, status: b.status, column, epic, assignee: b.assignee };
+}
+
+export function epicContext(e: { id: string; title: string }, done: number, total: number, blocked: number): YokeContext {
+  return { kind: "epic", id: e.id, title: e.title, done, total, blocked };
 }
 
 /** Stamp `ctx` on `el` and return `el`, so it can wrap a constructor call. */

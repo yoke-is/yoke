@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentContext, controlContext, factsContext, projectContext, readContext, withContext, CONTEXT_ATTR } from "./context";
+import { agentContext, beadContext, epicContext, controlContext, factsContext, projectContext, readContext, withContext, CONTEXT_ATTR } from "./context";
 import type { Project } from "./logic";
 
 const p: Project = { id: "01P", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "yoke" } };
@@ -22,6 +22,17 @@ describe("context builders", () => {
     expect(factsContext(p, "set up")).toEqual({
       kind: "project-facts", project: "Yoke", chief_of_staff: "sous of yoke on this Mac", folder: "/work/yoke", beads: "set up",
     });
+  });
+});
+
+describe("board context", () => {
+  it("describes a card with its lane, epic and assignee", () => {
+    expect(beadContext({ id: "y-1.2", title: "Do it", status: "open", assignee: null }, "blocked", "Voice")).toEqual({
+      kind: "bead", id: "y-1.2", title: "Do it", status: "open", column: "blocked", epic: "Voice", assignee: null,
+    });
+  });
+  it("describes an epic with its progress", () => {
+    expect(epicContext({ id: "y-1", title: "Voice" }, 1, 4, 1)).toEqual({ kind: "epic", id: "y-1", title: "Voice", done: 1, total: 4, blocked: 1 });
   });
 });
 

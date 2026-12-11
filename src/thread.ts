@@ -5,7 +5,8 @@ import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 
 export type ChatEvent =
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string }
+  /** `context`: what the user had selected in the window, sent ahead of `text`. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
   | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string };
@@ -32,6 +33,8 @@ export interface Turn {
   answered: boolean;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
+  /** The selection's context block, for a message sent from a drag. */
+  context?: string;
 }
 
 /** After this long with no answer the thread says so and offers "Ask again". */
@@ -43,6 +46,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   for (const e of events) {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false };
+      if (e.context) t.context = e.context;
       byId.set(e.id, t);
       out.push(t);
     } else if (e.type === "bot" && e.role === "me") {

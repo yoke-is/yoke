@@ -87,19 +87,22 @@ export async function loadThreads(projects: Project[]) {
   render();
 }
 
-/** Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of staff). */
-export async function sendMessage(p: Project, text: string): Promise<boolean> {
+/**
+ * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
+ * staff). `context` (a selection's block) goes ahead of the text.
+ */
+export async function sendMessage(p: Project, text: string, context?: string): Promise<boolean> {
   let t = route(text, p, state.projects, chat.bots);
   if (t.kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
     t = route(text, p, state.projects, chat.bots);
   }
-  if (t.kind === "kitchen") return sendTo(p, t.project, text);
+  if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
-  else return sendBot(p, t.alias, t.body, text);
+  else return sendBot(p, t.alias, context ? `${context}\n\n${t.body}` : t.body, text);
   render();
   return false;
 }
@@ -151,13 +154,13 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
 
 /** Send the same text again to the same chief of staff. */
 export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text);
+  void sendTo(p, t.to, t.text, t.context);
 }
 
-async function sendTo(p: Project, to: string, text: string): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    const e = await call<ChatEvent>("chat_send", { id: p.id, to, text });
+    const e = await call<ChatEvent>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
     chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
     render();
     if (to !== p.id) refreshProject(to);

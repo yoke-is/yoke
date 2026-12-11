@@ -407,6 +407,12 @@ impl KitchenBridge {
     /// Ticket the project's chief of staff with `text`; returns the message id
     /// whose reply file to poll for.
     pub fn send_to_sous(&self, project: &Project, text: &str) -> Result<Sent> {
+        self.send_to_sous_with(project, text, None)
+    }
+
+    /// `send_to_sous` with an optional context block (what the user selected
+    /// in the window) placed ahead of the text.
+    pub fn send_to_sous_with(&self, project: &Project, text: &str, context: Option<&str>) -> Result<Sent> {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
@@ -414,7 +420,7 @@ impl KitchenBridge {
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
         let user = self.config.lock().unwrap().user_name.clone();
-        let body = preamble::render(&id, &user, text);
+        let body = preamble::render(&id, &user, &preamble::with_context(context, text));
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
             message_id: id,
@@ -1032,6 +1038,15 @@ HOME={home} exec /bin/sh -s
             assert!(body.contains("from Pat"));
             assert!(body.ends_with("it's $HOME `x`\nline two\n"), "host {host}: {body:?}");
         }
+    }
+
+    #[test]
+    fn a_context_block_sits_between_the_preamble_and_the_text() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        rig.bridge.send_to_sous_with(&p, "what is this?", Some("[Selected in Yoke]\n{\"id\":\"x-1\"}")).unwrap();
+        let body = &rig.calls()[0][5];
+        assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
     }
 
     #[test]

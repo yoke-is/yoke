@@ -11,6 +11,7 @@ import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { toolbar } from "./components/toolbar";
+import { installDragToChat } from "./drag/gesture";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -54,4 +55,5 @@ window.addEventListener("focus", () => {
 
 loadProjects();
 startPolling();
+installDragToChat();
 setInterval(tickClocks, 1000);

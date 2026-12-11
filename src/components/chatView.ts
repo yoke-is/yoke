@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
+import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
@@ -60,6 +61,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   const mine = h(
     "div",
     { class: "msg me" },
+    t.context ? selectionTagLine(t.context) : null,
     h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
   );
   f.append(withContext(mine, { kind: "chat-message", project: p.name, id: t.id, from: "me", to: t.label, text: t.text }));

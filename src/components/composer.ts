@@ -45,8 +45,11 @@ let current: Project | null = null;
 let shown: Project | null = null;
 let switching = false;
 const drafts = new Map<string, string>();
+/** Another composer (drag to chat) has the mic: this one is torn down until `unparkComposer`. */
+let parked = false;
 
 export function composer(p: Project): HTMLElement {
+  if (parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
   if (!current) take(built, p);
@@ -83,6 +86,33 @@ async function switchTo(b: Built) {
     b.note.hidden = true;
     b.vc.setDisabled(false);
   }
+}
+
+/**
+ * Hand the mic to another composer: keep this one's words in its project's
+ * draft (waiting for any still being transcribed), then tear it down so two
+ * composers never listen or hear ⌘ at once.
+ */
+export async function parkComposer(): Promise<void> {
+  if (parked) return;
+  parked = true;
+  // A project switch in progress still writes to the built composer.
+  while (switching) await new Promise((r) => setTimeout(r, 50));
+  const b = built;
+  if (!b) return;
+  built = null;
+  const p = current;
+  current = null;
+  const words = await b.vc.controller.release();
+  if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
+  b.vc.destroy();
+}
+
+/** Bring the main composer back (built afresh on the next render). */
+export function unparkComposer() {
+  if (!parked) return;
+  parked = false;
+  render();
 }
 
 /** Forget drafts of projects that are gone. */

@@ -13,6 +13,7 @@ import {
   type BeadDetail,
   type EpicSummary,
 } from "./boardLogic";
+import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -180,7 +181,7 @@ class Board {
         class: `epic${on ? " on" : ""}`,
         "aria-pressed": String(on),
         title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
-        "data-yoke-context": JSON.stringify({ kind: "epic", id: s.epic.id, title: s.epic.title, done: s.done, total: s.total, blocked: s.blocked }),
+        [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
       h("p", { class: "t" }, s.epic.title),
       h("div", { class: "p", "aria-hidden": "true" }, ...s.segments.map((seg) => h("i", { class: seg }))),
@@ -195,7 +196,8 @@ class Board {
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const live = b.status === "in_progress";
-    const blocked = columnOf(b, byId) === "blocked";
+    const column = columnOf(b, byId);
+    const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
     const el = h(
       "button",
@@ -203,7 +205,7 @@ class Board {
         type: "button",
         class: `card${live && !blocked ? " live" : ""}`,
         "data-bead": b.id,
-        "data-yoke-context": JSON.stringify({ kind: "bead", id: b.id, title: b.title, status: b.status, epic: epic?.title ?? null }),
+        [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("p", { class: "t" }, b.title || b.id),
       blocked ? h("p", { class: "why" }, blockedWhy(b, byId)) : null,

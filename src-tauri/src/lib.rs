@@ -105,13 +105,21 @@ async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: Stri
     blocking(&b, move |_| Ok(t.load(&id)?)).await
 }
 
-/// Send `text` in project `id`'s thread to project `to`'s chief of staff.
+/// Send `text` in project `id`'s thread to project `to`'s chief of staff,
+/// with `context` (what was selected in the window) ahead of it if given.
 #[tauri::command]
-async fn chat_send(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String, to: String, text: String) -> R<Event> {
+async fn chat_send(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    to: String,
+    text: String,
+    context: Option<String>,
+) -> R<Event> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        Ok(t.send(b, &id, &b.store().get_project(&to)?, &text)?)
+        Ok(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref())?)
     })
     .await
 }

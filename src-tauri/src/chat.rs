@@ -20,7 +20,16 @@ const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// A message from the human. `to` is the project whose chief of staff got it.
-    Sent { id: String, at: u64, text: String, to: String, label: String },
+    /// `context`: the block describing what the user had selected, sent ahead of `text`.
+    Sent {
+        id: String,
+        at: u64,
+        text: String,
+        to: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+    },
     /// One reply file's text, for message `id`.
     Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
@@ -89,9 +98,23 @@ impl Threads {
 
     /// Ticket `to`'s chief of staff and record the message in `thread`.
     pub fn send(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str) -> Result<Event> {
-        let sent = bridge.send_to_sous(to, text)?;
+        self.send_with(bridge, thread, to, text, None)
+    }
+
+    /// `send` with what the user selected in the window, sent ahead of the text
+    /// and kept on the event so the thread can show it.
+    pub fn send_with(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str, context: Option<&str>) -> Result<Event> {
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+        let sent = bridge.send_to_sous_with(to, text, context)?;
         let label = if to.chief.trim().is_empty() { to.name.clone() } else { to.chief.clone() };
-        let e = Event::Sent { id: sent.message_id, at: now_ms(), text: text.to_string(), to: to.id.clone(), label };
+        let e = Event::Sent {
+            id: sent.message_id,
+            at: now_ms(),
+            text: text.to_string(),
+            to: to.id.clone(),
+            label,
+            context: context.map(str::to_string),
+        };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(&e))?;
         Ok(e)
@@ -216,11 +239,22 @@ mod tests {
     use super::*;
 
     fn sent(id: &str, at: u64) -> Event {
-        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into() }
+        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into(), context: None }
     }
 
     fn reply(file: &str, is_final: bool) -> Reply {
         Reply { file: file.into(), seq: if is_final { None } else { Some(1) }, is_final, text: "ok".into() }
+    }
+
+    #[test]
+    fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
+        let e = Event::Sent { id: "A".into(), at: 1, text: "hi".into(), to: "P".into(), label: "AD".into(), context: Some("[Selected]".into()) };
+        let line = serde_json::to_string(&e).unwrap();
+        assert!(line.contains(r#""context":"[Selected]""#));
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
+        assert!(!serde_json::to_string(&sent("A", 1)).unwrap().contains("context"));
+        let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
+        assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
     }
 
     #[test]
@@ -248,7 +282,7 @@ mod tests {
         let down = rig.project("down", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
-        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into() };
+        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into(), context: None };
         t.append("T", &[send(&a, &up.id), send(&b, &down.id), send("GONE", "NOPROJECT")]).unwrap();
         let replies = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();

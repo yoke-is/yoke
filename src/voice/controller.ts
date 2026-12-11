@@ -253,6 +253,20 @@ export class VoiceController {
     return draft;
   }
 
+  /**
+   * For a composer giving the mic to another one: like `handOff()`, but the mic is not
+   * reopened, and this resolves only once it is closed, so the next composer can open it.
+   * The controller is destroyed after. Returns the draft.
+   */
+  async release(): Promise<string> {
+    // Set first: nothing reopens the mic from here (`wantMic`), and nothing re-renders.
+    this.destroyed = true;
+    const words = await this.handOff();
+    this.destroy();
+    await this.syncMic();
+    return words;
+  }
+
   pttDown(): void {
     if (this.s.mode !== "ptt" || !this.s.available) return;
     this.micFailed = false;

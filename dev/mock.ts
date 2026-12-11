@@ -68,10 +68,25 @@ function due(id: string): ChatEvent[] {
     const age = Date.now() - e.at;
     const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
     if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
-    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: `${e.label} here. You said: “${e.text}”\n\nSecond paragraph.` });
+    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
   }
   return thread(id);
 }
+
+// A canned answer to a drag-to-chat message, built from its context block the
+// way a sous would read it: one JSON element per line.
+function mockAbout(block: string): string {
+  const items = block.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as Record<string, unknown>);
+  const bead = items.find((c) => c.kind === "bead");
+  if (bead) return `(mock) That's ${bead.id}, “${bead.title}”, in ${bead.column}${bead.epic ? ` under the epic “${bead.epic}”` : ""}.`;
+  const control = items.find((c) => c.kind === "control");
+  if (control) return `(mock) You selected the control “${control.purpose}”. To add a project, click it, choose the folder and its kitchen.`;
+  return `(mock) You selected ${items.length} element(s): ${items.map((c) => c.kind).join(", ")}.`;
+}
+
+/** Every ticket body the mock "sent", message text after the preamble, for headless checks. */
+const tickets: { to: string; body: string }[] = [];
+(window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
 const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
@@ -137,7 +152,10 @@ mockIPC(async (cmd, args) => {
       return thread(a.id);
     case "chat_send": {
       const to = find(a.to);
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: to?.chief || to?.name || "?" };
+      const context = a.context?.trim() || undefined;
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: to?.chief || to?.name || "?", ...(context ? { context } : {}) };
+      // As preamble::with_context places it after the preamble.
+      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
       record(a.id, e);
       return e;
     }
