@@ -61,3 +61,10 @@ button.link { background: none; border: 0; padding: 0; color: var(--ink); text-d
 .agents li.idle .dot { background: #9bc59d; }
 .notice { color: var(--ink-2); background: var(--side); border-radius: 6px; padding: 8px 12px; }
 .confirm { align-self: center; color: var(--ink-2); }
+
+.view-toggle { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); margin-right: auto; margin-left: 16px; }
+.view-toggle button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.view-toggle button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
+.main.main-board { display: flex; flex-direction: column; padding-bottom: 24px; overflow: hidden; }
+.main.main-board .project-head { margin-bottom: 0; }
+button.settings-link { margin-top: auto; border-style: solid; border-color: transparent; }

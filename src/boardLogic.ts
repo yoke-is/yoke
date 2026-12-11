@@ -1,0 +1,185 @@
+// Pure board logic: beads → epics row + four columns. No DOM, no Tauri.
+
+export interface Dep {
+  depends_on_id: string;
+  type: string;
+}
+
+export interface Bead {
+  id: string;
+  title: string;
+  description: string;
+  status: string;
+  issue_type: string;
+  priority: number | null;
+  assignee: string | null;
+  labels: string[];
+  parent: string | null;
+  dependencies: Dep[];
+  created_at: string | null;
+  updated_at: string | null;
+  closed_at: string | null;
+}
+
+export interface Comment {
+  author: string;
+  text: string;
+  created_at: string | null;
+}
+
+export interface BeadDetail {
+  bead: Bead;
+  comments: Comment[];
+}
+
+export type Column = "backlog" | "blocked" | "in_progress" | "done";
+
+export const COLUMNS: { key: Column; title: string }[] = [
+  { key: "backlog", title: "Backlog" },
+  { key: "blocked", title: "Blocked" },
+  { key: "in_progress", title: "In progress" },
+  { key: "done", title: "Done" },
+];
+
+const BLOCK_LABELS = ["blocked", "stalled"];
+
+/** Ids of open beads that block `b` (closed blockers no longer count). */
+export function openBlockers(b: Bead, byId: Map<string, Bead>): string[] {
+  return b.dependencies
+    .filter((d) => d.type === "blocks")
+    .map((d) => d.depends_on_id)
+    .filter((id) => {
+      const blocker = byId.get(id);
+      return blocker !== undefined && blocker.status !== "closed";
+    });
+}
+
+/** Left = least done → right = most done. Closed wins; then any block; then status. */
+export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
+  if (b.status === "closed") return "done";
+  if (b.status === "blocked" || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
+    return "blocked";
+  }
+  if (b.status === "in_progress") return "in_progress";
+  return "backlog";
+}
+
+/** One-line reason a blocked card is blocked. */
+export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
+  const blockers = openBlockers(b, byId);
+  if (blockers.length) return `Waiting on ${blockers.join(", ")}`;
+  const label = b.labels.find((l) => BLOCK_LABELS.includes(l));
+  if (label) return label === "stalled" ? "Stalled" : "Marked blocked";
+  return "Blocked";
+}
+
+export type Segment = "done" | "working" | "blocked" | "todo";
+
+export interface EpicSummary {
+  epic: Bead;
+  total: number;
+  done: number;
+  working: number;
+  blocked: number;
+  /** One per child: done first, then working, blocked, the rest. */
+  segments: Segment[];
+  line: string;
+}
+
+export function isEpic(b: Bead): boolean {
+  return b.issue_type === "epic";
+}
+
+const SEG_ORDER: Segment[] = ["done", "working", "blocked", "todo"];
+
+export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
+  const kids = all.filter((b) => b.parent === epic.id);
+  const segs: Segment[] = kids.map((k) => {
+    const c = columnOf(k, byId);
+    return c === "done" ? "done" : c === "in_progress" ? "working" : c === "blocked" ? "blocked" : "todo";
+  });
+  segs.sort((a, b) => SEG_ORDER.indexOf(a) - SEG_ORDER.indexOf(b));
+  const count = (s: Segment) => segs.filter((x) => x === s).length;
+  const s = { total: kids.length, done: count("done"), working: count("working"), blocked: count("blocked") };
+  return { epic, ...s, segments: segs, line: epicLine(s) };
+}
+
+/** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
+export function epicLine(s: { total: number; done: number; working: number; blocked: number }): string {
+  if (s.total === 0) return "No tasks yet";
+  if (s.done === s.total) return `All ${s.total} done`;
+  const blocked = s.blocked ? `, ${s.blocked} blocked` : "";
+  if (s.done === 0 && s.working === 0) return s.blocked ? `Not started${blocked}` : "Not started";
+  return `${s.done} of ${s.total} done${blocked}`;
+}
+
+export interface BoardModel {
+  epics: EpicSummary[];
+  columns: Record<Column, Bead[]>;
+  /** The epic filter, or null for all; cleared when that epic is gone. */
+  filter: string | null;
+}
+
+function byPriorityThenRecent(a: Bead, b: Bead): number {
+  const pa = a.priority ?? 9;
+  const pb = b.priority ?? 9;
+  if (pa !== pb) return pa - pb;
+  return (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
+}
+
+function byRecentlyClosed(a: Bead, b: Bead): number {
+  return (b.closed_at ?? b.updated_at ?? "").localeCompare(a.closed_at ?? a.updated_at ?? "");
+}
+
+/**
+ * Epics across the top (open ones, plus a closed one while it is the filter),
+ * non-epic beads in columns. With an epic filter, the columns hold only that
+ * epic's children.
+ */
+export function buildBoard(all: Bead[], filter: string | null): BoardModel {
+  const byId = new Map(all.map((b) => [b.id, b]));
+  if (filter && !byId.has(filter)) filter = null;
+  const epics = all
+    .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
+    .sort(byPriorityThenRecent)
+    .map((e) => summarizeEpic(e, all, byId));
+  const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
+  for (const b of all) {
+    if (isEpic(b)) continue;
+    if (filter && b.parent !== filter) continue;
+    columns[columnOf(b, byId)].push(b);
+  }
+  columns.backlog.sort(byPriorityThenRecent);
+  columns.blocked.sort(byPriorityThenRecent);
+  columns.in_progress.sort(byPriorityThenRecent);
+  columns.done.sort(byRecentlyClosed);
+  return { epics, columns, filter };
+}
+
+/** Clicking an epic filters to it; clicking it again shows everything. */
+export function toggleFilter(current: string | null, epicId: string): string | null {
+  return current === epicId ? null : epicId;
+}
+
+/** Same board contents? Used to skip re-rendering on a poll that changed nothing. */
+export function sameBeads(a: Bead[] | undefined, b: Bead[]): boolean {
+  return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** bd's error when the folder has no beads database. */
+export function isNoBeads(message: string): boolean {
+  return /no beads database/i.test(message);
+}
+
+/**
+ * Bead ids named in a chat reply, among the ids the board knows, in order of
+ * first mention: the chat renders each as a chip that opens its card.
+ */
+export function beadIdsIn(text: string, known: Iterable<string>): string[] {
+  const ids = new Set(known);
+  const found: string[] = [];
+  for (const m of text.matchAll(/[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g)) {
+    if (ids.has(m[0]) && !found.includes(m[0])) found.push(m[0]);
+  }
+  return found;
+}

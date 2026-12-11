@@ -1,0 +1,247 @@
+//! Read a project's beads with `bd`, in the project folder, on its kitchen's
+//! host (over ssh for a remote project). Read-only: the board never writes.
+
+use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dep {
+    /// The bead this one depends on (`bd list` shape).
+    #[serde(default)]
+    pub depends_on_id: String,
+    /// `blocks`, `parent-child`, `related`, …
+    #[serde(default, rename = "type")]
+    pub dep_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bead {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub issue_type: String,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<Dep>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BeadDetail {
+    pub bead: Bead,
+    pub comments: Vec<Comment>,
+}
+
+/// Every bead in the project, closed ones included.
+pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    parse_list(&out)
+}
+
+/// One bead with its comments, for the card detail.
+pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
+    check_bead_id(id)?;
+    let bead = parse_list(&bd(b, project, &["show", id, "--json"])?)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+    let comments = parse_comments(&bd(b, project, &["comments", id, "--json"])?)?;
+    Ok(BeadDetail { bead, comments })
+}
+
+fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    if project.folder.is_empty() {
+        return Err(BridgeError::Invalid("project has no folder yet".into()));
+    }
+    let mut argv = vec!["bd".to_string()];
+    argv.extend(args.iter().map(|s| s.to_string()));
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, CALL_TIMEOUT)?;
+    if !out.success() {
+        let msg = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        let first = msg.lines().next().unwrap_or("");
+        return Err(BridgeError::Failed(format!("bd {}: {first}", args[0])));
+    }
+    Ok(out.stdout)
+}
+
+/// The JSON array in `bd`'s output. `bd` may print notices before it, and
+/// prints nothing (or `null`) when there are no beads.
+fn json_array(stdout: &str) -> Option<&str> {
+    let start = stdout.find('[')?;
+    let end = stdout.rfind(']')?;
+    (end > start).then(|| &stdout[start..=end])
+}
+
+fn parse_list(stdout: &str) -> Result<Vec<Bead>> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(Vec::new());
+    }
+    let arr = json_array(trimmed).ok_or_else(|| BridgeError::Parse(format!("bd: {}", first_line(trimmed))))?;
+    let mut beads: Vec<Bead> = serde_json::from_str(arr).map_err(|e| BridgeError::Parse(format!("bd json: {e}")))?;
+    for bead in &mut beads {
+        // Older bd has no `parent` field; the parent-child dependency says the same.
+        if bead.parent.is_none() {
+            bead.parent = bead
+                .dependencies
+                .iter()
+                .find(|d| d.dep_type == "parent-child" && !d.depends_on_id.is_empty())
+                .map(|d| d.depends_on_id.clone());
+        }
+    }
+    Ok(beads)
+}
+
+fn parse_comments(stdout: &str) -> Result<Vec<Comment>> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(Vec::new());
+    }
+    let arr = json_array(trimmed).ok_or_else(|| BridgeError::Parse(format!("bd comments: {}", first_line(trimmed))))?;
+    serde_json::from_str(arr).map_err(|e| BridgeError::Parse(format!("bd comments json: {e}")))
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("")
+}
+
+/// Bead ids are `prefix-hash[.n…]`; anything else (a leading `-` above all,
+/// which `bd` would read as a flag) is refused.
+fn check_bead_id(id: &str) -> Result<()> {
+    let ok = !id.is_empty()
+        && id.len() <= 80
+        && !id.starts_with('-')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(BridgeError::Invalid(format!("bad bead id: {id:?}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Trimmed from `bd list --json --all` (bd 1.2.2).
+    const LIST: &str = r#"[
+      {"id":"demo-b14","title":"Grok route","description":"Send via plow","status":"open","priority":2,
+       "issue_type":"task","owner":"x@example.com","created_at":"2026-12-11T06:34:29Z",
+       "dependencies":[{"issue_id":"demo-b14","depends_on_id":"demo-bx9.1","type":"blocks","metadata":"{}"}],
+       "dependency_count":1,"comment_count":1},
+      {"id":"demo-bx9.3","title":"Card detail","status":"open","issue_type":"task","labels":["stalled"],
+       "dependencies":[{"issue_id":"demo-bx9.3","depends_on_id":"demo-bx9","type":"parent-child"}],
+       "parent":"demo-bx9"},
+      {"id":"demo-bx9.1","title":"Columns","status":"closed","issue_type":"task","closed_at":"2026-12-11T06:34:30Z",
+       "dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
+      {"id":"demo-bx9","title":"Board view","status":"open","issue_type":"epic","assignee":"eng1"}
+    ]"#;
+
+    #[test]
+    fn list_parses_bd_json() {
+        let beads = parse_list(LIST).unwrap();
+        assert_eq!(beads.len(), 4);
+        assert_eq!(beads[0].dependencies[0].dep_type, "blocks");
+        assert_eq!(beads[0].dependencies[0].depends_on_id, "demo-bx9.1");
+        assert_eq!(beads[1].labels, vec!["stalled"]);
+        assert_eq!(beads[3].issue_type, "epic");
+        assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
+    }
+
+    #[test]
+    fn parent_falls_back_to_parent_child_dependency() {
+        let beads = parse_list(LIST).unwrap();
+        assert_eq!(beads[1].parent.as_deref(), Some("demo-bx9"));
+        assert_eq!(beads[2].parent.as_deref(), Some("demo-bx9"));
+        assert_eq!(beads[0].parent, None);
+    }
+
+    #[test]
+    fn list_tolerates_notices_and_empty_output() {
+        let noisy = format!("Note: auto-import ran\n{LIST}\n");
+        assert_eq!(parse_list(&noisy).unwrap().len(), 4);
+        assert!(parse_list("").unwrap().is_empty());
+        assert!(parse_list("null\n").unwrap().is_empty());
+        assert!(parse_list("[]").unwrap().is_empty());
+        assert!(matches!(parse_list("Error: no beads database found"), Err(BridgeError::Parse(_))));
+    }
+
+    #[test]
+    fn show_shape_parses_as_a_bead() {
+        // `bd show --json` lists dependencies as full beads, not edges.
+        let show = r#"[{"id":"demo-b14","title":"Grok route","status":"open",
+            "dependencies":[{"id":"demo-bx9.1","title":"Columns","status":"closed","dependency_type":"blocks"}]}]"#;
+        let b = parse_list(show).unwrap();
+        assert_eq!(b[0].title, "Grok route");
+        assert_eq!(b[0].parent, None);
+    }
+
+    #[test]
+    fn comments_parse() {
+        let c = parse_comments(r#"[{"id":"01a","issue_id":"demo-b14","author":"DROdio","text":"first note","created_at":"2026-12-11T06:34:31Z"}]"#).unwrap();
+        assert_eq!(c[0].author, "DROdio");
+        assert_eq!(c[0].text, "first note");
+        assert!(parse_comments("").unwrap().is_empty());
+    }
+
+    /// Live check against a real beads folder on this Mac:
+    /// `YOKE_BEADS_DIR=/path cargo test live_bd -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_bd_list_and_show() {
+        let folder = std::env::var("YOKE_BEADS_DIR").expect("YOKE_BEADS_DIR");
+        let dir = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(dir.path().to_path_buf()));
+        let p = Project {
+            id: "live".into(),
+            name: "live".into(),
+            folder,
+            kitchen: crate::store::KitchenRef { host: crate::store::LOCAL.into(), name: String::new() },
+        };
+        let beads = list(&b, &p).unwrap();
+        for x in &beads {
+            println!("{} [{}] {} {:?} parent={:?}", x.id, x.status, x.title, x.labels, x.parent);
+        }
+        assert!(!beads.is_empty());
+        let d = show(&b, &p, &beads[0].id).unwrap();
+        println!("show {}: {} comments", d.bead.id, d.comments.len());
+    }
+
+    #[test]
+    fn bead_ids_are_checked() {
+        assert!(check_bead_id("yoke-7k2.4").is_ok());
+        assert!(check_bead_id("beads-demo-bx9").is_ok());
+        assert!(check_bead_id("--json").is_err());
+        assert!(check_bead_id("a b").is_err());
+        assert!(check_bead_id("a;rm").is_err());
+        assert!(check_bead_id("").is_err());
+    }
+}

@@ -1,3 +1,5 @@
+pub mod beads;
+pub mod bots;
 pub mod bridge;
 pub mod exec;
 pub mod preamble;
@@ -102,6 +104,66 @@ async fn poll_replies(b: State<'_, Bridge>, id: String, message_id: String) -> R
     blocking(&b, move |b| Ok(b.poll_replies(&b.store().get_project(&id)?, &message_id)?)).await
 }
 
+#[tauri::command]
+async fn beads_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::Bead>> {
+    blocking(&b, move |b| Ok(beads::list(b, &b.store().get_project(&id)?)?)).await
+}
+
+#[tauri::command]
+async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
+    blocking(&b, move |b| Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)).await
+}
+
+/// What the Settings screen shows: bot aliases, Plow home and tool paths.
+#[derive(Serialize)]
+struct SettingsView {
+    bots: bots::BotSettings,
+    tools: store::ToolPaths,
+}
+
+#[tauri::command]
+async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
+    blocking(&b, |b| Ok(SettingsView { bots: bots::load(b.store())?, tools: b.config().tools })).await
+}
+
+#[tauri::command]
+async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::set_alias(b.store(), &alias, &chat)?)).await
+}
+
+#[tauri::command]
+async fn remove_bot_alias(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::remove_alias(b.store(), &alias)?)).await
+}
+
+#[tauri::command]
+async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::set_plow_home(b.store(), path.as_deref())?)).await
+}
+
+#[tauri::command]
+async fn set_tool_path(b: State<'_, Bridge>, tool: String, path: Option<String>) -> R<store::ToolPaths> {
+    blocking(&b, move |b| Ok(b.set_tool(&tool, path.as_deref())?)).await
+}
+
+#[tauri::command]
+async fn bot_send(b: State<'_, Bridge>, alias: String, text: String) -> R<bots::BotSent> {
+    blocking(&b, move |b| {
+        let (plow, chat) = bots::for_alias(b, &alias)?;
+        Ok(plow.send(&chat, &text)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn bot_poll(b: State<'_, Bridge>, alias: String, baseline: Option<String>) -> R<Vec<bots::BotMessage>> {
+    blocking(&b, move |b| {
+        let (plow, chat) = bots::for_alias(b, &alias)?;
+        Ok(plow.replies(&chat, baseline.as_deref())?)
+    })
+    .await
+}
+
 pub fn run() {
     let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
     tauri::Builder::default()
@@ -118,6 +180,15 @@ pub fn run() {
             bd_init,
             send_to_sous,
             poll_replies,
+            beads_list,
+            bead_show,
+            get_settings,
+            set_bot_alias,
+            remove_bot_alias,
+            set_plow_home,
+            set_tool_path,
+            bot_send,
+            bot_poll,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");

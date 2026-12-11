@@ -238,7 +238,26 @@ impl KitchenBridge {
         Ok(tools)
     }
 
-    fn tool(&self, host: &str, name: &str) -> Result<String> {
+    /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
+    /// looked up again. The path must be an executable file.
+    pub fn set_tool(&self, name: &str, path: Option<&str>) -> Result<ToolPaths> {
+        if !["kitchen", "bd", "plow", "ssh"].contains(&name) {
+            return Err(BridgeError::Invalid(format!("unknown tool {name}")));
+        }
+        let path = path.map(str::trim).filter(|p| !p.is_empty());
+        if let Some(p) = path {
+            if !p.starts_with('/') || !is_executable(Some(p)) {
+                return Err(BridgeError::Invalid(format!("not an executable file: {p}")));
+            }
+        }
+        let mut c = self.config.lock().unwrap();
+        c.tools.set(name, path.map(str::to_string));
+        self.save_config(&c)?;
+        Ok(c.tools.clone())
+    }
+
+    /// Absolute path of tool `name` on `host` (looked up again if missing).
+    pub fn tool(&self, host: &str, name: &str) -> Result<String> {
         if name.starts_with('/') {
             return Ok(name.to_string());
         }
@@ -928,6 +947,7 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
+  list) pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap())
@@ -1176,6 +1196,50 @@ HOME={home} exec /bin/sh -s
             rig.bridge.ack_replies(&p, ID, &["../../etc/passwd".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn set_tool_accepts_only_executables_and_persists() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        assert!(b.set_tool("plow", Some("relative/plow")).is_err());
+        assert!(b.set_tool("plow", Some("/no/such/plow")).is_err());
+        assert!(b.set_tool("python", Some("/bin/sh")).is_err());
+        b.set_tool("plow", Some("/bin/sh")).unwrap();
+        assert_eq!(b.store().load_config().unwrap().tools.plow.as_deref(), Some("/bin/sh"));
+        assert_eq!(b.tool(LOCAL, "plow").unwrap(), "/bin/sh");
+        b.set_tool("plow", Some(" ")).unwrap();
+        assert_eq!(b.store().load_config().unwrap().tools.plow, None);
+    }
+
+    #[test]
+    fn remote_beads_are_listed_with_bd_in_the_project_folder_over_ssh() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let p = rig.project("box", "chef", folder.to_str().unwrap());
+        let beads = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(beads.len(), 1);
+        assert_eq!(beads[0].title, "Remote bead");
+        assert_eq!(rig.calls().last().unwrap(), &vec!["list", "--json", "--all", "--limit", "0"]);
+        let gone = rig.project("box", "chef", "/no/such/folder");
+        assert!(matches!(crate::beads::list(&rig.bridge, &gone), Err(BridgeError::Invalid(_))));
+        let down = rig.project("down", "chef", folder.to_str().unwrap());
+        assert!(matches!(crate::beads::list(&rig.bridge, &down), Err(BridgeError::Unreachable(_))));
+    }
+
+    #[test]
+    fn a_bot_alias_resolves_to_its_chat_and_this_macs_plow() {
+        let rig = Rig::new();
+        let store = rig.bridge.store();
+        let missing = crate::bots::for_alias(&rig.bridge, "grok").err().unwrap();
+        assert!(missing.to_string().contains("@grok isn't set up"), "{missing}");
+        crate::bots::set_alias(store, "grok", "cht_abc").unwrap();
+        crate::bots::set_plow_home(store, Some("/h")).unwrap();
+        let (plow, chat) = crate::bots::for_alias(&rig.bridge, "@Grok").unwrap();
+        assert_eq!(chat, "cht_abc");
+        assert_eq!(plow.program, rig.bridge.config().tools.plow.unwrap());
+        assert_eq!(plow.home.as_deref(), Some("/h"));
     }
 
     #[test]

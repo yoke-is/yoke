@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { boardView, stopBoard } from "./board";
+import { closeSettings, settingsView } from "./settings";
 import {
   agentLine,
   isRemote,
@@ -20,12 +22,18 @@ interface KitchenInfo {
   running: boolean;
 }
 
-type Mode = { kind: "view" } | { kind: "add" } | { kind: "rename"; id: string } | { kind: "confirm-remove"; id: string };
+type Mode =
+  | { kind: "view" }
+  | { kind: "add" }
+  | { kind: "rename"; id: string }
+  | { kind: "confirm-remove"; id: string }
+  | { kind: "settings" };
 
 const state = {
   projects: [] as Project[],
   selected: null as string | null,
   mode: { kind: "view" } as Mode,
+  view: "chat" as "chat" | "board",
   loadError: null as UiError | null,
   status: new Map<string, KitchenStatus | UiError | "loading">(),
   beads: new Map<string, boolean | UiError>(),
@@ -114,6 +122,7 @@ function cachedForm(key: string, build: () => HTMLElement): HTMLElement {
 
 function render() {
   if (state.mode.kind === "view") openForm = null;
+  if (state.mode.kind !== "settings") closeSettings();
   const focused = document.activeElement;
   app.replaceChildren(h("div", { class: "shell" }, sidebar(), main(), agentsPanel()));
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
@@ -143,6 +152,10 @@ function sidebar(): HTMLElement {
       state.mode = { kind: "add" };
       render();
     }, "add"),
+    button("Settings", () => {
+      state.mode = { kind: "settings" };
+      render();
+    }, "add settings-link"),
   );
 }
 
@@ -188,10 +201,21 @@ function alertInline(msg: string) {
 }
 
 function main(): HTMLElement {
-  if (state.mode.kind === "add") return h("main", { class: "main" }, cachedForm("add", addForm));
   const p = state.projects.find((x) => x.id === state.selected);
+  if (state.mode.kind !== "view" || state.view !== "board" || !p) stopBoard();
+  if (state.mode.kind === "settings") {
+    return h("main", { class: "main" }, settingsView(call, () => {
+      state.mode = { kind: "view" };
+      render();
+    }));
+  }
+  if (state.mode.kind === "add") return h("main", { class: "main" }, cachedForm("add", addForm));
   if (!p) {
     return h("main", { class: "main empty" }, h("p", {}, "No projects yet. Add one to start."));
+  }
+  const toggle = viewToggle();
+  if (state.mode.kind === "view" && state.view === "board") {
+    return h("main", { class: "main main-board" }, h("header", { class: "project-head" }, h("h1", {}, p.name), toggle), boardView(p, call));
   }
   const beads = state.beads.get(p.id);
   const st = state.status.get(p.id);
@@ -204,6 +228,7 @@ function main(): HTMLElement {
       "header",
       { class: "project-head" },
       h("h1", {}, p.name),
+      toggle,
       h(
         "div",
         { class: "actions" },
@@ -250,6 +275,19 @@ function main(): HTMLElement {
         )
       : null,
   );
+}
+
+function viewToggle(): HTMLElement {
+  const seg = (v: "chat" | "board", label: string) => {
+    const b = button(label, () => {
+      state.view = v;
+      if (state.mode.kind !== "view") state.mode = { kind: "view" };
+      render();
+    });
+    b.setAttribute("aria-pressed", String(state.view === v));
+    return b;
+  };
+  return h("div", { class: "view-toggle", role: "group", "aria-label": "View" }, seg("chat", "Chat"), seg("board", "Board"));
 }
 
 function beadsCell(p: Project, beads: boolean | UiError | undefined): Node | string {

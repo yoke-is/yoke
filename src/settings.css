@@ -1,0 +1,18 @@
+.settings { max-width: 720px; display: flex; flex-direction: column; gap: 8px; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.settings h2 { font-size: 15px; margin: 18px 0 4px; }
+.settings .help { color: var(--ink-2); margin: 0 0 10px; }
+.settings .row { display: flex; gap: 8px; align-items: center; }
+.settings .row input { flex: 1; min-width: 0; }
+.settings input, .settings select { padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.settings button { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.settings button.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
+.settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
+.settings .aliases li { display: flex; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.settings .aliases code { flex: 1; color: var(--ink-2); font-size: 12.5px; }
+.settings .try-log { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.settings .try-log li { padding: 7px 10px; border-radius: 8px; background: var(--side); }
+.settings .try-log li.me { background: var(--ink); color: var(--paper); align-self: flex-end; }
+.settings .try-log li.note { background: none; color: var(--ink-2); padding: 0 2px; }
+.settings .try-log li.error { background: #fdecea; color: var(--danger); }
