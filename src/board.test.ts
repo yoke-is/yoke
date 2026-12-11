@@ -30,3 +30,36 @@ describe("a guest's board", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Brand blue."));
   });
 });
+
+describe("an in-progress card", () => {
+  const working = { ...beads[0], id: "demo-2", title: "Wire the relay", status: "in_progress", assignee: "DROdio" };
+  const draw = async () => {
+    const call = vi.fn(async () => [working]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-2"]')).not.toBeNull());
+    return el.querySelector<HTMLElement>('[data-bead="demo-2"]')!;
+  };
+
+  it("is marked in-progress", async () => {
+    expect((await draw()).classList).toContain("in-progress");
+  });
+
+  // A card class that another stylesheet pins with `position: fixed` turns the card into a
+  // window-sized overlay: the board once rendered as one beige card covering everything.
+  it("carries no class that any stylesheet positions fixed", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? css(join(dir, e.name)) : e.name.endsWith(".css") ? [readFileSync(join(dir, e.name), "utf8")] : [],
+      );
+    const fixed = css(join(__dirname))
+      .flatMap((text) => [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)])
+      .filter((m) => /position\s*:\s*fixed/.test(m[2]))
+      .map((m) => m[1].trim());
+    for (const cls of (await draw()).classList) {
+      const token = new RegExp(`\\.${cls}(?![\\w-])`);
+      expect(fixed.filter((sel) => token.test(sel)), `.${cls}`).toEqual([]);
+    }
+  });
+});
