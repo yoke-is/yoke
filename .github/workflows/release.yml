@@ -157,7 +157,7 @@ jobs:
             history="$(scripts/notary.sh history --output-format json 2>/dev/null)"
             id="$(scripts/ci/submission-id.sh history <<<"$history")"
             if [ -n "$id" ] && [ -n "${DMG_SUBMITTED:-}" ]; then
-              echo "The DMG was submitted but its id could not be read; newest submission in the account's history:"
+              echo "The DMG submit ran but returned no readable id; newest submission in the account's history (may not be the DMG's):"
             elif [ -n "$id" ]; then
               echo "No DMG submission in this run; newest submission in the account's history (may not be from this run, or the cause):"
             fi
