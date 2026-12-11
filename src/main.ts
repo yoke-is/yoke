@@ -21,7 +21,8 @@ function render() {
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind !== "settings" && inSettings) {
-    // However Settings was left (Done, a project, Add project), pick up its bots.
+    // However Settings was left (Done, a project, Add project), pick up its bots;
+    // a send that finds no bot checks again, in case a save was still landing.
     closeSettings();
     void loadBots();
   }

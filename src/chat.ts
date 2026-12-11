@@ -31,6 +31,7 @@ export function threadTurns(projectId: string): Turn[] {
 export async function loadBots() {
   try {
     chat.bots = (await call<{ bots: BotSettings }>("get_settings")).bots;
+    render();
   } catch {
     /* no bots then; @grok points at Settings */
   }
@@ -38,7 +39,11 @@ export async function loadBots() {
 
 /** Load the project's bead ids once, when it's first shown. */
 export function ensureBeadIds(projectId: string) {
-  if (!chat.beadIds.has(projectId)) void loadBeadIds(projectId);
+  if (chat.beadIds.has(projectId)) return;
+  // Marked before loading: a failure isn't retried on every select (a poll
+  // with new replies tries again).
+  chat.beadIds.set(projectId, new Set());
+  void loadBeadIds(projectId);
 }
 
 export async function loadBeadIds(projectId: string) {
@@ -53,7 +58,7 @@ export async function loadBeadIds(projectId: string) {
 
 export async function loadThreads(projects: Project[]) {
   void loadBots();
-  if (state.selected) void loadBeadIds(state.selected);
+  if (state.selected) ensureBeadIds(state.selected);
   await Promise.all(
     projects
       .filter((p) => !chat.threads.has(p.id))
@@ -70,7 +75,12 @@ export async function loadThreads(projects: Project[]) {
 
 /** Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of staff). */
 export async function sendMessage(p: Project, text: string): Promise<boolean> {
-  const t = route(text, p, state.projects, chat.bots);
+  let t = route(text, p, state.projects, chat.bots);
+  if (t.kind === "setup") {
+    // Maybe set up a moment ago: check Settings again before saying it isn't.
+    await loadBots();
+    t = route(text, p, state.projects, chat.bots);
+  }
   if (t.kind === "kitchen") return sendTo(p, t.project, text);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
@@ -80,18 +90,23 @@ export async function sendMessage(p: Project, text: string): Promise<boolean> {
   return false;
 }
 
-/** Save a bot line, then show it; what couldn't be saved is reported, not shown. */
+/**
+ * Save a bot line and show it. The human's own line shows only once saved (the
+ * composer gets its text back otherwise); the bot's lines show regardless,
+ * since they can't be asked for again.
+ */
 async function record(p: Project, e: ChatEvent): Promise<boolean> {
+  let saved = true;
   try {
     await call("chat_record", { id: p.id, event: e });
   } catch (err) {
-    chat.sendError.set(p.id, `couldn't save to the thread: ${(err as UiError).message}`);
-    render();
-    return false;
+    saved = false;
+    chat.sendError.set(p.id, `couldn't save to the thread (it won't be there after a restart): ${(err as UiError).message}`);
   }
-  chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  const mine = e.type === "bot" && e.role === "me";
+  if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   render();
-  return true;
+  return saved;
 }
 
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
@@ -105,6 +120,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     if (e.kind === "reply") {
       chat.live.delete(id);
       void record(p, line("bot", e.from, e.message.body));
+      void loadBeadIds(p.id);
     } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
       // Only lines worth keeping: a plain "sent" is the waiting indicator, and
       // "stopped listening" after replies says nothing new.
