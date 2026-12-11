@@ -478,7 +478,13 @@ impl HostRoom {
     /// Thread events not yet broadcast, as `event` frames.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         let from = self.room.shown.min(events.len());
-        let out = events[from..].iter().enumerate().map(|(i, e)| self.out("event", &format!("e{}", from + i), &fit_event(e.clone()))).collect();
+        let mut out = Vec::new();
+        for (i, e) in events[from..].iter().enumerate() {
+            match fit_event(e.clone()) {
+                Some(e) => out.push(self.out("event", &format!("e{}", from + i), &e)),
+                None => eprintln!("yoke: a thread event is too big to share with the room"),
+            }
+        }
         self.room.shown = events.len();
         self.persist();
         out
@@ -570,33 +576,50 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
 }
 
 /// An event small enough for one frame: an oversized context is left out,
-/// then an overlong text cut, each saying so.
-fn fit_event(mut e: Event) -> Event {
-    const CUT: &str = "\n\n[Cut here: too long to share with the room.]";
+/// then an overlong text cut, each saying so. None if even that won't fit.
+fn fit_event(mut e: Event) -> Option<Event> {
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
-    if matches!(&e, Event::Sent { context: Some(_), .. }) && size(&e) > MAX_PLAIN {
-        if let Event::Sent { text, context, .. } = &mut e {
-            *context = None;
-            text.push_str("\n\n[Its context was too long to share with the room.]");
-        }
+    if size(&e) <= MAX_PLAIN {
+        return Some(e);
     }
-    // Escaping makes the JSON longer than the text, so measure and cut until it fits.
-    let mut cut = false;
-    while size(&e) > MAX_PLAIN {
-        let over = size(&e) - MAX_PLAIN + CUT.len() + 16;
-        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = &mut e;
-        if cut {
-            text.truncate(text.len() - CUT.len());
-        }
-        let mut end = text.len().saturating_sub(over);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str(CUT);
-        cut = true;
+    let mut notes = String::new();
+    if let Event::Sent { context: context @ Some(_), .. } = &mut e {
+        *context = None;
+        notes.push_str("\n\n[Its context was too long to share with the room.]");
     }
-    e
+    let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = &mut e;
+    let whole = std::mem::take(text);
+    *text = notes.clone();
+    if size(&e) > MAX_PLAIN {
+        return None;
+    }
+    let with_notes = |e: &mut Event, body: &str, notes: &str| {
+        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = e;
+        *text = format!("{body}{notes}");
+    };
+    with_notes(&mut e, &whole, &notes);
+    if size(&e) <= MAX_PLAIN {
+        return Some(e);
+    }
+    notes.insert_str(0, "\n\n[Cut here: too long to share with the room.]");
+    with_notes(&mut e, "", &notes);
+    // What each character adds to the JSON, escaped.
+    let mut room = MAX_PLAIN - size(&e);
+    let mut end = 0;
+    for (i, c) in whole.char_indices() {
+        let n = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+        if n > room {
+            break;
+        }
+        room -= n;
+        end = i + c.len_utf8();
+    }
+    with_notes(&mut e, &whole[..end], &notes);
+    Some(e)
 }
 
 /// The room project's sous, through the app's own send and poll paths.
@@ -974,22 +997,31 @@ pub(crate) mod tests {
     fn an_event_full_of_escaped_characters_or_a_huge_context_still_fits() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
+        let sent = |text: String| Event::Sent { id: "U".into(), at: 2, text, to: "P".into(), label: "P".into(), context: Some("c".repeat(300_000)), author: Default::default() };
         let escaped = Event::Reply { id: "T".into(), at: 1, file: "T.md".into(), seq: None, is_final: true, text: "\"\n\u{1}".repeat(70_000) };
-        let f = &h.broadcast(&[escaped])[0];
-        assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
-        let sent = Event::Sent { id: "U".into(), at: 2, text: "short and whole".into(), to: "P".into(), label: "P".into(), context: Some("c".repeat(300_000)), author: Default::default() };
-        let d2 = tempfile::tempdir().unwrap();
-        let mut h = host_room(d2.path());
-        let f = h.broadcast(&[sent]).pop().unwrap();
-        assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
-        let (_, plain) = h.key.open("event", "r1", f.body.as_deref().unwrap()).unwrap();
-        match serde_json::from_slice(&plain).unwrap() {
-            Event::Sent { text, context, .. } => {
-                assert!(context.is_none());
-                assert!(text.starts_with("short and whole") && !text.contains("Cut here") && text.contains("context was too long"));
-            }
-            e => panic!("{e:?}"),
-        }
+        let huge_label = Event::Bot { id: "B".into(), at: 3, alias: "a".repeat(300_000), role: "note".into(), from: String::new(), text: "x".into(), author: Default::default() };
+        let events = [escaped, sent("short and whole".into()), sent("y".repeat(300_000)), huge_label];
+        let out = h.broadcast(&events);
+        assert_eq!(out.len(), 3, "the one that can't fit at all is skipped");
+        let texts: Vec<(String, Option<String>, usize)> = out
+            .iter()
+            .map(|f| {
+                assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
+                let (_, plain) = h.key.open("event", "r1", f.body.as_deref().unwrap()).unwrap();
+                match serde_json::from_slice(&plain).unwrap() {
+                    Event::Sent { text, context, .. } => (text, context, plain.len()),
+                    Event::Reply { text, .. } => (text, None, plain.len()),
+                    e => panic!("{e:?}"),
+                }
+            })
+            .collect();
+        // Cut by its escaped size: as much kept as fits, not emptied.
+        assert!(texts[0].0.starts_with("\"\n\u{1}") && texts[0].0.ends_with("[Cut here: too long to share with the room.]"));
+        assert!(texts[0].2 > MAX_PLAIN - 20, "nearly full: {}", texts[0].2);
+        // A whole text keeps itself; only the context goes, and says so.
+        assert!(texts[1].1.is_none() && texts[1].0.starts_with("short and whole") && !texts[1].0.contains("Cut here") && texts[1].0.contains("context was too long"));
+        // Both too long: both notes survive the cut.
+        assert!(texts[2].0.contains("Cut here") && texts[2].0.contains("context was too long"));
     }
 
     #[test]
