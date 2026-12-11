@@ -55,8 +55,23 @@ describe("host setup", () => {
     expect(await needsSetup()).toBe(true);
     await resumeSetup();
     expect(app.state.setup).toBe(true); // started, not finished: shown again
+    // Every step done but no folder opened yet: still shown, since only opening or Skip ends it.
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    app.state.setup = false;
+    await resumeSetup();
+    expect(app.state.setup).toBe(true);
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Skip")!.click();
+    app.state.setup = false;
     await resumeSetup();
     expect(app.state.setup).toBe(false);
+  });
+
+  it("clears a failed check once a later one works", async () => {
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "timed out" });
+    await needsSetup();
+    expect(setupView().textContent).toContain("Couldn't check the steps: timed out");
+    app.call.mockResolvedValue(steps({}));
+    [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
+    await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
   });
 });
