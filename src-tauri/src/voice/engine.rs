@@ -78,6 +78,8 @@ pub struct OpenSpeech {
     shipped: usize,
     /// Speech started and the VAD hasn't closed its segment yet (it may dip to silence meanwhile).
     open: bool,
+    /// Samples since the VAD last reported speech.
+    quiet: usize,
 }
 
 impl OpenSpeech {
@@ -88,7 +90,9 @@ impl OpenSpeech {
             self.shipped = 0;
             self.open = false;
         }
-        self.open |= speaking;
+        self.quiet = if speaking { 0 } else { self.quiet + frame.len() };
+        // A segment the VAD never closed is over once it has been quiet well past its hangover.
+        self.open = speaking || (self.open && self.quiet < SAMPLE_RATE as usize);
         self.buf.extend_from_slice(frame);
         if !self.open {
             let keep = self.buf.len().saturating_sub(PREROLL_SAMPLES);
@@ -333,6 +337,11 @@ mod tests {
         o.push(&[0.0; 1_600], false, false);
         let after = (0..8).find_map(|_| o.push(&frame, true, false)).unwrap();
         assert!(after.len() > before);
+        // A segment the VAD never closes ends after a second of quiet: back to preroll only.
+        for _ in 0..20 {
+            o.push(&[0.0; 1_600], false, false);
+        }
+        assert_eq!(o.buf.len(), PREROLL_SAMPLES);
         // A closed segment starts the open audio over.
         assert_eq!(o.push(&frame, true, true), None);
     }
