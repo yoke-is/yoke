@@ -15,9 +15,18 @@ concurrency:
 
 jobs:
   build-and-test:
-    # Default features only: voice needs the on-device models and is off by default.
+    name: build-and-test (${{ matrix.name }})
     runs-on: macos-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default features
+            features: ""
+          # Compiles and tests the on-device voice code; the tests that need model files are ignored.
+          - name: voice
+            features: "--features voice"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.name }}
       - run: npm ci
       - name: UI build (typecheck + bundle)
         run: npm run build
@@ -35,7 +45,7 @@ jobs:
         run: npm test
       - name: Rust build
         working-directory: src-tauri
-        run: cargo build --locked
+        run: cargo build --locked ${{ matrix.features }}
       - name: Rust tests
         working-directory: src-tauri
-        run: cargo test --locked
+        run: cargo test --locked ${{ matrix.features }}

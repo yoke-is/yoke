@@ -14,9 +14,11 @@ Needs Rust (stable), Node 20+, and the Tauri CLI (`cargo install tauri-cli --ver
 
 ```sh
 npm install
-cargo tauri dev            # run with hot reload
-cargo tauri build          # unsigned Yoke.app in src-tauri/target/release/bundle/macos/
+cargo tauri dev --features voice     # run with hot reload
+cargo tauri build --features voice   # unsigned Yoke.app in src-tauri/target/release/bundle/macos/
 ```
+
+Leave out `--features voice` for a build without voice input (see below).
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
@@ -33,7 +35,7 @@ prints the reply it writes to `~/.yoke/replies/<message-id>.md`.
 
 ## Voice (on-device, optional)
 
-Voice input sits behind the cargo feature `voice` (off by default): mic capture, Silero VAD and
+Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
 Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
 The first time you use it, Yoke downloads the published model files (about 480 MB) into
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
