@@ -62,13 +62,14 @@ onRender(render);
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
 function start() {
-  loadProjects();
+  const loaded = loadProjects();
   startLights();
   startPolling();
   if (state.role === "guest") watchGuest();
   else {
     void loadAliases();
-    startAutoRetire();
+    // Its first sweep needs the project list.
+    void loaded.then(startAutoRetire);
     watchRooms();
   }
   installDragToChat();

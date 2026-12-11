@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
+const published: [string, unknown][] = [];
 const app = {
   call,
   render: vi.fn(),
   showNotice: vi.fn(),
   refreshProject: vi.fn(),
-  statusWriter: () => () => {},
+  statusWriter: (id: string) => (st: unknown) => published.push([id, st]),
   state: { role: "host", projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
 };
 vi.mock("./app", () => app);
@@ -66,27 +67,33 @@ describe("auto-retire sweep", () => {
     for (let t = 0; t <= autoRetire.delayMs; t += 60_000) await sweepIdle(t);
     const retires = call.mock.calls.filter(([cmd]) => cmd === "agent_retire");
     expect(retires).toEqual([["agent_retire", { id: "b", cook: "rev", warned: false }]]);
-    expect(app.showNotice).toHaveBeenCalledWith("Retired rev in B, idle 2h.");
+    expect(app.showNotice).toHaveBeenCalledWith("Retired rev in B, idle 2h");
+    expect(published.at(-1)).toEqual(["b", idle]);
   });
 
-  it("stops for a Keep or switch-off made during the sweep, and waits a whole delay after a failed retire", async () => {
-    const { autoRetire, sweepIdle } = await import("./agents");
-    app.state.projects = [{ id: "b", name: "B", kitchen: { host: "local" } }];
-    const two = { agents: [{ name: "r1", role: "eng", state: "idle" }, { name: "r2", role: "eng", state: "idle" }] };
-    let retired = 0;
-    call.mockImplementation(async (cmd: string) => {
-      if (cmd === "kitchen_status") return two;
-      if (cmd === "agent_retire") {
-        retired++;
-        autoRetire.kept.add("b:r2");
-        throw { kind: "tool", message: "kitchen said no" };
-      }
-    });
-    for (let t = 0; t <= autoRetire.delayMs; t += 60_000) await sweepIdle(t);
-    expect(retired).toBe(1);
-    expect(app.showNotice).toHaveBeenCalledWith("Couldn't auto-retire r1: kitchen said no");
-    await sweepIdle(autoRetire.delayMs + 60_000);
-    expect(retired).toBe(1);
+  it("stops for a Keep or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {
+    for (const change of ["keep", "delay"]) {
+      vi.resetModules();
+      const { autoRetire, sweepIdle } = await import("./agents");
+      const { setDelay } = await import("./autoRetire");
+      app.state.projects = [{ id: "b", name: "B", kitchen: { host: "local" } }];
+      const two = { agents: [{ name: "r1", role: "eng", state: "idle" }, { name: "r2", role: "eng", state: "idle" }] };
+      let retired = 0;
+      call.mockImplementation(async (cmd: string) => {
+        if (cmd === "kitchen_status") return two;
+        if (cmd === "agent_retire") {
+          retired++;
+          if (change === "keep") autoRetire.kept.add("b:r2");
+          else setDelay(autoRetire, 4 * 3600_000);
+          throw { kind: "tool", message: "kitchen said no" };
+        }
+      });
+      for (let t = 0; t <= 2 * 3600_000; t += 60_000) await sweepIdle(t);
+      expect(retired).toBe(1);
+      expect(app.showNotice).toHaveBeenLastCalledWith("Couldn't auto-retire r1 in B: kitchen said no");
+      await sweepIdle(2 * 3600_000 + 60_000);
+      expect(retired).toBe(1);
+    }
   });
 
   it("never sweeps from a guest's window", async () => {

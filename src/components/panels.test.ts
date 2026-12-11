@@ -79,9 +79,13 @@ describe("agents panel", () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
-    // Last read by the sweep long ago: rendering the cached status must not count as a reading.
+    // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
+    expect(row(el, "rev").querySelector(".ring, .now.soon")).toBeNull();
+    expect(autoRetire.idleSince.get("p:rev")!.seen).toBeLessThan(Date.now() - 3600_000);
+    autoRetire.idleSince.get("p:rev")!.seen = Date.now();
+    el = await panel();
     expect(row(el, "rev").querySelector(".kind")!.classList.contains("ring")).toBe(true);
     expect(row(el, "rev").querySelector(".now.soon")!.textContent).toBe("retires in 5m");
     expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
