@@ -28,6 +28,16 @@
 .vc-listen[data-tone="blocked"] .vc-dot,
 .vc-listen[data-tone="warn"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-danger); }
 @keyframes vc-pulse { 50% { opacity: 0.35; } }
+.vc-hint { font-size: 12px; color: var(--vc-muted); white-space: nowrap; }
+.vc-hint:empty { display: none; }
+/* The send countdown fills the level strip left to right, so a pause visibly arms the send. */
+.vc-listen[data-tone="counting"] .vc-level {
+  border-radius: 3px;
+  background: linear-gradient(to right, rgb(255 178 0 / 0.45) var(--vc-progress, 0%), transparent var(--vc-progress, 0%));
+}
+.vc-listen[data-tone="counting"] .vc-level i { opacity: 0.35; }
+.vc-listen[data-tone="counting"] .vc-state { color: var(--vc-ink); font-weight: 600; }
+.vc-listen[data-tone="counting"] .vc-dot { background: var(--vc-amber); box-shadow: none; animation: vc-pulse 1s ease-in-out infinite; }
 
 .vc-banner { display: flex; align-items: center; gap: 12px; margin: -2px 4px 8px; font-size: 12.5px; color: var(--vc-ink); }
 .vc-link { background: none; border: 0; padding: 0; color: var(--vc-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }

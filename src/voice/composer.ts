@@ -66,8 +66,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const stateEl = el("span", "vc-state");
   const stateDot = stateEl.appendChild(el("span", "vc-dot"));
   const stateText = stateEl.appendChild(el("span"));
+  const hintEl = el("span", "vc-hint");
   void stateDot;
-  listen.append(level, stateEl);
+  listen.append(level, stateEl, hintEl);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -124,6 +125,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     stateText.textContent = bar.caption;
+    hintEl.textContent = bar.hint ?? "";
+    listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
       bars[i].style.height = `${Math.max(2, Math.round(h.height * 14))}px`;

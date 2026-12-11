@@ -6,6 +6,7 @@ import { banner, barState } from "./present";
 /** A backend whose calls are recorded and whose start/stop can be held open. */
 function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { kind: string; message: string } } = {}) {
   const calls: string[] = [];
+  const logged: string[] = [];
   let listener: ((e: VoiceEvent) => void) | null = null;
   let holdStart: (() => void) | null = null;
   let gateStart = false;
@@ -43,10 +44,12 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
       listener = cb;
       return () => (listener = null);
     },
+    log: (kind, data) => void logged.push(Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind),
   };
   return {
     backend,
     calls,
+    logged,
     emit: (e: VoiceEvent) => listener?.(e),
     gateStart: () => (gateStart = true),
     releaseStart: () => holdStart?.(),
@@ -178,6 +181,79 @@ describe("Speak mode", () => {
     await flush();
     expect(fb.calls).toContain("stop");
     expect(c.view().listening).toBe(false);
+  });
+});
+
+describe("hands-free sends (yoke-07q)", () => {
+  it("keeps a one-word utterance in the box instead of auto-sending it", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ignore." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    expect(barState(c.view()).hint).toBe("too short to auto-send: press Send");
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ignore.");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ignore."]);
+  });
+
+  it("arms once the draft grows past one word", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Okay." });
+    fb.emit({ type: "speech-end" });
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    advance(15_000);
+    expect(sent).toEqual(["Okay. Ship the memo."]);
+  });
+
+  it("shows the countdown in the listening bar and says how to send", async () => {
+    const { c, fb, advance } = await setup("speak");
+    expect(barState(c.view()).hint).toBe("pause to send");
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    const counting = barState(c.view());
+    expect(counting).toMatchObject({ tone: "counting", hint: "talk or type to wait" });
+    expect(counting.caption).toMatch(/^Sending in \d s$/);
+    advance(1_000);
+    expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
+  });
+
+  it("logs a timeline of names and counts, never the words", async () => {
+    const { fb, advance } = await setup("speak");
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speech-end" });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    advance(15_000);
+    fb.emit({ type: "partial", text: "No." });
+    fb.emit({ type: "speech-end" });
+    expect(fb.logged).toEqual([
+      "speaking-on",
+      'speech-end {"words":0}',
+      "arm-skipped-speaking",
+      "speaking-off",
+      'partial {"words":3}',
+      'speech-end {"words":3}',
+      expect.stringMatching(/^countdown-arm \{"ms":\d+\}$/),
+      "speaking-on",
+      "countdown-cancel",
+      "speaking-off",
+      'speech-end {"words":3}',
+      expect.stringMatching(/^countdown-arm /),
+      "countdown-fire",
+      'partial {"words":1}',
+      'speech-end {"words":1}',
+      "arm-skipped-short",
+    ]);
+    expect(fb.logged.join(" ")).not.toMatch(/memo|Ship|No\./);
   });
 });
 

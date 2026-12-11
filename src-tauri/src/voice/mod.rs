@@ -11,6 +11,7 @@ pub mod dsp;
 pub mod engine;
 pub mod model;
 pub mod permission;
+pub mod timeline;
 pub mod transcribe;
 
 use crate::UiError;
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const EVENT: &str = "voice://event";
 
@@ -229,11 +230,19 @@ fn voice_open_settings() -> Result<(), UiError> {
         .and_then(|s| if s.success() { Ok(()) } else { Err(err("failed", format!("open exited with {s}"))) })
 }
 
+/// Append one line to `~/Library/Logs/is.yoke.app/voice.log` (see [`timeline`]).
+#[tauri::command]
+fn voice_log(app: AppHandle, kind: String, data: std::collections::BTreeMap<String, f64>) -> Result<(), UiError> {
+    let dir = app.path().app_log_dir().map_err(|e| err("failed", e.to_string()))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
+}
+
 pub fn state() -> Arc<VoiceState> {
     Arc::new(VoiceState::default())
 }
 
 /// The voice commands, for the app's invoke handler to route `voice_*` calls to.
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![voice_status, voice_prepare, voice_start, voice_stop, voice_open_settings]
+    tauri::generate_handler![voice_status, voice_prepare, voice_start, voice_stop, voice_open_settings, voice_log]
 }
