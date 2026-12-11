@@ -77,5 +77,6 @@ holds them) and receives nothing else; on admit it gets a second `hello` with
 a held member may have at most 20 `send` frames waiting.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller.
-Revoking a member removes all their frames, including `yjs` updates, so a
-future `yjs` client must resync full state after a revoke, not only replay.
+Revoking a member removes all their frames, including `yjs` updates. Replay can
+therefore miss updates, whether they expired or were removed by a revoke, so a
+future `yjs` client must exchange full state after every `hello`.
