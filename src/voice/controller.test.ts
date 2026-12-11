@@ -445,6 +445,29 @@ describe('spoken "send it"', () => {
     expect(c.view().draft).toBe("Ship the memo. Please send it");
   });
 
+  it("after a failed send, a command spoken during it sends the handed-back words too", async () => {
+    let fail: (e: Error) => void = () => {};
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => new Promise((ok, rej) => { sent.push(t); fail = sent.length === 1 ? rej : () => {}; if (sent.length > 1) ok(); }),
+      prefs: prefs("speak"),
+    });
+    await c.init();
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    c.sendNow();
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "partial", text: "Ship it. Send it." });
+    fail(new Error("offline"));
+    await flush();
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    await flush();
+    expect(sent).toEqual(["Ship the memo.", "Ship the memo. Ship it."]);
+    expect(c.view().draft).toBe("");
+  });
+
   it("typed at the end of the box, a noise doesn't fire it", async () => {
     const { c, fb, sent } = await setup("speak");
     c.typed("Ship the memo. Send it");
