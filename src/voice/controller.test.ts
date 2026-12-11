@@ -1,0 +1,328 @@
+import { describe, expect, it } from "vitest";
+import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
+import { joinTranscript, VoiceController, type Mode } from "./controller";
+import { banner, barState } from "./present";
+
+/** A backend whose calls are recorded and whose start/stop can be held open. */
+function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { kind: string; message: string } } = {}) {
+  const calls: string[] = [];
+  let listener: ((e: VoiceEvent) => void) | null = null;
+  let holdStart: (() => void) | null = null;
+  let gateStart = false;
+  const status = (): VoiceStatus => ({
+    available: true,
+    mic: opts.mic ?? "authorized",
+    settings_link: (opts.mic ?? "authorized") === "denied",
+    model_ready: true,
+    model_loaded: true,
+    listening: false,
+  });
+  const backend: VoiceBackend = {
+    status: async () => {
+      calls.push("status");
+      if (opts.available === false) throw { kind: "failed", message: "command voice_status not found" };
+      return status();
+    },
+    prepare: async () => {
+      calls.push("prepare");
+    },
+    start: () => {
+      calls.push("start");
+      if (opts.startError) return Promise.reject(opts.startError);
+      if (gateStart) return new Promise((r) => (holdStart = () => r("MacBook Microphone")));
+      return Promise.resolve("MacBook Microphone");
+    },
+    stop: async () => {
+      calls.push("stop");
+      return "";
+    },
+    openSettings: async () => {
+      calls.push("openSettings");
+    },
+    onEvent: async (cb) => {
+      listener = cb;
+      return () => (listener = null);
+    },
+  };
+  return {
+    backend,
+    calls,
+    emit: (e: VoiceEvent) => listener?.(e),
+    gateStart: () => (gateStart = true),
+    releaseStart: () => holdStart?.(),
+  };
+}
+
+function prefs(mode: Mode, autoSend = true) {
+  const m = new Map<string, string>([
+    ["yoke.voice.mode", mode],
+    ["yoke.voice.autoSend", String(autoSend)],
+  ]);
+  return { get: (k: string) => m.get(k) ?? null, set: (k: string, v: string) => void m.set(k, v) };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean } = {}) {
+  const fb = fakeBackend(o);
+  let now = 1_000_000;
+  const sent: string[] = [];
+  const c = new VoiceController({
+    backend: fb.backend,
+    send: (t) => void sent.push(t),
+    now: () => now,
+    prefs: prefs(mode, o.autoSend ?? true),
+  });
+  await c.init();
+  await flush();
+  const advance = (ms: number) => {
+    for (let t = 0; t < ms; t += 100) {
+      now += 100;
+      c.tick();
+    }
+  };
+  return { c, fb, sent, advance };
+}
+
+describe("joinTranscript", () => {
+  it("joins segments with one space and ignores empty text", () => {
+    expect(joinTranscript("", "Hello.")).toBe("Hello.");
+    expect(joinTranscript("Hello.", " world ")).toBe("Hello. world");
+    expect(joinTranscript("Hello. ", "world")).toBe("Hello. world");
+    expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
+  });
+});
+
+describe("a build without voice", () => {
+  it("stays a plain Send composer", async () => {
+    const { c, fb } = await setup("speak", { available: false });
+    expect(c.view().available).toBe(false);
+    expect(c.view().mode).toBe("send");
+    c.setMode("speak");
+    c.setMode("ptt");
+    await flush();
+    expect(c.view().mode).toBe("send");
+    expect(fb.calls).not.toContain("start");
+    expect(barState(c.view()).visible).toBe(false);
+  });
+});
+
+describe("Speak mode", () => {
+  it("opens the mic, shows partial text, and auto-sends after the countdown", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    expect(fb.calls).toContain("start");
+    expect(c.view().listening).toBe(true);
+    fb.emit({ type: "level", rms: 0.05 });
+    fb.emit({ type: "speaking", speaking: true });
+    expect(barState(c.view()).caption).toBe("Hearing you");
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text: "Please file the countdown tuning as its own task." });
+    expect(c.view().draft).toBe("Please file the countdown tuning as its own task.");
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    advance(1_000);
+    expect(sent).toEqual([]);
+    advance(15_000);
+    expect(sent).toEqual(["Please file the countdown tuning as its own task."]);
+    expect(c.view().draft).toBe("");
+    expect(c.view().countdown).toBeNull();
+  });
+
+  it("typing cancels the countdown", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.typed("Ship it. Actually wait");
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship it. Actually wait");
+  });
+
+  it("talking again cancels the countdown", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    advance(500);
+    fb.emit({ type: "speaking", speaking: true });
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+  });
+
+  it("with Auto-send off, nothing counts down or sends", async () => {
+    const { c, fb, sent, advance } = await setup("speak", { autoSend: false });
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    advance(60_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship it."]);
+  });
+
+  it("muting closes the mic and shows it", async () => {
+    const { c, fb } = await setup("speak");
+    c.micButton();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+    expect(c.view().listening).toBe(false);
+    expect(barState(c.view())).toMatchObject({ caption: "Mic off", tone: "muted" });
+  });
+
+  it("leaving Speak closes the mic", async () => {
+    const { c, fb } = await setup("speak");
+    c.setMode("send");
+    await flush();
+    expect(fb.calls).toContain("stop");
+    expect(c.view().listening).toBe(false);
+  });
+});
+
+describe("Push to talk", () => {
+  it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    expect(fb.calls).not.toContain("start");
+    expect(barState(c.view()).caption).toBe("Hold ⌘ to talk");
+    c.pttDown();
+    await flush();
+    expect(fb.calls).toContain("start");
+    fb.emit({ type: "partial", text: "Hello AD." });
+    c.pttUp();
+    await flush();
+    expect(fb.calls).toContain("stop");
+    // The last words and `final` may arrive after stop() resolves; the send waits for them.
+    expect(sent).toEqual([]);
+    fb.emit({ type: "partial", text: "Is the build green?" });
+    fb.emit({ type: "final", text: "Hello AD. Is the build green?" });
+    await flush();
+    await flush();
+    expect(sent).toEqual(["Hello AD. Is the build green?"]);
+  });
+
+  it("an abandoned hold closes the mic and sends nothing", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "never mind" });
+    c.pttAbandon();
+    await flush();
+    fb.emit({ type: "final", text: "never mind" });
+    await flush();
+    expect(fb.calls).toContain("stop");
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("never mind");
+  });
+
+  it("a tap released before the mic finished opening still closes it", async () => {
+    const fb0 = await setup("ptt");
+    const { c, fb } = fb0;
+    fb.gateStart();
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(0);
+    fb.releaseStart();
+    await flush();
+    await flush();
+    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
+    expect(c.view().listening).toBe(false);
+  });
+
+  it("releasing with a typed draft and no speech sends the draft", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.typed("typed by hand");
+    c.pttDown();
+    await flush();
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    await flush();
+    await flush();
+    expect(sent).toEqual(["typed by hand"]);
+  });
+});
+
+describe("microphone permission", () => {
+  it("denied: never opens the mic and offers System Settings", async () => {
+    const { c, fb } = await setup("speak", { mic: "denied" });
+    expect(fb.calls).not.toContain("start");
+    expect(barState(c.view())).toMatchObject({ caption: "Microphone blocked", tone: "blocked" });
+    expect(banner(c.view())).toMatchObject({ settings: true });
+    c.openSettings();
+    await flush();
+    expect(fb.calls).toContain("openSettings");
+  });
+
+  it("granting access in System Settings reopens the mic on the next refresh", async () => {
+    const o: { mic: MicAuth } = { mic: "denied" };
+    const { c, fb } = await setup("speak", o);
+    expect(fb.calls).not.toContain("start");
+    o.mic = "authorized";
+    await c.refreshStatus();
+    await flush();
+    expect(fb.calls).toContain("start");
+    expect(c.view().problem).toBeNull();
+    expect(c.view().listening).toBe(true);
+  });
+
+  it("restricted: blocked, with no System Settings link", async () => {
+    const { c, fb } = await setup("speak", { mic: "restricted" });
+    expect(fb.calls).not.toContain("start");
+    expect(banner(c.view())).toMatchObject({ settings: false });
+  });
+
+  it("an unanswered prompt is not retried in a loop, and the mic button retries", async () => {
+    const { c, fb } = await setup("speak", {
+      mic: "not-determined",
+      startError: { kind: "mic-unanswered", message: "The microphone prompt went unanswered." },
+    });
+    await flush();
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(1);
+    expect(banner(c.view())).toMatchObject({ settings: false, retry: true });
+    c.micButton();
+    await flush();
+    await flush();
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(2);
+  });
+});
+
+describe("a mic error while permission reads as granted", () => {
+  it("does not retry start in a loop", async () => {
+    const { c, fb } = await setup("speak", {
+      mic: "authorized",
+      startError: { kind: "mic-unanswered", message: "The microphone prompt went unanswered." },
+    });
+    for (let i = 0; i < 10; i++) await flush();
+    expect(fb.calls.filter((x) => x === "start")).toHaveLength(1);
+    expect(c.view().problem?.kind).toBe("mic-unanswered");
+  });
+});
+
+describe("sending", () => {
+  it("gives the words back if the send fails", async () => {
+    const fb = fakeBackend();
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => Promise.reject({ kind: "unreachable", message: "kitchen unreachable" }),
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.typed("hello");
+    c.sendNow();
+    await flush();
+    expect(c.view().draft).toBe("hello");
+    expect(c.view().problem?.kind).toBe("unreachable");
+  });
+
+  it("does not send an empty draft", async () => {
+    const { c, sent } = await setup("send");
+    c.typed("   ");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual([]);
+  });
+});

@@ -1,0 +1,104 @@
+// What the listening bar and the composer's voice controls show, derived from the controller's
+// view in one place so it can be tested.
+import type { LevelSample, Mode, VoiceView } from "./controller";
+
+export type Tone = "idle" | "busy" | "live" | "hearing" | "muted" | "blocked" | "warn";
+
+export interface BarState {
+  visible: boolean;
+  caption: string;
+  tone: Tone;
+  /** Draw the level bars (only while the mic is open). */
+  levels: boolean;
+}
+
+export const MODE_LABEL: Record<Mode, string> = { send: "Send", ptt: "Push to talk", speak: "Speak" };
+
+const STAGE_LABEL = {
+  download: "Downloading speech model",
+  unpack: "Unpacking speech model",
+  verify: "Checking speech model",
+  load: "Loading speech model",
+} as const;
+
+export function barState(v: VoiceView): BarState {
+  const hidden: BarState = { visible: false, caption: "", tone: "idle", levels: false };
+  if (!v.available || (v.mode === "send" && !v.listening)) return hidden;
+  if (v.problem && v.problem.kind.startsWith("mic-")) {
+    const caption = v.problem.kind === "mic-unanswered" ? "Microphone not allowed yet" : "Microphone blocked";
+    return { visible: true, caption, tone: "blocked", levels: false };
+  }
+  if (v.problem && (v.problem.kind === "no-mic" || v.problem.kind === "model" || v.problem.kind === "stream")) {
+    return { visible: true, caption: v.problem.kind === "model" ? "Speech model unavailable" : "Microphone unavailable", tone: "blocked", levels: false };
+  }
+  if (v.model) {
+    const pct = v.model.fraction === null ? "" : ` ${Math.floor(v.model.fraction * 100)}%`;
+    return { visible: true, caption: `${STAGE_LABEL[v.model.stage]}${pct}`, tone: "busy", levels: false };
+  }
+  if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
+  if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
+  if (v.listening) {
+    if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };
+    return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true };
+  }
+  if (v.mode === "ptt") return { visible: true, caption: "Hold ⌘ to talk", tone: "idle", levels: false };
+  return { visible: true, caption: "Mic off", tone: "muted", levels: false };
+}
+
+/** Bar heights in 0..1 for the last `n` level readings, oldest first, left-padded with zeros.
+ *  On a dB scale from -55 dB (room quiet) to -10 dB (loud speech), so normal speech moves
+ *  the bar without pinning it. */
+export function barHeights(levels: LevelSample[], n: number): { height: number; speech: boolean }[] {
+  const tail = levels.slice(-n);
+  const pad = Array.from({ length: Math.max(0, n - tail.length) }, () => ({ height: 0, speech: false }));
+  return [...pad, ...tail.map((l) => ({ height: levelHeight(l.rms), speech: l.speech }))];
+}
+
+export function levelHeight(rms: number): number {
+  if (!(rms > 0)) return 0;
+  const db = 20 * Math.log10(rms);
+  return Math.min(1, Math.max(0, (db + 55) / 45));
+}
+
+export function countdownLabel(remainingMs: number): string {
+  return `Sending in ${Math.max(1, Math.ceil(remainingMs / 1000))} s`;
+}
+
+export interface Banner {
+  text: string;
+  /** Offer the one-click path to System Settings. */
+  settings: boolean;
+  /** Offer a retry (click the mic). */
+  retry: boolean;
+}
+
+/** The one-line notice under the bar, or null. The System Settings link appears only when
+ *  Yoke is actually listed there (denied), never for a prompt nobody answered yet. */
+export function banner(v: VoiceView): Banner | null {
+  const p = v.problem;
+  if (!p) return null;
+  switch (p.kind) {
+    case "mic-denied":
+      return { text: "Yoke can't hear you: microphone access is off.", settings: v.settingsLink, retry: false };
+    case "mic-restricted":
+      return { text: "A device policy (Screen Time or MDM) blocks the microphone.", settings: false, retry: false };
+    case "mic-unanswered":
+      return { text: "The microphone prompt went unanswered.", settings: false, retry: true };
+    case "silent-mic":
+      return { text: p.message, settings: false, retry: false };
+    case "no-mic":
+    case "model":
+    case "stream":
+      return { text: p.message, settings: false, retry: true };
+    case "cancelled":
+      return null;
+    default:
+      return { text: p.message, settings: false, retry: false };
+  }
+}
+
+export function modeDisabledReason(mode: Mode, v: VoiceView): string | null {
+  if (mode === "send") return null;
+  if (v.available === false) return "Voice isn't in this build of Yoke";
+  return null;
+}
