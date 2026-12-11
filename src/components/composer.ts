@@ -103,21 +103,25 @@ function build(): Built {
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       // The controller sends one at a time.
       let ok = false;
-      let thrown: unknown = null;
+      let failed: { error: unknown } | null = null;
       try {
         ok = await sendMessage(p, text);
-      } catch (e) {
-        thrown = e;
+      } catch (error) {
+        failed = { error };
       }
       if (ok) return;
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
         if (state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
+        if (failed) {
+          console.error("send failed", failed.error);
+          if (!chat.sendError.has(p.id)) chat.sendError.set(p.id, "It didn't send.");
+        }
         render();
         return;
       }
-      if (thrown) throw thrown;
+      if (failed) throw failed.error;
       const message = chat.sendError.get(p.id) ?? "It didn't send.";
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
