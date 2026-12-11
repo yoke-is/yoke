@@ -82,4 +82,24 @@ check "preflight: a tag not matching the version is an error" "error: ::error::t
   "$(preflight "${AID[@]}" GITHUB_REF=refs/tags/v999.0.0 GITHUB_REF_NAME=v999.0.0)"
 check "preflight: a malformed identity is an error" "error: ::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\"" "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
 
+# check-entitlements.sh on ad-hoc-signed copies of a stub binary.
+stub() { # NAME [ENTITLEMENTS_PLIST]: a signed stub
+  cp /usr/bin/true "$tmp/$1"
+  codesign -f -s - ${2:+--entitlements "$2"} "$tmp/$1" 2>/dev/null
+}
+plist() { # KEY…: an entitlements plist granting each key
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+  for k in "$@"; do printf '<key>%s</key><true/>' "$k"; done
+  printf '</dict></plist>\n'
+}
+plist com.apple.security.device.audio-input > "$tmp/one.plist"
+plist com.apple.security.device.audio-input com.apple.security.cs.allow-jit > "$tmp/two.plist"
+stub only-audio "$tmp/one.plist"; stub extra "$tmp/two.plist"; stub none
+ents() { scripts/check-entitlements.sh "$tmp/$1" >/dev/null 2>&1 && echo pass || echo fail; }
+check "entitlements: audio-input alone passes" pass "$(ents only-audio)"
+check "entitlements: an extra entitlement fails" fail "$(ents extra)"
+check "entitlements: none fails" fail "$(ents none)"
+check "entitlements: the app's own entitlements.plist passes" pass \
+  "$(stub own src-tauri/entitlements.plist; ents own)"
+
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }

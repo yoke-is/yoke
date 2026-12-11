@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Import the Developer ID certificate into a temporary keychain, with its private key
 # marked not exportable (`security import -x`), and put that keychain on the search list
-# so `codesign -s "$APPLE_SIGNING_IDENTITY"` finds it. The build step then needs only the
-# identity name: the .p12 and its password never reach the build or its dependencies'
-# build scripts.
+# so `codesign -s "$APPLE_SIGNING_IDENTITY"` finds it. The .p12 and its password never
+# reach the build. While the keychain exists, any process can still sign with the key
+# (not export it), so the release workflow compiles before importing, runs only Tauri's
+# bundler while it exists, and removes it straight after.
+# The .p12 password is on `security import`'s command line for the moment it runs; on
+# the single-use runner no other job's processes are there to see it.
 #
 #   scripts/ci/import-certificate.sh           import (APPLE_CERTIFICATE is the .p12 in base64)
 #   scripts/ci/import-certificate.sh --remove  delete the keychain again
@@ -25,8 +28,8 @@ security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 
 p12="$RUNNER_TEMP/yoke-signing.p12"
-(umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$p12")
 trap 'rm -f "$p12"' EXIT
+(umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$p12")
 security import "$p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -x -T /usr/bin/codesign >/dev/null
 # Lets codesign use the key without a confirmation dialog.
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
