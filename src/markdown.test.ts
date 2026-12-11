@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+import { linksIn, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
@@ -112,7 +112,8 @@ describe("parseMarkdown inline", () => {
   it("parses link edge cases", () => {
     const link = (href: string, label: string): Inline => ({ kind: "link", href, children: [text(label)] });
     expect(inline("x [a [b](https://x.test) y")).toEqual([text("x "), link("https://x.test", "a [b"), text(" y")]);
-    expect(inline("[](https://x.test)")).toEqual([text("[](https://x.test)")]);
+    // No label, so no Markdown link; the URL inside is still a bare one.
+    expect(inline("[](https://x.test)")).toEqual([text("[]("), link("https://x.test", "https://x.test"), text(")")]);
     expect(inline('[t](https://x.test/a "Title") z')).toEqual([link("https://x.test/a", "t"), text(" z")]);
     expect(inline("[w](https://x.test/A_(b)) z")).toEqual([link("https://x.test/A_(b)", "w"), text(" z")]);
     expect(inline("[a](javascript:x) [b](javascript:x)")).toEqual([text("[a](javascript:x) [b](javascript:x)")]);
@@ -154,5 +155,49 @@ describe("safeHref", () => {
     for (const bad of ["\x01https://x.test", "https://x.test/a\u0000b", " https://x.test", "javascript:alert(1)", "data:text/html,x", "file:///etc", "/relative", "mailto:a@b", "JAVASCRIPT:x"]) {
       expect(safeHref(bad)).toBeNull();
     }
+  });
+});
+
+describe("bare URLs", () => {
+  const url = (u: string): Inline => ({ kind: "link", href: u, children: [text(u)] });
+  const parse = (s: string) => (parseMarkdown(s)[0] as { inline: Inline[] }).inline;
+
+  it("link a bare http(s) URL to itself, shown in full", () => {
+    expect(parse("see https://chief.bot/c/5cff9877 now")).toEqual([text("see "), url("https://chief.bot/c/5cff9877"), text(" now")]);
+    expect(parse("http://localhost:1420/x?y=1#z")).toEqual([url("http://localhost:1420/x?y=1#z")]);
+  });
+
+  it("leave sentence punctuation after the URL out of it, but keep balanced brackets", () => {
+    expect(parse("Done: https://x.test/a.")).toEqual([text("Done: "), url("https://x.test/a"), text(".")]);
+    expect(parse("(see https://x.test/a), then!")).toEqual([text("(see "), url("https://x.test/a"), text("), then!")]);
+    expect(parse("https://en.wikipedia.org/wiki/Yoke_(disambiguation)?")).toEqual([url("https://en.wikipedia.org/wiki/Yoke_(disambiguation)"), text("?")]);
+    expect(parse('"https://x.test/q"; next')).toEqual([text('"'), url("https://x.test/q"), text('"; next')]);
+  });
+
+  it("keep underscores and stars in a URL out of emphasis", () => {
+    expect(parse("_see https://x.test/a_b_c_ here")).toEqual([{ kind: "em", children: [text("see "), url("https://x.test/a_b_c")] }, text(" here")]);
+  });
+
+  it("never link another scheme, a URL glued to a word, or one with no host", () => {
+    for (const s of ["javascript:alert(1)", "file:///etc/passwd", "mailto:a@b.test", "xhttps://x.test", "https://", "ftp://x.test"]) {
+      expect(parse(s)).toEqual([text(s)]);
+    }
+  });
+
+  it("don't nest inside a Markdown link's label", () => {
+    expect(parse("[https://a.test](https://b.test)")).toEqual([{ kind: "link", href: "https://b.test", children: [text("https://a.test")] }]);
+  });
+});
+
+describe("linksIn (the human's own messages)", () => {
+  it("finds bare URLs and Markdown links and formats nothing else", () => {
+    expect(linksIn("*look* at [the PR](https://x.test/pr) and https://chief.bot/c/1.")).toEqual([
+      text("*look* at "),
+      { kind: "link", href: "https://x.test/pr", children: [text("the PR")] },
+      text(" and "),
+      { kind: "link", href: "https://chief.bot/c/1", children: [text("https://chief.bot/c/1")] },
+      text("."),
+    ]);
+    expect(linksIn("[x](javascript:alert(1)) file:///etc")).toEqual([text("[x](javascript:alert(1)) file:///etc")]);
   });
 });

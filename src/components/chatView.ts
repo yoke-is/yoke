@@ -10,7 +10,7 @@ import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, 
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { roomFacts } from "../room";
-import { markdown } from "./markdownView";
+import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
@@ -73,7 +73,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     { class: mine ? "msg me" : "msg them" },
     mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
     t.context ? selectionTagLine(t.context) : null,
-    h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+    h("div", { class: "bubble" }, ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text)))),
   );
   f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
