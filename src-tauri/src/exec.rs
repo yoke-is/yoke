@@ -224,9 +224,18 @@ mod tests {
         let started = std::time::Instant::now();
         let out = sh("(sleep 5 &) ; echo hi", Duration::from_secs(4)).unwrap();
         assert_eq!(out.stdout.trim(), "hi");
-        // One second of grace for the pipes, shared by stdout and stderr, plus slack for a
-        // slow machine; well short of the grandchild's five seconds.
-        assert!(started.elapsed() < Duration::from_millis(2500));
+        // Well short of the grandchild's five seconds, with slack for a slow machine.
+        assert!(started.elapsed() < Duration::from_millis(3500));
+    }
+
+    #[test]
+    fn open_pipes_share_one_second() {
+        let open = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(false))) };
+        let (a, b) = (open(), open());
+        let started = std::time::Instant::now();
+        settle(&[&a, &b]);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1500), "{took:?}");
     }
 
     #[test]
