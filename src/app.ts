@@ -37,6 +37,8 @@ export interface GuestView {
   admitted: boolean;
   removed: boolean;
   problem: string | null;
+  /** Beads the host's snapshot left out to fit. */
+  omitted_beads: number;
   outbox: Pending[];
 }
 
