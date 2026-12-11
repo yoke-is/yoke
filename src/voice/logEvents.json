@@ -1,0 +1,13 @@
+[
+  "speaking-on",
+  "speaking-off",
+  "partial",
+  "speech-end",
+  "final",
+  "arm-skipped-speaking",
+  "arm-skipped-short",
+  "countdown-arm",
+  "countdown-cancel",
+  "countdown-fire",
+  "countdown-stale"
+]

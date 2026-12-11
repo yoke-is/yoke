@@ -12,25 +12,13 @@ pub const FILE: &str = "voice.log";
 /// Past this size the log moves to `voice.log.1` (replacing the previous one) and starts over.
 pub const MAX_BYTES: u64 = 1 << 20;
 
-/// The events the UI logs (`src/voice/controller.ts`, `log(...)`).
-pub const EVENTS: &[&str] = &[
-    "speaking-on",
-    "speaking-off",
-    "partial",
-    "speech-end",
-    "final",
-    "arm-skipped-speaking",
-    "arm-skipped-short",
-    "countdown-arm",
-    "countdown-cancel",
-    "countdown-fire",
-    "countdown-stale",
-    "countdown-empty",
-];
+/// The events the UI logs; the UI's tests check every name it logs against the same file.
+const EVENTS_JSON: &str = include_str!("../../../src/voice/logEvents.json");
 pub const FIELDS: &[&str] = &["words", "ms"];
 
 pub fn append(dir: &Path, kind: &str, data: &BTreeMap<String, f64>, unix_ms: u128) -> Result<(), String> {
-    if !EVENTS.contains(&kind) {
+    let events: Vec<&str> = serde_json::from_str(EVENTS_JSON).map_err(|e| e.to_string())?;
+    if !events.contains(&kind) {
         return Err(format!("unknown voice event {kind:?}"));
     }
     if let Some(k) = data.keys().find(|k| !FIELDS.contains(&k.as_str())) {
