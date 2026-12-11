@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { View } from "./context";
-import { loadThreads } from "./chat";
+import { ensureBeadIds, loadThreads } from "./chat";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -114,6 +114,7 @@ export function select(id: string) {
   state.notice = null;
   render();
   refreshProject(id);
+  ensureBeadIds(id);
 }
 
 export async function renameProject(id: string, name: string) {

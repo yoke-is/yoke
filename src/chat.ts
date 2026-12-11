@@ -36,6 +36,11 @@ export async function loadBots() {
   }
 }
 
+/** Load the project's bead ids once, when it's first shown. */
+export function ensureBeadIds(projectId: string) {
+  if (!chat.beadIds.has(projectId)) void loadBeadIds(projectId);
+}
+
 export async function loadBeadIds(projectId: string) {
   try {
     const beads = await call<Bead[]>("beads_list", { id: projectId });
@@ -48,7 +53,7 @@ export async function loadBeadIds(projectId: string) {
 
 export async function loadThreads(projects: Project[]) {
   void loadBots();
-  for (const p of projects) void loadBeadIds(p.id);
+  if (state.selected) void loadBeadIds(state.selected);
   await Promise.all(
     projects
       .filter((p) => !chat.threads.has(p.id))
@@ -75,17 +80,17 @@ export async function sendMessage(p: Project, text: string): Promise<boolean> {
   return false;
 }
 
+/** Save a bot line, then show it; what couldn't be saved is reported, not shown. */
 async function record(p: Project, e: ChatEvent): Promise<boolean> {
   try {
     await call("chat_record", { id: p.id, event: e });
   } catch (err) {
     chat.sendError.set(p.id, `couldn't save to the thread: ${(err as UiError).message}`);
-    return false;
-  } finally {
-    // Shown either way: the exchange happened even if saving it didn't.
-    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
     render();
+    return false;
   }
+  chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  render();
   return true;
 }
 

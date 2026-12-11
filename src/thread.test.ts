@@ -39,6 +39,11 @@ describe("route", () => {
     expect(route("@grok hi", yoke, all)).toEqual({ kind: "setup", alias: "grok" });
     expect(route("@AP hi", yoke, all, bots).kind).toBe("kitchen");
   });
+  it("lets a chief of staff's handle win over a bot alias or the grok setup hint", () => {
+    const lab: Project = { ...plain, id: "G", name: "Grok Lab" };
+    expect(to("@grok-lab hi", yoke, [...all, lab])).toBe("G");
+    expect(to("@AD hi", yoke, all, { aliases: { ad: "cht_x" }, plow_home: null })).toBe("Y");
+  });
   it("ignores unknown mentions and e-mail addresses", () => {
     expect(to("@nobody hi", yoke, all)).toBe("Y");
     expect(to("mail me@AP.com", yoke, all)).toBe("Y");

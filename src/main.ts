@@ -13,18 +13,21 @@ import { sidebar } from "./components/sidebar";
 import { toolbar } from "./components/toolbar";
 
 const root = document.getElementById("app")!;
+let inSettings = false;
 
 function render() {
   if (state.mode.kind === "view" || state.mode.kind === "confirm-remove") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
-  if (state.mode.kind !== "settings") closeSettings();
+  if (state.mode.kind !== "settings" && inSettings) {
+    // However Settings was left (Done, a project, Add project), pick up its bots.
+    closeSettings();
+    void loadBots();
+  }
+  inSettings = state.mode.kind === "settings";
   if (state.mode.kind === "settings") {
-    main = h("main", { class: "form-view" }, settingsView(call, () => {
-      setMode({ kind: "view" });
-      void loadBots();
-    }));
+    main = h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (!p) main = h("main", { class: "empty" }, h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"));
   else if (state.view === "board") main = boardView(p);

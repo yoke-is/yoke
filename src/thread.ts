@@ -132,13 +132,16 @@ export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
 
 /**
- * A leading @bot mention goes to that bot; otherwise the first @-mention of a
- * known chief of staff picks the target; otherwise the thread's own.
+ * A leading mention of a chief of staff wins; then a leading @bot; otherwise
+ * the first @-mention of a chief of staff anywhere, else the thread's own.
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS): Target {
-  const bot = routeBot(text, bots);
-  if (bot) return bot;
   const known = mentionables(projects);
+  const lead = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text)?.[1].toLowerCase();
+  if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
+    const bot = routeBot(text, bots);
+    if (bot) return bot;
+  }
   for (const m of text.matchAll(MENTION)) {
     const hit = known.find((k) => k.handle.toLowerCase() === m[2].toLowerCase());
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
