@@ -21,9 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::Message;
 
-/// No word from the host for this long while connected: "Host offline". The
-/// host beats every 5 s, but between its slower kitchen reads.
-pub const HOST_GONE_AFTER: Duration = Duration::from_secs(40);
+/// No presence or other frame from the host for this long while connected:
+/// "Host offline". The host beats about every 20 s.
+pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
 const FILE: &str = "guest.json";
@@ -935,7 +935,7 @@ mod tests {
         // The host quits: the guest says so, and keeps what it types.
         hstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
-        wait_for("Host offline", 60, || !guest.lock().unwrap().host_online(Instant::now()));
+        wait_for("Host offline", 90, || !guest.lock().unwrap().host_online(Instant::now()));
         guest.lock().unwrap().queue("second, typed while the host was away", None).unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let hstop = Arc::new(AtomicBool::new(false));
