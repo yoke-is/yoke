@@ -17,7 +17,8 @@ export type Block =
 
 /** The URL if it is a plain http(s) one, else null: the same rules the backend opens by. */
 export function safeHref(href: string): string | null {
-  if (href.length > 4096 || /[\s\x00-\x1f\x7f]/.test(href) || !/^https?:\/\//i.test(href)) return null;
+  if (new TextEncoder().encode(href).length > 4096) return null;
+  if (/[\s\x00-\x1f\x7f-\x9f]/.test(href) || !/^https?:\/\//i.test(href)) return null;
   try {
     new URL(href);
     return href;
@@ -125,6 +126,16 @@ const PUNCT = /[!-/:-@[-`{-~]/;
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
+const LINK = /\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
+
+/** A safe link starting at `at`: its full match and target, or null. */
+function linkAt(s: string, at: number): { length: number; label: string; href: string } | null {
+  LINK.lastIndex = at;
+  const m = LINK.exec(s);
+  const href = m ? safeHref(m[2] ?? "") : null;
+  return m && href ? { length: m[0].length, label: m[1] ?? "", href } : null;
+}
+
 /** Where a backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
 function codeEnd(s: string, at: number, n: number): number {
   const m = new RegExp(`(?<!\`)\`{${n}}(?!\`)`).exec(s.slice(at + n));
@@ -133,7 +144,7 @@ function codeEnd(s: string, at: number, n: number): number {
 
 /**
  * Where emphasis whose content starts at `start` closes with `delim`, or -1. One forward pass:
- * escapes and code spans are skipped, and markers of the same kind inside must pair up
+ * escapes, code spans and links are skipped, and markers of the same kind inside must pair up
  * ("**b *c***" closes on the last two; a single marker never closes on half of a double one).
  */
 function closer(s: string, start: number, delim: string): number {
@@ -152,6 +163,11 @@ function closer(s: string, start: number, delim: string): number {
       j = (end === -1 ? j + n : end) - 1;
       continue;
     }
+    if (c === "[") {
+      const link = linkAt(s, j);
+      if (link) j += link.length - 1;
+      continue;
+    }
     if (c !== ch) continue;
     const closes =
       j > start &&
@@ -166,8 +182,13 @@ function closer(s: string, start: number, delim: string): number {
   return -1;
 }
 
+// Each opener that never closes scans to the end of the text; past this many in one run of
+// text, further openers of that kind are taken literally, which keeps pathological input linear.
+const MAX_FAILED_OPENERS = 200;
+
 export function parseInline(s: string): Inline[] {
   const out: Inline[] = [];
+  const failed = new Map<string, number>();
   let buf = "";
   const flush = () => {
     if (buf) out.push({ kind: "text", text: buf });
@@ -199,19 +220,20 @@ export function parseInline(s: string): Inline[] {
       continue;
     }
     if (c === "[") {
-      const m = /^\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/.exec(s.slice(i));
-      const href = m ? safeHref(m[2] ?? "") : null;
-      if (m && href) {
+      const link = linkAt(s, i);
+      if (link) {
         flush();
-        out.push({ kind: "link", href, children: parseInline(m[1] ?? "") });
-        i += m[0].length;
+        out.push({ kind: "link", href: link.href, children: parseInline(link.label) });
+        i += link.length;
         continue;
       }
     }
     if (c === "*" || c === "_") {
       const delim = s[i + 1] === c ? c + c : c;
-      const opens = !isSpace(s[i + delim.length]) && !(c === "_" && isWord(s[i - 1]));
+      const opens =
+        !isSpace(s[i + delim.length]) && !(c === "_" && isWord(s[i - 1])) && (failed.get(delim) ?? 0) < MAX_FAILED_OPENERS;
       const j = opens ? closer(s, i + delim.length, delim) : -1;
+      if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();
         out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j)) });

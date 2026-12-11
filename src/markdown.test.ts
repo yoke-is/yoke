@@ -76,6 +76,22 @@ describe("parseMarkdown inline", () => {
     expect(performance.now() - t).toBeLessThan(500);
   });
 
+  it("stays fast on many openers that never close", () => {
+    const t = performance.now();
+    inline("*a ".repeat(20000));
+    expect(performance.now() - t).toBeLessThan(500);
+  });
+
+  it("doesn't close emphasis inside a link destination", () => {
+    const link = (href: string, label: string): Inline => ({ kind: "link", href, children: [text(label)] });
+    expect(inline("*see [a](https://x.test/a*b)*")).toEqual([
+      { kind: "em", children: [text("see "), link("https://x.test/a*b", "a")] },
+    ]);
+    expect(inline("_see [docs](https://x.test/my_page)_")).toEqual([
+      { kind: "em", children: [text("see "), link("https://x.test/my_page", "docs")] },
+    ]);
+  });
+
   it("leaves snake_case, lone stars and unclosed markers as text", () => {
     expect(inline("snake_case_name and 2 * 3 and **open")).toEqual([text("snake_case_name and 2 * 3 and **open")]);
   });
@@ -104,6 +120,9 @@ describe("safeHref", () => {
     expect(safeHref("https://yoke.is/a?b=1")).toBe("https://yoke.is/a?b=1");
     expect(safeHref("http://localhost:1420/")).toBe("http://localhost:1420/");
     expect(safeHref("https://x.test/" + "a".repeat(4096))).toBeNull();
+    expect(safeHref("https://x.test/" + "é".repeat(2100))).toBeNull(); // over 4096 bytes in UTF-8
+    expect(safeHref("https://x.test/a\u0085b")).toBeNull();
+    expect(safeHref("https://x.test/a\u009fb")).toBeNull();
     for (const bad of ["\x01https://x.test", "https://x.test/a\u0000b", " https://x.test", "javascript:alert(1)", "data:text/html,x", "file:///etc", "/relative", "mailto:a@b", "JAVASCRIPT:x"]) {
       expect(safeHref(bad)).toBeNull();
     }
