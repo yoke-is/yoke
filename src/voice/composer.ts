@@ -36,6 +36,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Reco
   return e;
 }
 
+/** A press on the Push to talk button shorter than this is a click, not talk. */
+const MIN_HOLD_MS = 300;
+
 /** Keys that move the caret or selection without typing: they pause the countdown like typing. */
 const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
@@ -84,7 +87,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const modeBtns = MODES.map((m) => {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
-    b.addEventListener("click", () => controller.setMode(m));
+    // The selected mode's button after a mic failure tries the mic again.
+    b.addEventListener("click", () => (b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
@@ -151,7 +155,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       btn.title = why ?? (m === "ptt" ? "Hold to talk, or hold ⌘" : "");
       // The selected voice mode carries the mic's state: amber live, red failed.
       const live = m === "speak" || (m === "ptt" && v.pttHeld);
-      btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" ? "error" : live ? "live" : "";
+      btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -184,14 +188,17 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   settingsBtn.addEventListener("click", () => controller.openSettings());
   retryBtn.addEventListener("click", () => controller.retry());
   // Once Push to talk is the mode, hold its button to talk, for when a hand isn't on the keyboard.
+  // A click (shorter than a hold) talks to no one, so it never sends the draft.
   const pttBtn = modeBtns[MODES.indexOf("ptt")];
+  let pressedAt = 0;
   pttBtn.addEventListener("pointerdown", (e) => {
-    if (controller.view().mode !== "ptt" || disabled) return;
+    if (e.button !== 0 || controller.view().mode !== "ptt" || pttBtn.dataset.mic === "error" || disabled) return;
     e.preventDefault();
     pttBtn.setPointerCapture?.(e.pointerId);
+    pressedAt = Date.now();
     controller.pttDown();
   });
-  pttBtn.addEventListener("pointerup", () => controller.pttUp());
+  pttBtn.addEventListener("pointerup", () => (Date.now() - pressedAt < MIN_HOLD_MS ? controller.pttAbandon() : controller.pttUp()));
   pttBtn.addEventListener("pointercancel", () => controller.pttAbandon());
 
   const keyTarget = opts.keyTarget ?? window;

@@ -86,7 +86,7 @@ export interface Banner {
   text: string;
   /** Offer the one-click path to System Settings. */
   settings: boolean;
-  /** Offer a retry (click the mic). */
+  /** Offer a retry ("Try again", or the failed mode's button). */
   retry: boolean;
 }
 

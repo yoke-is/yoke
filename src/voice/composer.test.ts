@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer } from "./composer";
 
@@ -139,22 +139,55 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     const { vc } = await mount("ptt");
     const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
     expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "" });
-    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
     expect(vc.controller.view().pttHeld).toBe(true);
     expect(mic(vc).ptt).toBe("live");
+    const up = vi.spyOn(vc.controller, "pttUp");
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 1_000);
     ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(up).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
     await flush();
     expect(mic(vc).ptt).toBe("");
     vc.destroy();
   });
 
-  it("shows a mic error red on the selected mode", async () => {
-    const { vc } = await mount("speak", async () => {
-      throw { kind: "mic-denied", message: "Microphone access was denied." };
-    });
-    await flush();
-    expect(vc.controller.view().problem?.kind).toBe("mic-denied");
-    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "error" });
+  it("a click or double-click on Push to talk sends nothing, and only the main button holds", async () => {
+    const { vc, sent, emit } = await mount("ptt");
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    vc.controller.typed("Not yet.");
+    for (let i = 0; i < 2; i++) {
+      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+      await flush();
+      ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      ptt.click();
+      await flush();
+      emit({ type: "final", text: "" });
+      await flush();
+      await flush();
+    }
+    expect(sent).toEqual([]);
+    expect(vc.controller.view().draft).toBe("Not yet.");
+    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, button: 2 }));
+    expect(vc.controller.view().pttHeld).toBe(false);
     vc.destroy();
+  });
+
+  it("shows a mic error red on the selected mode, and that button tries again", async () => {
+    for (const kind of ["mic-denied", "failed"]) {
+      let starts = 0;
+      const { vc } = await mount("speak", async () => {
+        starts++;
+        throw { kind, message: "The mic didn't start." };
+      });
+      await flush();
+      expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "error" });
+      vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.click();
+      await flush();
+      await flush();
+      expect(starts).toBe(2);
+      vc.destroy();
+    }
   });
 });
