@@ -554,6 +554,26 @@ describe("one send at a time", () => {
     expect(c.view().problem).toBeNull();
   });
 
+  it("after a hand-off, an old failure neither shows nor blocks the new conversation's queued send", async () => {
+    const { c, sent, settle } = await gated("send");
+    c.typed("A");
+    c.sendNow();
+    c.typed("A again");
+    c.sendNow();
+    settle.fail({ kind: "send", message: "nope" });
+    await flush();
+    expect(c.view().problem?.kind).toBe("send");
+    c.sendNow();
+    await c.handOff();
+    expect(c.view().problem).toBeNull();
+    c.typed("B");
+    c.sendNow();
+    settle.fail({ kind: "send", message: "A failed again" });
+    await flush();
+    expect(sent.at(-1)).toBe("B");
+    expect(c.view().problem).toBeNull();
+  });
+
   it("doesn't start a second send, or auto-send, while one is in flight", async () => {
     const fb = fakeBackend();
     let now = 1_000_000;

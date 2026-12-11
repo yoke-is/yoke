@@ -102,7 +102,14 @@ function build(): Built {
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       // The controller sends one at a time.
-      if (await sendMessage(p, text)) return;
+      let ok = false;
+      let thrown: unknown = null;
+      try {
+        ok = await sendMessage(p, text);
+      } catch (e) {
+        thrown = e;
+      }
+      if (ok) return;
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
@@ -110,6 +117,7 @@ function build(): Built {
         render();
         return;
       }
+      if (thrown) throw thrown;
       const message = chat.sendError.get(p.id) ?? "It didn't send.";
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);

@@ -242,6 +242,8 @@ export class VoiceController {
     }
     const draft = this.s.draft;
     this.s.draft = "";
+    // A failed send's error was about the old conversation.
+    if (this.s.problem?.kind === "send") this.s.problem = null;
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
@@ -504,7 +506,7 @@ export class VoiceController {
     this.changed();
     try {
       await this.o.send(text);
-      if (this.s.problem?.kind === "send") {
+      if (era === this.handOffs && this.s.problem?.kind === "send") {
         this.s.problem = null;
         this.changed();
       }
