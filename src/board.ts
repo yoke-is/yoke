@@ -116,14 +116,14 @@ class Board {
     const scroll = [...this.el.querySelectorAll<HTMLElement>(".lane-cards")].map((l) => l.scrollTop);
     const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
     const active = document.activeElement;
-    const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.closest(".drawer") !== null;
+    const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     this.el.replaceChildren(...this.body());
     this.el.querySelectorAll<HTMLElement>(".lane-cards").forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer) {
       drawer.scrollTop = drawerScroll;
       const close = drawer.querySelector<HTMLElement>("button.close");
-      if (this.focusDrawer || focusedClose) close?.focus();
+      if (this.focusDrawer || focusedClose) close?.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
@@ -273,6 +273,10 @@ class Board {
           this.error = asUiError(err);
         } finally {
           this.initing = false;
+        }
+        if (ok) {
+          this.error = null;
+          this.beads = undefined;
         }
         this.render();
         if (ok) this.refresh();

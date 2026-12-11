@@ -325,11 +325,17 @@ mod tests {
 
     #[test]
     fn replies_count_from_our_own_message_when_plow_confirmed_it() {
-        // msg_4 arrived between our baseline read (msg_2) and our send (msg_3)… here
-        // simulated by asking for replies after msg_4's predecessor: only later ones count.
-        let r = replies_after(&page(), &["msg_4", "msg_2"]);
-        let bodies: Vec<_> = r.iter().map(|m| m.body.as_str()).collect();
-        assert_eq!(bodies, vec!["and another thing"]);
+        // Someone posted between our baseline read (msg_2) and our send (msg_3).
+        let p = json!({"messages": [
+            {"uid": "msg_4", "direction": "inbound", "body": "the reply"},
+            {"uid": "msg_3", "direction": "outbound", "body": "ours"},
+            {"uid": "msg_x", "direction": "inbound", "body": "interloper"},
+            {"uid": "msg_2", "direction": "inbound", "body": "baseline"}
+        ]});
+        let bodies = |after: &[&str]| replies_after(&p, after).into_iter().map(|m| m.body).collect::<Vec<_>>();
+        assert_eq!(bodies(&["msg_3", "msg_2"]), vec!["the reply"]);
+        // Without a confirmed send uid, the baseline is all we have.
+        assert_eq!(bodies(&["msg_2"]), vec!["interloper", "the reply"]);
     }
 
     #[test]

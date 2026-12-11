@@ -92,22 +92,26 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     Ok(out.stdout)
 }
 
-/// The JSON array in `bd`'s output: from the first line that starts with `[`
-/// (notices before it may contain brackets) to the last `]`. `bd` prints
-/// nothing (or `null`) when there are no beads.
+/// The JSON array in `bd`'s output: the first line starting with `[` from
+/// which the text up to the last `]` parses (notice lines before it may hold
+/// brackets, even at their start). `bd` prints nothing (or `null`) when there
+/// are no beads.
 fn json_array(stdout: &str) -> Option<&str> {
-    let mut offset = 0;
-    let mut start = None;
-    for line in stdout.split_inclusive('\n') {
-        if line.trim_start().starts_with('[') {
-            start = Some(offset + (line.len() - line.trim_start().len()));
-            break;
-        }
-        offset += line.len();
-    }
-    let start = start?;
     let end = stdout.rfind(']')?;
-    (end > start).then(|| &stdout[start..=end])
+    let mut offset = 0;
+    for line in stdout.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start().len();
+        let start = offset + indent;
+        offset += line.len();
+        if start > end || !line.trim_start().starts_with('[') {
+            continue;
+        }
+        let candidate = &stdout[start..=end];
+        if serde_json::from_str::<serde::de::IgnoredAny>(candidate).is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn parse_list(stdout: &str) -> Result<Vec<Bead>> {
@@ -200,6 +204,8 @@ mod tests {
         assert_eq!(parse_list(&noisy).unwrap().len(), 4);
         let bracketed = format!("Note: [auto-import] ran\n{LIST}\n");
         assert_eq!(parse_list(&bracketed).unwrap().len(), 4);
+        let leading = format!("[warn] auto-import skipped\n{LIST}\n");
+        assert_eq!(parse_list(&leading).unwrap().len(), 4);
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("null\n").unwrap().is_empty());
         assert!(parse_list("[]").unwrap().is_empty());
