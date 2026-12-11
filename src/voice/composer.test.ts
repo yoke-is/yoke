@@ -54,6 +54,38 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(vc.controller.view().draft).toBe(box());
   });
 
+  it("typing over live words keeps the edit and doesn't add the segment's words again", async () => {
+    const { vc, box, emit } = await mount();
+    for (const e of unbrokenSpeech) emit(e);
+    const text = vc.el.querySelector("textarea")!;
+    text.value = "I should be able to just talk to it!";
+    text.dispatchEvent(new Event("input"));
+    emit({ type: "interim", text: "I should be able to just talk to it. Here it is. Yes" });
+    emit({ type: "partial", text: "I should be able to just talk to it. Here it is. Yes." });
+    emit({ type: "speech-end" });
+    emit({ type: "partial", text: "Next one." });
+    expect(box()).toBe("I should be able to just talk to it! Next one.");
+  });
+
+  it("Send sends the words on screen, live ones included, once", async () => {
+    const { vc, sent, box, emit } = await mount();
+    emit({ type: "partial", text: "First thing." });
+    for (const e of unbrokenSpeech) emit(e);
+    vc.controller.sendNow();
+    await flush();
+    emit({ type: "partial", text: "I should be able to just talk to it. Here it is." });
+    emit({ type: "speech-end" });
+    expect(sent).toEqual(["First thing. I should be able to just talk to it. Here it is."]);
+    expect(box()).toBe("");
+  });
+
+  it("clears live words when the mic stops with no segment left to commit", async () => {
+    const { box, emit } = await mount();
+    emit({ type: "interim", text: "Hmm" });
+    emit({ type: "final", text: "" });
+    expect(box()).toBe("");
+  });
+
   it("drops live words the pause decodes to nothing", async () => {
     const { box, emit } = await mount();
     emit({ type: "interim", text: "Hmm" });
