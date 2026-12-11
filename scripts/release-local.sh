@@ -15,9 +15,11 @@
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
 #
-# Steps: build and sign (Tauri), check the signature, notarize the DMG (which covers the
-# app inside it), staple the app and the DMG, check Gatekeeper accepts both, then make the
-# auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
+# Steps: build and sign (Tauri), check the signature, notarize and staple the app, then
+# remake the DMG around the stapled app (Tauri's DMG holds the app as it was before
+# stapling, which a Mac offline at first launch can't check), sign, notarize and staple the
+# DMG, check Gatekeeper accepts both and the app inside the DMG carries its ticket, then make
+# the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
 # Test builds only: --test-config merges JSON (or a file) into tauri.conf.json, and
@@ -103,15 +105,39 @@ EOF
   exit 1
 fi
 
-rc=0
-result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$dmg" --wait --output-format json)" || rc=$?
-echo "$result"
-if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
-  die "Apple did not accept the submission; for the reasons, with the id from the result above: NOTARY_PROFILE=$PROFILE scripts/notary.sh log <id>"
-fi
+notarize() { # file
+  local rc=0 result
+  result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$1" --wait --output-format json)" || rc=$?
+  echo "$result"
+  if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
+    die "Apple did not accept $1; for the reasons, with the id from the result above: NOTARY_PROFILE=$PROFILE scripts/notary.sh log <id>"
+  fi
+}
 
-echo "==> Stapling…"
+# notarytool takes an app only as a zip; the zip is just the envelope for the upload.
+zip="$bundle/macos/$(basename "$app" .app).zip"
+ditto -c -k --keepParent "$app" "$zip"
+notarize "$zip"
+rm -f "$zip"
+echo "==> Stapling the app…"
 xcrun stapler staple "$app"
+
+echo "==> Remaking the DMG around the stapled app…"
+# The same create-dmg script and arguments Tauri used for the first DMG (CI=true: no Finder
+# layout step), run on the stapled app.
+dmg_dir="$(dirname "$dmg")" dmg_name="$(basename "$dmg")" app_name="$(basename "$app")"
+[ -x "$dmg_dir/bundle_dmg.sh" ] && [ -f "$dmg_dir/icon.icns" ] || die "Tauri left no bundle_dmg.sh and icon.icns in $dmg_dir"
+rm -f "$dmg"
+(cd "$(dirname "$app")" && "../dmg/bundle_dmg.sh" --volname "${app_name%.app}" --icon "$app_name" 180 170 \
+  --app-drop-link 480 170 --window-size 660 400 --hide-extension "$app_name" --volicon ../dmg/icon.icns \
+  --skip-jenkins "$dmg_name" "$app_name")
+mv "$(dirname "$app")/$dmg_name" "$dmg"
+codesign --force --sign "$identity" --timestamp "$dmg"
+scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
+
+echo "==> Notarizing the DMG…"
+notarize "$dmg"
+echo "==> Stapling the DMG…"
 xcrun stapler staple "$dmg"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg" --notarized
 

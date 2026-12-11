@@ -5,7 +5,8 @@
 #   Always: the app's signature is valid and strict, signed by a Developer ID Application
 #   certificate of TEAMID, with the hardened runtime and audio-input as its only entitlement, and
 #   Contents/MacOS holds only `yoke`. A DMG, if given, is signed by the same team.
-#   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG.
+#   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG, and
+#   the ticket stapled to the copy of the app inside the DMG.
 set -euo pipefail
 
 usage() { echo "usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]" >&2; exit 2; }
@@ -55,5 +56,15 @@ if [ "$notarized" = 1 ]; then
     verdict="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg" 2>&1 || true)"
     grep -q 'accepted' <<<"$verdict" && grep -q 'source=Notarized Developer ID' <<<"$verdict" || fail "Gatekeeper did not accept the DMG: $verdict"
     ok "DMG notarized, stapled and accepted by Gatekeeper"
+    # What people install is the app inside the DMG; without its own ticket, its first launch
+    # needs a network connection for Gatekeeper to look the notarization up.
+    mnt="$(mktemp -d)"
+    hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" >/dev/null || fail "could not mount $dmg"
+    inside=0
+    xcrun stapler validate "$mnt/$(basename "$app")" >/dev/null 2>&1 && inside=1
+    hdiutil detach -quiet "$mnt" || true
+    rmdir "$mnt" 2>/dev/null || true
+    [ "$inside" = 1 ] || fail "the app inside $dmg has no stapled notarization ticket"
+    ok "the app inside the DMG carries its notarization ticket"
   fi
 fi
