@@ -56,6 +56,12 @@ export function checkDue(now: number, lastCheck: number, lastTick: number, every
   return now - lastCheck >= every || now - lastTick > 3 * tick;
 }
 
+/** The "last check" to record after an automatic check fails, so the next one comes `retry`
+ *  later rather than a whole interval: just after a wake, the network may not be back yet. */
+export function failedCheckBase(now: number, every: number, retry: number): number {
+  return now - every + Math.min(retry, every);
+}
+
 /** The version the update prompt offers: a ready update, unless "Later" set that version aside. */
 export function promptFor(s: UpdateState, dismissed: string | null): string | null {
   return s.phase === "done" && s.outcome.kind === "ready" && s.outcome.version !== dismissed ? s.outcome.version : null;

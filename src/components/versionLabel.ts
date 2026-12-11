@@ -4,7 +4,7 @@
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterCheck, checkDue, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+import { afterCheck, checkDue, failedCheckBase, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, dismissed: null as string | null };
 
@@ -30,6 +30,7 @@ export async function checkForUpdate(manual: boolean) {
   } catch (e) {
     outcome = { kind: "error", message: message(e) };
   }
+  if (!manual && outcome.kind === "error") updates.lastCheck = failedCheckBase(Date.now(), schedule.check_ms, 5 * 60_000);
   updates.state = afterCheck(updates.state, manual, outcome);
   render();
 }
@@ -60,7 +61,11 @@ export async function startUpdates() {
     return;
   }
   render();
-  if (await autoOn()) await checkForUpdate(false);
+  updates.lastCheck = Date.now();
+  // Not awaited: a launch check stuck on a slow download must not hold up the timer.
+  void autoOn().then((on) => {
+    if (on) void checkForUpdate(false);
+  });
   const tick = Math.min(60_000, schedule.check_ms / 4);
   let lastTick = Date.now();
   setInterval(async () => {
