@@ -3,6 +3,8 @@
 //! the room's own polling while it is.
 
 use crate::room::{Frame, HostRoom, Member, Members, Room, Sous};
+use std::collections::VecDeque;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
@@ -15,6 +17,11 @@ pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
 const TICK: Duration = Duration::from_secs(4);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_EVERY: Duration = Duration::from_millis(250);
+const PING_EVERY: Duration = Duration::from_secs(20);
+/// No frame and no pong for this long: the connection is taken as dead.
+const DEAD_AFTER: Duration = Duration::from_secs(60);
 
 pub fn base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
@@ -85,72 +92,130 @@ pub fn socket_url(room: &Room) -> String {
 
 /// Keep `room` connected until `stop`: reconnect with exponential backoff, and
 /// send what arrives on `outbox` (frames the host's own actions produced).
-/// `changed` is called when a guest frame changed the room or the thread.
+/// Frames not yet sent wait for the next connection. `changed` is called when
+/// a guest frame changed the room or the thread, or the room went on or offline.
 #[allow(clippy::too_many_arguments)]
 pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) {
+    let mut queue = VecDeque::new();
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
-        match session(room, sous, members, url, outbox, stop, online, changed) {
-            Ok(()) => backoff = Duration::from_secs(1),
-            Err(e) => eprintln!("yoke: room connection: {e}"),
+        let (greeted, r) = session(room, sous, members, url, outbox, stop, online, changed, &mut queue);
+        if let Err(e) = r {
+            eprintln!("yoke: room connection: {e}");
         }
-        online.store(false, Ordering::Relaxed);
+        if online.swap(false, Ordering::Relaxed) {
+            changed();
+        }
+        // Only a session the relay accepted resets the wait.
+        backoff = if greeted { Duration::from_secs(1) } else { (backoff * 2).min(BACKOFF_MAX) };
         let until = Instant::now() + backoff;
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn session(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) -> Result<(), String> {
-    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
-    let timeout = Some(Duration::from_millis(250));
+type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+fn connect(url: &str) -> Result<Socket, String> {
+    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
+    let host = uri.host().ok_or("bad relay address")?;
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+    let addr = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("the relay's address didn't resolve")?;
+    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| e.to_string())?;
+    tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT))).map_err(|e| e.to_string())?;
+    let (mut ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    let timeout = Some(READ_EVERY);
     match ws.get_mut() {
         MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
         MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(timeout),
         _ => Ok(()),
     }
     .map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+/// One connection: whether the relay said hello, and how it ended.
+#[allow(clippy::too_many_arguments)]
+fn session(
+    room: &Mutex<HostRoom>,
+    sous: &dyn Sous,
+    members: &dyn Members,
+    url: &str,
+    outbox: &Receiver<Frame>,
+    stop: &AtomicBool,
+    online: &AtomicBool,
+    changed: &dyn Fn(),
+    queue: &mut VecDeque<Frame>,
+) -> (bool, Result<(), String>) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ws = match connect(url) {
+        Ok(ws) => ws,
+        Err(e) => return (false, Err(e)),
+    };
     let auth = lock().auth();
-    ws.send(Message::text(auth)).map_err(|e| e.to_string())?;
-    online.store(true, Ordering::Relaxed);
-    let (mut ticked, mut snapped) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY);
+    if let Err(e) = ws.send(Message::text(auth)) {
+        return (false, Err(e.to_string()));
+    }
+    let mut greeted = false;
+    let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
+    let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = ws.close(None);
-            return Ok(());
+            return end(greeted, Ok(()));
         }
-        let mut out: Vec<Frame> = outbox.try_iter().collect();
-        if ticked.elapsed() >= TICK {
+        if heard.elapsed() >= DEAD_AFTER {
+            return end(greeted, Err("no word from the relay; reconnecting".into()));
+        }
+        queue.extend(outbox.try_iter());
+        if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
-            out.extend(lock().tick(sous, snap));
+            let found = crate::room::gather(sous, snap);
+            queue.extend(lock().apply(found));
             ticked = Instant::now();
             if snap {
                 snapped = ticked;
             }
         }
-        match ws.read() {
-            Ok(Message::Text(t)) => match serde_json::from_str::<Frame>(&t) {
-                Ok(f) => {
-                    let replies = lock().on_frame(f, sous, members);
-                    if !replies.is_empty() {
-                        changed();
-                    }
-                    out.extend(replies);
-                }
-                Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
-            },
-            Ok(Message::Close(_)) => return Ok(()),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
-            Err(e) => return Err(e.to_string()),
+        if pinged.elapsed() >= PING_EVERY {
+            pinged = Instant::now();
+            if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
+                return end(greeted, Err(e.to_string()));
+            }
         }
-        for f in out {
-            ws.send(Message::text(serde_json::to_string(&f).expect("serializable"))).map_err(|e| e.to_string())?;
+        match ws.read() {
+            Ok(m) => {
+                heard = Instant::now();
+                match m {
+                    Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
+                        Ok(f) if f.kind == "hello" => {
+                            greeted = true;
+                            online.store(true, Ordering::Relaxed);
+                            changed();
+                        }
+                        Ok(f) => {
+                            let replies = lock().on_frame(f, sous, members);
+                            if !replies.is_empty() {
+                                changed();
+                            }
+                            queue.extend(replies);
+                        }
+                        Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
+                    },
+                    Message::Close(_) => return end(greeted, if greeted { Ok(()) } else { Err("the relay refused the room's token".into()) }),
+                    _ => {}
+                }
+            }
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) => return end(greeted, Err(e.to_string())),
+        }
+        while greeted {
+            let Some(f) = queue.front() else { break };
+            if let Err(e) = ws.send(Message::text(serde_json::to_string(f).expect("serializable"))) {
+                return end(greeted, Err(e.to_string()));
+            }
+            queue.pop_front();
         }
     }
 }
@@ -184,11 +249,41 @@ mod tests {
     }
 
     #[test]
+    fn frames_wait_for_a_connection_the_relay_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let h = host_room(d.path());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Frame { v: 1, kind: "ack".into(), body: Some("queued".into()), ..Frame::default() }).unwrap();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                // The first socket is dropped before any hello: nothing may be sent on it.
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                drop(ws);
+                let got = serve(&l, 0, &[], 1);
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(&room, &sous, &sam(), &url, &rx, &stop, &online, &|| {});
+            relay.join().unwrap()
+        });
+        assert!(got.iter().any(|f| f.kind == "ack" && f.body.as_deref() == Some("queued")));
+    }
+
+    #[test]
     fn after_a_reconnect_the_backlog_is_handled_exactly_once() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        h.admit("m1", &sous, &sam()).unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
         let frames: Vec<Frame> = (1..=3).map(|n| send(&h, n, "m1", &format!("c{n}"), serde_json::json!({"text": format!("message {n}")}))).collect();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut room = h.room.clone();

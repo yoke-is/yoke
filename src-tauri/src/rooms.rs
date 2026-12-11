@@ -4,7 +4,7 @@
 use crate::bridge::KitchenBridge;
 use crate::chat::Threads;
 use crate::relay::{self, Api};
-use crate::room::{self, AppSous, Frame, Held, HostRoom, Member};
+use crate::room::{self, AppSous, Frame, Held, HostRoom, Member, Members};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ pub struct Rooms {
     threads: Arc<Threads>,
     live: Mutex<HashMap<String, Live>>,
     notify: OnceLock<Notify>,
+    /// Held while a room is being made, so two clicks make one room.
+    creating: Mutex<()>,
 }
 
 /// A room as the host's window shows it: no token, no key.
@@ -40,7 +42,7 @@ pub struct RoomView {
 
 impl Rooms {
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
-        Rooms { dir, bridge, threads, live: Mutex::new(HashMap::new()), notify: OnceLock::new() }
+        Rooms { dir, bridge, threads, live: Mutex::new(HashMap::new()), notify: OnceLock::new(), creating: Mutex::new(()) }
     }
 
     /// Connect every saved room; `notify(project)` when a guest changed one.
@@ -50,6 +52,10 @@ impl Rooms {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Some(project) = name.strip_suffix(".json") else { continue };
+            // A removed project's room is closed by `close`; one left over isn't reconnected.
+            if self.bridge.store().get_project(project).is_err() {
+                continue;
+            }
             match HostRoom::load(&self.dir, project) {
                 Ok(Some(h)) => self.start(h),
                 Ok(None) => {}
@@ -81,44 +87,71 @@ impl Rooms {
         }
     }
 
-    /// Open a room for `project` on the relay and connect it.
+    /// Open a room for `project` on the relay and connect it. The thread so far
+    /// stays the host's: guests see what is said from now on.
     pub fn create(&self, project: &str) -> Result<RoomView, String> {
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = self.view(project) {
             return Ok(v);
         }
+        if room::path(&self.dir, project).exists() {
+            return Err("this project's saved room couldn't be read; close it first".into());
+        }
         let base = relay::base();
+        let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
         let (id, token) = relay::create(&base)?;
-        let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &token)).map_err(|e| e.to_string())?;
+        let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &token, shown)).map_err(|e| e.to_string())?;
         self.start(h);
         self.view(project).ok_or_else(|| "the room didn't start".into())
     }
 
-    pub fn view(&self, project: &str) -> Option<RoomView> {
+    fn live(&self, project: &str) -> Option<(Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>)> {
         let live = self.live.lock().unwrap();
-        let l = live.get(project)?;
-        let h = l.room.lock().unwrap();
-        Some(RoomView { online: l.online.load(Ordering::Relaxed), hold: h.room.hold, members: h.room.members.clone(), held: h.room.held.clone() })
+        live.get(project).map(|l| (Arc::clone(&l.room), l.outbox.clone(), Arc::clone(&l.online)))
     }
 
-    /// Run `f` on the room with its sous and relay routes; send the frames it returns.
-    pub fn with<T>(&self, project: &str, f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> Result<(T, Vec<Frame>), String>) -> Result<T, String> {
-        let (room, outbox) = {
-            let live = self.live.lock().unwrap();
-            let l = live.get(project).ok_or("this project has no room")?;
-            (Arc::clone(&l.room), l.outbox.clone())
-        };
+    pub fn view(&self, project: &str) -> Option<RoomView> {
+        let (room, _, online) = self.live(project)?;
+        let h = room.lock().unwrap_or_else(|e| e.into_inner());
+        Some(RoomView { online: online.load(Ordering::Relaxed), hold: h.room.hold, members: h.room.members.clone(), held: h.room.held.clone() })
+    }
+
+    /// Run `f` on the room with its sous and relay routes; send the frames it
+    /// returns, whether or not it also failed.
+    pub fn with<T>(&self, project: &str, f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> (Result<T, String>, Vec<Frame>)) -> Result<T, String> {
+        let (room, outbox, _) = self.live(project).ok_or("this project has no room")?;
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         let sous = AppSous { bridge: &self.bridge, threads: &self.threads, project: project.into() };
         let api = Api::new(&h.room);
-        let (t, frames) = f(&mut h, &sous, &api)?;
+        let (t, frames) = f(&mut h, &sous, &api);
         for fr in frames {
             let _ = outbox.send(fr);
         }
-        Ok(t)
+        t
     }
 
     /// A single-use invite link for the room (it carries the room key).
     pub fn invite(&self, project: &str) -> Result<String, String> {
-        self.with(project, |h, _, api| Ok((room::invite_link(&h.room, &api.invite()?), Vec::new())))
+        self.with(project, |h, _, api| (api.invite().map(|s| room::invite_link(&h.room, &s)), Vec::new()))
+    }
+
+    /// Close the room: remove its members on the relay (their sockets close),
+    /// stop its connection and forget its record, key and token.
+    pub fn close(&self, project: &str) -> Result<(), String> {
+        let gone = self.live.lock().unwrap().remove(project);
+        if let Some(l) = gone {
+            l.stop.store(true, Ordering::Relaxed);
+            let h = l.room.lock().unwrap_or_else(|e| e.into_inner());
+            let api = Api::new(&h.room);
+            for m in &h.room.members {
+                if let Err(e) = api.revoke(&m.id) {
+                    eprintln!("yoke: removing a member while closing the room: {e}");
+                }
+            }
+        }
+        match std::fs::remove_file(room::path(&self.dir, project)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 }
