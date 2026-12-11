@@ -47,6 +47,8 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Stage
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
             *slot = Some((update, bytes));
+            #[cfg(feature = "update-e2e")]
+            e2e_restart_soon(app.clone());
             Outcome::Ready { version }
         }
         Err(message) => Outcome::Error { message },
@@ -63,6 +65,16 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     app.restart()
+}
+
+#[cfg(feature = "update-e2e")]
+fn e2e_restart_soon<R: Runtime>(app: AppHandle<R>) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(5))).await;
+        let staged = app.state::<Staged>();
+        let _ = update_restart(app.clone(), staged).await;
+    });
 }
 
 async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
