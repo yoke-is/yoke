@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push supersedes a PR's run; every commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
@@ -34,7 +35,7 @@ jobs:
         run: npm test
       - name: Rust build
         working-directory: src-tauri
-        run: cargo build --locked --all-targets
+        run: cargo build --locked
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked
