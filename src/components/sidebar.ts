@@ -29,9 +29,12 @@ export function sidebar(): HTMLElement {
       li.append(row);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
       if (state.role !== "guest") {
-        row.setAttribute("title", "Double-click to rename");
+        row.setAttribute("title", "Double-click (or F2) to rename");
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
-        li.append(trashButton(`Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
+        row.addEventListener("keydown", (ev) => {
+          if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
+        });
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);

@@ -62,6 +62,14 @@ describe("agents panel", () => {
     click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev" }));
   });
+
+  it("keeps an open question to its own project when another has a cook of the same name", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.status.set("q", app.state.status.get("p"));
+    click(row(agentsPanel(p as never), "rev").querySelector(".trash"));
+    expect(row(agentsPanel({ ...p, id: "q" } as never), "rev").querySelector(".ask-del")).toBeNull();
+    expect(row(agentsPanel(p as never), "rev").querySelector(".ask-del")).not.toBeNull();
+  });
 });
 
 describe("sidebar", () => {
@@ -84,6 +92,9 @@ describe("sidebar", () => {
     const el = await side();
     expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
     el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    app.setMode.mockClear();
+    el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
     app.state.mode = { kind: "rename", id: "p" };
     const form = (await side()).querySelector<HTMLFormElement>("form.rename")!;

@@ -429,17 +429,20 @@ impl KitchenBridge {
             std::io::Write::write_all(&mut f, bytes)?;
             return Ok(path.to_string_lossy().into_owned());
         }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let mut body = String::with_capacity(b64.len() + b64.len() / 76 + 1);
-        for chunk in b64.as_bytes().chunks(76) {
-            body.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
-            body.push('\n');
-        }
-        let script = format!(
-            "f=\"${{TMPDIR:-/tmp}}\"/{n}\n(umask 077; /usr/bin/base64 --decode > \"$f\") <<'YOKE_END' || exit 1\n{body}YOKE_END\nprintf '%s' \"$f\"\n",
+        // One command line, then the data: the shell parses only the line and
+        // base64 reads the rest of stdin (POSIX leaves it unread for the command).
+        let mut script = format!(
+            "f=\"${{TMPDIR:-/tmp}}\"/{n}; (umask 077; /usr/bin/base64 --decode > \"$f\") && printf '%s' \"$f\"; exit\n",
             n = sh_quote(name)
         );
-        let out = self.ssh(host, &script, CALL_TIMEOUT)?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        for chunk in b64.as_bytes().chunks(76) {
+            script.push_str(std::str::from_utf8(chunk).expect("base64 is ascii"));
+            script.push('\n');
+        }
+        // Slow links get time in proportion to the image: 30 s plus 1 s per 100 kB.
+        let timeout = CALL_TIMEOUT + Duration::from_millis(b64.len() as u64 / 100);
+        let out = self.ssh(host, &script, timeout)?;
         if !out.success() || out.stdout.trim().is_empty() {
             return Err(BridgeError::Failed(format!("saving {name} on {host}: {}", out.stderr.trim())));
         }

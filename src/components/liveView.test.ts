@@ -72,4 +72,24 @@ describe("live view", () => {
     expect(call).toHaveBeenCalledWith("agent_paste_image", { id: "p", cook: "app", base64: "iVBORw==", ext: "png" });
     lv.closeLive();
   });
+
+  it("keeps Press Enter for a line whose Enter failed when an image is pasted", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_type") return { sent: false, detail: "can't reach imac", kind: "unreachable" };
+      if (cmd === "agent_paste_image") return "/tmp/yoke-paste-2.png";
+      return cmd === "agent_peek" ? { state: "busy", lines: ["x"] } : null;
+    });
+    const { lv, el } = await open();
+    const input = el.querySelector<HTMLInputElement>(".live-input")!;
+    const press = el.querySelector<HTMLButtonElement>(".live-press")!;
+    input.value = "deploy";
+    input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(press.hidden).toBe(false));
+    const paste = new Event("paste", { cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [new File([new Uint8Array([1])], "a.png", { type: "image/png" })] } });
+    input.dispatchEvent(paste);
+    await vi.waitFor(() => expect(input.value).toContain("/tmp/yoke-paste-2.png"));
+    expect(press.hidden).toBe(false);
+    lv.closeLive();
+  });
 });

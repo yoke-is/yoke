@@ -152,6 +152,9 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()>
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
         None => return Err(BridgeError::Invalid(format!("{cook} isn't in this kitchen."))),
         Some(a) if a.role == "sous" => return Err(BridgeError::Invalid("The Concierge can't be retired.".into())),
+        Some(a) if a.state == "busy" || a.active.is_some() => {
+            return Err(BridgeError::Invalid(format!("{cook} is working on a ticket; retire it when it's idle.")))
+        }
         Some(_) => {}
     }
     let k = b.kitchen_of(project)?;
@@ -472,8 +475,9 @@ mod tests {
         assert!(matches!(clock_out(&rig.bridge, &p, "sous"), Err(BridgeError::Invalid(_))));
         assert!(matches!(clock_out(&rig.bridge, &p, "ghost"), Err(BridgeError::Invalid(_))));
         assert!(rig.calls().iter().all(|c| c[0] == "status"));
-        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#);
+        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"}]}"#);
         let p = rig.project("box", "chef", "/work/chef");
+        assert!(matches!(clock_out(&rig.bridge, &p, "eng2"), Err(BridgeError::Invalid(_))));
         clock_out(&rig.bridge, &p, "eng1").unwrap();
         assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
     }
@@ -481,7 +485,7 @@ mod tests {
     #[test]
     fn save_image_writes_the_bytes_on_the_cooks_host() {
         use base64::Engine;
-        let png = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255].repeat(40);
+        let png = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255].repeat(40_000);
         let data = base64::engine::general_purpose::STANDARD.encode(&png);
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
