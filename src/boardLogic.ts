@@ -171,6 +171,9 @@ export function isNoBeads(message: string): boolean {
   return /no beads database/i.test(message);
 }
 
+/** Anything shaped like a bead id; `beadIdsIn` and the chat's lookup gate share it. */
+export const BEAD_TOKEN = /[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g;
+
 /**
  * Bead ids named in a chat reply, among the ids the board knows, in order of
  * first mention: the chat renders each as a chip that opens its card.
@@ -178,7 +181,7 @@ export function isNoBeads(message: string): boolean {
 export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   const ids = new Set(known);
   const found: string[] = [];
-  for (const m of text.matchAll(/[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g)) {
+  for (const m of text.matchAll(BEAD_TOKEN)) {
     if (ids.has(m[0]) && !found.includes(m[0])) found.push(m[0]);
   }
   return found;

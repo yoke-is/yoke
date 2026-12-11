@@ -146,7 +146,7 @@ describe("mayNameBeads", () => {
     const known = ["yoke-7k2", "yoke-7k2.4"];
     expect(mayNameBeads("filed yoke-abc", known)).toBe(true);
     expect(mayNameBeads("a well-known thing", known)).toBe(false);
-    expect(mayNameBeads("filed yoke-abc-style fix", known)).toBe(true);
+    expect(mayNameBeads("filed yoke-abc.", known)).toBe(true);
   });
   it("skips ids it already knows", () => {
     expect(mayNameBeads("yoke-7k2.4 is in progress under yoke-7k2", ["yoke-7k2", "yoke-7k2.4"])).toBe(false);
@@ -154,5 +154,6 @@ describe("mayNameBeads", () => {
   it("with no beads known, wants a digit in the suffix", () => {
     expect(mayNameBeads("see yoke-7k2", [])).toBe(true);
     expect(mayNameBeads("a well-known thing", [])).toBe(false);
+    expect(mayNameBeads("on 2026-12-10", [])).toBe(false);
   });
 });
