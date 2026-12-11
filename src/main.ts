@@ -3,7 +3,7 @@ import { h } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
-import { chatView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { startPolling } from "./chat";
 import { cachedForm, dropForms } from "./components/forms";
@@ -24,7 +24,9 @@ function render() {
     main = chatView(p);
     panel = agentsPanel(p);
   }
-  dropComposers(new Set(state.projects.map((x) => x.id)));
+  const ids = new Set(state.projects.map((x) => x.id));
+  dropComposers(ids);
+  dropScrollers(ids);
   const focused = document.activeElement;
   root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel));
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();

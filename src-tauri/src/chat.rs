@@ -25,6 +25,14 @@ pub enum Event {
     Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
 }
 
+/// A thread after a poll: everything recorded, plus the messages whose
+/// replies couldn't be checked this time (message id → why).
+#[derive(Debug, Serialize)]
+pub struct Polled {
+    pub events: Vec<Event>,
+    pub errors: Vec<(String, String)>,
+}
+
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
@@ -86,45 +94,44 @@ impl Threads {
     }
 
     /// Fetch new replies for the thread's open messages, record them, then move
-    /// their files aside. Returns the whole thread. A second poll of the same
-    /// thread while one runs returns what is recorded without polling.
-    pub fn poll(&self, bridge: &KitchenBridge, thread: &str) -> Result<Vec<Event>> {
-        if !self.polling.lock().unwrap().insert(thread.to_string()) {
-            return Ok(self.load(thread)?);
+    /// their files aside. One message that can't be checked (host down, project
+    /// gone) doesn't hold back the others. A second poll of the same thread
+    /// while one runs returns what is recorded without polling.
+    pub fn poll(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        if !self.polling.lock().unwrap_or_else(|e| e.into_inner()).insert(thread.to_string()) {
+            return Ok(Polled { events: self.load(thread)?, errors: Vec::new() });
         }
-        let r = self.poll_once(bridge, thread);
-        self.polling.lock().unwrap().remove(thread);
-        r
-    }
-
-    fn poll_once(&self, bridge: &KitchenBridge, thread: &str) -> Result<Vec<Event>> {
-        let mut first_err = None;
-        for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
-            let polled = bridge.store().get_project(&to).map_err(Into::into).and_then(|p| Ok((bridge.poll_replies(&p, &id)?, p)));
-            let (replies, project) = match polled {
-                Ok(x) => x,
-                Err(e) => {
-                    first_err.get_or_insert(e);
-                    continue;
-                }
-            };
-            let fresh = {
-                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let fresh = new_replies(&self.load(thread)?, &id, replies, now_ms());
-                self.append(thread, &fresh)?;
-                fresh
-            };
-            let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
-            // A failed move leaves the file; it's recorded, so it won't show twice.
-            if let Err(e) = bridge.ack_replies(&project, &id, &files) {
-                eprintln!("yoke: moving shown replies for {id}: {e}");
+        struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
             }
         }
-        match first_err {
-            // Nothing recorded can be lost by reporting: the UI keeps its copy.
-            Some(e) => Err(e),
-            None => Ok(self.load(thread)?),
+        let _done = Done(&self.polling, thread);
+        let mut errors = Vec::new();
+        for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
+            if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
+                errors.push((id, e.to_string()));
+            }
         }
+        Ok(Polled { events: self.load(thread)?, errors })
+    }
+
+    fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
+        let project = bridge.store().get_project(to)?;
+        let replies = bridge.poll_replies(&project, id)?;
+        let fresh = {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = new_replies(&self.load(thread)?, id, replies, now_ms());
+            self.append(thread, &fresh)?;
+            fresh
+        };
+        let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
+        // A failed move leaves the file; it's recorded, so it won't show twice.
+        if let Err(e) = bridge.ack_replies(&project, id, &files) {
+            eprintln!("yoke: moving shown replies for {id}: {e}");
+        }
+        Ok(())
     }
 }
 
@@ -212,6 +219,29 @@ mod tests {
         let again = new_replies(&ev, "A", vec![reply("A.1.md", false), reply("A.md", true)], 3);
         assert_eq!(again.len(), 1);
         assert_eq!(file_of(&again[0]).as_deref(), Some("A.md"));
+    }
+
+    #[test]
+    fn one_unreachable_message_does_not_hide_the_others() {
+        let rig = crate::bridge::tests::Rig::new();
+        let up = rig.project("box", "k", "/");
+        let down = rig.project("down", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let (a, b) = (crate::store::new_id(), crate::store::new_id());
+        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into() };
+        t.append("T", &[send(&a, &up.id), send(&b, &down.id), send("GONE", "NOPROJECT")]).unwrap();
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(format!("{a}.md")), "answer").unwrap();
+
+        let polled = t.poll(&rig.bridge, "T").unwrap();
+        let failed: Vec<_> = polled.errors.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(failed, vec![b.as_str(), "GONE"]);
+        assert!(polled.events.iter().any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
+        assert!(replies.join("shown").join(format!("{a}.md")).exists());
+        // Answered and recorded: the next poll doesn't record it again.
+        let again = t.poll(&rig.bridge, "T").unwrap();
+        assert_eq!(again.events.len(), polled.events.len());
     }
 
     #[test]

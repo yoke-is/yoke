@@ -19,6 +19,15 @@ describe("route", () => {
     expect(route("@side-thing hi", yoke, all)).toEqual({ kind: "kitchen", project: "P", label: "Side Thing" });
     expect(route("@pool-house-imac hi", yoke, all).project).toBe("I");
   });
+  it("reads a mention before punctuation", () => {
+    expect(route("Ask @AP.", yoke, all).project).toBe("I");
+    expect(route("@AP, hi", yoke, all).project).toBe("I");
+    expect(splitMentions("Ask @AP.", mentionables(all))).toEqual([
+      { text: "Ask ", mention: false },
+      { text: "@AP", mention: true },
+      { text: ".", mention: false },
+    ]);
+  });
   it("ignores unknown mentions and e-mail addresses", () => {
     expect(route("@nobody hi", yoke, all).project).toBe("Y");
     expect(route("mail me@AP.com", yoke, all).project).toBe("Y");
@@ -55,6 +64,10 @@ describe("turns", () => {
       ["A", true, ["r5", "r9"]],
       ["B", false, ["r6"]],
     ]);
+  });
+  it("shows a reply file recorded twice only once", () => {
+    const r = reply("A", 9, true);
+    expect(turns([sent("A", 1), r, r])[0].replies).toHaveLength(1);
   });
   it("is slow after ten minutes without an answer", () => {
     const [t] = turns([sent("A", 0)]);

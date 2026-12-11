@@ -42,7 +42,12 @@ fn main() {
     while start.elapsed() < timeout {
         std::thread::sleep(Duration::from_secs(4));
         let events = match threads.poll(&bridge, &here.id) {
-            Ok(e) => e,
+            Ok(p) => {
+                for (_, e) in p.errors.iter().filter(|(m, _)| m == id) {
+                    println!("poll error (will retry): {e}");
+                }
+                p.events
+            }
             Err(e) => {
                 println!("poll error (will retry): {e}");
                 continue;

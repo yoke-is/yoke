@@ -9,20 +9,21 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
 // browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean }>();
+const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; turns: number }>();
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
   const known = mentionables(state.projects);
-  const before = s.el.firstElementChild?.childElementCount ?? 0;
-  s.el.replaceChildren(
-    h("div", { class: "col" }, noticeLine(), facts(p), ...threadTurns(p.id).map((t) => turn(p, t, known)), sendProblem(p)),
-  );
-  const grew = (s.el.firstElementChild?.childElementCount ?? 0) > before;
+  const turns = threadTurns(p.id);
+  // Jump to the end only for a new message of the human's own; replies arriving
+  // while they read further up leave the view where it is.
+  const sentNew = turns.length > s.turns;
+  s.turns = turns.length;
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
   queueMicrotask(() => {
-    s.el.scrollTop = s.atBottom || grew ? s.el.scrollHeight : s.top;
+    s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
   });
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : null, s.el, composer(p));
 }
@@ -31,7 +32,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, top: 0, atBottom: true };
+    const made = { el, top: 0, atBottom: true, turns: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -40,6 +41,11 @@ function scroller(id: string) {
     scrollers.set(id, (s = made));
   }
   return s;
+}
+
+/** Forget thread views of projects that are gone. */
+export function dropScrollers(keep: Set<string>) {
+  for (const id of scrollers.keys()) if (!keep.has(id)) scrollers.delete(id);
 }
 
 function time(at: number): string {
@@ -67,7 +73,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: t.label, to: "me", text: r.text }));
   }
   const wait = waitState(t, Date.now());
-  if (wait === "working") f.append(working(p, t, target));
+  if (wait === "working") f.append(working(t, target));
   if (wait === "slow") {
     f.append(
       h(
@@ -81,18 +87,18 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   return f;
 }
 
-function working(p: Project, t: Turn, target: Project | undefined): HTMLElement {
+function working(t: Turn, target: Project | undefined): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const sous = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents.find((a) => a.role === "sous") : undefined;
   const lead = sous?.state === "busy" ? `${t.label} is working on it` : sous ? `Waiting for ${t.label} to pick it up` : `Waiting for ${t.label}`;
-  const err = chat.pollError.get(p.id);
+  const err = chat.pollError.get(t.id);
   const clock = h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at));
   return h(
     "div",
     { class: "working" },
     h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
     h("span", {}, `${lead}, `, clock),
-    err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err.message})`) : null,
+    err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
   );
 }
 

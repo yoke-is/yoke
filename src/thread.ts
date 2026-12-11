@@ -37,9 +37,13 @@ export function turns(events: ChatEvent[]): Turn[] {
       out.push(t);
     }
   }
+  const seen = new Set<string>();
   for (const e of events) {
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
+    // Two writers (the app and yoke-chat) can record the same file once each.
+    if (seen.has(`${e.id}/${e.file}`)) continue;
+    seen.add(`${e.id}/${e.file}`);
     t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final });
     t.answered ||= e.is_final;
   }
@@ -98,7 +102,8 @@ export function mentionables(projects: Project[]): Mentionable[] {
   return out;
 }
 
-const MENTION = /(^|\s)@([\w.-]+)/g;
+// A handle ends in a word character, so "@AP." and "@AP," mean AP.
+const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
 
 /** The first @-mention of a known agent picks the target; otherwise the thread's own chief of staff. */
 export function route(text: string, here: Project, projects: Project[]): Target {

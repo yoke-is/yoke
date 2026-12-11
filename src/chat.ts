@@ -6,8 +6,8 @@ import { route, turns, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
-  /** Last failure polling a thread's replies; cleared by the next success. */
-  pollError: new Map<string, UiError>(),
+  /** Why a message's replies couldn't be checked on the last poll, by message id. */
+  pollError: new Map<string, string>(),
   sendError: new Map<string, string>(),
 };
 
@@ -29,7 +29,7 @@ export async function loadThreads(projects: Project[]) {
         try {
           chat.threads.set(p.id, await call<ChatEvent[]>("chat_history", { id: p.id }));
         } catch (e) {
-          chat.pollError.set(p.id, e as UiError);
+          chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
         }
       }),
   );
@@ -65,13 +65,16 @@ async function poll(id: string) {
   if (polling.has(id)) return;
   polling.add(id);
   try {
-    const events = await call<ChatEvent[]>("chat_poll", { id });
-    const changed = events.length !== (chat.threads.get(id)?.length ?? 0) || chat.pollError.has(id);
+    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>("chat_poll", { id });
+    const ids = new Set(turns(events).map((t) => t.id));
+    const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+    for (const m of ids) chat.pollError.delete(m);
+    for (const [m, why] of errors) chat.pollError.set(m, why);
+    const changed = events.length !== (chat.threads.get(id)?.length ?? 0) || before !== JSON.stringify(errors);
     chat.threads.set(id, events);
-    chat.pollError.delete(id);
     if (changed) render();
   } catch (e) {
-    chat.pollError.set(id, e as UiError);
+    for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render();
   } finally {
     polling.delete(id);

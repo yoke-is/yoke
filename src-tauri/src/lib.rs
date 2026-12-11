@@ -6,7 +6,7 @@ pub mod quote;
 pub mod store;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo, KitchenStatus};
-use chat::{Event, Threads};
+use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::Arc;
 use store::{KitchenRef, Project, Store};
@@ -114,7 +114,7 @@ async fn chat_send(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String,
 
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
-async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Vec<Event>> {
+async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Polled> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
 }

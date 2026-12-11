@@ -90,7 +90,7 @@ mockIPC(async (cmd, args) => {
       return e;
     }
     case "chat_poll":
-      return due(a.id);
+      return { events: due(a.id), errors: [] };
     case "plugin:dialog|open":
       return "/Users/me/projects/new-thing";
     default:

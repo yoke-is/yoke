@@ -755,7 +755,7 @@ fn parse_status(stdout: &str) -> Result<KitchenStatus> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ID: &str = "01JZZTESTTESTTESTTESTTESTT";
@@ -914,13 +914,13 @@ mod tests {
     /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
     /// stub ssh runs the script locally with HOME set to the temp dir; host
     /// "down" fails like an unreachable host.
-    struct Rig {
-        dir: tempfile::TempDir,
-        bridge: KitchenBridge,
+    pub(crate) struct Rig {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) bridge: KitchenBridge,
     }
 
     impl Rig {
-        fn new() -> Rig {
+        pub(crate) fn new() -> Rig {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let d = dir.path();
@@ -989,7 +989,7 @@ HOME={home} exec /bin/sh -s
                 .collect()
         }
 
-        fn project(&self, host: &str, kitchen: &str, folder: &str) -> Project {
+        pub(crate) fn project(&self, host: &str, kitchen: &str, folder: &str) -> Project {
             self.bridge
                 .store()
                 .add_project("P", folder, KitchenRef { host: host.into(), name: kitchen.into() })
