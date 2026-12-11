@@ -28,7 +28,7 @@ describe("agents panel", () => {
     app.state.status = new Map([
       ["p", { kitchen_id: "k", agents: [
         { name: "sous", role: "sous", state: "idle", active: null },
-        { name: "app", role: "eng", state: "busy", active: "t1" },
+        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2 },
         { name: "rev", role: "reviewer", state: "idle", active: null },
         { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
       ] }],
@@ -51,11 +51,12 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(true);
   });
 
-  it("offers retiring an idle agent after a confirmation, never the Concierge or a working one", async () => {
+  it("offers Retire on every agent but the Concierge, asking first", async () => {
     let el = await panel();
-    expect(row(el, "Concierge").querySelector(".trash")).toBeNull();
-    expect(row(el, "app").querySelector(".trash")).toBeNull();
-    click(row(el, "rev").querySelector(".trash"));
+    expect(row(el, "Concierge").querySelector(".retire")).toBeNull();
+    expect(el.querySelectorAll(".agent .trash")).toHaveLength(0);
+    expect(row(el, "app").querySelector(".retire")!.textContent).toBe("Retire");
+    click(row(el, "rev").querySelector(".retire"));
     expect(call).not.toHaveBeenCalledWith("agent_retire", expect.anything());
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")!.textContent).toContain("Retire rev?");
@@ -63,10 +64,19 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev" }));
   });
 
+  it("warns before retiring a working agent what it loses", async () => {
+    let el = await panel();
+    click(row(el, "app").querySelector(".retire"));
+    el = await panel();
+    expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
+      "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
+    );
+  });
+
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
-    click(row(agentsPanel(p as never), "rev").querySelector(".trash"));
+    click(row(agentsPanel(p as never), "rev").querySelector(".retire"));
     expect(row(agentsPanel({ ...p, id: "q" } as never), "rev").querySelector(".ask-del")).toBeNull();
     expect(row(agentsPanel(p as never), "rev").querySelector(".ask-del")).not.toBeNull();
   });
@@ -117,7 +127,7 @@ describe("sidebar", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
     expect(panel.querySelectorAll(".agent")).toHaveLength(2);
-    expect(panel.querySelectorAll(".trash, .live-btn, button.name")).toHaveLength(0);
+    expect(panel.querySelectorAll(".trash, .retire, .live-btn, button.name")).toHaveLength(0);
   });
 
   it("removes a project from the trash can only after a confirmation", async () => {

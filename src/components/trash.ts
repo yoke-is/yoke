@@ -1,5 +1,5 @@
-// A small trash can shown on hover. It asks first: the question replaces it
-// in place and survives re-renders (status refreshes) until answered.
+// A small trash can (or a word, `face`) shown on hover. It asks first: the
+// question replaces it in place and survives re-renders until answered.
 
 import { render } from "../app";
 import { controlContext, withContext } from "../context";
@@ -8,7 +8,7 @@ import { button, h } from "../dom";
 let asking: string | null = null;
 
 /** `key` identifies the target (unique across projects); `label` names it ("Retire app"). */
-export function trashButton(key: string, label: string, question: string, yes: string, act: () => void | Promise<void>): HTMLElement {
+export function trashButton(key: string, label: string, question: string, yes: string, act: () => void | Promise<void>, face?: string): HTMLElement {
   const answer = (go: boolean) => {
     asking = null;
     render();
@@ -23,7 +23,7 @@ export function trashButton(key: string, label: string, question: string, yes: s
       button("Cancel", () => answer(false)),
     );
   }
-  const b = withContext(button(trashIcon(), () => ((asking = key), render()), "trash"), controlContext(label));
+  const b = withContext(button(face ?? trashIcon(), () => ((asking = key), render()), face ? "retire" : "trash"), controlContext(label));
   b.setAttribute("aria-label", label);
   b.setAttribute("title", label);
   return b;

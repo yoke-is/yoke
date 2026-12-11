@@ -25,6 +25,8 @@ export interface AgentState {
   active_seconds?: number | null;
   /** What runs it: "claude", "codex", … */
   backend?: string | null;
+  /** Tickets waiting behind the active one. */
+  queued?: number | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
 }
