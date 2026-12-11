@@ -16,6 +16,9 @@ use tungstenite::Message;
 pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
 const TICK: Duration = Duration::from_secs(4);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
+/// Unchanged snapshots go again this often (and on each connection), well
+/// inside the relay's backlog, so a guest back from days away isn't left stale.
+const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_EVERY: Duration = Duration::from_millis(250);
@@ -249,6 +252,7 @@ fn session(
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
     let mut present = Instant::now();
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
+    let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -266,6 +270,11 @@ fn session(
             if let Err(e) = ws.send(presence()) {
                 return end(greeted, Err(e.to_string()));
             }
+        }
+        if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
+            resnapped = Instant::now();
+            lock().forget_snapshots();
+            snapped = Instant::now() - SNAPSHOT_EVERY;
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
