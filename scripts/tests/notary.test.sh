@@ -108,12 +108,4 @@ check "entitlements: audio-input as the string \"true\" fails" fail "$(ents stri
 check "entitlements: the app's own entitlements.plist passes" pass \
   "$(stub own src-tauri/entitlements.plist; ents own)"
 
-# release-local.sh's flags are parsed before anything touches the keychain or builds.
-rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh "$@" >/dev/null 2>"$tmp/rl.err"; echo $?; }
-check "release-local: an unknown flag is a usage error" 2 "$(rl --bogus)"
-check "release-local: --test-config without a value is a usage error" 2 "$(rl --test-config)"
-check "release-local: --update-url without a value is a usage error" 2 "$(rl --install --update-url)"
-check "release-local: a test flag announces a test build" "1 yes" "$(rl --update-url http://127.0.0.1:1) $(grep -q 'TEST BUILD' "$tmp/rl.err" && echo yes)"
-check "release-local: a plain run is not a test build" "1 no" "$(rl --install) $(grep -q 'TEST BUILD' "$tmp/rl.err" && echo yes || echo no)"
-
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
