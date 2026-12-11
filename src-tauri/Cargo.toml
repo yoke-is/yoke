@@ -57,6 +57,7 @@ bzip2 = { version = "0.4", optional = true }
 tar = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
 hound = { version = "3", optional = true }
+tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }

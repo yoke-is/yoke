@@ -15,6 +15,7 @@ interface ToolPaths {
 interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
+  auto_update: boolean;
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -136,6 +137,13 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       });
     });
 
+    const autoBox = h("input", { type: "checkbox", name: "auto_update" });
+    autoBox.checked = d?.auto_update ?? true;
+    autoBox.addEventListener("change", () => {
+      const on = autoBox.checked;
+      save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates when it opens." : "Automatic update checks are off.");
+    });
+
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
@@ -171,6 +179,17 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
             tryLog,
           )
         : null,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Updates"),
+        h("label", { class: "check" }, autoBox, "Check for updates when Yoke opens"),
+        h(
+          "p",
+          { class: "help" },
+          "A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check.",
+        ),
+      ),
       h(
         "section",
         {},

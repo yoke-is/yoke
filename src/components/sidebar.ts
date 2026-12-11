@@ -5,6 +5,7 @@ import { button, h, img } from "../dom";
 import { kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { cachedForm } from "./forms";
+import { versionLabel } from "./versionLabel";
 
 export function sidebar(): HTMLElement {
   ensureLights();
@@ -44,6 +45,7 @@ export function sidebar(): HTMLElement {
       controlContext("Add a project to Yoke"),
     ),
     withContext(button([h("span", {}, "⚙"), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: bots and tool paths")),
+    versionLabel(),
   );
 }
 

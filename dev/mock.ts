@@ -23,6 +23,14 @@ if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
 const bots = () => JSON.parse(localStorage.getItem(BOTS_KEY) ?? "null") ?? { aliases: {}, plow_home: null };
 const saveBots = (b: unknown) => localStorage.setItem(BOTS_KEY, JSON.stringify(b));
 let botPolls = 0;
+// Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
+// with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
+const AUTO_KEY = "yoke-mock-auto-update";
+if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
+const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
+const updated = params.has("updated");
+const updateChecks: string[] = [];
+(window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
@@ -177,8 +185,27 @@ mockIPC(async (cmd, args) => {
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }] };
     }
+    case "app_version":
+      return updated ? "0.2.0" : "0.1.0";
+    case "update_check": {
+      updateChecks.push(new Date().toISOString());
+      await new Promise((r) => setTimeout(r, 1000));
+      const mode = params.get("update") ?? "ready";
+      if (updated || mode === "none") return { kind: "up-to-date" };
+      if (mode === "error") return { kind: "error", message: "could not reach the release server" };
+      return { kind: "ready", version: "0.2.0" };
+    }
+    case "update_restart": {
+      const next = new URL(location.href);
+      next.searchParams.set("updated", "1");
+      setTimeout(() => location.replace(next), 300);
+      return null;
+    }
+    case "set_auto_update":
+      localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
+      return a.on;
     case "get_settings":
-      return { bots: bots(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { auto_update: autoUpdate(), bots: bots(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_bot_alias": {
       const b = bots();
       const alias = a.alias.replace(/^@/, "").toLowerCase();

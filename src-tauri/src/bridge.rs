@@ -259,6 +259,13 @@ impl KitchenBridge {
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
     /// looked up again. The path must be an executable file.
+    pub fn set_auto_update(&self, on: bool) -> Result<bool> {
+        let mut c = self.config.lock().unwrap();
+        c.no_auto_update = !on;
+        self.save_config(&c)?;
+        Ok(on)
+    }
+
     pub fn set_tool(&self, name: &str, path: Option<&str>) -> Result<ToolPaths> {
         if !["kitchen", "bd", "plow", "ssh"].contains(&name) {
             return Err(BridgeError::Invalid(format!("unknown tool {name}")));
