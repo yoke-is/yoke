@@ -83,22 +83,25 @@ check "preflight: a tag not matching the version is an error" "error: ::error::t
 check "preflight: a malformed identity is an error" "error: ::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\"" "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
 
 # check-entitlements.sh on ad-hoc-signed copies of a stub binary.
-stub() { # NAME [ENTITLEMENTS_PLIST]: a signed stub
+stub() { # NAME [ENTITLEMENTS_PLIST]: an ad-hoc-signed stub, or a counted failure
   cp /usr/bin/true "$tmp/$1"
-  codesign -f -s - ${2:+--entitlements "$2"} "$tmp/$1" 2>/dev/null
+  if ! codesign -f -s - ${2:+--entitlements "$2"} "$tmp/$1" 2>"$tmp/stub.err"; then
+    echo "FAIL could not sign stub $1: $(cat "$tmp/stub.err")"; failures=$((failures + 1))
+  fi
 }
-plist() { # KEY…: an entitlements plist granting each key
-  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
-  for k in "$@"; do printf '<key>%s</key><true/>' "$k"; done
-  printf '</dict></plist>\n'
+plist() { # ENTRY…: an entitlements plist from <key>…</key><value/> entries
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s</dict></plist>\n' "$*"
 }
-plist com.apple.security.device.audio-input > "$tmp/one.plist"
-plist com.apple.security.device.audio-input com.apple.security.cs.allow-jit > "$tmp/two.plist"
-stub only-audio "$tmp/one.plist"; stub extra "$tmp/two.plist"; stub none
+audio='<key>com.apple.security.device.audio-input</key><true/>'
+plist "$audio" > "$tmp/one.plist"
+plist "$audio" '<key>com.apple.security.cs.allow-jit</key><true/>' > "$tmp/two.plist"
+plist '<key>com.apple.security.device.audio-input</key><string>true</string>' > "$tmp/string.plist"
+stub only-audio "$tmp/one.plist"; stub extra "$tmp/two.plist"; stub string "$tmp/string.plist"; stub none
 ents() { scripts/check-entitlements.sh "$tmp/$1" >/dev/null 2>&1 && echo pass || echo fail; }
 check "entitlements: audio-input alone passes" pass "$(ents only-audio)"
 check "entitlements: an extra entitlement fails" fail "$(ents extra)"
 check "entitlements: none fails" fail "$(ents none)"
+check "entitlements: audio-input as the string \"true\" fails" fail "$(ents string)"
 check "entitlements: the app's own entitlements.plist passes" pass \
   "$(stub own src-tauri/entitlements.plist; ents own)"
 
