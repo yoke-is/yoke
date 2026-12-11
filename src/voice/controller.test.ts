@@ -500,6 +500,48 @@ describe("one send at a time", () => {
     expect(sent).toEqual(["first", "second"]);
   });
 
+  async function gated(mode: Mode) {
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    const settle: { ok: () => void; fail: (e: unknown) => void } = { ok: () => {}, fail: () => {} };
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => {
+        sent.push(t);
+        return new Promise<void>((ok, fail) => Object.assign(settle, { ok, fail }));
+      },
+      prefs: prefs(mode),
+    });
+    await c.init();
+    return { c, sent, settle };
+  }
+
+  it("drops a queued send on a hand-off, so it can't send the next draft", async () => {
+    const { c, sent, settle } = await gated("send");
+    c.typed("first");
+    c.sendNow();
+    c.typed("second");
+    c.sendNow();
+    expect(await c.handOff()).toBe("second");
+    c.typed("other project's draft");
+    settle.ok();
+    await flush();
+    expect(sent).toEqual(["first"]);
+  });
+
+  it("drops a queued send when the first fails, leaving the words and the error", async () => {
+    const { c, sent, settle } = await gated("send");
+    c.typed("first");
+    c.sendNow();
+    c.typed("second");
+    c.sendNow();
+    settle.fail({ kind: "send", message: "nope" });
+    await flush();
+    expect(sent).toEqual(["first"]);
+    expect(c.view().draft).toBe("first second");
+    expect(c.view().problem?.message).toBe("nope");
+  });
+
   it("doesn't start a second send, or auto-send, while one is in flight", async () => {
     const fb = fakeBackend();
     let now = 1_000_000;

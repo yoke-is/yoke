@@ -95,7 +95,8 @@ export class VoiceController {
   /** Set after a failed start so the mic isn't retried in a loop; cleared by a user action. */
   private micFailed = false;
   private pttSendPending = false;
-  /** A send is in flight; another one asked for meanwhile runs when it settles. */
+  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
+   *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
   private sendQueued = false;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
@@ -220,6 +221,8 @@ export class VoiceController {
   async handOff(): Promise<string> {
     const wasMuted = this.s.muted;
     this.handingOff = true;
+    // A queued send's words go back with the draft; it mustn't send the next one.
+    this.sendQueued = false;
     this.s.pttHeld = false;
     this.pttSendPending = false;
     if (this.s.mode === "speak") this.s.muted = true;
@@ -500,7 +503,9 @@ export class VoiceController {
         this.changed();
       }
     } catch (e) {
-      // Give the words back rather than lose them.
+      // Give the words back rather than lose them, and let the user see why before
+      // anything is sent again.
+      this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
       this.o.onDraftReplaced?.(this.s.draft);
       this.s.problem = { kind: "send", message: toVoiceError(e).message };
