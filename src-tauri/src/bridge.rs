@@ -23,6 +23,8 @@ const SSH_UNREACHABLE: i32 = 255;
 const NO_CWD: i32 = 97;
 /// What a remote command's own exit 255 becomes, so 255 always means ssh failed.
 const REMOTE_255: i32 = 254;
+/// Exit code the remote wrapper uses when the cached program path isn't executable.
+const STALE_TOOL: i32 = 96;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
@@ -132,9 +134,12 @@ impl KitchenBridge {
     /// Load config, resolve this Mac's tools and the user's name, save.
     /// Resolution is best effort: a failure leaves those tools unset, and calls
     /// that need them report `MissingTool`.
-    pub fn open(store: Store) -> Result<Self> {
-        let config = store.load_config_or_reset()?;
-        Ok(Self::with_config(store, config, store::home().join(".yoke/ssh")))
+    pub fn open(store: Store) -> Self {
+        let config = store.load_config_or_reset().unwrap_or_else(|e| {
+            eprintln!("yoke: can't read config, using defaults: {e}");
+            Config::default()
+        });
+        Self::with_config(store, config, store::home().join(".yoke/ssh"))
     }
 
     fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
@@ -216,10 +221,21 @@ impl KitchenBridge {
         if name.starts_with('/') {
             return Ok(name.to_string());
         }
-        self.tools(host)?
-            .get(name)
-            .map(str::to_string)
-            .ok_or_else(|| BridgeError::MissingTool(format!("{name} on {host}")))
+        if let Some(p) = self.tools(host)?.get(name) {
+            return Ok(p.to_string());
+        }
+        if host == LOCAL {
+            // Installed since the last lookup? Look once more before giving up.
+            if let Ok(found) = resolve_tools_locally() {
+                let mut c = self.config.lock().unwrap();
+                if let Some(p) = found.get(name) {
+                    c.tools.set(name, Some(p.to_string()));
+                    let _ = self.store.save_config(&c);
+                    return Ok(p.to_string());
+                }
+            }
+        }
+        Err(BridgeError::MissingTool(format!("{name} on {host}")))
     }
 
     /// Run `argv` on `host` (`"local"` or an ssh host) in `cwd` (default `/`).
@@ -250,10 +266,12 @@ impl KitchenBridge {
         if out.code == Some(NO_CWD) {
             return Err(BridgeError::Invalid(format!("folder not found on {host}: {cwd}")));
         }
-        if matches!(out.code, Some(126 | 127)) {
+        if out.code == Some(STALE_TOOL) {
             // The cached path went stale: look it up again on the next call.
-            self.config.lock().unwrap().remote_tools.remove(host);
-            return Err(BridgeError::MissingTool(format!("{first} on {host}: {}", out.stderr.trim())));
+            let mut c = self.config.lock().unwrap();
+            c.remote_tools.remove(host);
+            let _ = self.store.save_config(&c);
+            return Err(BridgeError::MissingTool(format!("{program} on {host} (moved or removed)")));
         }
         Ok(out)
     }
@@ -537,13 +555,18 @@ fn local_path(tools: &ToolPaths) -> String {
     exec::path_for(&all)
 }
 
-/// The script a remote host runs: cd, then the quoted argv. Its own exit 255
-/// is remapped so that 255 only ever means ssh itself failed.
+/// The script a remote host runs: check the program, cd, run the quoted argv.
+/// Its own exit 255 is remapped so that 255 only ever means ssh itself failed.
+/// The braces make the shell read the whole script before running anything,
+/// and the command gets /dev/null as stdin: the script itself arrives on the
+/// shell's stdin, and a command reading it would eat the rest of the script.
 fn remote_script(cwd: &str, argv: &[String]) -> String {
+    let program = argv.first().map(String::as_str).unwrap_or("");
     format!(
-        "cd {} 2>/dev/null || exit {NO_CWD}\n{}\nrc=$?\n[ $rc -eq 255 ] && rc={REMOTE_255}\nexit $rc\n",
-        sh_quote(cwd),
-        sh_join(argv)
+        "{{\n[ -x {p} ] || exit {STALE_TOOL}\ncd {c} 2>/dev/null || exit {NO_CWD}\n{cmd} </dev/null\nrc=$?\n[ $rc -eq 255 ] && rc={REMOTE_255}\nexit $rc\n}}\n",
+        p = sh_quote(program),
+        c = sh_quote(cwd),
+        cmd = sh_join(argv)
     )
 }
 
@@ -755,7 +778,7 @@ mod tests {
     #[test]
     fn remote_script_quotes_cwd_and_args() {
         let s = remote_script("/Users/x/my proj", &["/bin/echo".into(), "it's $HOME".into()]);
-        assert!(s.starts_with("cd '/Users/x/my proj' 2>/dev/null || exit 97\n/bin/echo 'it'\\''s $HOME'\n"));
+        assert!(s.contains("\ncd '/Users/x/my proj' 2>/dev/null || exit 97\n/bin/echo 'it'\\''s $HOME' </dev/null\n"));
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(remote_script("/", &["/bin/echo".into(), "it's $HOME\n`x`".into()]))
@@ -850,6 +873,7 @@ case "$1" in
   status) echo '{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","active":null}}]}}' ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   fail255) echo boom >&2; exit 255 ;;
+  eatstdin) cat >/dev/null; exit 255 ;;
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap())
@@ -989,6 +1013,27 @@ HOME={home} exec /bin/sh -s
             rig.bridge.run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT),
             Err(BridgeError::MissingTool(_))
         ));
+    }
+
+    #[test]
+    fn a_remote_command_reading_stdin_cannot_eat_the_script() {
+        let rig = Rig::new();
+        let out = rig.bridge.run("box", None, &["kitchen".into(), "eatstdin".into()], CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+    }
+
+    #[test]
+    fn a_stale_remote_tool_path_is_dropped_and_saved() {
+        let rig = Rig::new();
+        let stale = ToolPaths { kitchen: Some("/gone/kitchen".into()), ..Default::default() };
+        {
+            let mut c = rig.bridge.config.lock().unwrap();
+            c.remote_tools.insert("box".into(), stale);
+        }
+        let err = rig.bridge.run("box", None, &["kitchen".into(), "ls".into()], CALL_TIMEOUT).unwrap_err();
+        assert!(matches!(err, BridgeError::MissingTool(_)), "{err:?}");
+        assert!(!rig.bridge.config().remote_tools.contains_key("box"));
+        assert!(!rig.bridge.store().load_config().unwrap().remote_tools.contains_key("box"));
     }
 
     #[test]

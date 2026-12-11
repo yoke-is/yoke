@@ -103,8 +103,7 @@ async fn poll_replies(b: State<'_, Bridge>, id: String, message_id: String) -> R
 }
 
 pub fn run() {
-    let bridge = KitchenBridge::open(Store::new(Store::default_dir()))
-        .expect("could not open Yoke settings in Application Support");
+    let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(bridge))

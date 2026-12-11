@@ -29,7 +29,7 @@ fn main() {
         }
     }
 
-    let bridge = KitchenBridge::open(Store::new(Store::default_dir())).unwrap_or_else(|e| fail(&e));
+    let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));
     let chosen: Vec<_> = projects
         .into_iter()

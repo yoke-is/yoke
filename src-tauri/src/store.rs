@@ -137,13 +137,18 @@ impl Store {
     }
 
     /// Like `load_config`, but an unreadable file is moved aside to
-    /// `config.json.bad` (kept for the user) and defaults are used.
+    /// `config.json.<time>.bad` (kept for the user) and defaults are used.
     pub fn load_config_or_reset(&self) -> io::Result<Config> {
         match self.load_config() {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                 let p = self.path("config.json");
-                eprintln!("yoke: {e}; moved aside to config.json.bad");
-                fs::rename(&p, p.with_extension("json.bad"))?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let bad = p.with_extension(format!("json.{stamp}.bad"));
+                eprintln!("yoke: {e}; moved aside to {}", bad.display());
+                fs::rename(&p, bad)?;
                 Ok(Config::default())
             }
             other => other,
@@ -277,8 +282,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     ));
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)
+    let result = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -415,7 +423,13 @@ mod tests {
         fs::create_dir_all(s.dir()).unwrap();
         fs::write(s.dir().join("config.json"), "{oops").unwrap();
         assert_eq!(s.load_config_or_reset().unwrap(), Config::default());
-        assert_eq!(fs::read_to_string(s.dir().join("config.json.bad")).unwrap(), "{oops");
+        let bad: Vec<_> = fs::read_dir(s.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("config.json.") && n.ends_with(".bad"))
+            .collect();
+        assert_eq!(bad.len(), 1);
+        assert_eq!(fs::read_to_string(s.dir().join(&bad[0])).unwrap(), "{oops");
     }
 
     #[test]
