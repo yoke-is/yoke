@@ -1,0 +1,225 @@
+name: Release
+
+# Builds Yoke with voice, signs it with the Developer ID certificate, notarizes and staples
+# the app and the DMG, checks Gatekeeper accepts both, and attaches the DMG to a draft
+# GitHub Release (on a tag) or to the run (on a manual run). Never runs on pull requests:
+# the signing secrets live in the `release` environment, and each secret is given only
+# to the steps that use it.
+#
+# Two jobs, so no dependency code shares a machine with the signing key: `build` runs the
+# dependency tree (npm install scripts, Cargo build scripts, the frontend build) with no
+# secrets, then hands over the binary. `release` installs the lockfile with every install
+# script skipped and restores no cache `build` could have written; of the dependencies,
+# only the Tauri CLI ever runs there. It signs that binary.
+#
+# The build is arm64 (macos-latest is Apple silicon); Yoke supports Apple silicon only,
+# and the DMG's name says aarch64.
+#
+# Secrets (in the `release` environment):
+#   APPLE_CERTIFICATE           base64 of the Developer ID Application certificate (.p12)
+#   APPLE_CERTIFICATE_PASSWORD  the .p12's password
+#   APPLE_SIGNING_IDENTITY      "Developer ID Application: NAME (TEAMID)"
+# and one notarization route (scripts/notary.sh picks the first complete one):
+#   APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8   App Store Connect API key: Key ID,
+#                                                       Issuer ID, and the .p8 file's contents
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID             Apple ID + app-specific password
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (no secrets)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: npm ci
+      - run: npx tauri build --features voice --no-bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yoke-binary
+          path: src-tauri/target/release/yoke
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Sign · notarize
+    needs: build
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # No `cache:` here: the build job writes the npm cache, so restoring it would let
+      # code from that job place files in this one.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # `tauri bundle` asks `cargo metadata --no-deps` for the target directory; that
+      # reads Cargo.toml and builds nothing.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install dependencies with every install script skipped (only the Tauri CLI runs)
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: yoke-binary
+          path: ${{ runner.temp }}/yoke-binary
+      # Only the binary crosses from the build job: one regular file, nothing else.
+      - name: Put the binary in place
+        run: |
+          set -euo pipefail
+          from="$RUNNER_TEMP/yoke-binary"
+          [ "$(ls -A "$from")" = yoke ] && [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] \
+            || { echo "::error::the build artifact should hold only the yoke binary: $(ls -A "$from" | tr '\n' ' ')"; exit 1; }
+          mkdir -p src-tauri/target/release
+          install -m 755 "$from/yoke" src-tauri/target/release/yoke
+
+      - name: Preflight — tag, signing secrets, notarization route
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/ci/release-preflight.sh
+
+      - name: Preflight — Apple accepts the notarization credentials
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -uo pipefail
+          # A real authenticated call, so revoked or mistyped credentials fail here, not after the build.
+          for i in 1 2 3; do
+            if err="$(scripts/notary.sh history 2>&1 >/dev/null)"; then echo "credentials accepted"; exit 0; fi
+            sleep $((i * 10))
+          done
+          echo "$err"
+          echo "::error::Apple rejected the $NOTARY_ROUTE notarization credentials after 3 attempts"
+          exit 1
+
+      - name: Install the notarytool upload shim
+        run: echo "$GITHUB_WORKSPACE/scripts/ci/notary-shim" >> "$GITHUB_PATH"
+
+      - name: Check the shim wins on PATH
+        run: |
+          set -euo pipefail
+          case "$(command -v xcrun)" in
+            */scripts/ci/notary-shim/xcrun) echo "ok: $(command -v xcrun)" ;;
+            *) echo "::error::shim not ahead of the real xcrun: $(command -v xcrun)"; exit 1 ;;
+          esac
+          xcrun --find clang >/dev/null && echo "ok: passthrough works"
+
+      # The .p12 and its password stop here: the key goes into a temporary keychain, not
+      # exportable. While it exists only Tauri's bundler runs, and it is removed right after.
+      # The .p12 password is on `security import`'s command line while it runs; no
+      # dependency code has run in this job to see it.
+      - name: Import the signing certificate into a temporary keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: scripts/ci/import-certificate.sh
+
+      # `tauri bundle` packages the binary from the build job without compiling anything. It
+      # signs, then notarizes and staples the app before it builds the DMG, so the app
+      # inside the DMG carries its ticket. Tauri treats an empty variable as set, so only
+      # the chosen route's variables are left in the environment.
+      - name: Bundle, sign and notarize the app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          case "$NOTARY_ROUTE" in
+            api-key) unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID ;;
+            apple-id) unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH ;;
+            *) echo "::error::unexpected route $NOTARY_ROUTE"; exit 1 ;;
+          esac
+          npx tauri bundle --features voice
+
+      - name: Remove the temporary keychain
+        if: always()
+        run: scripts/ci/import-certificate.sh --remove
+
+      - name: Notarize and staple the DMG
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
+          [ ${#dmgs[@]} -eq 1 ] || { echo "::error::expected one DMG, found ${#dmgs[@]}"; exit 1; }
+          echo "DMG=${dmgs[0]}" >> "$GITHUB_ENV"
+          rc=0
+          result="$(scripts/notary.sh submit "${dmgs[0]}" --wait --output-format json)" || rc=$?
+          echo "$result"
+          if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
+            echo "::error::Apple did not accept the DMG; the submission id is in the result above (scripts/notary.sh log <id>)"
+            exit 1
+          fi
+          xcrun stapler staple "${dmgs[0]}"
+
+      - name: Verify signature, entitlements, tickets and Gatekeeper
+        run: scripts/verify-bundle.sh --team "$TEAM" src-tauri/target/release/bundle/macos/Yoke.app "$DMG" --notarized
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yoke-dmg
+          path: ${{ env.DMG }}
+          if-no-files-found: error
+
+      - name: Attach the DMG to a draft release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)"; then
+            [ "$draft" = true ] || { echo "::error::release $tag is already published; not replacing its assets"; exit 1; }
+          else
+            gh release create "$tag" --draft --title "Yoke $tag" --notes ""
+          fi
+          gh release upload "$tag" "$DMG" --clobber
+
+      - name: Remove the API key file and any keychain left behind
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/private_keys"
+          scripts/ci/import-certificate.sh --remove || true

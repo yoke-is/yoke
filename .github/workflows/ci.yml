@@ -50,6 +50,11 @@ jobs:
       - name: UI tests
         if: matrix.ui
         run: npm test
+      - name: Release script tests
+        if: matrix.ui
+        run: |
+          bash scripts/tests/notary.test.sh
+          bash scripts/tests/import-certificate.test.sh
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
