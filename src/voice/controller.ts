@@ -94,7 +94,8 @@ export function tooShortToAutoSend(draft: string): boolean {
   return wordCount(draft) < MIN_AUTO_SEND_WORDS;
 }
 
-/** Every event name the voice log takes; the Rust side reads the same list from logEvents.json. */
+/** Every event and field name the voice log takes; the Rust side reads the same lists from
+ *  voiceLog.json, and a test holds the two equal. */
 export const LOG_EVENTS = [
   "speaking-on",
   "speaking-off",
@@ -109,6 +110,8 @@ export const LOG_EVENTS = [
   "countdown-stale",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
+export const LOG_FIELDS = ["words", "ms"] as const;
+export type LogData = Partial<Record<(typeof LOG_FIELDS)[number], number>>;
 
 export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
@@ -603,7 +606,7 @@ export class VoiceController {
   }
 
   /** Timeline line for the voice log: an event name and counts, never transcript text. */
-  private log(kind: LogEvent, data: Record<string, number> = {}): void {
+  private log(kind: LogEvent, data: LogData = {}): void {
     this.o.backend.log?.(kind, data);
   }
 

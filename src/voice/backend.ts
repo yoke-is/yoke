@@ -42,7 +42,7 @@ export interface VoiceBackend {
   openSettings(): Promise<void>;
   onEvent(cb: (e: VoiceEvent) => void): Promise<() => void>;
   /** Append a line to the voice timeline log. Best effort; names and counts only. */
-  log?(kind: string, data: Record<string, number>): void;
+  log?(kind: string, data: Partial<Record<string, number>>): void;
 }
 
 export const VOICE_EVENT = "voice://event";
