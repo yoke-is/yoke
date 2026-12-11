@@ -91,19 +91,24 @@ jobs:
           esac
           xcrun --find clang >/dev/null && echo "ok: passthrough works"
 
+      # Everything that runs dependency code (build scripts, the frontend build) runs here,
+      # before any signing material exists on the runner.
+      - name: Build the app (no signing material yet)
+        run: npx tauri build --features voice --no-bundle
+
       # The .p12 and its password stop here: the key goes into a temporary keychain, not
-      # exportable, and the build (with its dependencies' build scripts) gets only the
-      # identity's name.
+      # exportable. While it exists only Tauri's bundler runs, and it is removed right after.
       - name: Import the signing certificate into a temporary keychain
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: scripts/ci/import-certificate.sh
 
-      # Tauri signs, then notarizes and staples the app before it builds the DMG, so the
-      # app inside the DMG carries its ticket. Tauri treats an empty variable as set, so
-      # only the chosen route's variables are left in the environment.
-      - name: Build, sign and notarize the app
+      # `tauri bundle` packages the binary built above without compiling anything. It
+      # signs, then notarizes and staples the app before it builds the DMG, so the app
+      # inside the DMG carries its ticket. Tauri treats an empty variable as set, so only
+      # the chosen route's variables are left in the environment.
+      - name: Bundle, sign and notarize the app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -118,7 +123,11 @@ jobs:
             apple-id) unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH ;;
             *) echo "::error::unexpected route $NOTARY_ROUTE"; exit 1 ;;
           esac
-          npx tauri build --features voice
+          npx tauri bundle --features voice
+
+      - name: Remove the temporary keychain
+        if: always()
+        run: scripts/ci/import-certificate.sh --remove
 
       - name: Notarize and staple the DMG
         env:
@@ -165,8 +174,8 @@ jobs:
           fi
           gh release upload "$tag" "$DMG" --clobber
 
-      - name: Remove the temporary keychain and the API key file
+      - name: Remove the API key file and any keychain left behind
         if: always()
         run: |
-          scripts/ci/import-certificate.sh --remove
           rm -rf "$RUNNER_TEMP/private_keys"
+          scripts/ci/import-certificate.sh --remove || true

@@ -30,11 +30,7 @@ grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "app TeamIdentifier is not 
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app is not signed with the hardened runtime"
 ok "app signed by team $team with the hardened runtime"
 
-# Exactly one entitlement: audio-input (without it the mic is denied). Anything more
-# would loosen the hardened runtime without anyone deciding to.
-ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -convert json -o - - 2>/dev/null || true)"
-[ "$ents" = '{"com.apple.security.device.audio-input":true}' ] \
-  || fail "entitlements should be exactly audio-input, are: ${ents:-none}"
+"$(dirname "$0")/check-entitlements.sh" "$app" || fail "entitlements of $app"
 ok "the only entitlement is audio-input"
 
 bins="$(ls "$app/Contents/MacOS")"
