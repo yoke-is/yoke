@@ -1,11 +1,11 @@
-// What the version label says about updates. Automatic checks speak only when an
+// What the version label says about updates. Background checks speak only when an
 // update is ready; a click on the version always gets an answer.
 
 export type Outcome = { kind: "up-to-date" } | { kind: "ready"; version: string } | { kind: "error"; message: string };
 
 export type UpdateState =
   | { phase: "idle" }
-  | { phase: "checking"; manual: boolean }
+  | { phase: "checking" }
   | { phase: "done"; manual: boolean; outcome: Outcome }
   | { phase: "restarting" };
 
@@ -22,7 +22,7 @@ export function updateNote(s: UpdateState): UpdateNote {
     case "idle":
       return quiet;
     case "checking":
-      return s.manual ? { text: "Checking…", tone: "muted", restart: false } : quiet;
+      return { text: "Checking…", tone: "muted", restart: false };
     case "restarting":
       return { text: "Restarting…", tone: "muted", restart: false };
     case "done": {
@@ -36,16 +36,20 @@ export function updateNote(s: UpdateState): UpdateNote {
   }
 }
 
-/** The state when a check starts: a click shows "Checking…"; a launch check stays quiet; and
- *  nothing starts once a restart is under way. */
-export function startCheck(current: UpdateState, manual: boolean): UpdateState | null {
-  if (current.phase === "restarting") return null;
-  return manual || current.phase === "idle" ? { phase: "checking", manual } : current;
+/** The state when a click starts a check: "Checking…", unless a restart is under way. */
+export function startCheck(current: UpdateState): UpdateState | null {
+  return current.phase === "restarting" ? null : { phase: "checking" };
 }
 
 /** The state after a check finishes. A click that is still waiting keeps the answer visible
- *  even when an automatic check returns first. */
+ *  even when a background check reports first. */
 export function afterCheck(current: UpdateState, manual: boolean, outcome: Outcome): UpdateState {
-  const shown = manual || (current.phase === "checking" && current.manual);
+  if (current.phase === "restarting") return current;
+  const shown = manual || current.phase === "checking";
   return { phase: "done", manual: shown, outcome };
+}
+
+/** The version the update prompt offers: a ready update, unless "Later" set that version aside. */
+export function promptFor(s: UpdateState, dismissed: string | null): string | null {
+  return s.phase === "done" && s.outcome.kind === "ready" && s.outcome.version !== dismissed ? s.outcome.version : null;
 }

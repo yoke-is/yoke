@@ -1,18 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { afterCheck, startCheck, updateNote, type UpdateState } from "./updateLogic";
+import { afterCheck, promptFor, startCheck, updateNote, type UpdateState } from "./updateLogic";
 
 const done = (manual: boolean, outcome: Extract<UpdateState, { phase: "done" }>["outcome"]): UpdateState => ({ phase: "done", manual, outcome });
 
 describe("updateNote", () => {
-  it("keeps automatic checks quiet unless an update is ready", () => {
-    expect(updateNote({ phase: "checking", manual: false }).text).toBeNull();
+  it("keeps background checks quiet unless an update is ready", () => {
     expect(updateNote(done(false, { kind: "up-to-date" })).text).toBeNull();
     expect(updateNote(done(false, { kind: "error", message: "offline" })).text).toBeNull();
     expect(updateNote(done(false, { kind: "ready", version: "0.2.0" }))).toEqual({ text: "v0.2.0 is ready", tone: "ready", restart: true });
   });
 
   it("answers a click either way", () => {
-    expect(updateNote({ phase: "checking", manual: true }).text).toBe("Checking…");
+    expect(updateNote({ phase: "checking" }).text).toBe("Checking…");
     expect(updateNote(done(true, { kind: "up-to-date" })).text).toBe("Up to date");
     expect(updateNote(done(true, { kind: "error", message: "offline" }))).toEqual({ text: "Couldn't update: offline", tone: "error", restart: false });
     expect(updateNote(done(true, { kind: "ready", version: "0.2.0" })).restart).toBe(true);
@@ -26,25 +25,45 @@ describe("updateNote", () => {
 
 describe("startCheck", () => {
   it("does not start a check while restarting into an update", () => {
-    expect(startCheck({ phase: "restarting" }, true)).toBeNull();
-    expect(startCheck({ phase: "restarting" }, false)).toBeNull();
+    expect(startCheck({ phase: "restarting" })).toBeNull();
   });
 
-  it("shows a click, keeps a launch check quiet and leaves a ready update showing", () => {
-    expect(startCheck({ phase: "idle" }, true)).toEqual({ phase: "checking", manual: true });
-    expect(startCheck({ phase: "idle" }, false)).toEqual({ phase: "checking", manual: false });
-    const ready = done(false, { kind: "ready", version: "0.2.0" });
-    expect(startCheck(ready, false)).toBe(ready);
-    expect(startCheck(ready, true)).toEqual({ phase: "checking", manual: true });
+  it("shows a click's check, even over a ready update", () => {
+    expect(startCheck({ phase: "idle" })).toEqual({ phase: "checking" });
+    expect(startCheck(done(false, { kind: "ready", version: "0.2.0" }))).toEqual({ phase: "checking" });
   });
 });
 
 describe("afterCheck", () => {
-  it("shows a click's answer even when the launch check finishes first", () => {
-    expect(afterCheck({ phase: "checking", manual: true }, false, { kind: "up-to-date" })).toEqual(done(true, { kind: "up-to-date" }));
+  it("shows a click's answer even when a background check reports first", () => {
+    expect(afterCheck({ phase: "checking" }, false, { kind: "up-to-date" })).toEqual(done(true, { kind: "up-to-date" }));
   });
 
-  it("keeps a launch check quiet when nobody clicked", () => {
-    expect(afterCheck({ phase: "checking", manual: false }, false, { kind: "up-to-date" })).toEqual(done(false, { kind: "up-to-date" }));
+  it("leaves a restart under way alone when a check finishes during it", () => {
+    expect(afterCheck({ phase: "restarting" }, false, { kind: "ready", version: "0.3.0" })).toEqual({ phase: "restarting" });
+  });
+
+  it("keeps a background check quiet when nobody clicked", () => {
+    expect(afterCheck({ phase: "idle" }, false, { kind: "up-to-date" })).toEqual(done(false, { kind: "up-to-date" }));
+  });
+});
+
+describe("promptFor", () => {
+  const ready = done(false, { kind: "ready", version: "0.2.0" });
+  it("offers a ready update without a click", () => {
+    expect(promptFor(ready, null)).toBe("0.2.0");
+    expect(promptFor(done(true, { kind: "ready", version: "0.2.0" }), null)).toBe("0.2.0");
+  });
+
+  it("stays away after Later for that version, and comes back for a newer one", () => {
+    expect(promptFor(ready, "0.2.0")).toBeNull();
+    expect(promptFor(done(false, { kind: "ready", version: "0.3.0" }), "0.2.0")).toBe("0.3.0");
+  });
+
+  it("shows nothing without a ready update or while restarting", () => {
+    expect(promptFor({ phase: "idle" }, null)).toBeNull();
+    expect(promptFor({ phase: "checking" }, null)).toBeNull();
+    expect(promptFor(done(false, { kind: "up-to-date" }), null)).toBeNull();
+    expect(promptFor({ phase: "restarting" }, null)).toBeNull();
   });
 });

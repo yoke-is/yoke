@@ -5577,7 +5577,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
  "tempfile",
- "tokio",
  "tungstenite",
  "ulid",
  "ureq",
