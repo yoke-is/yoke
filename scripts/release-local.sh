@@ -83,8 +83,7 @@ rc=0
 result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$dmg" --wait --output-format json)" || rc=$?
 echo "$result"
 if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
-  id="$(scripts/ci/submission-id.sh submit <<<"$result")"
-  die "Apple did not accept the submission${id:+ $id}; for the reasons: NOTARY_PROFILE=$PROFILE scripts/notary.sh log ${id:-<id>}"
+  die "Apple did not accept the submission; for the reasons, with the id from the result above: NOTARY_PROFILE=$PROFILE scripts/notary.sh log <id>"
 fi
 
 echo "==> Stapling…"

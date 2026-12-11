@@ -3,7 +3,7 @@
 #
 # Usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]
 #   Always: the app's signature is valid and strict, signed by a Developer ID Application
-#   certificate of TEAMID, with the hardened runtime and the audio-input entitlement, and
+#   certificate of TEAMID, with the hardened runtime and audio-input as its only entitlement, and
 #   Contents/MacOS holds only `yoke`. A DMG, if given, is signed by the same team.
 #   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG.
 set -euo pipefail
@@ -30,9 +30,12 @@ grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "app TeamIdentifier is not 
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app is not signed with the hardened runtime"
 ok "app signed by team $team with the hardened runtime"
 
-ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
-grep -q 'com.apple.security.device.audio-input' <<<"$ents" || fail "audio-input entitlement missing (the mic would be denied)"
-ok "audio-input entitlement present"
+# Exactly one entitlement: audio-input (without it the mic is denied). Anything more
+# would loosen the hardened runtime without anyone deciding to.
+ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -convert json -o - - 2>/dev/null || true)"
+[ "$ents" = '{"com.apple.security.device.audio-input":true}' ] \
+  || fail "entitlements should be exactly audio-input, are: ${ents:-none}"
+ok "the only entitlement is audio-input"
 
 bins="$(ls "$app/Contents/MacOS")"
 [ "$bins" = yoke ] || fail "Contents/MacOS should hold only yoke, has: $(tr '\n' ' ' <<<"$bins")"

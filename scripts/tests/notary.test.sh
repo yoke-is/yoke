@@ -82,13 +82,4 @@ check "preflight: a tag not matching the version is an error" "error: ::error::t
   "$(preflight "${AID[@]}" GITHUB_REF=refs/tags/v999.0.0 GITHUB_REF_NAME=v999.0.0)"
 check "preflight: a malformed identity is an error" "error: ::error::APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\"" "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
 
-sid() { printf '%s' "$2" | bash scripts/ci/submission-id.sh "$1"; }
-check "submission id from a submit result" S1 "$(sid submit '{"id":"S1","status":"Accepted","message":"ok"}')"
-check "submission id: newest in history is the first" NEW "$(sid history '{"history":[{"id":"NEW"},{"id":"OLD"}],"message":"ok"}')"
-check "submission id: empty input" "" "$(sid submit '')"
-check "submission id: not JSON" "" "$(sid history 'Error: crashed')"
-check "submission id: empty history" "" "$(sid history '{"history":[]}')"
-check "submission id: an id that isn't a string" "" "$(sid submit '{"id":5}')"
-check "submission id: an unknown mode is a usage error" 2 "$(bash scripts/ci/submission-id.sh bogus </dev/null 2>/dev/null; echo $?)"
-
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
