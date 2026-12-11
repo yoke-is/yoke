@@ -96,14 +96,16 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
 /// with `[` up to where the array ends: notice lines before or after it may
 /// hold brackets. The first non-empty array that parses wins (a notice like
 /// `[] nothing to import` can't hide the real one). `bd` prints nothing (or
-/// `null`) when there are no beads. Errors give serde's reason for the last
-/// candidate, which is the array when notices come first.
+/// `null`) when there are no beads. A candidate that fails past its first
+/// line (or at end of input) was really JSON: that error wins over an empty
+/// array and over notices that fail at once, wherever they sit.
 fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Result<Vec<T>> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return Ok(Vec::new());
     }
-    let mut last_err = None;
+    let mut deep_err = None;
+    let mut shallow_err = None;
     let mut empty = false;
     let mut offset = 0;
     for line in trimmed.split_inclusive('\n') {
@@ -116,14 +118,20 @@ fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Resu
         match values.next() {
             Some(Ok(v)) if v.is_empty() => empty = true,
             Some(Ok(v)) => return Ok(v),
-            Some(Err(e)) => last_err = Some(e),
+            Some(Err(e)) if e.line() > 1 || e.is_eof() => {
+                deep_err.get_or_insert(e);
+            }
+            Some(Err(e)) => shallow_err = Some(e),
             None => {}
         }
+    }
+    if let Some(e) = deep_err {
+        return Err(BridgeError::Parse(format!("{what} json: {e}")));
     }
     if empty {
         return Ok(Vec::new());
     }
-    Err(match last_err {
+    Err(match shallow_err {
         Some(e) => BridgeError::Parse(format!("{what} json: {e}")),
         None => BridgeError::Parse(format!("{what}: {}", first_line(trimmed))),
     })
@@ -221,6 +229,12 @@ mod tests {
         let empty_notice = format!("[] nothing to import\n{LIST}\n");
         assert_eq!(parse_list(&empty_notice).unwrap().len(), 4);
         assert!(parse_list("[]\n").unwrap().is_empty());
+        assert!(parse_list("[]\n[hint] run bd sync\n").unwrap().is_empty());
+        let masked = parse_list("[] nothing to import\n[\n  {\"id\": \"a\",\n").unwrap_err();
+        assert!(masked.to_string().contains("EOF while parsing"), "{masked}");
+        let hinted = parse_list("[\n  {\"id\": \"a\",\n[hint] run bd sync\n").unwrap_err();
+        assert!(!hinted.to_string().contains("line 1 column 2"), "{hinted}");
+        assert!(hinted.to_string().contains("line 3"), "{hinted}");
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("null\n").unwrap().is_empty());
         assert!(parse_list("[]").unwrap().is_empty());
