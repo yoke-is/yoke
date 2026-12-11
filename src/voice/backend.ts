@@ -45,11 +45,14 @@ export interface VoiceBackend {
 
 export const VOICE_EVENT = "voice://event";
 
+/** Any thrown value as a voice error with something readable to show. */
 export function toVoiceError(e: unknown): VoiceError {
+  const shown = (m: unknown) => (typeof m === "string" && m.trim() ? m : "It didn't work.");
   if (e && typeof e === "object" && "kind" in e && "message" in e) {
-    return { kind: String((e as VoiceError).kind), message: String((e as VoiceError).message) };
+    return { kind: String((e as VoiceError).kind), message: shown((e as VoiceError).message) };
   }
-  return { kind: "failed", message: String(e) };
+  if (e instanceof Error) return { kind: "failed", message: shown(e.message) };
+  return { kind: "failed", message: shown(e) };
 }
 
 export function tauriVoiceBackend(): VoiceBackend {
