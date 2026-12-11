@@ -61,10 +61,21 @@ impl Api {
         Api { url: format!("{}/api/rooms/{}", room.relay, room.room), token: format!("Bearer {}", room.host_token) }
     }
 
-    /// A single-use invite; returns its secret for the link's fragment.
-    pub fn invite(&self) -> Result<String, String> {
+    /// A single-use invite: its id, and its secret for the link's fragment.
+    pub fn invite(&self) -> Result<(String, String), String> {
         let r: serde_json::Value = agent().post(&format!("{}/invites", self.url)).set("Authorization", &self.token).send_json(serde_json::json!({})).map_err(why)?.into_json().map_err(|e| e.to_string())?;
-        r["secret"].as_str().map(str::to_string).ok_or_else(|| "the relay sent no invite".into())
+        match (r["id"].as_str(), r["secret"].as_str()) {
+            (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
+            _ => Err("the relay sent no invite".into()),
+        }
+    }
+
+    /// Withdraw an invite; one already gone is fine.
+    pub fn drop_invite(&self, id: &str) -> Result<(), String> {
+        match agent().delete(&format!("{}/invites/{id}", self.url)).set("Authorization", &self.token).call() {
+            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
+            Err(e) => Err(why(e)),
+        }
     }
 }
 
@@ -96,10 +107,14 @@ pub fn socket_url(room: &Room) -> String {
 /// a guest frame changed the room or the thread, or the room went on or offline.
 #[allow(clippy::too_many_arguments)]
 pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) {
-    let mut queue = VecDeque::new();
+    let (mut queue, mut sent) = (VecDeque::new(), VecDeque::new());
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
-        let (greeted, r) = session(room, sous, members, url, outbox, stop, online, changed, &mut queue);
+        let (greeted, r) = session(room, sous, members, url, outbox, stop, online, changed, &mut queue, &mut sent);
+        // Sent but not confirmed by a pong: the connection may have eaten them.
+        while let Some(f) = sent.pop_back() {
+            queue.push_front(f);
+        }
         if let Err(e) = r {
             eprintln!("yoke: room connection: {e}");
         }
@@ -121,8 +136,18 @@ fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
     let host = uri.host().ok_or("bad relay address")?;
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
-    let addr = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("the relay's address didn't resolve")?;
-    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| e.to_string())?;
+    let mut last = String::from("the relay's address didn't resolve");
+    let mut tcp = None;
+    for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    let tcp = tcp.ok_or(last)?;
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT))).map_err(|e| e.to_string())?;
     let (mut ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
     let timeout = Some(READ_EVERY);
@@ -147,6 +172,7 @@ fn session(
     online: &AtomicBool,
     changed: &dyn Fn(),
     queue: &mut VecDeque<Frame>,
+    sent: &mut VecDeque<Frame>,
 ) -> (bool, Result<(), String>) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut ws = match connect(url) {
@@ -158,6 +184,8 @@ fn session(
         return (false, Err(e.to_string()));
     }
     let mut greeted = false;
+    // Frames sent before the ping now awaiting its pong.
+    let mut awaiting = 0;
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
@@ -180,6 +208,7 @@ fn session(
         }
         if pinged.elapsed() >= PING_EVERY {
             pinged = Instant::now();
+            awaiting = sent.len();
             if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -203,6 +232,10 @@ fn session(
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
+                    Message::Pong(_) => {
+                        sent.drain(..awaiting.min(sent.len()));
+                        awaiting = 0;
+                    }
                     Message::Close(_) => return end(greeted, if greeted { Ok(()) } else { Err("the relay refused the room's token".into()) }),
                     _ => {}
                 }
@@ -215,7 +248,7 @@ fn session(
             if let Err(e) = ws.send(Message::text(serde_json::to_string(f).expect("serializable"))) {
                 return end(greeted, Err(e.to_string()));
             }
-            queue.pop_front();
+            sent.extend(queue.pop_front());
         }
     }
 }
@@ -297,7 +330,8 @@ mod tests {
                 // The first socket drops after two messages; the second one replays
                 // the whole backlog, as a relay ignoring `since` would.
                 let first = serve(&l, 0, &frames[..2], 2);
-                let second = serve(&l, 2, &frames, 1);
+                // Acks never confirmed by a pong are sent again, then the new one.
+                let second = serve(&l, 2, &frames, 3);
                 stop.store(true, Ordering::Relaxed);
                 (first, second)
             });
@@ -309,6 +343,8 @@ mod tests {
         let h = room.lock().unwrap();
         assert_eq!(h.room.last_seq, 3);
         assert_eq!(acks(&h, &relay.0).len(), 2);
-        assert!(matches!(&acks(&h, &relay.1)[..], [Ack::Sent { message }] if message == "T2"));
+        let again = acks(&h, &relay.1);
+        assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
+        assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
     }
 }

@@ -132,26 +132,41 @@ impl Rooms {
 
     /// A single-use invite link for the room (it carries the room key).
     pub fn invite(&self, project: &str) -> Result<String, String> {
-        self.with(project, |h, _, api| (api.invite().map(|s| room::invite_link(&h.room, &s)), Vec::new()))
+        self.with(project, |h, _, api| {
+            let link = api.invite().map(|(id, secret)| {
+                h.add_invite(&id);
+                room::invite_link(&h.room, &secret)
+            });
+            (link, Vec::new())
+        })
     }
 
-    /// Close the room: remove its members on the relay (their sockets close),
-    /// stop its connection and forget its record, key and token.
-    pub fn close(&self, project: &str) -> Result<(), String> {
-        let gone = self.live.lock().unwrap().remove(project);
-        if let Some(l) = gone {
+    /// Close the room: remove every member and unused invite on the relay
+    /// (their sockets close), stop its connection and forget its record, key and
+    /// token. If the relay can't be told, the room stays, unless `force` (its
+    /// project is gone): then it is forgotten here anyway, and the error returned.
+    pub fn close(&self, project: &str, force: bool) -> Result<(), String> {
+        let Some((room, _, _)) = self.live(project) else {
+            // Not running: a record that couldn't be read, or none.
+            return match std::fs::remove_file(room::path(&self.dir, project)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        };
+        let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
+        let api = Api::new(&h.room);
+        let told = h.refresh(&api).and_then(|()| {
+            h.room.members.iter().try_for_each(|m| api.revoke(&m.id))?;
+            h.room.invites.iter().try_for_each(|i| api.drop_invite(i))
+        });
+        if told.is_err() && !force {
+            return told.map_err(|e| format!("the room is still open: {e}"));
+        }
+        h.close().map_err(|e| e.to_string())?;
+        drop(h);
+        if let Some(l) = self.live.lock().unwrap().remove(project) {
             l.stop.store(true, Ordering::Relaxed);
-            let h = l.room.lock().unwrap_or_else(|e| e.into_inner());
-            let api = Api::new(&h.room);
-            for m in &h.room.members {
-                if let Err(e) = api.revoke(&m.id) {
-                    eprintln!("yoke: removing a member while closing the room: {e}");
-                }
-            }
         }
-        match std::fs::remove_file(room::path(&self.dir, project)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+        told
     }
 }
