@@ -12,6 +12,11 @@ name: Release
 # script skipped and restores no cache `build` could have written; of the dependencies,
 # only the Tauri CLI ever runs there. It signs that binary.
 #
+# The DMG goes up twice: under its versioned name and as `Yoke.dmg`, which keeps
+# https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg (the README's and the
+# website's download link) pointing at the newest release. `latest` skips drafts, so the
+# link moves only once someone publishes the draft.
+#
 # The build is arm64 (macos-latest is Apple silicon); Yoke supports Apple silicon only,
 # and the DMG's name says aarch64.
 #
@@ -216,7 +221,10 @@ jobs:
           else
             gh release create "$tag" --draft --title "Yoke $tag" --notes ""
           fi
-          gh release upload "$tag" "$DMG" --clobber
+          cp "$DMG" "$RUNNER_TEMP/Yoke.dmg"
+          gh release upload "$tag" "$DMG" "$RUNNER_TEMP/Yoke.dmg" --clobber
+          assets="$(gh release view "$tag" --json assets -q '.assets[].name')"
+          grep -qx Yoke.dmg <<<"$assets" || { echo "::error::Yoke.dmg is missing from release $tag"; exit 1; }
 
       - name: Remove the API key file and any keychain left behind
         if: always()
