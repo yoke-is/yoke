@@ -96,9 +96,10 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
 /// with `[` up to where the array ends: notice lines before or after it may
 /// hold brackets. The first non-empty array that parses wins (a notice like
 /// `[] nothing to import` can't hide the real one). `bd` prints nothing (or
-/// `null`) when there are no beads. A candidate that fails past its first
-/// line (or at end of input) was really JSON: that error wins over an empty
-/// array and over notices that fail at once, wherever they sit.
+/// `null`) when there are no beads. `bd --json` indents its arrays (bd 1.2.2),
+/// so a candidate that fails past its first line (or at end of input) was
+/// really JSON: the first such error wins over an empty array and over
+/// one-line notices that fail at once.
 fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Result<Vec<T>> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() || trimmed == "null" {
