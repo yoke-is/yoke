@@ -21,8 +21,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::Message;
 
-/// No word from the host for this long while connected: "Host offline".
-pub const HOST_GONE_AFTER: Duration = Duration::from_secs(15);
+/// No word from the host for this long while connected: "Host offline". The
+/// host beats every 5 s, but between its slower kitchen reads.
+pub const HOST_GONE_AFTER: Duration = Duration::from_secs(40);
+/// Under the relay's 256 KiB frame body, after sealing and base64.
+const TEXT_MAX: usize = 150 * 1024;
 const FILE: &str = "guest.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -68,11 +71,19 @@ pub struct Invite {
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     let bad = || "That isn't a Yoke invite link. Paste the whole link the host sent.".to_string();
     let (head, frag) = link.trim().split_once('#').ok_or_else(bad)?;
+    // Plain http carries the invite secret and token in the clear: only to this Mac or a private network.
+    let private = |host: &str| {
+        let ip = host.rsplit_once(':').map_or(host, |(h, _)| h);
+        ip == "localhost" || ip.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback() || a.is_private() || (a.octets()[0] == 100 && (64..128).contains(&a.octets()[1])))
+    };
     let (relay, path) = if let Some(rest) = head.strip_prefix("yoke://") {
         (default_relay.trim_end_matches('/').to_string(), rest.to_string())
     } else {
         let (scheme, rest) = head.split_once("://").filter(|(s, _)| *s == "https" || *s == "http").ok_or_else(bad)?;
         let (host, path) = rest.split_once('/').ok_or_else(bad)?;
+        if scheme == "http" && !private(host) {
+            return Err("This invite link isn't secure (http). Ask the host for an https link.".into());
+        }
         (format!("{scheme}://{host}"), path.to_string())
     };
     let room = path.trim_end_matches('/').strip_prefix("join/").ok_or_else(bad)?;
@@ -184,6 +195,8 @@ pub struct GuestRoom {
     connected: bool,
     host_seen: Option<Instant>,
     problem: Option<String>,
+    /// Left: nothing more is saved, so the key and token stay forgotten.
+    closed: bool,
 }
 
 fn now_ms() -> u64 {
@@ -227,7 +240,7 @@ impl GuestRoom {
 
     fn open(dir: &Path, j: Joined) -> io::Result<GuestRoom> {
         let key = RoomKey::decode(&j.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
-        Ok(GuestRoom { j, key, path: dir.join(FILE), connected: false, host_seen: None, problem: None })
+        Ok(GuestRoom { j, key, path: dir.join(FILE), connected: false, host_seen: None, problem: None, closed: false })
     }
 
     pub fn load(dir: &Path) -> io::Result<Option<GuestRoom>> {
@@ -240,6 +253,9 @@ impl GuestRoom {
 
     fn save(&self) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
+        if self.closed {
+            return Ok(());
+        }
         std::fs::create_dir_all(self.path.parent().unwrap())?;
         let tmp = self.path.with_extension("tmp");
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
@@ -265,8 +281,15 @@ impl GuestRoom {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
         }
+        if text.len() + context.map_or(0, str::len) > TEXT_MAX {
+            return Err("That's too long to send in one message.".into());
+        }
         self.j.outbox.push(Pending { id: new_id(), text: text.into(), context: context.map(str::to_string), at: now_ms(), ack: None });
-        self.save().map_err(|e| format!("couldn't keep the message: {e}"))
+        // Not kept, not sent: the window gives the text back.
+        self.save().map_err(|e| {
+            self.j.outbox.pop();
+            format!("couldn't keep the message: {e}")
+        })
     }
 
     /// Forget a message the host refused or that failed.
@@ -293,11 +316,23 @@ impl GuestRoom {
     }
 
     /// The relay's `hello`: connected, and whether the host has admitted us.
-    pub fn hello(&mut self, admitted: bool) {
+    /// True when this admits us now, so what the relay refused before goes again.
+    pub fn hello(&mut self, admitted: bool) -> bool {
         self.connected = true;
+        let now_in = admitted && !self.j.admitted;
         if self.j.admitted != admitted {
             self.j.admitted = admitted;
             self.persist();
+        }
+        now_in
+    }
+
+    /// Leave: forget the room on disk and never write it back.
+    pub fn close(&mut self) -> io::Result<()> {
+        self.closed = true;
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 
@@ -507,7 +542,9 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                         if f.kind == "hello" {
                             let admitted = serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["admitted"].as_bool()).unwrap_or(false);
                             greeted = true;
-                            lock().hello(admitted);
+                            if lock().hello(admitted) {
+                                sent.clear();
+                            }
                             changed();
                         } else {
                             let presence = f.kind == "presence";
@@ -520,8 +557,9 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                         }
                     }
                     Message::Close(c) => {
-                        // 4003: the host removed us; 4001 at auth: our token no longer works.
-                        if c.as_ref().is_some_and(|c| u16::from(c.code) == 4003 || (u16::from(c.code) == 4001 && !greeted)) {
+                        // 4003: the host removed us; 4001 "unauthorized": our token no longer works.
+                        // (4001 "auth timeout" is a slow connection: try again.)
+                        if c.as_ref().is_some_and(|c| u16::from(c.code) == 4003 || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")) {
                             lock().removed();
                             changed();
                         }
@@ -573,8 +611,17 @@ impl Guest {
         *self.mode.lock().unwrap()
     }
 
-    pub fn choose_host(&self) -> io::Result<()> {
-        choose_host(&self.dir)?;
+    /// Host on this Mac. Refused while in a room; a saved room that couldn't be
+    /// read is set aside first.
+    pub fn choose_host(&self) -> Result<(), String> {
+        if self.live.lock().unwrap().is_some() {
+            return Err("Leave the room first.".into());
+        }
+        let saved = self.dir.join(FILE);
+        if saved.exists() {
+            std::fs::rename(&saved, self.dir.join("guest.unreadable.json")).map_err(|e| e.to_string())?;
+        }
+        choose_host(&self.dir).map_err(|e| e.to_string())?;
         *self.mode.lock().unwrap() = Mode::Host;
         Ok(())
     }
@@ -620,8 +667,9 @@ impl Guest {
 
     /// Leave: stop the connection and forget the room (its key and token).
     pub fn leave(&self) -> Result<(), String> {
-        if let Some((_, stop)) = self.live.lock().unwrap().take() {
+        if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
+            room.lock().unwrap_or_else(|e| e.into_inner()).close().map_err(|e| e.to_string())?;
         }
         match std::fs::remove_file(self.dir.join(FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -884,7 +932,7 @@ mod tests {
         // The host quits: the guest says so, and keeps what it types.
         hstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
-        wait_for("Host offline", 30, || !guest.lock().unwrap().host_online(Instant::now()));
+        wait_for("Host offline", 60, || !guest.lock().unwrap().host_online(Instant::now()));
         guest.lock().unwrap().queue("second, typed while the host was away", None).unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let hstop = Arc::new(AtomicBool::new(false));
@@ -896,6 +944,42 @@ mod tests {
         gstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
         gt.join().unwrap();
+    }
+
+    #[test]
+    fn a_left_room_stays_forgotten_and_plain_http_stays_local() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.close().unwrap();
+        // A frame the connection read just before it stopped writes nothing back.
+        let mut seq = 0;
+        g.on_frame(relayed(vec![h.ack("x", &Ack::Held)], HOST, &mut seq)[0].clone(), Instant::now());
+        assert!(!d.path().join("guest").join(FILE).exists());
+        let key = RoomKey::random().encode();
+        assert!(parse_link(&format!("http://relay.example.com/join/{ROOM}#k={key}&i=a"), "").unwrap_err().contains("https"));
+        for ok in ["localhost:8787", "127.0.0.1:8787", "192.168.1.5:8787", "100.109.68.74:8787"] {
+            assert!(parse_link(&format!("http://{ok}/join/{ROOM}#k={key}&i=a"), "").is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_message_too_long_for_the_relay_is_refused_up_front() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        assert!(g.queue(&"x".repeat(TEXT_MAX + 1), None).is_err());
+        assert!(g.j.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_newly_admitted_guest_gets_fresh_snapshots() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _) = pair(d.path());
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
+        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
+        assert!(!h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "unchanged: not sent again");
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "sent again for the new guest");
     }
 
     #[test]

@@ -61,6 +61,8 @@ class Board {
   constructor(
     readonly project: Project,
     private readonly call: Call,
+    /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
+    private readonly room = false,
   ) {
     this.render();
   }
@@ -104,6 +106,12 @@ class Board {
     this.detail = { id, data: null };
     this.focusDrawer = true;
     this.render();
+    const shared = this.room ? this.beads?.find((b) => b.id === id) : undefined;
+    if (this.room) {
+      this.detail.data = shared ? { bead: shared, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
+      this.render();
+      return;
+    }
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (this.detail?.id === id) this.detail.data = d;
@@ -135,7 +143,7 @@ class Board {
   }
 
   private body(): Node[] {
-    if (!this.project.folder) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter);
@@ -309,10 +317,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call): HTMLElement {
+export function boardView(project: Project, call: Call, room = false): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call);
+    current = new Board(project, call, room);
     current.start();
   }
   return current.el;

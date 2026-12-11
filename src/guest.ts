@@ -30,12 +30,18 @@ export function becomeGuest(v: GuestView) {
 }
 
 let joinError: string | null = null;
+let hostError: string | null = null;
 let busy = false;
+// Built once, so a render (the version label, an update check) keeps what was typed.
+let fields: { name: HTMLInputElement; link: HTMLTextAreaElement } | null = null;
 
 /** First launch: host projects on this Mac, or join someone's room. */
 export function welcome(start: () => void): HTMLElement {
-  const name = h("input", { name: "name", placeholder: "Your name, as the host will see it", maxlength: "40" });
-  const link = h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" });
+  fields ??= {
+    name: h("input", { name: "name", placeholder: "Your name, as the host will see it", maxlength: "40" }),
+    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" }),
+  };
+  const { name, link } = fields;
   const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
   join.disabled = busy;
   const form = h(
@@ -65,7 +71,13 @@ export function welcome(start: () => void): HTMLElement {
     }
   });
   const host = async () => {
-    await call("choose_host");
+    try {
+      await call("choose_host");
+    } catch (e) {
+      hostError = (e as UiError).message;
+      render();
+      return;
+    }
     state.role = "host";
     start();
   };
@@ -78,6 +90,7 @@ export function welcome(start: () => void): HTMLElement {
       { class: "add-form" },
       h("h2", {}, "Host a room"),
       h("p", { class: "note" }, "Run your agents on this Mac, with kitchen, Claude Code and bd, and invite others to your projects."),
+      hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, button("Host on this Mac", () => void host(), "btn")),
     ),
     form,
@@ -109,10 +122,11 @@ export function guestBanner(): HTMLElement | null {
       ? v.problem
       : !v.connected
         ? "Can't reach the room right now. Messages you send wait here and go when it's back."
-        : !v.host_online
-          ? "Host offline. Messages you send wait and go when they're back."
-          : !v.admitted
-            ? "Waiting for the host to let you in. Your messages wait until they do."
+        : // Until Admit the relay passes nothing from the host, its presence included.
+          !v.admitted
+          ? "Waiting for the host to let you in. Your messages wait until they do."
+          : !v.host_online
+            ? "Host offline. Messages you send wait and go when they're back."
             : null;
   return why ? h("div", { class: "banner" }, h("span", {}, why)) : null;
 }
@@ -156,7 +170,9 @@ function ackLine(p: Pending, v: GuestView): string {
     case "sent":
       return "Sent";
     default:
-      return !v.connected || !v.host_online ? "Not sent yet: it goes when the host is back" : "Sending…";
+      if (!v.connected) return "Not sent yet: it goes when the room is reachable";
+      if (!v.admitted) return "Waiting for the host to let you in";
+      return v.host_online ? "Sending…" : "Not sent yet: it goes when the host is back";
   }
 }
 
