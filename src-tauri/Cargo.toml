@@ -57,6 +57,7 @@ bzip2 = { version = "0.4", optional = true }
 tar = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
 hound = { version = "3", optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
 tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -74,7 +75,7 @@ default = []
 dev-tools = []
 # Test builds only: restart into a staged update by itself, standing in for the click on
 # "Restart to update" in an end-to-end test of the installed app.
-update-e2e = []
+update-e2e = ["dep:tokio"]
 voice = ["dep:cpal", "dep:sherpa-onnx", "dep:ureq", "dep:bzip2", "dep:tar", "dep:sha2", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation"]
 
 [dev-dependencies]

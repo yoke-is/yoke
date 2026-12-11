@@ -71,9 +71,10 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
 fn e2e_restart_soon<R: Runtime>(app: AppHandle<R>) {
     use tauri::Manager;
     tauri::async_runtime::spawn(async move {
-        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(5))).await;
-        let staged = app.state::<Staged>();
-        let _ = update_restart(app.clone(), staged).await;
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        if let Err(e) = update_restart(app.clone(), app.state::<Staged>()).await {
+            eprintln!("yoke: update-e2e restart failed: {e}");
+        }
     });
 }
 

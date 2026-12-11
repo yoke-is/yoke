@@ -18,8 +18,9 @@ said() { grep -q "$1" "$tmp/err" && echo yes || echo no; }
 check "an unknown flag is a usage error" "2 yes" "$(rl --bogus) $(said usage:)"
 check "--test-config without a value is a usage error" "2 yes" "$(rl --test-config) $(said usage:)"
 check "--update-url without a value is a usage error" "2 yes" "$(rl --install --update-url) $(said usage:)"
-check "--test-config announces a test build" "1 yes yes" "$(rl --test-config '{}') $(said 'TEST BUILD') $(said APPLE_SIGNING_IDENTITY)"
-check "--update-url announces a test build" "1 yes yes" "$(rl --update-url http://127.0.0.1:1) $(said 'TEST BUILD') $(said APPLE_SIGNING_IDENTITY)"
-check "a plain run is not a test build" "1 no yes" "$(rl --install) $(said 'TEST BUILD') $(said APPLE_SIGNING_IDENTITY)"
+stopped='set APPLE_SIGNING_IDENTITY to your'
+check "--test-config announces a test build" "1 yes yes" "$(rl --test-config '{}') $(said 'TEST BUILD') $(said "$stopped")"
+check "--update-url announces a test build" "1 yes yes" "$(rl --update-url http://127.0.0.1:1) $(said 'TEST BUILD') $(said "$stopped")"
+check "a plain run is not a test build" "1 no yes" "$(rl --install) $(said 'TEST BUILD') $(said "$stopped")"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
