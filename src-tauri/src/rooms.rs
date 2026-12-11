@@ -72,7 +72,11 @@ impl Rooms {
     /// rooms of removed ones; `notify(project)` when a guest changed one.
     pub fn start_saved(&self, notify: Notify) {
         let _ = self.notify.set(notify);
-        let (start, close) = saved(&self.dir, self.bridge.store().load_projects());
+        let projects = self.bridge.store().load_projects();
+        if !matches!(projects, Ok(Some(_))) {
+            eprintln!("yoke: the project list couldn't be read, so no room was connected; opening one resumes it");
+        }
+        let (start, close) = saved(&self.dir, projects);
         for h in start {
             self.start(h);
         }
@@ -115,8 +119,17 @@ impl Rooms {
         if let Some(v) = self.view(project) {
             return Ok(v);
         }
-        if room::path(&self.dir, project).exists() {
-            return Err(UNREADABLE.into());
+        // A saved room not running (the project list was unreadable at launch): resume it.
+        match HostRoom::load(&self.dir, project) {
+            Ok(Some(h)) => {
+                self.start(h);
+                return self.view(project).ok_or_else(|| "the room didn't start".into());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("yoke: saved room for {project}: {e}");
+                return Err(UNREADABLE.into());
+            }
         }
         let base = relay::base();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
@@ -176,11 +189,13 @@ impl Rooms {
     /// finishes the close.
     pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
         let Some((room, _, _)) = self.live(project) else {
-            // Not running: an unreadable record is forgotten (only the host's
-            // confirmed "Forget saved room" gets here), a readable one closed.
+            // Not running: a readable record is closed on the relay. An unreadable
+            // one is forgotten only on the host's confirmed "Forget saved room";
+            // a removed project's is kept, so a later launch can try again.
             return match HostRoom::load(&self.dir, project) {
                 Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
                 Ok(None) => Ok(()),
+                Err(e) if removed => Err(format!("its saved room couldn't be read: {e}")),
                 Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
             };
         };
@@ -206,6 +221,45 @@ mod tests {
 
     fn project(id: &str) -> Project {
         Project { id: id.into(), name: id.into(), folder: "/f".into(), kitchen: KitchenRef { host: "local".into(), name: "k".into() }, chief: String::new() }
+    }
+
+    fn rooms(dir: &Path) -> Rooms {
+        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(dir.to_path_buf())));
+        Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)))
+    }
+
+    /// A relay address nothing listens on: every call fails at once.
+    const NOWHERE: &str = "http://127.0.0.1:9";
+
+    #[test]
+    fn closing_a_room_that_isnt_running_keeps_any_token_it_couldnt_use() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
+        assert!(r.close("P", true).is_err());
+        assert!(room::path(d.path(), "P").exists(), "the relay wasn't told");
+        std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
+        assert!(r.close("P", true).is_err());
+        assert!(room::path(d.path(), "P").exists(), "a removed project's unreadable record waits");
+        r.close("P", false).unwrap();
+        assert!(!room::path(d.path(), "P").exists(), "the host's confirmed forget");
+        r.close("P", false).unwrap();
+    }
+
+    #[test]
+    fn opening_a_room_resumes_a_saved_one_and_refuses_over_an_unreadable_one() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        std::fs::write(room::path(d.path(), "BAD"), "{ torn").unwrap();
+        assert_eq!(r.create("BAD").err().as_deref(), Some(UNREADABLE));
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
+        let v = r.create("P").unwrap();
+        assert!(!v.online);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(room::path(d.path(), "P")).unwrap()).unwrap();
+        assert_eq!(saved["room"], "r", "the same room, not a new one");
+        let stop = r.live.lock().unwrap().get("P").map(|l| Arc::clone(&l.stop));
+        stop.unwrap().store(true, Ordering::Relaxed);
     }
 
     #[test]
