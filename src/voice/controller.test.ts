@@ -398,6 +398,29 @@ describe('spoken "send it"', () => {
     expect(fb.logged).toContain("send-command");
   });
 
+  it("as its own utterance after a trailing comma, drops the comma", async () => {
+    const { fb, sent } = await setup("speak", { autoSend: false });
+    say(fb, "Ship the memo,");
+    say(fb, "send it");
+    await flush();
+    expect(sent).toEqual(["Ship the memo"]);
+  });
+
+  it("after a Send mid-speech, is judged against the new draft only", async () => {
+    const { c, fb, sent } = await setup("speak");
+    c.typed("Hello world.");
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "partial", text: "Ship it." });
+    c.sendNow();
+    await flush();
+    fb.emit({ type: "partial", text: "Please send it" });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    await flush();
+    expect(sent).toEqual(["Hello world. Ship it."]);
+    expect(c.view().draft).toBe("Please send it");
+  });
+
   it("typed at the end of the box, a noise doesn't fire it", async () => {
     const { c, fb, sent } = await setup("speak");
     c.typed("Ship the memo. Send it");
