@@ -89,15 +89,17 @@ describe("turns", () => {
     expect(t.replies.map((r) => [r.text, r.from, r.note])).toEqual([["No reply yet.", "me", true], ["Hey", "Grok", false]]);
   });
   it("reads a message with no author as the host's, and draws \"me\" per viewer", () => {
-    const sam: Author = { name: "Sam", role: "guest" };
+    const sam: Author = { id: "m1", name: "Sam", role: "guest" };
     const by = (id: string, author: Author): ChatEvent => ({ type: "sent", id, at: 2, text: "q", to: "Y", label: "AD", author });
     const [old, fromSam, fromPat] = turns([sent("A", 1), by("B", sam), by("C", { name: "Pat", role: "host" })]);
     expect(old.author).toEqual(HOST);
     expect([old, fromSam, fromPat].map((t) => isMine(t, HOST))).toEqual([true, false, true]);
     expect([old, fromSam, fromPat].map((t) => isMine(t, sam))).toEqual([false, true, false]);
-    expect(isMine(fromSam, { name: "Alex", role: "guest" })).toBe(false);
+    expect(isMine(fromSam, { id: "m2", name: "Alex", role: "guest" })).toBe(false);
+    // Two guests may share a name; the member id tells them apart.
+    expect(isMine(fromSam, { id: "m2", name: "Sam", role: "guest" })).toBe(false);
     expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Host", "Sam", "Pat"]);
-    const [meGuest] = turns([by("D", { name: "me", role: "guest" })]);
+    const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
   });
   it("shows a reply file recorded twice only once", () => {

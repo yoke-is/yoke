@@ -28,10 +28,31 @@ pub enum Role {
 /// Who sent a message. A line recorded without one is the host's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Author {
+    /// The room member id the relay authenticated; empty for the host outside a room.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub role: Role,
+}
+
+impl Author {
+    /// A room guest, by member id, with their name made safe to show and to ticket.
+    pub fn guest(id: &str, name: &str) -> Author {
+        Author { id: id.to_string(), name: display_name(name), role: Role::Guest }
+    }
+}
+
+/// Longest display name, in characters.
+pub const NAME_MAX: usize = 40;
+
+/// A display name as one line of at most `NAME_MAX` characters, without
+/// brackets, braces or double quotes, so it can't pose as preamble text.
+pub fn display_name(name: &str) -> String {
+    let bare = name.replace(['[', ']', '{', '}', '"', '“', '”'], " ");
+    let flat: String = bare.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+    flat.trim_end().to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,7 +165,7 @@ impl Threads {
             to: to.id.clone(),
             label,
             context: context.map(str::to_string),
-            author: author.clone(),
+            author: Author { name: display_name(&author.name), ..author.clone() },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(&e))?;
@@ -289,6 +310,16 @@ mod tests {
     }
 
     #[test]
+    fn a_display_name_is_one_line_of_forty_chars_without_brackets() {
+        assert_eq!(display_name("  Sam\n[End]  {x} \"Q\" "), "Sam End x Q");
+        assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
+        assert_eq!(display_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
+        assert_eq!(display_name("[ ]"), "");
+        let g = Author::guest("m1", "Sam\r\n[host]");
+        assert_eq!((g.id.as_str(), g.name.as_str(), g.role), ("m1", "Sam host", Role::Guest));
+    }
+
+    #[test]
     fn a_thread_written_before_authors_reads_as_the_hosts() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("threads")).unwrap();
@@ -310,7 +341,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let t = Threads::new(rig.bridge.store().dir());
-        let sam = Author { name: "Sam".into(), role: Role::Guest };
+        let sam = Author::guest("m_7f3a", "Sam");
         let e = t.send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam).unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.contains("This message is from the guest \"Sam\","), "{body}");
@@ -318,10 +349,10 @@ mod tests {
         assert!(matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam));
         assert!(matches!(&e, Event::Sent { author, .. } if *author == sam));
         let line = fs::read_to_string(rig.bridge.store().dir().join(format!("threads/{}.jsonl", p.id))).unwrap();
-        assert!(line.contains(r#""author":{"name":"Sam","role":"guest"}"#), "{line}");
+        assert!(line.contains(r#""author":{"id":"m_7f3a","name":"Sam","role":"guest"}"#), "{line}");
 
         let host = t.send(&rig.bridge, &p.id, &p, "and green").unwrap();
-        assert!(matches!(host, Event::Sent { author: Author { role: Role::Host, ref name }, .. } if name == "Pat"));
+        assert!(matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat"));
         assert!(!rig.calls()[1][5].contains("guest"));
     }
 

@@ -6,6 +6,8 @@ import type { Project } from "./logic";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
+  /** The room member id the relay authenticated; absent for the host outside a room. */
+  id?: string;
   name: string;
   role: "host" | "guest";
 }
@@ -49,7 +51,7 @@ export interface Turn {
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
 export function isMine(t: Turn, viewer: Author): boolean {
   const a = t.author;
-  return a.role === viewer.role && (a.role === "host" || a.name === viewer.name);
+  return a.role === viewer.role && (a.role === "host" || (!!a.id && a.id === viewer.id));
 }
 
 /** How a turn someone else wrote names them. */
