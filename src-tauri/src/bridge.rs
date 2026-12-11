@@ -972,8 +972,14 @@ case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo '{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","active":null}}]}}' ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
-  peek) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
-  type|press) echo '{{"ok":true}}' ;;
+  peek) case "$*" in
+      *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
+      *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
+    esac ;;
+  type|press) case "$1:$*" in
+      type:*FAILTYPE*|press:*FAILPRESS*) echo "expected text not found" >&2; exit 1 ;;
+    esac
+    echo '{{"ok":true}}' ;;
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;

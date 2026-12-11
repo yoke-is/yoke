@@ -102,7 +102,7 @@ pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
 
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
 /// expected text is on screen, so a line just read from the screen is the
-/// expectation; one retry covers a screen that moved in between.
+/// expectation.
 pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<()> {
     check_cook(cook)?;
     let text = text.trim();
@@ -113,25 +113,17 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
         return Err(BridgeError::Invalid(format!("Type one line of at most {MAX_LINE} characters.")));
     }
     let k = b.kitchen_of(project)?;
-    let mut last = None;
-    for _ in 0..2 {
-        let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
-        let Some(expect) = expectation(&screen.lines, cook) else {
-            return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
-        };
-        match b.kitchen_call(&k.host, &k.name, &["type", "--expect", &expect, "--", cook, text]) {
-            Ok(_) => {
-                last = None;
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    if let Some(e) = last {
-        return Err(e);
-    }
+    // No retry: a failed call may still have typed, and a second try would
+    // type the line twice.
+    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+    let Some(expect) = expectation(&screen.lines, cook) else {
+        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+    };
+    // `--expect=…` keeps a value that starts with `-` a value.
+    b.kitchen_call(&k.host, &k.name, &["type", &format!("--expect={expect}"), "--", cook, text])?;
     let typed = tail(text, EXPECT_CHARS);
-    b.kitchen_call(&k.host, &k.name, &["press", "--expect", &typed, "--", cook, "Enter"])?;
+    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"])
+        .map_err(|e| BridgeError::Failed(format!("typed into {cook} but Enter wasn't pressed, so it wasn't sent ({e})")))?;
     Ok(())
 }
 
@@ -342,10 +334,10 @@ mod tests {
             assert_eq!(&calls[0], &["peek", "--kitchen", "chef", "--", "eng1"]);
             assert_eq!(
                 &calls[1],
-                &["type", "--kitchen", "chef", "--expect", "k/eng1 | eng | t1", "--", "eng1", "it's $HOME `x`"],
+                &["type", "--kitchen", "chef", "--expect=k/eng1 | eng | t1", "--", "eng1", "it's $HOME `x`"],
                 "host {host}"
             );
-            assert_eq!(&calls[2], &["press", "--kitchen", "chef", "--expect", "it's $HOME `x`", "--", "eng1", "Enter"]);
+            assert_eq!(&calls[2], &["press", "--kitchen", "chef", "--expect=it's $HOME `x`", "--", "eng1", "Enter"]);
         }
     }
 
@@ -358,6 +350,36 @@ mod tests {
         }
         assert!(matches!(type_line(&rig.bridge, &p, "../x", "hi"), Err(BridgeError::Invalid(_))));
         assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn type_line_keeps_a_leading_dash_a_value() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        type_line(&rig.bridge, &p, "eng1", "--force").unwrap();
+        let calls = rig.calls();
+        assert_eq!(&calls[1][4..], &["--", "eng1", "--force"]);
+        assert_eq!(calls[2][3], "--expect=--force");
+    }
+
+    #[test]
+    fn type_line_says_when_enter_failed_and_never_types_twice() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let e = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap_err();
+        assert!(e.to_string().contains("Enter wasn't pressed"), "{e}");
+        let e = type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").unwrap_err();
+        assert!(!e.to_string().contains("Enter"), "{e}");
+        let types = rig.calls().iter().filter(|c| c[0] == "type").count();
+        assert_eq!(types, 2, "one type per attempt");
+    }
+
+    #[test]
+    fn type_line_refuses_an_empty_screen() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        assert!(matches!(type_line(&rig.bridge, &p, "blank", "hi"), Err(BridgeError::Failed(_))));
+        assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
 
     #[test]

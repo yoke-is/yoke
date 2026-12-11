@@ -77,6 +77,28 @@ function lowerFirst(s: string): string {
   return /^[A-Z][a-z]/.test(s) && !/^I\b/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
 }
 
+/** A status reading of seconds-on-ticket and when it was seen. */
+export interface Clock {
+  ticket: string | null;
+  seconds: number;
+  at: number;
+}
+
+/**
+ * Seconds on the ticket now. A new reading (another ticket or another count,
+ * from whichever refresh brought it) restarts the clock at `now`; the same
+ * reading keeps counting from when it was first seen.
+ */
+export function tickClock(prev: Clock | null, ticket: string | null, seconds: number | null | undefined, now: number): Clock | null {
+  if (typeof seconds !== "number") return null;
+  if (prev && prev.ticket === ticket && prev.seconds === seconds) return prev;
+  return { ticket, seconds, at: now };
+}
+
+export function clockSeconds(c: Clock, now: number): number {
+  return c.seconds + (now - c.at) / 1000;
+}
+
 /** Follow the bottom of the screen unless the reader scrolled up to read. */
 export function shouldFollow(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
   return scrollHeight - (scrollTop + clientHeight) < 24;

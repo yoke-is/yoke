@@ -3,9 +3,9 @@
 // that types a line into it. One element lives across renders so the scroll
 // position, the toggle and a half-typed line survive them.
 
-import { call, refreshProject, state } from "../app";
+import { call, refreshProject, render, state } from "../app";
 import { agents, refreshBrief } from "../agents";
-import { displayName, kindOf, liveHeader, shouldFollow } from "../agentLogic";
+import { clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
@@ -32,8 +32,9 @@ interface Live {
   briefTimer: number;
   peeking: boolean;
   lastState: string | null;
-  /** When this view last got kitchen status, to age `active_seconds`; 0 before. */
-  statusAt: number;
+  /** True once this view's own status read is in, so `active_seconds` is fresh. */
+  fresh: boolean;
+  clock: Clock | null;
 }
 
 let live: Live | null = null;
@@ -43,7 +44,11 @@ export function liveCook(): { project: string; cook: string } | null {
 }
 
 export function openLive(p: Project, cook: string) {
-  if (live && live.project.id === p.id && live.cook === cook) return closeLive();
+  if (live && live.project.id === p.id && live.cook === cook) {
+    closeLive();
+    render();
+    return;
+  }
   closeLive();
   const screen = h("pre", { class: "screen", "aria-label": `${cook}'s screen`, tabindex: "0" });
   screen.textContent = "Reading the screen…";
@@ -56,7 +61,7 @@ export function openLive(p: Project, cook: string) {
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live entering", "aria-label": `Live view of ${cook}` },
-      h("header", {}, title, button("×", closeLive, "live-close"), header),
+      h("header", {}, title, button("×", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       control,
@@ -65,25 +70,31 @@ export function openLive(p: Project, cook: string) {
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
   el.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") closeLive();
+    // Escape in a half-typed line doesn't throw the line away.
+    const t = ev.target;
+    if (ev.key !== "Escape" || (t instanceof HTMLInputElement && t.value)) return;
+    closeLive();
+    render();
   });
-  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, statusAt: 0 };
+  live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
   void freshStatus(live);
   void refreshBrief(p.id);
   paint();
+  render();
 }
 
 async function freshStatus(l: Live) {
   await refreshProject(l.project.id);
   if (live === l) {
-    l.statusAt = Date.now();
+    l.fresh = true;
     paint();
   }
 }
 
+/** Close without rendering (callers that are mid-render or render next). */
 export function closeLive() {
   if (!live) return;
   window.clearInterval(live.timer);
@@ -117,7 +128,8 @@ function paint() {
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
-  const seconds = busy && live.statusAt && typeof a?.active_seconds === "number" ? a.active_seconds + (Date.now() - live.statusAt) / 1000 : null;
+  live.clock = live.fresh ? tickClock(live.clock, a?.active ?? null, a?.active_seconds, Date.now()) : null;
+  const seconds = busy && live.clock ? clockSeconds(live.clock, Date.now()) : null;
   live.header.textContent = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null });
 }
 

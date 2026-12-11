@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayName, duration, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -69,6 +69,18 @@ describe("live header", () => {
     expect(duration(60 * 59)).toBe("59 min");
     expect(duration(3600)).toBe("1 h");
     expect(duration(3900)).toBe("1 h 5 min");
+  });
+
+  it("ages seconds from when a reading arrived, never counting time twice", () => {
+    const c0 = tickClock(null, "t1", 100, 0)!;
+    expect(clockSeconds(c0, 60_000)).toBe(160);
+    // The same reading seen again later keeps its clock.
+    expect(tickClock(c0, "t1", 100, 30_000)).toBe(c0);
+    // A poll brings a newer count: restart from it, not 160 + 60.
+    const c1 = tickClock(c0, "t1", 160, 60_000)!;
+    expect(clockSeconds(c1, 60_000)).toBe(160);
+    expect(tickClock(c1, "t2", 160, 70_000)!.at).toBe(70_000);
+    expect(tickClock(c1, "t1", null, 70_000)).toBeNull();
   });
 
   it("follows the bottom only when the reader is there", () => {

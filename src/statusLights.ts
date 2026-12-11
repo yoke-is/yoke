@@ -1,5 +1,6 @@
 // The sidebar's project status lights: every project's beads, read every
-// LIGHT_MS (the board's own poll only covers the project on screen).
+// LIGHT_MS while the window is visible (the board's own poll only covers the
+// project on screen).
 
 import { call, render, state } from "./app";
 import { statusLight, type Light } from "./agentLogic";
@@ -23,16 +24,19 @@ async function readAll() {
   if (running) return;
   running = true;
   try {
-    for (const p of [...state.projects]) {
-      try {
-        beads.set(p.id, await call<Bead[]>("beads_list", { id: p.id }));
-      } catch (e) {
-        beads.set(p.id, e as UiError);
-      }
-    }
+    // In parallel, each light as it lands: one slow host doesn't hold the rest.
+    await Promise.allSettled(
+      state.projects.map(async (p) => {
+        try {
+          beads.set(p.id, await call<Bead[]>("beads_list", { id: p.id }));
+        } catch (e) {
+          beads.set(p.id, e as UiError);
+        }
+        render();
+      }),
+    );
     const ids = new Set(state.projects.map((p) => p.id));
     for (const id of beads.keys()) if (!ids.has(id)) beads.delete(id);
-    render();
   } finally {
     running = false;
   }
@@ -44,5 +48,7 @@ export function ensureLights() {
 }
 
 export function startLights() {
-  window.setInterval(() => void readAll(), LIGHT_MS);
+  window.setInterval(() => {
+    if (!document.hidden) void readAll();
+  }, LIGHT_MS);
 }

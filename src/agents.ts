@@ -40,14 +40,17 @@ const briefing = new Set<string>();
 /** Ticket ids a brief was asked for and still didn't name; not asked again. */
 const unnamed = new Set<string>();
 
-export async function refreshBrief(project: string) {
-  if (briefing.has(project)) return;
+/** True when a brief arrived. */
+export async function refreshBrief(project: string): Promise<boolean> {
+  if (briefing.has(project)) return false;
   briefing.add(project);
   try {
     agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
     render();
+    return true;
   } catch (e) {
     console.warn("yoke: agent brief", e);
+    return false;
   } finally {
     briefing.delete(project);
   }
@@ -58,5 +61,8 @@ export function ensureBrief(project: string, list: AgentState[]) {
   const missing = unknownTickets(list, agents.briefs.get(project)?.tickets).filter((t) => !unnamed.has(`${project}:${t}`));
   if (!missing.length || briefing.has(project)) return;
   for (const t of missing) unnamed.add(`${project}:${t}`);
-  void refreshBrief(project);
+  void refreshBrief(project).then((ok) => {
+    // A failed read names nothing: ask again on a later render.
+    if (!ok) for (const t of missing) unnamed.delete(`${project}:${t}`);
+  });
 }
