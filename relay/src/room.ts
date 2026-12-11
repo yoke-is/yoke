@@ -14,13 +14,18 @@ export const NAME_MAX = 40;
 /** Stored `send` frames a member may have waiting before the host admits them. */
 export const HELD_MAX = 20;
 export const HOST = "host";
+/** The `from` of frames the relay itself writes. No client can send these. */
+export const RELAY = "relay";
 
 export interface Frame {
   v: 1;
   seq?: number;
   from: string;
-  type: FrameType;
+  type: FrameType | "member";
   body: string;
+  // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
+  member?: string;
+  name?: string;
 }
 
 type Role = "host" | "guest";
@@ -156,6 +161,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
+      this.sql.exec(
+        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
+        m[1],
+      );
       // Every socket of theirs, including one already closing whose client withholds the close reply.
       for (const ws of this.ctx.getWebSockets()) {
         if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
@@ -185,6 +194,8 @@ export class Room extends DurableObject<RoomEnv> {
       "INSERT INTO members (id, name, token_hash, created) VALUES (?, ?, ?, ?)",
       member, name, await sha256(token), Date.now(),
     );
+    // So the host can offer Admit without polling /members; stored, so an offline host gets it too.
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name });
     return json({ member, token, name }, 201);
   }
 
@@ -288,11 +299,15 @@ export class Room extends DurableObject<RoomEnv> {
     }
 
     // `from` comes from the authenticated socket, never from the frame (D14).
-    const frame: Frame = { v: 1, from: att.member, type, body: msg.body };
-    if (type !== "presence") frame.seq = this.store(frame);
+    this.forward({ v: 1, from: att.member!, type, body: msg.body }, ws);
+  }
+
+  /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
+  private forward(frame: Frame, sender?: WebSocket) {
+    if (frame.type !== "presence") frame.seq = this.store(frame);
     const text = JSON.stringify(frame);
     for (const other of this.ctx.getWebSockets()) {
-      if (other !== ws && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
+      if (other !== sender && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
     }
   }
 
@@ -328,9 +343,9 @@ function post(ws: WebSocket, text: string) {
   }
 }
 
-/** Whether a socket should receive a frame: never its own, never unauthenticated or un-admitted, and `send` reaches the host only. */
+/** Whether a socket should receive a frame: never its own, never unauthenticated or un-admitted, and `send` and `member` reach the host only. */
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member || to.member === frame.from) return false;
   if (to.role === "host") return true;
-  return !!to.admitted && frame.type !== "send";
+  return !!to.admitted && frame.type !== "send" && frame.type !== "member";
 }
