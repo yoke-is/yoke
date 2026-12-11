@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::async_runtime::Mutex;
@@ -27,7 +28,7 @@ pub struct Staged {
     checking: Mutex<()>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Outcome {
     UpToDate,
@@ -35,8 +36,8 @@ pub enum Outcome {
     Error { message: String },
 }
 
-/// How often the UI checks in the background, and (test builds only) how long after showing the
-/// update prompt it restarts by itself, standing in for the click on "Restart to update".
+/// How often to check in the background, and (test builds only) how long after showing the
+/// update prompt the UI restarts by itself, standing in for the click on "Restart to update".
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Schedule {
     check_ms: u64,
@@ -59,9 +60,59 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 
 #[tauri::command]
 pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
+    Ok(check(&app, &staged).await)
+}
+
+/// Checks in the background while `auto()` says automatic updates are on: about hourly, a few
+/// minutes after a failed check (three in a row at most) and right after a wake. A ready update
+/// reaches the window as `update-ready`. This runs here, not in the web view, because the web
+/// view stops its timers while the window is hidden.
+pub fn spawn_checks<R: Runtime>(app: AppHandle<R>, auto: impl Fn() -> bool + Send + 'static) {
+    use tauri::{Emitter, Manager};
+    let every = Duration::from_millis(update_schedule().check_ms);
+    let tick = (every / 4).min(Duration::from_secs(60));
+    std::thread::spawn(move || {
+        let (mut last_check, mut last_tick, mut failures) = (SystemTime::now(), SystemTime::now(), 0);
+        loop {
+            std::thread::sleep(tick);
+            let now = SystemTime::now();
+            let since = |t: SystemTime| now.duration_since(t).unwrap_or_default();
+            let woke = since(last_tick) > 3 * tick;
+            last_tick = now;
+            if woke {
+                failures = 0;
+            }
+            if !(woke || since(last_check) >= every) || !auto() {
+                continue;
+            }
+            last_check = now;
+            match tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner())) {
+                Outcome::Error { .. } => {
+                    failures += 1;
+                    last_check = retry_from(now, every, failures);
+                }
+                ready @ Outcome::Ready { .. } => {
+                    failures = 0;
+                    let _ = app.emit("update-ready", ready);
+                }
+                Outcome::UpToDate => failures = 0,
+            }
+        }
+    });
+}
+
+/// The "last check" to count from after the `failures`-th failed check in a row, so the next
+/// comes five minutes later rather than a whole interval (just after a wake, the network may
+/// not be back yet). From the fourth, the full interval, so a broken release isn't downloaded
+/// every few minutes.
+fn retry_from(now: SystemTime, every: Duration, failures: u32) -> SystemTime {
+    if failures > 3 { now } else { now - every + Duration::from_secs(300).min(every) }
+}
+
+async fn check<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Outcome {
     let _one_at_a_time = staged.checking.lock().await;
     let held = staged.update.lock().await.as_ref().map(|(update, _)| update.version.clone());
-    let found = match fetch(&app, held.as_deref()).await {
+    let found = match fetch(app, held.as_deref()).await {
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
             *staged.update.lock().await = Some((update, bytes));
@@ -69,7 +120,7 @@ pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Stage
         }
         other => other.map(|_| None),
     };
-    Ok(report(held, found))
+    report(held, found)
 }
 
 /// What a check says, given the version already staged and what this check newly staged: a
@@ -245,6 +296,15 @@ mod tests {
         } else {
             assert_eq!(s, Schedule { check_ms: 3_600_000, e2e_restart_ms: None });
         }
+    }
+
+    #[test]
+    fn a_failed_check_is_retried_soon_three_times_then_hourly() {
+        let (now, hour) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600));
+        assert_eq!(retry_from(now, hour, 1), now - hour + Duration::from_secs(300));
+        assert_eq!(retry_from(now, hour, 3), now - hour + Duration::from_secs(300));
+        assert_eq!(retry_from(now, hour, 4), now);
+        assert_eq!(retry_from(now, Duration::from_secs(15), 1), now);
     }
 
     #[test]

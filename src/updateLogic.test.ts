@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterCheck, checkDue, failedCheckBase, promptFor, startCheck, updateNote, woke, type UpdateState } from "./updateLogic";
+import { afterCheck, promptFor, startCheck, updateNote, type UpdateState } from "./updateLogic";
 
 const done = (manual: boolean, outcome: Extract<UpdateState, { phase: "done" }>["outcome"]): UpdateState => ({ phase: "done", manual, outcome });
 
@@ -50,35 +50,6 @@ describe("afterCheck", () => {
 
   it("keeps a launch check quiet when nobody clicked", () => {
     expect(afterCheck({ phase: "checking", manual: false }, false, { kind: "up-to-date" })).toEqual(done(false, { kind: "up-to-date" }));
-  });
-});
-
-describe("checkDue", () => {
-  const hour = 3_600_000;
-  const minute = 60_000;
-  it("checks again once the interval has passed since the last check", () => {
-    expect(checkDue(10 * minute, 0, 9 * minute, hour, minute)).toBe(false);
-    expect(checkDue(hour, 0, hour - minute, hour, minute)).toBe(true);
-  });
-
-  it("checks after a wake, when the timer stalled for several ticks", () => {
-    expect(checkDue(30 * minute, 0, 25 * minute, hour, minute)).toBe(true);
-    expect(checkDue(30 * minute, 0, 29 * minute, hour, minute)).toBe(false);
-    expect(woke(30 * minute, 25 * minute, minute)).toBe(true);
-    expect(woke(30 * minute, 29 * minute, minute)).toBe(false);
-  });
-
-  it("retries a failed check after a few minutes, not a whole interval", () => {
-    const failed = 30 * minute;
-    const base = failedCheckBase(failed, hour, 5 * minute, 1);
-    expect(checkDue(failed + 4 * minute, base, failed + 3 * minute, hour, minute)).toBe(false);
-    expect(checkDue(failed + 5 * minute, base, failed + 4 * minute, hour, minute)).toBe(true);
-    expect(failedCheckBase(failed, 15_000, 5 * minute, 1)).toBe(failed);
-  });
-
-  it("goes back to the full interval after three failures in a row", () => {
-    expect(failedCheckBase(30 * minute, hour, 5 * minute, 3)).toBe(30 * minute - hour + 5 * minute);
-    expect(failedCheckBase(30 * minute, hour, 5 * minute, 4)).toBe(30 * minute);
   });
 });
 
