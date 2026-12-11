@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-const app = { call, render: vi.fn(), state: { projects: [] as { id: string; kitchen: { host: string } }[], status: new Map() } };
+const app = {
+  call,
+  render: vi.fn(),
+  showNotice: vi.fn(),
+  refreshProject: vi.fn(),
+  state: { role: "host", projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
+};
 vi.mock("./app", () => app);
 
 const busy = [{ name: "a", role: "eng", state: "busy", active: "t1" }];
@@ -32,6 +38,41 @@ describe("ensureBrief", () => {
     expect(agents.briefs.get("p")?.tickets.t1).toBe("Make it fast");
     ensureBrief("p", busy);
     expect(call).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("auto-retire sweep", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockReset();
+    app.showNotice.mockReset();
+    app.state.role = "host";
+    app.state.projects = [
+      { id: "a", name: "A", kitchen: { host: "local" } },
+      { id: "b", name: "B", kitchen: { host: "local" } },
+    ];
+  });
+
+  it("clocks out a due agent unwarned, never the Concierge, and goes on past a project it can't read", async () => {
+    const { autoRetire, sweepIdle } = await import("./agents");
+    const idle = { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "rev", role: "eng", state: "idle", active: null }] };
+    call.mockImplementation(async (cmd: string, args: { id: string }) => {
+      if (cmd === "kitchen_status") {
+        if (args.id === "a") throw { kind: "unreachable", message: "can't reach a" };
+        return idle;
+      }
+    });
+    for (let t = 0; t <= autoRetire.delayMs; t += 60_000) await sweepIdle(t);
+    const retires = call.mock.calls.filter(([cmd]) => cmd === "agent_retire");
+    expect(retires).toEqual([["agent_retire", { id: "b", cook: "rev", warned: false }]]);
+    expect(app.showNotice).toHaveBeenCalledWith("Retired rev in B: idle 2h.");
+  });
+
+  it("never sweeps from a guest's window", async () => {
+    const { sweepIdle } = await import("./agents");
+    app.state.role = "guest";
+    await sweepIdle(0);
+    expect(call).not.toHaveBeenCalled();
   });
 });
 
