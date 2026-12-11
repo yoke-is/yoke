@@ -75,6 +75,25 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("shows the auto-retire ring, the last-ten-minutes line, and Keep that pins the agent", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const { autoRetire } = await import("../agents");
+    autoRetire.idleSince.set("p:rev", Date.now() - (autoRetire.delayMs - 5 * 60_000));
+    let el = await panel();
+    expect(row(el, "rev").querySelector(".kind")!.classList.contains("ring")).toBe(true);
+    expect(row(el, "rev").querySelector(".now.soon")!.textContent).toBe("retires in 5m");
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
+    expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
+    expect(row(el, "app").querySelector(".ring")).toBeNull();
+    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
+    el = await panel();
+    expect(row(el, "rev").querySelector(".ring, .now.soon")).toBeNull();
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRetire");
+    expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
+    vi.unstubAllGlobals();
+  });
+
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));

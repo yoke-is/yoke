@@ -19,11 +19,17 @@
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
 .projects li:hover .trash, .trash:focus-visible { opacity: 1; }
-.agent .retire { padding: 1px 7px; border-radius: 5px; font-size: 11.5px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); opacity: 0; }
-.agent .now + .retire { grid-column: 3; align-self: end; justify-self: end; }
-.agent:has(> .retire) .now { grid-column: 2; }
-.agent:hover .retire, .agent .retire:focus-visible { opacity: 1; }
+/* Hover area at the row's bottom right: countdown, Keep, Retire. A one-line row grows to make room. */
+.agent .hover-acts { position: absolute; right: 0; bottom: 9px; display: flex; align-items: center; gap: 8px; padding-left: 16px; font-size: 11.5px; color: var(--faint); background: linear-gradient(to right, transparent, var(--white) 14px); opacity: 0; pointer-events: none; }
+.agent:not(:has(.now)):has(.hover-acts):is(:hover, :focus-within) { padding-bottom: 34px; }
+.agent:hover .hover-acts, .agent .hover-acts:focus-within { opacity: 1; pointer-events: auto; }
+.agent .hover-acts .link { color: var(--muted); text-decoration: underline; }
+.agent .retire { padding: 1px 7px; border-radius: 5px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); }
 .agent .retire:hover { color: var(--danger); }
+/* Auto-retire: a thin ring round the idle mark that empties as the delay runs out. */
+.agent .kind.ring { position: relative; }
+.agent .kind.ring::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; background: conic-gradient(var(--idle) calc(var(--left) * 1turn), transparent 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 0); mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 0); }
+.agent .now.soon { color: var(--faint); font-style: normal; font-size: 11.5px; }
 .trash:hover { background: rgba(21, 20, 15, 0.06); color: var(--danger); }
 .ask-del { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--ink); }
 .ask-del .danger { color: var(--danger); font-weight: 600; }

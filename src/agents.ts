@@ -1,9 +1,10 @@
 // Agent state beyond `kitchen status`: display names given in Yoke, and the
 // per-project brief (active tickets' first lines, each cook's last report).
 
-import { call, refreshProject, render } from "./app";
+import { call, refreshProject, render, state } from "./app";
+import { clockKey, loadAutoRetire, observe, saveAutoRetire } from "./autoRetire";
 import { unknownTickets } from "./agentLogic";
-import type { AgentState, UiError } from "./logic";
+import type { AgentState, KitchenStatus, UiError } from "./logic";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -50,6 +51,35 @@ export async function retireAgent(project: string, cook: string, warned: boolean
   } finally {
     void refreshProject(project);
   }
+}
+
+export const autoRetire = loadAutoRetire();
+
+/** Pin an agent so auto-retire passes it by, or let the clock run again. */
+export function keepAgent(project: string, cook: string, keep: boolean) {
+  if (keep) autoRetire.kept.add(clockKey(project, cook));
+  else autoRetire.kept.delete(clockKey(project, cook));
+  saveAutoRetire(autoRetire);
+  render();
+}
+
+let sweeping = false;
+/** Every minute, read each project's agents and retire the ones idle past the delay (host only). */
+export function startAutoRetire() {
+  window.setInterval(async () => {
+    if (sweeping || state.role !== "host") return;
+    sweeping = true;
+    await Promise.allSettled(
+      state.projects.map(async (p) => {
+        const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+        state.status.set(p.id, st);
+        // Not warned: the backend refuses one that picked up work since this read.
+        for (const cook of observe(autoRetire, p.id, st.agents, Date.now())) await retireAgent(p.id, cook, false);
+      }),
+    );
+    sweeping = false;
+    render();
+  }, 60_000);
 }
 
 const briefing = new Set<string>();

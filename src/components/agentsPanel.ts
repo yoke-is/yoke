@@ -1,6 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
-import { agents, ensureBrief, renameAgent, retireAgent } from "../agents";
+import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, retireAgent } from "../agents";
+import { clockKey, observe, retiresIn, shortTime, SOON_MS } from "../autoRetire";
 import { agentName, agentTone, hasWork, kindOf, retireQuestion, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -17,6 +18,8 @@ export function agentsPanel(p: Project): HTMLElement {
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (state.role !== "guest") ensureBrief(p.id, st.agents);
+    // Start or reset idle clocks from what's on screen; the minute sweep does the retiring.
+    if (state.role === "host") observe(autoRetire, p.id, st.agents, Date.now());
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = ul;
@@ -45,17 +48,35 @@ function row(p: Project, a: AgentState): HTMLElement {
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
   // Retiring is the host's (D9) and never the Concierge's; a working agent's question says what it loses.
   const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
-  const retire = state.role === "guest" || sous ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, hasWork(a)), "Retire");
+  const host = state.role !== "guest" && !sous;
+  const retire = host ? trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown, hasWork(a)), "Retire") : null;
+  // Auto-retire: a ring that empties over the delay, words only in the last minutes.
+  const left = host ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
+  const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  if (left !== null) {
+    mark.classList.add("ring");
+    mark.style.setProperty("--left", String(left / autoRetire.delayMs));
+  }
+  const soon = left !== null && left <= SOON_MS ? `retires in ${shortTime(left)}` : "";
+  const hover = retire?.classList.contains("retire")
+    ? h(
+        "span",
+        { class: "hover-acts" },
+        left !== null ? h("span", {}, `Retires in ${shortTime(left)}`) : null,
+        left !== null ? withContext(button("Keep", () => keepAgent(p.id, a.name, true), "link"), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+        kept ? withContext(button("Kept", () => keepAgent(p.id, a.name, false), "link"), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+        retire,
+      )
+    : null;
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
     mark,
     h("span", { class: "who" }, sous ? h("span", { class: "name" }, shown) : nameCell(p, a.name, shown), r.role ? h("span", { class: "role" }, r.role) : null),
-    // Retire sits at the row's bottom right: beside the working line, or the live button on a one-line row.
-    h("span", { class: "acts" }, !line && retire?.classList.contains("retire") ? retire : null, live),
-    line ? h("span", { class: "now" }, line) : null,
-    line && retire?.classList.contains("retire") ? retire : null,
-    // Its question takes a line of its own.
+    h("span", { class: "acts" }, live),
+    line ? h("span", { class: "now" }, line) : soon ? h("span", { class: "now soon" }, soon) : null,
+    hover,
+    // Retire's question takes a line of its own.
     retire?.classList.contains("ask-del") ? retire : null,
   );
 }
