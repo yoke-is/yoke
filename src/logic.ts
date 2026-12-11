@@ -19,6 +19,10 @@ export interface AgentState {
   role: string;
   state: string;
   active: string | null;
+  /** Seconds on the active ticket, when kitchen says. */
+  active_seconds?: number | null;
+  /** What runs it: "claude", "codex", … */
+  backend?: string | null;
 }
 
 export interface KitchenStatus {

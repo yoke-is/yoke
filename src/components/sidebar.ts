@@ -3,9 +3,11 @@ import { loadProjects, renameProject, select, setMode, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { kitchenLabel, type Project } from "../logic";
+import { ensureLights, lightOf } from "../statusLights";
 import { cachedForm } from "./forms";
 
 export function sidebar(): HTMLElement {
+  ensureLights();
   const list = h("ul", { class: "projects" });
   for (const p of state.projects) {
     const current = p.id === state.selected;
@@ -13,8 +15,14 @@ export function sidebar(): HTMLElement {
     if (state.mode.kind === "rename" && state.mode.id === p.id) {
       li.append(cachedForm(`rename:${p.id}`, () => renameForm(p)));
     } else {
+      const light = lightOf(p);
       const row = button(
-        [h("span", { class: "mono" }, initial(p.name)), h("span", { class: "name" }, p.name), h("span", { class: "sub" }, kitchenLabel(p))],
+        [
+          h("span", { class: "mono" }, initial(p.name)),
+          h("span", { class: "name" }, p.name),
+          h("span", { class: "sub" }, kitchenLabel(p)),
+          light ? h("span", { class: `light ${light.color}`, title: light.why, role: "img", "aria-label": `Status ${light.color}: ${light.why}` }) : null,
+        ],
         () => select(p.id),
         "proj",
       );

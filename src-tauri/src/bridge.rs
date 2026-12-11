@@ -88,6 +88,12 @@ pub struct AgentState {
     /// Ticket the agent is working on, if any.
     #[serde(default)]
     pub active: Option<String>,
+    /// How long it has worked on that ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_seconds: Option<u64>,
+    /// What runs the agent: `claude`, `codex`, …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -379,7 +385,7 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
+    pub(crate) fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
         if !kitchen.is_empty() {
@@ -966,6 +972,8 @@ case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo '{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","active":null}}]}}' ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
+  peek) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
+  type|press) echo '{{"ok":true}}' ;;
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
@@ -1006,7 +1014,7 @@ HOME={home} exec /bin/sh -s
         }
 
         /// Each logged kitchen call as its argv (without argv[0]).
-        fn calls(&self) -> Vec<Vec<String>> {
+        pub(crate) fn calls(&self) -> Vec<Vec<String>> {
             fs::read_to_string(self.dir.path().join("kitchen.log"))
                 .unwrap_or_default()
                 .split('\x1e')

@@ -1,0 +1,62 @@
+// Agent state beyond `kitchen status`: display names given in Yoke, and the
+// per-project brief (active tickets' first lines, each cook's last report).
+
+import { call, render } from "./app";
+import { unknownTickets } from "./agentLogic";
+import type { AgentState, UiError } from "./logic";
+
+export interface Brief {
+  tickets: Record<string, string>;
+  last_reports: Record<string, string>;
+}
+
+export const agents = {
+  /** Project id → cook → display name. */
+  aliases: {} as Record<string, Record<string, string>>,
+  briefs: new Map<string, Brief>(),
+};
+
+export async function loadAliases() {
+  try {
+    agents.aliases = (await call<{ projects: Record<string, Record<string, string>> }>("agent_aliases")).projects;
+    render();
+  } catch (e) {
+    console.warn("yoke: agent names", e);
+  }
+}
+
+/** Save a display name; a blank one goes back to the kitchen name. */
+export async function renameAgent(project: string, cook: string, alias: string): Promise<UiError | null> {
+  try {
+    agents.aliases = (await call<{ projects: Record<string, Record<string, string>> }>("set_agent_alias", { id: project, cook, alias })).projects;
+    render();
+    return null;
+  } catch (e) {
+    return e as UiError;
+  }
+}
+
+const briefing = new Set<string>();
+/** Ticket ids a brief was asked for and still didn't name; not asked again. */
+const unnamed = new Set<string>();
+
+export async function refreshBrief(project: string) {
+  if (briefing.has(project)) return;
+  briefing.add(project);
+  try {
+    agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
+    render();
+  } catch (e) {
+    console.warn("yoke: agent brief", e);
+  } finally {
+    briefing.delete(project);
+  }
+}
+
+/** Fetch a brief when a busy agent's ticket has no first line yet. */
+export function ensureBrief(project: string, list: AgentState[]) {
+  const missing = unknownTickets(list, agents.briefs.get(project)?.tickets).filter((t) => !unnamed.has(`${project}:${t}`));
+  if (!missing.length || briefing.has(project)) return;
+  for (const t of missing) unnamed.add(`${project}:${t}`);
+  void refreshBrief(project);
+}

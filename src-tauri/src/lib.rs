@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
@@ -76,7 +77,13 @@ async fn rename_project(b: State<'_, Bridge>, id: String, name: String) -> R<Pro
 
 #[tauri::command]
 async fn remove_project(b: State<'_, Bridge>, id: String) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().remove_project(&id)?)).await
+    blocking(&b, move |b| {
+        b.store().remove_project(&id)?;
+        // The project is gone either way; stale names only take a little space.
+        let _ = agents::forget_project(b.store(), &id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -208,6 +215,37 @@ async fn bot_poll(b: State<'_, Bridge>, alias: String, after: Vec<String>) -> R<
     .await
 }
 
+#[tauri::command]
+async fn agent_aliases(b: State<'_, Bridge>) -> R<agents::Aliases> {
+    blocking(&b, |b| Ok(agents::load_aliases(b.store())?)).await
+}
+
+#[tauri::command]
+async fn set_agent_alias(b: State<'_, Bridge>, id: String, cook: String, alias: String) -> R<agents::Aliases> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
+    })
+    .await
+}
+
+/// A cook's screen: `kitchen peek` (`full`: with its scrollback).
+#[tauri::command]
+async fn agent_peek(b: State<'_, Bridge>, id: String, cook: String, full: bool) -> R<agents::Screen> {
+    blocking(&b, move |b| Ok(agents::peek(b, &b.store().get_project(&id)?, &cook, full)?)).await
+}
+
+#[tauri::command]
+async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
+    blocking(&b, move |b| Ok(agents::brief(b, &b.store().get_project(&id)?)?)).await
+}
+
+/// Take control: type one line into a cook and press Enter.
+#[tauri::command]
+async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
+    blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
+}
+
 pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
@@ -241,6 +279,11 @@ pub fn run() {
             set_tool_path,
             bot_send,
             bot_poll,
+            agent_aliases,
+            set_agent_alias,
+            agent_peek,
+            agent_brief,
+            agent_type,
         ]);
     builder
         .invoke_handler(move |invoke| {

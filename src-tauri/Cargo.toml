@@ -23,6 +23,10 @@ name = "yoke-chat"
 path = "src/bin/yoke-chat.rs"
 
 [[bin]]
+name = "yoke-live"
+path = "src/bin/yoke-live.rs"
+
+[[bin]]
 name = "yoke-voice-probe"
 path = "src/bin/yoke-voice-probe.rs"
 required-features = ["voice"]

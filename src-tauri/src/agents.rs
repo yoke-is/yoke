@@ -1,0 +1,372 @@
+//! A project's agents beyond `kitchen status`: what's on a cook's screen
+//! (`kitchen peek`), typing a line into it (`kitchen type` + `press Enter`),
+//! the plain-English brief for the live view's header, and the display names
+//! the human gives cooks (kept in Yoke's `agents.json`; kitchen names never
+//! change).
+
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::store::{read_json, write_json, Project, Store};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const FILE: &str = "agents.json";
+/// Longest summary shown for a ticket or report.
+const SUMMARY_CHARS: usize = 90;
+/// Longest `--expect` text taken from the screen.
+const EXPECT_CHARS: usize = 40;
+/// Longest line Take control will type.
+const MAX_LINE: usize = 500;
+
+/// Project id → cook name → display name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Aliases {
+    #[serde(default)]
+    pub projects: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub fn load_aliases(store: &Store) -> Result<Aliases> {
+    Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
+}
+
+/// Set (or, with a blank name, clear) the display name of `cook` in `project`.
+pub fn set_alias(store: &Store, project: &str, cook: &str, alias: &str) -> Result<Aliases> {
+    check_cook(cook)?;
+    let alias = alias.trim();
+    if alias.chars().count() > 40 || alias.contains('\n') {
+        return Err(BridgeError::Invalid("A name is one line of at most 40 characters.".into()));
+    }
+    let _g = store.lock();
+    let mut a = load_aliases(store)?;
+    let names = a.projects.entry(project.to_string()).or_default();
+    if alias.is_empty() || alias == cook {
+        names.remove(cook);
+    } else {
+        names.insert(cook.to_string(), alias.to_string());
+    }
+    if names.is_empty() {
+        a.projects.remove(project);
+    }
+    write_json(&store.dir().join(FILE), &a)?;
+    Ok(a)
+}
+
+/// Forget a removed project's names.
+pub fn forget_project(store: &Store, project: &str) -> Result<()> {
+    let _g = store.lock();
+    let mut a = load_aliases(store)?;
+    if a.projects.remove(project).is_some() {
+        write_json(&store.dir().join(FILE), &a)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Screen {
+    #[serde(default)]
+    pub state: String,
+    pub lines: Vec<String>,
+}
+
+/// The live view's header facts: each active ticket's first line and each
+/// cook's last report's first line.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Brief {
+    pub tickets: BTreeMap<String, String>,
+    pub last_reports: BTreeMap<String, String>,
+}
+
+/// Cook names are kitchen's: letters, digits, `-` and `_`.
+fn check_cook(name: &str) -> Result<()> {
+    if !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        Ok(())
+    } else {
+        Err(BridgeError::Invalid(format!("bad agent name: {name:?}")))
+    }
+}
+
+pub fn peek(b: &KitchenBridge, project: &Project, cook: &str, full: bool) -> Result<Screen> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let mut args = vec!["peek"];
+    if full {
+        args.push("--full");
+    }
+    args.extend(["--", cook]);
+    parse_screen(&b.kitchen_call(&k.host, &k.name, &args)?)
+}
+
+pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
+    let k = b.kitchen_of(project)?;
+    parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
+}
+
+/// Type `text` into `cook` and press Enter. Kitchen types only while an
+/// expected text is on screen, so a line just read from the screen is the
+/// expectation; one retry covers a screen that moved in between.
+pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<()> {
+    check_cook(cook)?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(BridgeError::Invalid("Nothing to type.".into()));
+    }
+    if text.contains(['\n', '\r']) || text.chars().count() > MAX_LINE {
+        return Err(BridgeError::Invalid(format!("Type one line of at most {MAX_LINE} characters.")));
+    }
+    let k = b.kitchen_of(project)?;
+    let mut last = None;
+    for _ in 0..2 {
+        let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+        let Some(expect) = expectation(&screen.lines, cook) else {
+            return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        };
+        match b.kitchen_call(&k.host, &k.name, &["type", "--expect", &expect, "--", cook, text]) {
+            Ok(_) => {
+                last = None;
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    if let Some(e) = last {
+        return Err(e);
+    }
+    let typed = tail(text, EXPECT_CHARS);
+    b.kitchen_call(&k.host, &k.name, &["press", "--expect", &typed, "--", cook, "Enter"])?;
+    Ok(())
+}
+
+/// A visible line to expect: one naming the cook when there is one (agent
+/// status lines do), else the last non-blank line; at most `EXPECT_CHARS`.
+fn expectation(lines: &[String], cook: &str) -> Option<String> {
+    let nonblank: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let line = nonblank
+        .iter()
+        .rev()
+        .find(|l| l.contains(cook) && l.chars().any(|c| c.is_alphanumeric() && !cook.contains(c)))
+        .or_else(|| nonblank.last())?;
+    // Keep the part around the cook's name: borders and counters at the ends move.
+    let start = line.find(cook).map(|i| line[..i].char_indices().rev().nth(8).map_or(0, |(j, _)| j)).unwrap_or(0);
+    let s: String = line[start..].chars().take(EXPECT_CHARS).collect();
+    let s = s.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let count = s.chars().count();
+    s.chars().skip(count.saturating_sub(n)).collect::<String>().trim().to_string()
+}
+
+fn parse_screen(stdout: &str) -> Result<Screen> {
+    serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen peek: {e}")))
+}
+
+/// First line, or first sentence when the line is long, at most `SUMMARY_CHARS`.
+pub fn summarize(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = &short_paths(first);
+    let line = line.as_str();
+    let line = match line.find(". ") {
+        Some(i) if line.chars().count() > SUMMARY_CHARS => &line[..i],
+        _ => line,
+    };
+    if line.chars().count() <= SUMMARY_CHARS {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(SUMMARY_CHARS - 1).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > SUMMARY_CHARS / 2 => &cut[..i],
+        _ => &cut,
+    };
+    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
+}
+
+/// Absolute paths read as their last part: `/a/b/spec.md` → `spec.md`.
+fn short_paths(line: &str) -> String {
+    line.split(' ')
+        .map(|w| match w.strip_prefix('/') {
+            Some(rest) if rest.contains('/') => w.rsplit('/').find(|p| !p.is_empty()).unwrap_or(w),
+            _ => w,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_brief(stdout: &str) -> Result<Brief> {
+    #[derive(Deserialize)]
+    struct Agent {
+        agent: Inner,
+    }
+    #[derive(Deserialize)]
+    struct Inner {
+        #[serde(default)]
+        active: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Ticket {
+        id: String,
+        #[serde(default)]
+        text: String,
+    }
+    #[derive(Deserialize)]
+    struct Report {
+        cook: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        received_at: u64,
+    }
+    #[derive(Deserialize)]
+    struct Full {
+        #[serde(default)]
+        agents: Vec<Agent>,
+        #[serde(default)]
+        tickets: Vec<Ticket>,
+        #[serde(default)]
+        reports: Vec<Report>,
+    }
+    let f: Full = serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+    let mut brief = Brief::default();
+    for a in &f.agents {
+        if let Some(id) = &a.agent.active {
+            if let Some(t) = f.tickets.iter().find(|t| &t.id == id) {
+                brief.tickets.insert(id.clone(), summarize(&t.text));
+            }
+        }
+    }
+    let mut latest: BTreeMap<&str, &Report> = BTreeMap::new();
+    for r in &f.reports {
+        if latest.get(r.cook.as_str()).is_none_or(|l| r.received_at >= l.received_at) {
+            latest.insert(&r.cook, r);
+        }
+    }
+    for (cook, r) in latest {
+        brief.last_reports.insert(cook.to_string(), summarize(&r.text));
+    }
+    Ok(brief)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::store::LOCAL;
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn expectation_prefers_the_line_naming_the_cook() {
+        let screen = lines(&[
+            "⏺ Running 1 shell command…",
+            "────────────── drag ─",
+            "❯ ",
+            "  yoke/drag | eng | 9991bf07",
+            "  ⏵⏵ auto mode on · esc to interrupt · ← 4 agents",
+            "",
+        ]);
+        assert_eq!(expectation(&screen, "drag").as_deref(), Some("yoke/drag | eng | 9991bf07"));
+        assert_eq!(expectation(&lines(&["a", "last line", "  "]), "x").as_deref(), Some("last line"));
+        assert_eq!(expectation(&lines(&["", "  "]), "x"), None);
+    }
+
+    #[test]
+    fn expectation_is_short_and_keeps_the_name() {
+        let long = format!("{} yoke/drag | eng | 9991bf07 {}", "a".repeat(60), "b".repeat(60));
+        let e = expectation(&[long], "drag").unwrap();
+        assert!(e.chars().count() <= EXPECT_CHARS);
+        assert!(e.contains("drag"), "{e}");
+    }
+
+    #[test]
+    fn summaries_cut_long_text_at_a_sentence_or_word() {
+        assert_eq!(summarize("\n  Fix the login page\nmore"), "Fix the login page");
+        assert_eq!(summarize("Implement Chunk 7 from /Users/x/docs/spec.md (read it)"), "Implement Chunk 7 from spec.md (read it)");
+        assert_eq!(summarize("Look at /tmp and /a/b/"), "Look at /tmp and b");
+        let long = format!("Implement Chunk 7 from the spec. {}", "word ".repeat(40));
+        assert_eq!(summarize(&long), "Implement Chunk 7 from the spec");
+        let s = summarize(&"word ".repeat(40));
+        assert!(s.ends_with('…') && s.chars().count() <= SUMMARY_CHARS, "{s}");
+    }
+
+    #[test]
+    fn brief_reads_active_tickets_and_latest_reports() {
+        let json = r#"{
+          "agents": [
+            {"agent": {"name": "a", "active": "t2"}},
+            {"agent": {"name": "b", "active": null}}
+          ],
+          "tickets": [
+            {"id": "t1", "text": "Old ticket"},
+            {"id": "t2", "text": "Make the board faster\nDetails…"}
+          ],
+          "reports": [
+            {"cook": "b", "text": "Second report", "received_at": 20},
+            {"cook": "b", "text": "First report", "received_at": 10},
+            {"cook": "a", "text": "Done with X", "received_at": 5}
+          ]
+        }"#;
+        let b = parse_brief(json).unwrap();
+        assert_eq!(b.tickets.len(), 1);
+        assert_eq!(b.tickets["t2"], "Make the board faster");
+        assert_eq!(b.last_reports["b"], "Second report");
+        assert_eq!(b.last_reports["a"], "Done with X");
+    }
+
+    #[test]
+    fn aliases_persist_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        set_alias(&store, "p1", "eng1", "  Ada ").unwrap();
+        set_alias(&store, "p2", "eng1", "Bea").unwrap();
+        let again = Store::new(dir.path().to_path_buf());
+        assert_eq!(load_aliases(&again).unwrap().projects["p1"]["eng1"], "Ada");
+        set_alias(&again, "p1", "eng1", "").unwrap();
+        let a = load_aliases(&again).unwrap();
+        assert!(!a.projects.contains_key("p1"));
+        assert_eq!(a.projects["p2"]["eng1"], "Bea");
+        forget_project(&again, "p2").unwrap();
+        assert!(load_aliases(&again).unwrap().projects.is_empty());
+        assert!(set_alias(&again, "p1", "bad name", "x").is_err());
+        assert!(set_alias(&again, "p1", "eng1", &"x".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn type_line_expects_the_screen_then_presses_enter() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ").unwrap();
+            let calls = rig.calls();
+            assert_eq!(calls.len(), 3, "host {host}: {calls:?}");
+            assert_eq!(&calls[0], &["peek", "--kitchen", "chef", "--", "eng1"]);
+            assert_eq!(
+                &calls[1],
+                &["type", "--kitchen", "chef", "--expect", "k/eng1 | eng | t1", "--", "eng1", "it's $HOME `x`"],
+                "host {host}"
+            );
+            assert_eq!(&calls[2], &["press", "--kitchen", "chef", "--expect", "it's $HOME `x`", "--", "eng1", "Enter"]);
+        }
+    }
+
+    #[test]
+    fn type_line_refuses_blank_or_multiline_text_before_any_call() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        for bad in ["  ", "one\ntwo"] {
+            assert!(matches!(type_line(&rig.bridge, &p, "eng1", bad), Err(BridgeError::Invalid(_))));
+        }
+        assert!(matches!(type_line(&rig.bridge, &p, "../x", "hi"), Err(BridgeError::Invalid(_))));
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn peek_full_returns_the_screen() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let s = peek(&rig.bridge, &p, "eng1", true).unwrap();
+        assert_eq!(s.state, "busy");
+        assert_eq!(s.lines.last().map(String::as_str), Some("  k/eng1 | eng | t1"));
+        assert_eq!(&rig.calls()[0], &["peek", "--kitchen", "chef", "--full", "--", "eng1"]);
+    }
+}

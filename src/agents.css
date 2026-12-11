@@ -1,0 +1,43 @@
+/* Agent rows: kind mark · name (click to rename) · live-view button; the line below. */
+.agent { grid-template-columns: 16px 1fr 24px; }
+.agent .kind { width: 16px; height: 16px; display: inline-flex; color: var(--ink); }
+.agent .kind svg, .live .kind svg { width: 100%; height: 100%; }
+.agent.idle .kind { color: var(--faint); }
+.agent .who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent .who .role { margin-left: 0; }
+.agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent.idle .name { font-weight: 500; }
+.agent .name:hover { background: rgba(21, 20, 15, 0.06); }
+.agent-rename input { width: 120px; font: inherit; font-style: normal; color: var(--ink); padding: 1px 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); }
+.agent .now { grid-column: 2 / 4; }
+.agent.idle .now { color: var(--faint); font-style: italic; }
+.live-btn { width: 24px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; }
+.live-btn svg { width: 15px; height: 15px; }
+.live-btn:hover, .live-btn[aria-pressed="true"] { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+
+/* Live view: slides over the right side. */
+.live { position: fixed; top: 52px; right: 0; bottom: 0; width: min(640px, 62vw); display: flex; flex-direction: column; background: var(--white); border-left: 1px solid var(--rule); box-shadow: -10px 0 28px rgba(21, 20, 15, 0.1); z-index: 20; }
+.live.entering { animation: live-in 0.18s ease-out; }
+@keyframes live-in { from { transform: translateX(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .live.entering { animation: none; } }
+.live header { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); }
+.live .live-name { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.live .live-name .kind { width: 16px; height: 16px; display: inline-flex; }
+.live .live-close { font-size: 18px; line-height: 1; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); }
+.live .live-close:hover { background: rgba(21, 20, 15, 0.06); }
+.live .live-line { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; }
+.live .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #faf9f6; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
+.live .live-error { margin: 0; padding: 0 16px; color: var(--danger); font-size: 12px; }
+.live .live-error:empty { display: none; }
+.live footer { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
+.live .switch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.live .live-type { flex: 1; display: flex; gap: 8px; }
+.live .live-type[hidden] { display: none; }
+.live .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 7px; }
+
+/* Sidebar project status light */
+.proj { position: relative; }
+.proj .light { position: absolute; right: 10px; top: 13px; width: 8px; height: 8px; border-radius: 50%; }
+.proj .light.green { background: #2f9e5b; }
+.proj .light.yellow { background: #e8b400; }
+.proj .light.red { background: var(--danger); }

@@ -10,6 +10,9 @@ import { stopBoard } from "./board";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
+import { liveOverlay } from "./components/liveView";
+import { loadAliases } from "./agents";
+import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 
@@ -43,7 +46,7 @@ function render() {
   dropComposers(ids);
   dropScrollers(ids);
   const focused = document.activeElement;
-  root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel));
+  root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, liveOverlay()));
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
 }
 
@@ -54,6 +57,8 @@ window.addEventListener("focus", () => {
 });
 
 loadProjects();
+void loadAliases();
+startLights();
 startPolling();
 installDragToChat();
 setInterval(tickClocks, 1000);

@@ -4,6 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
+import { agentMock } from "./mockAgents";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -49,10 +50,10 @@ const seed: Project[] = [
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
-    { name: "sous", role: "sous", state: "idle", active: null },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61" },
-    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61" },
-    { name: "reviewer", role: "reviewer", state: "idle", active: null },
+    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude" },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, backend: "claude" },
+    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
+    { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
   ],
 };
 
@@ -118,6 +119,7 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
     case "list_projects": {
       const p = load();
