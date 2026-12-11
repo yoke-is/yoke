@@ -58,6 +58,19 @@ jobs:
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
+      # sherpa-onnx's build script reuses target/sherpa-onnx-prebuilt/<archive>/lib whenever
+      # that folder exists, and a restored cache can hold it without the libraries.
+      - name: Drop an incomplete cached sherpa-onnx download
+        if: matrix.name == 'voice'
+        working-directory: src-tauri
+        run: |
+          for lib in target/sherpa-onnx-prebuilt/*/lib; do
+            [ -d "$lib" ] || continue
+            [ -e "$lib/libsherpa-onnx-c-api.a" ] && continue
+            echo "removing $(dirname "$lib"): it has no libsherpa-onnx-c-api.a"
+            ls "$lib" | head -5
+            rm -rf "$(dirname "$lib")"
+          done
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
