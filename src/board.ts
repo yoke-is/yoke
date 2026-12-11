@@ -214,7 +214,7 @@ class Board {
       "button",
       {
         type: "button",
-        class: `card${live && !blocked ? " live" : ""}`,
+        class: `card${live && !blocked ? " in-progress" : ""}`,
         "data-bead": b.id,
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
