@@ -66,6 +66,7 @@ describe("banner", () => {
     expect(banner({ ...denied, settingsLink: true })?.settings).toBe(true);
     expect(banner({ ...denied, settingsLink: false })?.settings).toBe(false);
     expect(banner({ ...base, problem: { kind: "mic-unanswered", message: "" } })).toMatchObject({ settings: false, retry: true });
+    expect(banner({ ...base, problem: { kind: "failed", message: "The mic didn't start." } })).toMatchObject({ retry: true });
     expect(banner(base)).toBeNull();
   });
 });

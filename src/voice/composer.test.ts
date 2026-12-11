@@ -174,6 +174,34 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     vc.destroy();
   });
 
+  it("in Push to talk, a failed hold stays red after release, and the next hold tries the mic again", async () => {
+    let starts = 0;
+    const { vc } = await mount("ptt", async () => {
+      starts++;
+      throw { kind: "failed", message: "The mic didn't start." };
+    });
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    const hold = async () => {
+      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+      await flush();
+      await flush();
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 1_000);
+      ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      vi.restoreAllMocks();
+      ptt.click();
+      await flush();
+    };
+    await hold();
+    expect(starts).toBe(1);
+    expect(mic(vc).ptt).toBe("error");
+    expect(vc.el.querySelector(".vc-banner")!.textContent).toContain("Try again");
+    await hold();
+    expect(starts).toBe(2);
+    expect(mic(vc).ptt).toBe("error");
+    vc.destroy();
+  });
+
   it("shows a mic error red on the selected mode, and that button tries again", async () => {
     for (const kind of ["mic-denied", "failed"]) {
       let starts = 0;
