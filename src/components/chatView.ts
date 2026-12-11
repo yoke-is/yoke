@@ -4,7 +4,7 @@ import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, type Mentionable, type Turn } from "../thread";
+import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, whoSent, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
@@ -59,13 +59,15 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const target = state.projects.find((x) => x.id === t.to);
   const elsewhere = t.to !== p.id;
-  const mine = h(
+  const author = whoSent(t, chat.viewer);
+  const sent = h(
     "div",
-    { class: "msg me" },
+    { class: author === "me" ? "msg me" : "msg them" },
+    author === "me" ? null : h("div", { class: "who" }, h("b", {}, author), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
     t.context ? selectionTagLine(t.context) : null,
     h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
   );
-  f.append(withContext(mine, { kind: "chat-message", project: p.name, id: t.id, from: "me", to: t.label, text: t.text }));
+  f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   for (const r of t.replies) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
@@ -79,7 +81,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
       h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`)),
       ...paragraphs(p, r.text),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: "me", text: r.text }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: r.text }));
   }
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${t.label}`, t.at, null));

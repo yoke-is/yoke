@@ -128,16 +128,25 @@ async fn chat_send(
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        Ok(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref())?)
+        Ok(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref(), &b.host_author())?)
     })
     .await
 }
 
-/// Record a line of an @-bot exchange in project `id`'s thread.
+/// Record a line of an @-bot exchange in project `id`'s thread. Only the
+/// host asks bots, so a "me" line is the host's.
 #[tauri::command]
-async fn chat_record(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String, event: Event) -> R<()> {
+async fn chat_record(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String, mut event: Event) -> R<()> {
     let t = Arc::clone(t.inner());
-    blocking(&b, move |_| Ok(t.record(&id, &event)?)).await
+    blocking(&b, move |b| {
+        if let Event::Bot { role, author, .. } = &mut event {
+            if role == "me" {
+                *author = b.host_author();
+            }
+        }
+        Ok(t.record(&id, &event)?)
+    })
+    .await
 }
 
 /// Collect replies to the thread's open messages; returns the whole thread.

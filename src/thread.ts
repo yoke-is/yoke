@@ -4,12 +4,20 @@ import { beadIdsIn, beadTokens } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 
+/** Who sent a message. Lines recorded before authors existed are the host's. */
+export interface Author {
+  name: string;
+  role: "host" | "guest";
+}
+
+export const HOST: Author = { name: "", role: "host" };
+
 export type ChatEvent =
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string }
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
-  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string };
+  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author };
 
 export interface ReplyPart {
   at: number;
@@ -35,6 +43,14 @@ export interface Turn {
   bot?: string;
   /** The selection's context block, for a message sent from a drag. */
   context?: string;
+  author: Author;
+}
+
+/** "me" when `viewer` wrote it, else the author's name: how a turn is drawn and described. */
+export function whoSent(t: Turn, viewer: Author): string {
+  const a = t.author;
+  if (a.role === viewer.role && (a.role === "host" || a.name === viewer.name)) return "me";
+  return a.name || (a.role === "host" ? "Host" : "Guest");
 }
 
 /** After this long with no answer the thread says so and offers "Ask again". */
@@ -45,13 +61,13 @@ export function turns(events: ChatEvent[]): Turn[] {
   const byId = new Map<string, Turn>();
   for (const e of events) {
     if (e.type === "sent") {
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       byId.set(e.id, t);
       out.push(t);
     } else if (e.type === "bot" && e.role === "me") {
       // Bot exchanges are never polled for, so they count as answered.
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
       byId.set(e.id, t);
       out.push(t);
     }
