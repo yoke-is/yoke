@@ -7,6 +7,10 @@ pub mod exec;
 pub mod links;
 pub mod preamble;
 pub mod quote;
+pub mod relay;
+pub mod room;
+pub mod rooms;
+pub mod seal;
 pub mod store;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -77,11 +81,20 @@ async fn rename_project(b: State<'_, Bridge>, id: String, name: String) -> R<Pro
 }
 
 #[tauri::command]
-async fn remove_project(b: State<'_, Bridge>, id: String) -> R<()> {
+async fn remove_project(b: State<'_, Bridge>, r: State<'_, Arc<rooms::Rooms>>, id: String) -> R<()> {
+    let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        // Its room goes with it: guests are removed and the key is forgotten.
+        // The relay may be slow or away, so not while the window waits; an
+        // unfinished close is finished at the next launch.
+        std::thread::spawn(move || {
+            if let Err(e) = r.close(&id, true) {
+                eprintln!("yoke: closing the removed project's room: {e}");
+            }
+        });
         Ok(())
     })
     .await
@@ -260,6 +273,65 @@ async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| Ok(agents::brief(b, &b.store().get_project(&id)?)?)).await
 }
 
+// ---- Rooms (multiplayer): the host's side. Guests never reach these. ----
+
+type RoomsState<'a> = State<'a, Arc<rooms::Rooms>>;
+
+async fn on_rooms<T: Send + 'static>(r: RoomsState<'_>, f: impl FnOnce(&rooms::Rooms) -> Result<T, String> + Send + 'static) -> R<T> {
+    let r = Arc::clone(r.inner());
+    tauri::async_runtime::spawn_blocking(move || f(&r))
+        .await
+        .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
+        .map_err(|message| UiError { kind: if message == rooms::UNREADABLE { "unreadable_room" } else { "failed" }.into(), message })
+}
+
+#[tauri::command]
+async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
+    on_rooms(r, move |r| Ok(r.view(&id))).await
+}
+
+/// Open a room for project `id` on the relay, so guests can be invited.
+#[tauri::command]
+async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
+    on_rooms(r, move |r| r.create(&id)).await
+}
+
+/// A single-use invite link (it carries the room key: show it, never log it).
+#[tauri::command]
+async fn room_invite(r: RoomsState<'_>, id: String) -> R<String> {
+    on_rooms(r, move |r| r.invite(&id)).await
+}
+
+/// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
+/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
+#[tauri::command]
+async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<String>, msg: Option<String>, on: Option<bool>) -> R<Option<rooms::RoomView>> {
+    on_rooms(r, move |r| {
+        let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
+        if act == "close" {
+            r.close(&id, false)?;
+            return Ok(None);
+        }
+        r.with(&id, |h, sous, api| match act.as_str() {
+            "refresh" => (h.refresh(api), Vec::new()),
+            "admit" => {
+                let (frames, done) = h.admit(&m, sous, api);
+                (done, frames)
+            }
+            "revoke" => (h.revoke(&m, api), Vec::new()),
+            "hold" => (Ok(h.set_hold(on.unwrap_or(false))), Vec::new()),
+            "approve" => {
+                let (frames, done) = h.approve(&m, &msg, sous);
+                (done, frames)
+            }
+            "discard" => (Ok(()), h.discard(&m, &msg)),
+            other => (Err(format!("unknown room action {other:?}")), Vec::new()),
+        })?;
+        Ok(r.view(&id))
+    })
+    .await
+}
+
 /// Take control: type one line into a cook and press Enter.
 #[tauri::command]
 async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<agents::Typed> {
@@ -275,16 +347,26 @@ async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: Strin
 pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
+    let store_dir = store.dir().to_path_buf();
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     // The tool lookup can take seconds (a login shell); the window shouldn't wait.
     let b = Arc::clone(&bridge);
     std::thread::spawn(move || b.resolve_tools());
+    let rooms = Arc::new(rooms::Rooms::new(store_dir, Arc::clone(&bridge), Arc::clone(&threads)));
+    let started = Arc::clone(&rooms);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(bridge)
         .manage(threads)
-        .manage(updater::Staged::default());
+        .manage(rooms)
+        .manage(updater::Staged::default())
+        .setup(move |app| {
+            use tauri::Emitter;
+            let app = app.handle().clone();
+            std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
+            Ok(())
+        });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
@@ -320,6 +402,10 @@ pub fn run() {
             agent_brief,
             agent_type,
             agent_press,
+            room_view,
+            room_create,
+            room_invite,
+            room_act,
         ]);
     builder
         .invoke_handler(move |invoke| {
