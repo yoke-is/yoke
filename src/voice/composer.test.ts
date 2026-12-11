@@ -113,6 +113,26 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(sent).toEqual([]);
   });
 
+  it("a word cut off when the user typed is completed, not left as a fragment", async () => {
+    const { vc, box, emit } = await mount();
+    emit({ type: "interim", text: "I should be able to ta" });
+    const text = vc.el.querySelector("textarea")!;
+    text.dispatchEvent(new Event("input"));
+    emit({ type: "partial", text: "I should be able to talk to it." });
+    expect(box()).toBe("I should be able to talk to it.");
+  });
+
+  it("noise after typing leaves the hint and the countdown alone", async () => {
+    const { vc, emit } = await mount();
+    const text = vc.el.querySelector("textarea")!;
+    text.value = "Ship the memo";
+    text.dispatchEvent(new Event("input"));
+    emit({ type: "partial", text: " " });
+    emit({ type: "speech-end" });
+    expect(vc.controller.view().countdown).toBeNull();
+    expect(vc.controller.view().pauseWontSend).toBe(true);
+  });
+
   it("a taken segment that decodes to nothing ends at its speech-end", async () => {
     const { vc, box, emit } = await mount();
     emit({ type: "interim", text: "Hmm okay" });
