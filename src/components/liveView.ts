@@ -221,7 +221,7 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
   const pend = (line: string, why: string) => {
     unsent = line;
     unsentWhy = why;
-    say();
+    say(why);
   };
   input.addEventListener("paste", (ev) => {
     const file = [...(ev.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
