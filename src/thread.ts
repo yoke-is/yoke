@@ -59,6 +59,18 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
 }
 
+/**
+ * The message `mine` waits behind: the earliest unanswered one someone else
+ * sent before it (the sous takes tickets in order). Older than a day doesn't count.
+ */
+export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
+  for (const t of all) {
+    if (t.id === mine.id || t.at > mine.at) break;
+    if (!t.answered && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
+  }
+  return null;
+}
+
 /** After this long with no answer the thread says so and offers "Ask again". */
 export const SLOW_MS = 10 * 60 * 1000;
 

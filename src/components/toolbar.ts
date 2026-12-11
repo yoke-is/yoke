@@ -23,7 +23,8 @@ export function toolbar(): HTMLElement {
   }
 
   const confirming = state.mode.kind === "confirm-remove" && state.mode.id === p.id;
-  const actions = h(
+  // A guest's project is the host's: leaving is in the thread's facts.
+  const actions = state.role === "guest" ? null : h(
     "div",
     { class: "actions" },
     ...(confirming
@@ -43,7 +44,7 @@ export function toolbar(): HTMLElement {
     { class: "bar" },
     img(symbolUrl, "mark"),
     h("h1", {}, p.name),
-    h("span", { class: "meta" }, `Chief of staff: sous of ${kitchenLabel(p)}`),
+    h("span", { class: "meta" }, state.role === "guest" ? `Chief of staff: the host's sous${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `Chief of staff: sous of ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
     toggle,
     h("span", { class: "spacer" }),

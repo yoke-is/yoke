@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, isMine, authorName, mayNameBeads, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { HOST, isMine, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -174,5 +174,24 @@ describe("mayNameBeads", () => {
     expect(mayNameBeads("see yoke-7k2", [])).toBe(true);
     expect(mayNameBeads("a well-known thing", [])).toBe(false);
     expect(mayNameBeads("on 2026-12-10", [])).toBe(false);
+  });
+});
+
+describe("queuedBehind", () => {
+  const sam: Author = { id: "m1", name: "Sam", role: "guest" };
+  const sent = (id: string, at: number, author?: Author): ChatEvent => ({ type: "sent", id, at, text: id, to: "P", label: "AD", author });
+  const done = (id: string): ChatEvent => ({ type: "reply", id, at: 0, file: `${id}.md`, seq: null, is_final: true, text: "ok" });
+
+  it("names the earliest unanswered message someone else sent first", () => {
+    const all = turns([sent("a", 1), done("a"), sent("b", 2), sent("c", 3, sam), sent("d", 4)]);
+    expect(queuedBehind(all, { id: "c", at: 3 }, sam, 10)?.id).toBe("b");
+    // A message still in the outbox waits behind the same one.
+    expect(queuedBehind(all, { at: 9 }, sam, 10)?.id).toBe("b");
+  });
+
+  it("is nothing when the way is clear, or what waits is the viewer's own or a day old", () => {
+    expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2)]), { at: 3 }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
   });
 });

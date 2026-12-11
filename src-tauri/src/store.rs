@@ -129,8 +129,13 @@ impl Store {
     }
 
     /// `~/Library/Application Support/is.yoke.app`.
+    /// App support, or `YOKE_DATA_DIR` when set, so a second instance (a guest
+    /// beside a host on one Mac) keeps its own projects, threads and rooms.
     pub fn default_dir() -> PathBuf {
-        home().join("Library/Application Support/is.yoke.app")
+        match std::env::var_os("YOKE_DATA_DIR").filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => home().join("Library/Application Support/is.yoke.app"),
+        }
     }
 
     pub fn dir(&self) -> &Path {

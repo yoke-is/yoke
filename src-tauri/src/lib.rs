@@ -4,6 +4,7 @@ pub mod bots;
 pub mod bridge;
 pub mod chat;
 pub mod exec;
+pub mod guest;
 pub mod links;
 pub mod preamble;
 pub mod quote;
@@ -16,7 +17,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 
-use bridge::{BridgeError, KitchenBridge, KitchenInfo, KitchenStatus};
+use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::Arc;
@@ -24,6 +25,20 @@ use store::{KitchenRef, Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
+type GuestState<'a> = State<'a, Arc<guest::Guest>>;
+
+/// Commands that act with the host's own tools, sign-ins or projects (spec D9).
+/// A guest's window never offers them, and here they are refused outright.
+const HOST_ONLY: &[&str] = &[
+    "add_project", "rename_project", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
+    "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
+    "agent_press", "room_view", "room_create", "room_invite", "room_act",
+];
+
+/// A guest's answers come from the joined room, never from tools.
+fn from_room<T>(r: Result<T, String>) -> R<T> {
+    r.map_err(|message| UiError { kind: "failed".into(), message })
+}
 
 /// Error shape the UI receives: a kind it can branch on plus readable text.
 #[derive(Debug, Serialize)]
@@ -62,8 +77,61 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn list_projects(b: State<'_, Bridge>) -> R<Vec<Project>> {
+async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project>> {
+    if g.mode() != guest::Mode::Host {
+        return Ok(g.projects());
+    }
     blocking(&b, |b| Ok(b.ensure_seeded()?)).await
+}
+
+/// What this copy of Yoke is, and the joined room if it is a guest.
+#[derive(Serialize)]
+struct AppMode {
+    mode: guest::Mode,
+    room: Option<guest::GuestView>,
+}
+
+#[tauri::command]
+fn app_mode(g: GuestState<'_>) -> AppMode {
+    AppMode { mode: g.mode(), room: g.view() }
+}
+
+/// First launch: this Mac hosts. Its tools are looked up from now on.
+#[tauri::command]
+async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        from_room(g.choose_host())?;
+        b.set_guest(false);
+        b.resolve_tools();
+        Ok(())
+    })
+    .await
+}
+
+/// Join a room by its invite link, as `name`.
+#[tauri::command]
+async fn guest_join(b: State<'_, Bridge>, g: GuestState<'_>, link: String, name: String) -> R<guest::GuestView> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.join(&link, &name))).await
+}
+
+#[tauri::command]
+fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
+    g.view()
+}
+
+/// Leave the room: this Mac forgets its key and token.
+#[tauri::command]
+async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.leave())).await
+}
+
+/// Forget a message the host refused, or one that failed.
+#[tauri::command]
+fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
+    from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
 #[tauri::command]
@@ -106,12 +174,18 @@ async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>
 }
 
 #[tauri::command]
-async fn kitchen_status(b: State<'_, Bridge>, id: String) -> R<KitchenStatus> {
-    blocking(&b, move |b| Ok(b.status(&b.store().get_project(&id)?)?)).await
+async fn kitchen_status(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.agents()).and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())));
+    }
+    blocking(&b, move |b| Ok(serde_json::to_value(b.status(&b.store().get_project(&id)?)?).map_err(std::io::Error::other)?)).await
 }
 
 #[tauri::command]
-async fn has_beads(b: State<'_, Bridge>, id: String) -> R<bool> {
+async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<bool> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.has_beads()));
+    }
     blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
 }
 
@@ -122,7 +196,10 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 
 /// The project's thread as recorded, without polling.
 #[tauri::command]
-async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Vec<Event>> {
+async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, g: GuestState<'_>, id: String) -> R<Vec<Event>> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.thread()));
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.load(&id)?)).await
 }
@@ -133,15 +210,21 @@ async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: Stri
 async fn chat_send(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     to: String,
     text: String,
     context: Option<String>,
-) -> R<Event> {
+) -> R<Option<Event>> {
+    // A guest's message waits in the outbox; the thread shows it once the host has it.
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.send(&id, &text, context.as_deref())).map(|()| None)).await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        Ok(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref(), &b.host_author())?)
+        Ok(Some(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref(), &b.host_author())?))
     })
     .await
 }
@@ -164,14 +247,20 @@ async fn chat_record(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: Strin
 
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
-async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<Polled> {
+async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, g: GuestState<'_>, id: String) -> R<Polled> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| Polled { events: r.thread(), errors: Vec::new() }));
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
 }
 
 #[tauri::command]
-async fn beads_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::Bead>> {
-    blocking(&b, move |b| Ok(beads::list(b, &b.store().get_project(&id)?)?)).await
+async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.beads()));
+    }
+    blocking(&b, move |b| Ok(serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?).map_err(std::io::Error::other)?)).await
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -349,9 +438,18 @@ pub fn run() {
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
-    // The tool lookup can take seconds (a login shell); the window shouldn't wait.
-    let b = Arc::clone(&bridge);
-    std::thread::spawn(move || b.resolve_tools());
+    let guest = Arc::new(guest::Guest::new(store_dir.clone()));
+    let host = guest.mode() == guest::Mode::Host;
+    if host {
+        // The tool lookup can take seconds (a login shell); the window shouldn't wait.
+        let b = Arc::clone(&bridge);
+        std::thread::spawn(move || b.resolve_tools());
+    } else {
+        // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
+        bridge.set_guest(true);
+    }
+    let joined = Arc::clone(&guest);
+    let modes_of = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(store_dir, Arc::clone(&bridge), Arc::clone(&threads)));
     let started = Arc::clone(&rooms);
     let builder = tauri::Builder::default()
@@ -360,10 +458,16 @@ pub fn run() {
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
+        .manage(guest)
         .manage(updater::Staged::default())
         .setup(move |app| {
             use tauri::Emitter;
             let app = app.handle().clone();
+            let a = app.clone();
+            joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
+            // Whatever the mode: a guest who leaves, or a first launch, may host in
+            // this same run, and its rooms need the callback. A guest has no
+            // projects or saved rooms, so this starts nothing for one.
             std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
             Ok(())
         });
@@ -406,9 +510,20 @@ pub fn run() {
             room_create,
             room_invite,
             room_act,
+            app_mode,
+            choose_host,
+            guest_join,
+            guest_view,
+            guest_leave,
+            guest_dismiss,
         ]);
+    let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
+            if modes.mode() != guest::Mode::Host && HOST_ONLY.contains(&invoke.message.command()) {
+                invoke.resolver.reject(UiError { kind: "host_only".into(), message: "Only the host's Mac can do that.".into() });
+                return true;
+            }
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);

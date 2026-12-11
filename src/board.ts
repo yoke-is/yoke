@@ -61,6 +61,8 @@ class Board {
   constructor(
     readonly project: Project,
     private readonly call: Call,
+    /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
+    private readonly room = false,
   ) {
     this.render();
   }
@@ -103,6 +105,8 @@ class Board {
   async open(id: string) {
     this.detail = { id, data: null };
     this.focusDrawer = true;
+    // A guest's card is drawn from the snapshot as it is at each render.
+    if (this.room) return this.render();
     this.render();
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
@@ -111,6 +115,13 @@ class Board {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
     this.render();
+  }
+
+  /** A card from the host's snapshot: loading until it arrives. */
+  private shared(id: string): BeadDetail | UiError | null {
+    if (!this.beads) return null;
+    const bead = this.beads.find((b) => b.id === id);
+    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
   private close() {
@@ -135,7 +146,7 @@ class Board {
   }
 
   private body(): Node[] {
-    if (!this.project.folder) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter);
@@ -168,7 +179,7 @@ class Board {
     if (this.beads.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the chief of staff for something and it will show up here."));
     }
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.detail.data));
+    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     return nodes;
   }
 
@@ -247,7 +258,8 @@ class Board {
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
-        h("h3", {}, `Comments (${data.comments.length})`),
+        // The host's snapshot carries no comments: say so rather than count none.
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
         ),
@@ -309,10 +321,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call): HTMLElement {
+export function boardView(project: Project, call: Call, room = false): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call);
+    current = new Board(project, call, room);
     current.start();
   }
   return current.el;

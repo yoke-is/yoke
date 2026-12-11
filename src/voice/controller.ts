@@ -87,7 +87,7 @@ export interface ControllerOptions {
 }
 
 const MODE_KEY = "yoke.voice.mode";
-const AUTO_KEY = "yoke.voice.autoSend";
+export const AUTO_KEY = "yoke.voice.autoSend";
 const MIC_PROBLEMS = new Set(["mic-denied", "mic-restricted", "mic-unanswered"]);
 
 /** A draft shorter than this many words never auto-sends: a stray "okay" or a cough the

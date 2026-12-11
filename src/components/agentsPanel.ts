@@ -15,7 +15,7 @@ export function agentsPanel(p: Project): HTMLElement {
   if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    ensureBrief(p.id, st.agents);
+    if (state.role !== "guest") ensureBrief(p.id, st.agents);
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = ul;
@@ -30,13 +30,14 @@ function row(p: Project, a: AgentState): HTMLElement {
   const line = workingLine(a, agents.briefs.get(p.id)?.tickets);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
-  const live = withContext(
+  // Live view and Take control act with the host's own sign-ins (D9).
+  const live = state.role === "guest" ? null : withContext(
     button(screenIcon(), () => openLive(p, a.name), "live-btn"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
-  live.setAttribute("aria-label", `Live view of ${shown}`);
-  live.setAttribute("title", "Live view");
-  if (watching) live.setAttribute("aria-pressed", "true");
+  live?.setAttribute("aria-label", `Live view of ${shown}`);
+  live?.setAttribute("title", "Live view");
+  if (watching) live?.setAttribute("aria-pressed", "true");
   return h(
     "li",
     { class: `agent${r.busy ? " busy" : " idle"}` },
@@ -52,6 +53,7 @@ let editing: { project: string; cook: string; form: HTMLFormElement } | null = n
 
 function nameCell(p: Project, cook: string, shown: string): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
+  if (state.role === "guest") return h("span", { class: "name" }, shown);
   const b = button(shown, () => startRename(p, cook, shown), "name");
   b.setAttribute("title", shown === cook ? "Rename" : `Rename (kitchen name: ${cook})`);
   return b;
