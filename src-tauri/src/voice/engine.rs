@@ -24,6 +24,8 @@ const SILENT_MIC_SAMPLES: usize = (SAMPLE_RATE as usize) * 3 / 2;
 pub const INTERIM_SAMPLES: usize = (SAMPLE_RATE as usize) * 4 / 5;
 /// Audio kept from before the VAD reports speech, which it does a window or two late.
 const PREROLL_SAMPLES: usize = (SAMPLE_RATE as usize) * 2 / 5;
+/// Quiet after which a segment the VAD never closed counts as over: well past its hangover.
+const UNCLOSED_QUIET_SAMPLES: usize = (SAMPLE_RATE as f32 * transcribe::MIN_SILENCE_SECONDS * 4.0) as usize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -92,7 +94,7 @@ impl OpenSpeech {
         }
         self.quiet = if speaking { 0 } else { self.quiet + frame.len() };
         // A segment the VAD never closed is over once it has been quiet well past its hangover.
-        self.open = speaking || (self.open && self.quiet < SAMPLE_RATE as usize);
+        self.open = speaking || (self.open && self.quiet < UNCLOSED_QUIET_SAMPLES);
         self.buf.extend_from_slice(frame);
         if !self.open {
             let keep = self.buf.len().saturating_sub(PREROLL_SAMPLES);
