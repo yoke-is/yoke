@@ -285,6 +285,29 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual(["Ignore."]);
   });
 
+  it("keeps a draft of only filler words in the box (yoke-n4h)", async () => {
+    for (const text of ["Mm-hmm. Yeah.", "Yeah. Yeah.", "Mm-hmm. Um", "Okay. Mm.", "UH-HUH, okay... yes!"]) {
+      const { c, fb, sent, advance } = await setup("speak");
+      fb.emit({ type: "partial", text });
+      fb.emit({ type: "speech-end" });
+      expect(c.view().countdown).toBeNull();
+      advance(60_000);
+      expect(sent).toEqual([]);
+      expect(c.view().draft).toBe(text);
+    }
+  });
+
+  it("still auto-sends a short real request that starts with filler", async () => {
+    for (const text of ["Yes, ship it.", "Okay go.", "Yeah do that."]) {
+      const { fb, sent, advance } = await setup("speak");
+      fb.emit({ type: "partial", text });
+      fb.emit({ type: "speech-end" });
+      // A trailing "that" reads as unfinished, so it waits longer.
+      advance(60_000);
+      expect(sent).toEqual([text]);
+    }
+  });
+
   it("arms once the draft grows past one word", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Okay." });
@@ -399,6 +422,13 @@ describe('spoken "send it"', () => {
     advance(100);
     expect(sent).toEqual(["Ship the memo today."]);
     expect(fb.logged).toContain("send-command");
+  });
+
+  it("after only filler words, sends nothing", async () => {
+    const { fb, sent, advance } = await setup("speak");
+    say(fb, "Mm-hmm. Yeah. Send it.");
+    advance(60_000);
+    expect(sent).toEqual([]);
   });
 
   it("as its own utterance after a trailing comma, drops the comma", async () => {
