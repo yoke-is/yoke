@@ -18,24 +18,36 @@ const LABELS: Record<string, [string, string]> = {
 let steps: Step[] = [];
 let working: string | null = null;
 let error: string | null = null;
+/** Why the steps couldn't be checked, if they couldn't. */
+let checkError: string | null = null;
 let signingIn = false;
 
-/** Set once setup is finished or skipped, so later launches don't ask again. */
-const SETTLED = "yoke.setupSettled";
+/** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
+const PENDING = "yoke.setupPending";
 
 /** Load the steps; whether any is left to do (or couldn't be checked, so the error shows). */
 export async function needsSetup(): Promise<boolean> {
-  if (localStorage.getItem(SETTLED)) return false;
   const ok = await refreshSetup();
-  return !ok || steps.some((s) => !s.done);
+  const needed = !ok || steps.some((s) => !s.done);
+  if (needed) localStorage.setItem(PENDING, "1");
+  return needed;
+}
+
+/** At launch, only a setup left unfinished comes back; it's checked after the window starts. */
+export async function resumeSetup() {
+  if (!localStorage.getItem(PENDING)) return;
+  state.setup = await needsSetup();
+  if (!state.setup) localStorage.removeItem(PENDING);
+  render();
 }
 
 export async function refreshSetup(): Promise<boolean> {
   try {
     steps = await call<Step[]>("setup_status");
+    checkError = null;
     return true;
   } catch (e) {
-    error = (e as UiError).message;
+    checkError = (e as UiError).message;
     return false;
   } finally {
     render();
@@ -43,7 +55,7 @@ export async function refreshSetup(): Promise<boolean> {
 }
 
 function leave() {
-  localStorage.setItem(SETTLED, "1");
+  localStorage.removeItem(PENDING);
   state.setup = false;
 }
 
@@ -58,8 +70,10 @@ async function run(id: string) {
   } catch (e) {
     error = `${LABELS[id]?.[0] ?? id}: ${(e as UiError).message}`;
   } finally {
-    working = null;
+    // Still busy until the row shows the result, so it can't be started twice.
     await refreshSetup();
+    working = null;
+    render();
   }
 }
 
@@ -127,12 +141,13 @@ export function setupView(): HTMLElement {
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
+    checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
     error ? h("p", { class: "error" }, error) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h(
       "div",
       { class: "actions" },
-      ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy),
+      ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
       ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its sous…", () => void openSous(), "btn"), busy) : null,
       button("Skip", () => (leave(), render()), "link"),
     ),

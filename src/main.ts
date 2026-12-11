@@ -1,7 +1,7 @@
 import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, welcome } from "./guest";
-import { needsSetup, refreshSetup, setupView } from "./setup";
+import { refreshSetup, resumeSetup, setupView } from "./setup";
 import { h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -90,10 +90,10 @@ async function boot() {
     if (state.setup) void refreshSetup();
     if (state.role !== "fresh" && state.selected && state.mode.kind === "view") refreshProject(state.selected);
   });
-  // A host that quit or relaunched partway through setup gets the checklist again.
-  if (state.role === "host") state.setup = await needsSetup();
   if (state.role === "fresh") render();
   else start();
+  // A host that quit partway through setup gets the checklist again.
+  if (state.role === "host") void resumeSetup();
   void startUpdates();
   setInterval(tickClocks, 1000);
 }

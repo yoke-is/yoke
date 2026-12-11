@@ -49,17 +49,23 @@ fn bundled_tmux() -> Option<PathBuf> {
 }
 
 /// Run `program` with the folders of `tools` and the system's on PATH.
-fn run(program: &Path, args: &[&str], cwd: &Path, tools: &[&Path], timeout: Duration) -> Result<crate::exec::Output, String> {
+fn run(program: &Path, args: &[&str], cwd: &Path, tools: &[String], timeout: Duration) -> Result<crate::exec::Output, String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let tools: Vec<String> = tools.iter().map(|t| t.display().to_string()).collect();
     let path = crate::exec::path_for(&tools.iter().map(String::as_str).collect::<Vec<_>>());
     let program = program.display().to_string();
-    crate::exec::run(crate::exec::Spec { program: &program, args: &args, cwd, path: &path, stdin: None, timeout }).map_err(|e| format!("{program}: {e:?}"))
+    crate::exec::run(crate::exec::Spec { program: &program, args: &args, cwd, path: &path, stdin: None, timeout }).map_err(|e| format!("{program}: {e}"))
+}
+
+/// Every tool a kitchen's agents use, wherever each was found: its supervisor keeps this PATH.
+fn kitchen_tools(found: &crate::store::ToolPaths, claude: &Path, tmux: &Path) -> Vec<String> {
+    let mut all: Vec<String> = ["kitchen", "bd", "plow", "ssh"].iter().filter_map(|t| found.get(t).map(str::to_string)).collect();
+    all.extend([claude, tmux].map(|p| p.display().to_string()));
+    all
 }
 
 /// Signed in, not, or the check itself failed.
 fn signed_in(claude: &Path) -> Result<bool, String> {
-    let out = run(claude, &["auth", "status", "--json"], Path::new("/"), &[claude], Duration::from_secs(20))?;
+    let out = run(claude, &["auth", "status", "--json"], Path::new("/"), &[claude.display().to_string()], Duration::from_secs(20))?;
     let v: serde_json::Value = serde_json::from_str(&out.stdout).map_err(|_| format!("claude auth status: {}", out.stderr.trim()))?;
     Ok(v["loggedIn"] == true)
 }
@@ -144,7 +150,8 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
         write_private(&claude_json, &config)?;
     }
     // Everything kitchen's supervisor needs, on the PATH it keeps.
-    let out = run(&kitchen, &["open", "--detach", "--no-wait"], Path::new(folder), &[&kitchen, &claude, &tmux], Duration::from_secs(120)).map_err(failed)?;
+    let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
+    let out = run(&kitchen, &["open", "--detach", "--no-wait"], Path::new(folder), &tools, Duration::from_secs(120)).map_err(failed)?;
     if !out.success() {
         return Err(crate::bridge::BridgeError::Failed(format!("kitchen open: {}", out.stderr.trim())));
     }
@@ -167,9 +174,18 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
 fn write_private(path: &Path, config: &serde_json::Value) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("yoke-{}", ulid::Ulid::new()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(config).unwrap_or_default())?;
-    std::fs::rename(&tmp, path)
+    let done = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(config).unwrap_or_default()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        // No stray copy of the account config.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// Mark Claude's onboarding done and `folder` trusted; whether anything changed.
@@ -301,6 +317,17 @@ mod tests {
         let sums = "aa  beads_1.4.0_darwin_amd64.tar.gz\nbb  beads_1.4.0_darwin_arm64.tar.gz\ncc  beads_1.4.0_linux_arm64.tar.gz\n";
         let want = if std::env::consts::ARCH == "aarch64" { "beads_1.4.0_darwin_arm64.tar.gz" } else { "beads_1.4.0_darwin_amd64.tar.gz" };
         assert_eq!(bd_asset(sums), Some(want));
+    }
+
+    #[test]
+    fn the_kitchen_gets_every_tools_folder_wherever_each_was_found() {
+        let mut found = crate::store::ToolPaths::default();
+        found.set("kitchen", Some("/opt/homebrew/bin/kitchen".into()));
+        found.set("bd", Some("/Users/x/go/bin/bd".into()));
+        let path = crate::exec::path_for(&kitchen_tools(&found, Path::new("/Users/x/.local/bin/claude"), Path::new("/Users/x/.local/bin/tmux")).iter().map(String::as_str).collect::<Vec<_>>());
+        for dir in ["/opt/homebrew/bin", "/Users/x/go/bin", "/Users/x/.local/bin"] {
+            assert!(path.split(':').any(|d| d == dir), "{dir} in {path}");
+        }
     }
 
     #[test]
