@@ -144,6 +144,9 @@ export class VoiceController {
   private handOffs = 0;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
+  /** The open segment's interim words were taken into the draft or a send (by typing over them
+   *  or pressing Send), so its later interims and its partial would repeat them: drop them. */
+  private segmentTaken = false;
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
@@ -245,6 +248,7 @@ export class VoiceController {
   /** The textarea changed by typing. Typing cancels a running countdown. */
   typed(text: string): void {
     // An edit takes the box as it stands, words still being spoken included.
+    if (this.s.interim) this.segmentTaken = true;
     this.s.interim = "";
     this.s.draft = text;
     this.s.pauseWontSend = text.trim() !== "";
@@ -399,12 +403,17 @@ export class VoiceController {
         break;
       case "interim":
         this.log("interim", { words: wordCount(e.text) });
+        if (this.segmentTaken) break;
         this.s.interim = e.text.trim();
         this.o.onDraftReplaced?.(joinTranscript(this.s.draft, this.s.interim));
         break;
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
         this.s.interim = "";
+        if (this.segmentTaken) {
+          this.segmentTaken = false;
+          break;
+        }
         this.s.draft = joinTranscript(this.s.draft, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
@@ -412,6 +421,7 @@ export class VoiceController {
         break;
       case "speech-end":
         this.log("speech-end", { words: wordCount(this.s.draft) });
+        this.segmentTaken = false;
         if (this.s.interim) {
           // The segment decoded to nothing: drop the words that stood in for it.
           this.s.interim = "";
@@ -425,7 +435,11 @@ export class VoiceController {
       case "final":
         this.log("final", { words: wordCount(e.text) });
         this.s.speaking = false;
-        this.s.interim = "";
+        this.segmentTaken = false;
+        if (this.s.interim) {
+          this.s.interim = "";
+          this.o.onDraftReplaced?.(this.s.draft);
+        }
         for (const w of this.finalWaiters.splice(0)) w();
         break;
       case "warning":
@@ -578,6 +592,12 @@ export class VoiceController {
     if (this.sending) {
       this.sendQueued = true;
       return;
+    }
+    // Send what the box shows, words still being spoken included.
+    if (this.s.interim) {
+      this.s.draft = joinTranscript(this.s.draft, this.s.interim);
+      this.s.interim = "";
+      this.segmentTaken = true;
     }
     const text = this.s.draft.trim();
     if (!text) return;

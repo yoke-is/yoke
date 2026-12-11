@@ -76,6 +76,8 @@ pub fn worth_running(mut batch: Vec<Job>) -> Vec<Job> {
 pub struct OpenSpeech {
     buf: Vec<f32>,
     shipped: usize,
+    /// Speech started and the VAD hasn't closed its segment yet (it may dip to silence meanwhile).
+    open: bool,
 }
 
 impl OpenSpeech {
@@ -84,15 +86,17 @@ impl OpenSpeech {
         if closed {
             self.buf.clear();
             self.shipped = 0;
+            self.open = false;
         }
+        self.open |= speaking;
         self.buf.extend_from_slice(frame);
-        if !speaking {
+        if !self.open {
             let keep = self.buf.len().saturating_sub(PREROLL_SAMPLES);
             self.buf.drain(..keep);
             self.shipped = 0;
             return None;
         }
-        if self.buf.len() >= self.shipped + INTERIM_SAMPLES {
+        if speaking && self.buf.len() >= self.shipped + INTERIM_SAMPLES {
             self.shipped = self.buf.len();
             return Some(self.buf.clone());
         }
@@ -324,9 +328,13 @@ mod tests {
         assert_eq!(&shipped[0][..PREROLL_SAMPLES], &[0.0; PREROLL_SAMPLES][..]);
         assert!(shipped.windows(2).all(|w| w[1].len() == w[0].len() + INTERIM_SAMPLES));
         assert_eq!(shipped.len(), (PREROLL_SAMPLES + 50 * 1_600) / INTERIM_SAMPLES);
+        // A dip in the VAD inside the segment keeps the audio; the next decode covers all of it.
+        let before = shipped.last().unwrap().len();
+        o.push(&[0.0; 1_600], false, false);
+        let after = (0..8).find_map(|_| o.push(&frame, true, false)).unwrap();
+        assert!(after.len() > before);
         // A closed segment starts the open audio over.
         assert_eq!(o.push(&frame, true, true), None);
-        assert_eq!(o.push(&[0.0; 160], false, false), None);
     }
 
     /// The real models on the replayed WAV: words arrive as `interim` before the first `partial`.
