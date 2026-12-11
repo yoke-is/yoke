@@ -6,7 +6,7 @@
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
-use crate::chat::{Author, Role};
+use crate::chat::{display_name, Author, Role};
 use crate::exec::{self, ExecError, Output, Spec};
 use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
@@ -427,7 +427,7 @@ impl KitchenBridge {
 
     /// This Mac's user, who runs its kitchens.
     pub fn host_author(&self) -> Author {
-        Author { name: self.config.lock().unwrap().user_name.clone(), role: Role::Host, ..Author::default() }
+        Author { name: display_name(&self.config.lock().unwrap().user_name), role: Role::Host, ..Author::default() }
     }
 
     /// `send_to_sous` from `author`, with an optional context block (what they

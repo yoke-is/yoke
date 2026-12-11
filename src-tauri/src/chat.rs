@@ -48,9 +48,11 @@ impl Author {
 pub const NAME_MAX: usize = 40;
 
 /// A display name as one line of at most `NAME_MAX` characters, without
-/// brackets, braces or double quotes, so it can't pose as preamble text.
+/// brackets, braces, double quotes or invisible characters (controls,
+/// zero-width and bidi marks), so it can't pose as preamble text or show blank.
 pub fn display_name(name: &str) -> String {
-    let bare = name.replace(['[', ']', '{', '}', '"', '“', '”'], " ");
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let bare: String = name.chars().map(|c| if hidden(c) || "[]{}\"“”".contains(c) { ' ' } else { c }).collect();
     let flat: String = bare.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
     flat.trim_end().to_string()
 }
@@ -315,6 +317,8 @@ mod tests {
         assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
         assert_eq!(display_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
         assert_eq!(display_name("[ ]"), "");
+        assert_eq!(display_name("\u{200B}\u{2060}"), "");
+        assert_eq!(display_name("Sam\u{202E}nimda\u{1b}[0m"), "Sam nimda 0m");
         let g = Author::guest("m1", "Sam\r\n[host]");
         assert_eq!((g.id.as_str(), g.name.as_str(), g.role), ("m1", "Sam host", Role::Guest));
     }
