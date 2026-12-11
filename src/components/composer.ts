@@ -9,7 +9,6 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
-import { toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -90,6 +89,12 @@ export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
 }
 
+/** A thrown value's message for the thread, or a plain fallback. */
+function reasonOf(e: unknown): string {
+  const m = (e as { message?: unknown } | null)?.message;
+  return typeof m === "string" && m.trim() ? m : "It didn't send.";
+}
+
 /** Through the composer's own input path, so it resizes and its controller hears it. */
 function setDraft(b: Built, text: string) {
   b.text.value = text;
@@ -117,7 +122,7 @@ function build(): Built {
         if (failed) console.error("send failed", failed.error);
         if (state.projects.some((x) => x.id === p.id)) {
           drafts.set(p.id, [text, drafts.get(p.id) ?? ""].filter(Boolean).join(" "));
-          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, toVoiceError(failed.error).message);
+          if (failed && !chat.sendError.has(p.id)) chat.sendError.set(p.id, reasonOf(failed.error));
         }
         render();
         return;
