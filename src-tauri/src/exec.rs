@@ -245,7 +245,23 @@ mod tests {
         let (a, b) = (closed(), closed());
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
-        assert!(started.elapsed() < Duration::from_millis(300));
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(300), "{took:?}");
+    }
+
+    #[test]
+    fn waits_for_the_last_pipe_to_close() {
+        let pipe = |done| -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(done))) };
+        let (closed, open) = (pipe(true), pipe(false));
+        let flag = open.1.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            *flag.lock().unwrap() = true;
+        });
+        let started = std::time::Instant::now();
+        settle(&[&closed, &open]);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(140) && took < Duration::from_millis(800), "{took:?}");
     }
 
     #[test]
