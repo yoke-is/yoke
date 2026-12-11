@@ -88,6 +88,7 @@ mockIPC(async (cmd, args) => {
       case "voice_status":
         return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
       case "voice_start":
+        voiceTimers.forEach(clearTimeout);
         voiceTimers = (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
         return "MacBook Pro Microphone";
       case "voice_stop":
