@@ -11,6 +11,7 @@ import type { Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import { handover } from "../drag/handover";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -45,11 +46,8 @@ let current: Project | null = null;
 let shown: Project | null = null;
 let switching = false;
 const drafts = new Map<string, string>();
-/** Another composer (drag to chat) has the mic: this one is torn down until `unparkComposer`. */
-let parked = false;
-
 export function composer(p: Project): HTMLElement {
-  if (parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
+  if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
   if (!current) take(built, p);
@@ -88,26 +86,14 @@ async function switchTo(b: Built) {
   }
 }
 
-/** Who has the mic while parked; only they can give it back. */
-let owner: object | null = null;
-/** Parks and unparks run one after another, each to the end, so the mic never has two holders. */
-let micQueue: Promise<void> = Promise.resolve();
-
-function queued(step: () => Promise<void>): Promise<void> {
-  micQueue = micQueue.then(step).catch((e) => console.error("composer hand-over failed", e));
-  return micQueue;
-}
-
 /**
- * Hand the mic to another composer (`by`): keep this one's words in its
- * project's draft (waiting for any still being transcribed), then tear it down
- * so two composers never listen or hear ⌘ at once. Resolves when the mic is free.
+ * The main composer lent to another (drag to chat): while parked it is torn
+ * down, so two composers never listen or hear ⌘ at once. Letting go keeps its
+ * words (waiting for any still being transcribed) in its project's draft;
+ * taking back builds it afresh on the next render.
  */
-export function parkComposer(by: object): Promise<void> {
-  owner = by;
-  return queued(async () => {
-    if (parked) return;
-    parked = true;
+const mic = handover({
+  letGo: async () => {
     // A project switch in progress still writes to the built composer.
     while (switching) await new Promise((r) => setTimeout(r, 50));
     const b = built;
@@ -116,25 +102,17 @@ export function parkComposer(by: object): Promise<void> {
     current = null;
     render();
     if (!b) return;
-    const words = await b.vc.controller.release();
-    if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
-    b.vc.destroy();
-  });
-}
-
-/**
- * Give the mic back: after `before` (the borrower letting go of it), the main
- * composer is built afresh, unless another borrower has parked it since.
- */
-export function unparkComposer(by: object, before: () => Promise<void>): Promise<void> {
-  return queued(async () => {
-    await before();
-    if (owner !== by || !parked) return;
-    owner = null;
-    parked = false;
-    render();
-  });
-}
+    try {
+      const words = await b.vc.controller.release();
+      if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, words);
+    } finally {
+      b.vc.destroy();
+    }
+  },
+  takeBack: () => render(),
+});
+export const parkComposer = (by: object) => mic.park(by);
+export const unparkComposer = (by: object, before: () => Promise<void>) => mic.unpark(by, before);
 
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {

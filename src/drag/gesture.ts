@@ -83,6 +83,8 @@ export function installDragToChat(): void {
     "pointerdown",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
+      // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
+      cancelled = false;
       if (popover && !target?.closest(".yk-pop")) dismiss();
       if (e.button !== 0 || e.metaKey || e.ctrlKey || !target || target.closest(OWN_GESTURES) || !selectedProject()) return;
       start = { x: e.clientX, y: e.clientY };

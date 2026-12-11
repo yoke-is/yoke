@@ -94,8 +94,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     onClosed();
     await unparkComposer(token, async () => {
       if (!vc) return;
-      await vc.controller.release();
-      vc.destroy();
+      try {
+        await vc.controller.release();
+      } finally {
+        vc.destroy();
+      }
     });
   }
 
