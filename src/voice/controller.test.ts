@@ -410,7 +410,7 @@ describe('spoken "send it"', () => {
   });
 
   it("after a Send mid-speech, is judged against the new draft only", async () => {
-    const { c, fb, sent } = await setup("speak");
+    const { c, fb, sent, advance } = await setup("speak");
     c.typed("Hello world.");
     fb.emit({ type: "speaking", speaking: true });
     fb.emit({ type: "partial", text: "Ship it." });
@@ -419,7 +419,8 @@ describe('spoken "send it"', () => {
     fb.emit({ type: "partial", text: "Please send it" });
     fb.emit({ type: "speaking", speaking: false });
     fb.emit({ type: "speech-end" });
-    await flush();
+    advance(1_000);
+    expect(fb.logged).not.toContain("send-command");
     expect(sent).toEqual(["Hello world. Ship it."]);
     expect(c.view().draft).toBe("Please send it");
   });
@@ -445,7 +446,10 @@ describe('spoken "send it"', () => {
     fb.emit({ type: "partial", text: "send it" });
     fb.emit({ type: "speaking", speaking: false });
     fb.emit({ type: "speech-end" });
+    now += 1_000;
+    c.tick();
     await flush();
+    expect(fb.logged).not.toContain("send-command");
     expect(sent).toEqual(["Ship the memo."]);
     expect(c.view().draft).toBe("Ship the memo. Please send it");
   });
@@ -489,6 +493,55 @@ describe('spoken "send it"', () => {
     expect(c.view().draft).toBe("Check the logs. Send it. to the whole channel.");
     advance(15_000);
     expect(sent).toEqual(["Check the logs. Send it. to the whole channel."]);
+  });
+
+  it("a failed send during the wait keeps its words when the command fires", async () => {
+    let fail: (e: Error) => void = () => {};
+    let now = 0;
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => new Promise((ok, rej) => { sent.push(t); if (sent.length === 1) fail = rej; else ok(); }),
+      prefs: prefs("speak"),
+      now: () => now,
+    });
+    await c.init();
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    c.sendNow();
+    fb.emit({ type: "partial", text: "Ship it. Send it." });
+    fb.emit({ type: "speech-end" });
+    fail(new Error("offline"));
+    await flush();
+    now += 1_000;
+    c.tick();
+    await flush();
+    expect(sent).toEqual(["Ship the memo.", "Ship the memo. Ship it."]);
+  });
+
+  it("a noise in the wait holds the command; only words cancel it", async () => {
+    const { fb, sent, advance } = await setup("speak");
+    say(fb, "Ship the memo. Send it.");
+    advance(500);
+    fb.emit({ type: "speaking", speaking: true });
+    advance(2_000);
+    expect(sent).toEqual([]);
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "speech-end" });
+    advance(900);
+    expect(sent).toEqual([]);
+    advance(100);
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
+  it("muting or leaving Speak in the wait cancels the command", async () => {
+    for (const act of [(c: VoiceController) => c.micButton(), (c: VoiceController) => c.setMode("send")]) {
+      const { c, fb, sent, advance } = await setup("speak", { autoSend: false });
+      say(fb, "Ship the memo. Send it.");
+      act(c);
+      advance(2_000);
+      expect(sent).toEqual([]);
+    }
   });
 
   it("typed at the end of the box, a noise doesn't fire it", async () => {
@@ -538,11 +591,12 @@ describe('spoken "send it"', () => {
   });
 
   it("waits for the real pause, not the 8 s segment cut", async () => {
-    const { c, fb, sent } = await setup("speak");
+    const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "speaking", speaking: true });
     fb.emit({ type: "partial", text: "Ship the memo. Send it" });
     fb.emit({ type: "speech-end" });
-    await flush();
+    advance(1_000);
+    expect(fb.logged).not.toContain("send-command");
     expect(sent).toEqual([]);
     fb.emit({ type: "partial", text: "to Bob." });
     fb.emit({ type: "speaking", speaking: false });
