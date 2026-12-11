@@ -46,6 +46,7 @@ export function startCheck(current: UpdateState, manual: boolean): UpdateState |
 /** The state after a check finishes. A click that is still waiting keeps the answer visible
  *  even when an automatic check returns first. */
 export function afterCheck(current: UpdateState, manual: boolean, outcome: Outcome): UpdateState {
+  if (current.phase === "restarting") return current;
   const shown = manual || (current.phase === "checking" && current.manual);
   return { phase: "done", manual: shown, outcome };
 }
@@ -56,10 +57,12 @@ export function checkDue(now: number, lastCheck: number, lastTick: number, every
   return now - lastCheck >= every || now - lastTick > 3 * tick;
 }
 
-/** The "last check" to record after an automatic check fails, so the next one comes `retry`
- *  later rather than a whole interval: just after a wake, the network may not be back yet. */
-export function failedCheckBase(now: number, every: number, retry: number): number {
-  return now - every + Math.min(retry, every);
+/** The "last check" to record after the `failures`-th automatic check in a row fails, so the
+ *  next one comes `retry` later rather than a whole interval (just after a wake, the network
+ *  may not be back yet). From the fourth, the full interval, so a broken release isn't
+ *  downloaded every few minutes. */
+export function failedCheckBase(now: number, every: number, retry: number, failures: number): number {
+  return failures > 3 ? now : now - every + Math.min(retry, every);
 }
 
 /** The version the update prompt offers: a ready update, unless "Later" set that version aside. */

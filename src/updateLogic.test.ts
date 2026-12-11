@@ -44,6 +44,10 @@ describe("afterCheck", () => {
     expect(afterCheck({ phase: "checking", manual: true }, false, { kind: "up-to-date" })).toEqual(done(true, { kind: "up-to-date" }));
   });
 
+  it("leaves a restart under way alone when a check finishes during it", () => {
+    expect(afterCheck({ phase: "restarting" }, false, { kind: "ready", version: "0.3.0" })).toEqual({ phase: "restarting" });
+  });
+
   it("keeps a launch check quiet when nobody clicked", () => {
     expect(afterCheck({ phase: "checking", manual: false }, false, { kind: "up-to-date" })).toEqual(done(false, { kind: "up-to-date" }));
   });
@@ -64,10 +68,15 @@ describe("checkDue", () => {
 
   it("retries a failed check after a few minutes, not a whole interval", () => {
     const failed = 30 * minute;
-    const base = failedCheckBase(failed, hour, 5 * minute);
+    const base = failedCheckBase(failed, hour, 5 * minute, 1);
     expect(checkDue(failed + 4 * minute, base, failed + 3 * minute, hour, minute)).toBe(false);
     expect(checkDue(failed + 5 * minute, base, failed + 4 * minute, hour, minute)).toBe(true);
-    expect(failedCheckBase(failed, 15_000, 5 * minute)).toBe(failed);
+    expect(failedCheckBase(failed, 15_000, 5 * minute, 1)).toBe(failed);
+  });
+
+  it("goes back to the full interval after three failures in a row", () => {
+    expect(failedCheckBase(30 * minute, hour, 5 * minute, 3)).toBe(30 * minute - hour + 5 * minute);
+    expect(failedCheckBase(30 * minute, hour, 5 * minute, 4)).toBe(30 * minute);
   });
 });
 
