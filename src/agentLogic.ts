@@ -99,6 +99,16 @@ export function clockSeconds(c: Clock, now: number): number {
   return c.seconds + (now - c.at) / 1000;
 }
 
+export interface Typed {
+  sent: boolean;
+  detail: string | null;
+}
+
+/** What to say after Take control; empty when the line went through. */
+export function typedNotice(cook: string, t: Typed): string {
+  return t.sent ? "" : `Typed into ${cook}, but Enter wasn't pressed, so it isn't sent yet${t.detail ? ` (${t.detail})` : ""}.`;
+}
+
 /** Follow the bottom of the screen unless the reader scrolled up to read. */
 export function shouldFollow(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
   return scrollHeight - (scrollTop + clientHeight) < 24;

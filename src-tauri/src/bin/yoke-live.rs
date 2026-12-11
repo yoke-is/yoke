@@ -31,8 +31,11 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&b).unwrap());
         }
         ["type", p, cook, text] => {
-            agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
-            println!("typed into {cook}: {text}");
+            let t = agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
+            match t.detail {
+                None => println!("typed into {cook} and pressed Enter: {text}"),
+                Some(d) => fail(&format!("typed into {cook} but Enter failed: {d}")),
+            }
         }
         _ => fail(&"usage: yoke-live peek PROJECT COOK [--json] | brief PROJECT | type PROJECT COOK TEXT"),
     }

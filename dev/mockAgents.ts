@@ -57,7 +57,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
-      return null;
+      return a.text.includes("FAILPRESS") ? { sent: false, detail: "command failed: kitchen press: expected text not found" } : { sent: true, detail: null };
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }

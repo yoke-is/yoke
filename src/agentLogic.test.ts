@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { typedNotice, clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -81,6 +81,11 @@ describe("live header", () => {
     expect(clockSeconds(c1, 60_000)).toBe(160);
     expect(tickClock(c1, "t2", 160, 70_000)!.at).toBe(70_000);
     expect(tickClock(c1, "t1", null, 70_000)).toBeNull();
+  });
+
+  it("says when a typed line wasn't sent, and nothing when it was", () => {
+    expect(typedNotice("eng1", { sent: true, detail: null })).toBe("");
+    expect(typedNotice("eng1", { sent: false, detail: "timed out" })).toBe("Typed into eng1, but Enter wasn't pressed, so it isn't sent yet (timed out).");
   });
 
   it("follows the bottom only when the reader is there", () => {

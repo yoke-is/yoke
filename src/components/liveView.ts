@@ -5,7 +5,7 @@
 
 import { call, refreshProject, render, state } from "../app";
 import { agents, refreshBrief } from "../agents";
-import { clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { typedNotice, type Typed, clockSeconds, displayName, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
@@ -183,15 +183,15 @@ function takeControl(p: Project, cook: string, error: HTMLElement): HTMLElement 
     if (!text || send.disabled) return;
     send.disabled = true;
     try {
-      await call("agent_type", { id: p.id, cook, text });
+      const t = await call<Typed>("agent_type", { id: p.id, cook, text });
+      // Typed either way: the line is in the agent's box, so don't offer it again.
       input.value = "";
       error.dataset.from = "type";
-      error.textContent = "";
+      error.textContent = typedNotice(cook, t);
       void peek();
     } catch (e) {
       error.dataset.from = "type";
-      const msg = (e as UiError).message;
-      error.textContent = msg.includes("wasn't sent") ? msg.slice(Math.max(0, msg.indexOf("The line is typed"))) : `It didn't type: ${msg}`;
+      error.textContent = `It didn't type: ${(e as UiError).message}`;
     } finally {
       send.disabled = false;
     }

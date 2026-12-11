@@ -242,7 +242,7 @@ async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
 
 /// Take control: type one line into a cook and press Enter.
 #[tauri::command]
-async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
+async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<agents::Typed> {
     blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 

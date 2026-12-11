@@ -67,6 +67,13 @@ pub struct Screen {
     pub lines: Vec<String>,
 }
 
+/// What Take control did: typed and sent, or typed but Enter failed (`detail`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Typed {
+    pub sent: bool,
+    pub detail: Option<String>,
+}
+
 /// The live view's header facts: each active ticket's first line and each
 /// cook's last report's first line.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -103,7 +110,7 @@ pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
 /// expected text is on screen, so a line just read from the screen is the
 /// expectation.
-pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<()> {
+pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<Typed> {
     check_cook(cook)?;
     let text = text.trim();
     if text.is_empty() {
@@ -122,24 +129,12 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(&k.host, &k.name, &["type", &format!("--expect={expect}"), "--", cook, text])?;
     let typed = tail(text, EXPECT_CHARS);
-    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"])
-        .map_err(|e| enter_failed(cook, e))?;
-    Ok(())
-}
-
-/// The same kind of error (so "can't reach" still reads as such), saying the
-/// line sits typed but unsent.
-fn enter_failed(cook: &str, e: BridgeError) -> BridgeError {
-    let say = |d: String| format!("The line is typed into {cook} but Enter wasn't pressed, so it wasn't sent ({d})");
-    match e {
-        BridgeError::Unreachable(d) => BridgeError::Unreachable(say(d)),
-        BridgeError::Timeout(d) => BridgeError::Timeout(say(d)),
-        BridgeError::MissingTool(d) => BridgeError::MissingTool(say(d)),
-        BridgeError::Parse(d) => BridgeError::Parse(say(d)),
-        BridgeError::Invalid(d) => BridgeError::Invalid(say(d)),
-        BridgeError::Store(d) => BridgeError::Store(say(d)),
-        BridgeError::Failed(d) => BridgeError::Failed(say(d)),
-    }
+    // The line is in the agent's input now; an Enter that fails is reported
+    // as such, not as a failure to type (which would invite typing it again).
+    Ok(match b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"]) {
+        Ok(_) => Typed { sent: true, detail: None },
+        Err(e) => Typed { sent: false, detail: Some(e.to_string()) },
+    })
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
@@ -343,7 +338,7 @@ mod tests {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
-            type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ").unwrap();
+            assert!(type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ").unwrap().sent);
             let calls = rig.calls();
             assert_eq!(calls.len(), 3, "host {host}: {calls:?}");
             assert_eq!(&calls[0], &["peek", "--kitchen", "chef", "--", "eng1"]);
@@ -381,13 +376,13 @@ mod tests {
     fn type_line_says_when_enter_failed_and_never_types_twice() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        let e = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap_err();
-        assert!(matches!(&e, BridgeError::Failed(d) if d.starts_with("The line is typed into eng1 but Enter wasn't pressed")), "{e}");
-        assert!(matches!(enter_failed("x", BridgeError::Unreachable("box".into())), BridgeError::Unreachable(_)));
-        let e = type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").unwrap_err();
-        assert!(!e.to_string().contains("Enter"), "{e}");
+        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap();
+        assert!(!t.sent);
+        assert!(t.detail.unwrap().contains("expected text not found"));
+        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").is_err());
+        assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();
-        assert_eq!(types, 2, "one type per attempt");
+        assert_eq!(types, 3, "one type per attempt");
     }
 
     #[test]
