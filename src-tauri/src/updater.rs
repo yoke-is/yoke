@@ -105,7 +105,7 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Opt
         .await
         .map_err(|e| s(&e))?
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
-    // A stalled connection (a Mac asleep mid-download) must not hold the staged-update lock forever.
+    // A stalled connection (a Mac asleep mid-download) must not block later checks forever.
     let limit = std::time::Duration::from_secs(600);
     let updater = app.updater_builder().timeout(limit).build().map_err(|e| s(&e))?;
     let Some(mut update) = updater.check().await.map_err(|e| s(&e))? else {
