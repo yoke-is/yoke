@@ -362,7 +362,9 @@ pub fn run() {
         .manage(rooms)
         .manage(updater::Staged::default())
         .setup(move |app| {
-            use tauri::Emitter;
+            use tauri::{Emitter, Manager};
+            let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
+            updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             let app = app.handle().clone();
             std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
             Ok(())
