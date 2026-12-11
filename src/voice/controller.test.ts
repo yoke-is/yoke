@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, VoiceController, type Mode } from "./controller";
 import { banner, barState } from "./present";
 import logEvents from "./logEvents.json";
 
@@ -299,8 +299,10 @@ describe("hands-free sends (yoke-07q)", () => {
       "arm-skipped-short",
     ]);
     expect(fb.logged.join(" ")).not.toMatch(/memo|Ship|No\./);
-    // The Rust side accepts only the names in logEvents.json; anything else is dropped.
-    for (const line of fb.logged) expect(logEvents).toContain(line.split(" ")[0]);
+  });
+
+  it("logs only names the Rust side accepts", () => {
+    expect([...LOG_EVENTS]).toEqual(logEvents);
   });
 });
 

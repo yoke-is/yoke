@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub const FILE: &str = "voice.log";
 /// Past this size the log moves to `voice.log.1` (replacing the previous one) and starts over.
@@ -14,11 +15,11 @@ pub const MAX_BYTES: u64 = 1 << 20;
 
 /// The events the UI logs; the UI's tests check every name it logs against the same file.
 const EVENTS_JSON: &str = include_str!("../../../src/voice/logEvents.json");
+static EVENTS: LazyLock<Vec<String>> = LazyLock::new(|| serde_json::from_str(EVENTS_JSON).unwrap_or_default());
 pub const FIELDS: &[&str] = &["words", "ms"];
 
 pub fn append(dir: &Path, kind: &str, data: &BTreeMap<String, f64>, unix_ms: u128) -> Result<(), String> {
-    let events: Vec<&str> = serde_json::from_str(EVENTS_JSON).map_err(|e| e.to_string())?;
-    if !events.contains(&kind) {
+    if !EVENTS.iter().any(|e| e == kind) {
         return Err(format!("unknown voice event {kind:?}"));
     }
     if let Some(k) = data.keys().find(|k| !FIELDS.contains(&k.as_str())) {
@@ -56,6 +57,14 @@ mod tests {
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines[0], serde_json::json!({"t": 7, "event": "speech-end", "words": 4.0}));
         assert_eq!(lines[1], serde_json::json!({"t": 9, "event": "countdown-fire"}));
+    }
+
+    #[test]
+    fn the_shared_event_list_parses_without_duplicates() {
+        let events: Vec<String> = serde_json::from_str(EVENTS_JSON).unwrap();
+        let unique: std::collections::BTreeSet<_> = events.iter().collect();
+        assert!(!events.is_empty());
+        assert_eq!(unique.len(), events.len());
     }
 
     #[test]
