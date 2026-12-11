@@ -12,6 +12,10 @@ name: Release
 # script skipped and restores no cache `build` could have written; of the dependencies,
 # only the Tauri CLI ever runs there. It signs that binary.
 #
+# Each release carries the auto-update files too: the stapled app as a signed .app.tar.gz
+# and latest.json, which installed copies check at
+# https://github.com/yoke-is/yoke/releases/latest/download/latest.json.
+#
 # The DMG goes up twice: under its versioned name and as `Yoke.dmg`, which keeps
 # https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg (the README's and the
 # website's download link) pointing at the newest release. `latest` skips drafts, so the
@@ -24,6 +28,8 @@ name: Release
 #   APPLE_CERTIFICATE           base64 of the Developer ID Application certificate (.p12)
 #   APPLE_CERTIFICATE_PASSWORD  the .p12's password
 #   APPLE_SIGNING_IDENTITY      "Developer ID Application: NAME (TEAMID)"
+#   TAURI_SIGNING_PRIVATE_KEY           the updater's minisign private key (its file's contents)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
 # and one notarization route (scripts/notary.sh picks the first complete one):
 #   APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8   App Store Connect API key: Key ID,
 #                                                       Issuer ID, and the .p8 file's contents
@@ -105,6 +111,8 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -203,10 +211,18 @@ jobs:
       - name: Verify signature, entitlements, tickets and Gatekeeper
         run: scripts/verify-bundle.sh --team "$TEAM" src-tauri/target/release/bundle/macos/Yoke.app "$DMG" --notarized
 
+      - name: Make the auto-update files from the stapled app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: scripts/updater-artifacts.sh src-tauri/target/release/bundle/macos/Yoke.app "$RUNNER_TEMP/updater"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: yoke-dmg
-          path: ${{ env.DMG }}
+          name: yoke-release
+          path: |
+            ${{ env.DMG }}
+            ${{ runner.temp }}/updater/
           if-no-files-found: error
 
       - name: Attach the DMG to a draft release (tags only)
@@ -222,9 +238,11 @@ jobs:
             gh release create "$tag" --draft --title "Yoke $tag" --notes ""
           fi
           cp "$DMG" "$RUNNER_TEMP/Yoke.dmg"
-          gh release upload "$tag" "$DMG" "$RUNNER_TEMP/Yoke.dmg" --clobber
+          gh release upload "$tag" "$DMG" "$RUNNER_TEMP/Yoke.dmg" "$RUNNER_TEMP"/updater/* --clobber
           assets="$(gh release view "$tag" --json assets -q '.assets[].name')"
-          grep -qx Yoke.dmg <<<"$assets" || { echo "::error::Yoke.dmg is missing from release $tag"; exit 1; }
+          for want in Yoke.dmg latest.json; do
+            grep -qx "$want" <<<"$assets" || { echo "::error::$want is missing from release $tag"; exit 1; }
+          done
 
       - name: Remove the API key file and any keychain left behind
         if: always()
