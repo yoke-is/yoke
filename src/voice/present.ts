@@ -47,6 +47,8 @@ export function barState(v: VoiceView): BarState {
       const progress = 1 - v.countdown.fraction;
       return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, hint: "talk or type to wait", progress };
     }
+    // Quiet, with words not yet committed: the pause is being transcribed.
+    if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
     return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true, hint: speakHint(v) };
   }
   if (v.mode === "ptt") return { visible: true, caption: "Hold ⌘ to talk", tone: "idle", levels: false };
