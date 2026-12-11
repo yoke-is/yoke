@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterCheck, checkDue, promptFor, startCheck, updateNote, type UpdateState } from "./updateLogic";
+import { afterCheck, checkDue, failedCheckBase, promptFor, startCheck, updateNote, type UpdateState } from "./updateLogic";
 
 const done = (manual: boolean, outcome: Extract<UpdateState, { phase: "done" }>["outcome"]): UpdateState => ({ phase: "done", manual, outcome });
 
@@ -60,6 +60,14 @@ describe("checkDue", () => {
   it("checks after a wake, when the timer stalled for several ticks", () => {
     expect(checkDue(30 * minute, 0, 25 * minute, hour, minute)).toBe(true);
     expect(checkDue(30 * minute, 0, 29 * minute, hour, minute)).toBe(false);
+  });
+
+  it("retries a failed check after a few minutes, not a whole interval", () => {
+    const failed = 30 * minute;
+    const base = failedCheckBase(failed, hour, 5 * minute);
+    expect(checkDue(failed + 4 * minute, base, failed + 3 * minute, hour, minute)).toBe(false);
+    expect(checkDue(failed + 5 * minute, base, failed + 4 * minute, hour, minute)).toBe(true);
+    expect(failedCheckBase(failed, 15_000, 5 * minute)).toBe(failed);
   });
 });
 

@@ -258,7 +258,7 @@ impl KitchenBridge {
         Ok(tools)
     }
 
-    /// Turn the update check at launch on or off (from Settings).
+    /// Turn automatic update checks (at launch, hourly and after a wake) on or off (from Settings).
     pub fn set_auto_update(&self, on: bool) -> Result<bool> {
         let mut c = self.config.lock().unwrap();
         c.no_auto_update = !on;

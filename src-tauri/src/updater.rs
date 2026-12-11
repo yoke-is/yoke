@@ -56,18 +56,25 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 #[tauri::command]
 pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
     let mut slot = staged.0.lock().await;
-    if let Some((update, _)) = slot.as_ref() {
-        return Ok(Outcome::Ready { version: update.version.clone() });
-    }
-    Ok(match fetch(&app).await {
-        Ok(None) => Outcome::UpToDate,
-        Ok(Some((update, bytes))) => {
+    let held = slot.as_ref().map(|(update, _)| update.version.clone());
+    let found = fetch(&app, held.as_deref()).await.map(|got| {
+        got.map(|(update, bytes)| {
             let version = update.version.clone();
             *slot = Some((update, bytes));
-            Outcome::Ready { version }
-        }
-        Err(message) => Outcome::Error { message },
-    })
+            version
+        })
+    });
+    Ok(report(held, found))
+}
+
+/// What a check says, given the version already staged and what this check newly staged: a
+/// staged update stays ready when nothing newer turns up or the check fails.
+fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcome {
+    match (found, held) {
+        (Ok(Some(version)), _) | (Ok(None) | Err(_), Some(version)) => Outcome::Ready { version },
+        (Ok(None), None) => Outcome::UpToDate,
+        (Err(message), None) => Outcome::Error { message },
+    }
 }
 
 /// Replace the bundle with the staged update and start it.
@@ -82,7 +89,8 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
     app.restart()
 }
 
-async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>)>, String> {
+/// Download and vet a release newer than this app, unless it is the one already staged.
+async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
     let own = tauri::async_runtime::spawn_blocking(|| {
         let exe = std::env::current_exe().ok()?;
@@ -92,10 +100,14 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>) -> Result<Option<(Update, Vec<u8>
         .await
         .map_err(|e| s(&e))?
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
-    let updater = app.updater().map_err(|e| s(&e))?;
+    // A stalled connection (a Mac asleep mid-download) must not hold the staged-update lock forever.
+    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(600)).build().map_err(|e| s(&e))?;
     let Some(update) = updater.check().await.map_err(|e| s(&e))? else {
         return Ok(None);
     };
+    if held == Some(update.version.as_str()) {
+        return Ok(None);
+    }
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| s(&e))?;
     let copy = bytes.clone();
     tauri::async_runtime::spawn_blocking(move || vet(&copy, &team))
@@ -225,6 +237,17 @@ mod tests {
         } else {
             assert_eq!(s, Schedule { check_ms: 3_600_000, e2e_restart_ms: None });
         }
+    }
+
+    #[test]
+    fn a_staged_update_gives_way_only_to_a_newer_one() {
+        let ready = |v: &str| Outcome::Ready { version: v.into() };
+        assert_eq!(report(Some("0.2.0".into()), Ok(Some("0.3.0".into()))), ready("0.3.0"));
+        assert_eq!(report(Some("0.2.0".into()), Ok(None)), ready("0.2.0"));
+        assert_eq!(report(Some("0.2.0".into()), Err("offline".into())), ready("0.2.0"));
+        assert_eq!(report(None, Ok(Some("0.2.0".into()))), ready("0.2.0"));
+        assert_eq!(report(None, Ok(None)), Outcome::UpToDate);
+        assert_eq!(report(None, Err("offline".into())), Outcome::Error { message: "offline".into() });
     }
 
     #[test]
