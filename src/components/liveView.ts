@@ -190,7 +190,8 @@ function takeControl(p: Project, cook: string, error: HTMLElement): HTMLElement 
       void peek();
     } catch (e) {
       error.dataset.from = "type";
-      error.textContent = `It didn't type: ${(e as UiError).message}`;
+      const msg = (e as UiError).message;
+      error.textContent = msg.includes("wasn't sent") ? msg.slice(Math.max(0, msg.indexOf("The line is typed"))) : `It didn't type: ${msg}`;
     } finally {
       send.disabled = false;
     }

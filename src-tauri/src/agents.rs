@@ -123,8 +123,23 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     b.kitchen_call(&k.host, &k.name, &["type", &format!("--expect={expect}"), "--", cook, text])?;
     let typed = tail(text, EXPECT_CHARS);
     b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"])
-        .map_err(|e| BridgeError::Failed(format!("typed into {cook} but Enter wasn't pressed, so it wasn't sent ({e})")))?;
+        .map_err(|e| enter_failed(cook, e))?;
     Ok(())
+}
+
+/// The same kind of error (so "can't reach" still reads as such), saying the
+/// line sits typed but unsent.
+fn enter_failed(cook: &str, e: BridgeError) -> BridgeError {
+    let say = |d: String| format!("The line is typed into {cook} but Enter wasn't pressed, so it wasn't sent ({d})");
+    match e {
+        BridgeError::Unreachable(d) => BridgeError::Unreachable(say(d)),
+        BridgeError::Timeout(d) => BridgeError::Timeout(say(d)),
+        BridgeError::MissingTool(d) => BridgeError::MissingTool(say(d)),
+        BridgeError::Parse(d) => BridgeError::Parse(say(d)),
+        BridgeError::Invalid(d) => BridgeError::Invalid(say(d)),
+        BridgeError::Store(d) => BridgeError::Store(say(d)),
+        BridgeError::Failed(d) => BridgeError::Failed(say(d)),
+    }
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
@@ -367,7 +382,8 @@ mod tests {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
         let e = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap_err();
-        assert!(e.to_string().contains("Enter wasn't pressed"), "{e}");
+        assert!(matches!(&e, BridgeError::Failed(d) if d.starts_with("The line is typed into eng1 but Enter wasn't pressed")), "{e}");
+        assert!(matches!(enter_failed("x", BridgeError::Unreachable("box".into())), BridgeError::Unreachable(_)));
         let e = type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").unwrap_err();
         assert!(!e.to_string().contains("Enter"), "{e}");
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();

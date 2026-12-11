@@ -37,6 +37,9 @@ export async function renameAgent(project: string, cook: string, alias: string):
 }
 
 const briefing = new Set<string>();
+/** When a project's brief last failed: not asked again from renders for BRIEF_RETRY_MS. */
+const failedAt = new Map<string, number>();
+const BRIEF_RETRY_MS = 15000;
 /** Ticket ids a brief was asked for and still didn't name; not asked again. */
 const unnamed = new Set<string>();
 
@@ -46,9 +49,11 @@ export async function refreshBrief(project: string): Promise<boolean> {
   briefing.add(project);
   try {
     agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
+    failedAt.delete(project);
     render();
     return true;
   } catch (e) {
+    failedAt.set(project, Date.now());
     console.warn("yoke: agent brief", e);
     return false;
   } finally {
@@ -60,6 +65,7 @@ export async function refreshBrief(project: string): Promise<boolean> {
 export function ensureBrief(project: string, list: AgentState[]) {
   const missing = unknownTickets(list, agents.briefs.get(project)?.tickets).filter((t) => !unnamed.has(`${project}:${t}`));
   if (!missing.length || briefing.has(project)) return;
+  if (Date.now() - (failedAt.get(project) ?? -Infinity) < BRIEF_RETRY_MS) return;
   for (const t of missing) unnamed.add(`${project}:${t}`);
   void refreshBrief(project).then((ok) => {
     // A failed read names nothing: ask again on a later render.
