@@ -184,3 +184,25 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
   const parts = text.split(new RegExp(`(?<![\\w.-])(${esc.join("|")})(?![\\w-]|\\.\\d)`));
   return parts.map((t, i) => ({ text: t, bead: i % 2 === 1 })).filter((r) => r.text);
 }
+
+function eventKey(e: ChatEvent): string {
+  if (e.type === "reply") return `reply|${e.id}|${e.file}`;
+  if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
+  return `sent|${e.id}`;
+}
+
+/**
+ * The thread after a poll: the backend's snapshot, plus lines shown here that
+ * it doesn't have (recorded while it ran, or never saved). `grew`: the result
+ * differs in length from what was shown.
+ */
+export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: ChatEvent[]; grew: boolean } {
+  const have = new Set(polled.map(eventKey));
+  const thread = [...polled, ...shown.filter((e) => !have.has(eventKey(e)))];
+  return { thread, grew: thread.length !== shown.length };
+}
+
+/** Whether text has anything shaped like a bead id (prefix-suffix with a digit), worth a bead lookup. */
+export function mayNameBeads(text: string): boolean {
+  return /\b[A-Za-z][\w]*-\w*\d\w*(?:\.\d+)*\b/.test(text);
+}

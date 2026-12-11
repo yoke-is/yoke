@@ -4,7 +4,7 @@ import { call, refreshProject, render, state } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import { NO_BOTS, route, turns, type ChatEvent, type Turn } from "./thread";
+import { mergePolled, mayNameBeads, NO_BOTS, route, turns, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -16,8 +16,6 @@ export const chat = {
   live: new Set<string>(),
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
-  /** Bot lines that couldn't be saved, by project: kept on screen across polls. */
-  unsaved: new Map<string, ChatEvent[]>(),
 };
 
 const POLL_MS = 4000;
@@ -50,13 +48,19 @@ export function ensureBeadIds(projectId: string) {
   void loadBeadIds(projectId);
 }
 
+const loadingBeads = new Set<string>();
+
 export async function loadBeadIds(projectId: string) {
+  if (loadingBeads.has(projectId)) return;
+  loadingBeads.add(projectId);
   try {
     const beads = await call<Bead[]>("beads_list", { id: projectId });
     chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
     render();
   } catch {
     /* no beads (yet): replies show plain ids */
+  } finally {
+    loadingBeads.delete(projectId);
   }
 }
 
@@ -105,10 +109,9 @@ async function record(p: Project, e: ChatEvent): Promise<boolean> {
     await call("chat_record", { id: p.id, event: e });
   } catch (err) {
     saved = false;
-    chat.sendError.set(p.id, `couldn't save to the thread; what's shown is kept until Yoke quits: ${(err as UiError).message}`);
+    chat.sendError.set(p.id, `couldn't save to the thread; what's shown stays until Yoke quits: ${(err as UiError).message}`);
   }
   const mine = e.type === "bot" && e.role === "me";
-  if (!saved && !mine) chat.unsaved.set(p.id, [...(chat.unsaved.get(p.id) ?? []), e]);
   if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   render();
   return saved;
@@ -125,6 +128,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     if (e.kind === "reply") {
       chat.live.delete(id);
       void record(p, line("bot", e.from, e.message.body));
+      if (mayNameBeads(e.message.body)) void loadBeadIds(p.id);
     } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
       // Only lines worth keeping: a plain "sent" is the waiting indicator, and
       // "stopped listening" after replies says nothing new.
@@ -168,9 +172,10 @@ async function poll(id: string) {
     const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
     for (const m of ids) chat.pollError.delete(m);
     for (const [m, why] of errors) chat.pollError.set(m, why);
-    const grew = events.length + (chat.unsaved.get(id)?.length ?? 0) !== (chat.threads.get(id)?.length ?? 0);
+    // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
+    const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
     const changed = grew || before !== JSON.stringify(errors);
-    chat.threads.set(id, [...events, ...(chat.unsaved.get(id) ?? [])]);
+    chat.threads.set(id, thread);
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id);
     if (changed) render();

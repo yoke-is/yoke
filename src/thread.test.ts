@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
+import { mayNameBeads, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -116,5 +116,29 @@ describe("splitBeadIds", () => {
   });
   it("leaves text with no known ids alone", () => {
     expect(splitBeadIds("nothing here", known)).toEqual([{ text: "nothing here", bead: false }]);
+  });
+});
+
+describe("mergePolled", () => {
+  const sent = (id: string): ChatEvent => ({ type: "sent", id, at: 1, text: "q", to: "Y", label: "AD" });
+  const bot = (role: "me" | "bot", at: number): ChatEvent => ({ type: "bot", id: "B", at, alias: "grok", role, from: "", text: "x" });
+  const reply: ChatEvent = { type: "reply", id: "A", at: 2, file: "A.md", seq: null, is_final: true, text: "ok" };
+
+  it("keeps lines shown here that the snapshot lacks", () => {
+    const { thread, grew } = mergePolled([sent("A")], [sent("A"), bot("me", 5), bot("bot", 6)]);
+    expect(thread).toEqual([sent("A"), bot("me", 5), bot("bot", 6)]);
+    expect(grew).toBe(false);
+  });
+  it("grows when the snapshot brings a reply, without duplicating", () => {
+    const { thread, grew } = mergePolled([sent("A"), bot("me", 5), reply], [sent("A"), bot("me", 5)]);
+    expect(thread).toEqual([sent("A"), bot("me", 5), reply]);
+    expect(grew).toBe(true);
+  });
+});
+
+describe("mayNameBeads", () => {
+  it("spots bead-id-shaped tokens only", () => {
+    expect(mayNameBeads("see yoke-7k2.4")).toBe(true);
+    expect(mayNameBeads("a well-known thing")).toBe(false);
   });
 });
