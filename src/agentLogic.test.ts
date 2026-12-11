@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, agentName, agentTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -183,5 +183,31 @@ describe("the Concierge", () => {
     expect(agentName({}, { name: "sous", role: "sous" }, { sous: "Chef" })).toBe("Concierge");
     expect(agentName({}, { name: "app", role: "eng" }, { app: "Ada" })).toBe("Ada");
     expect(agentName({}, { name: "app", role: "eng" }, undefined)).toBe("app");
+  });
+});
+
+describe("retireQuestion", () => {
+  const tickets = { t1: "Make the board load faster" };
+
+  it("asks plainly for an idle agent with nothing queued", () => {
+    expect(retireQuestion("rev", { state: "idle", active: null, queued: 0 }, tickets)).toBe("Retire rev? Kitchen clocks it out.");
+  });
+
+  it("warns what a working agent loses: its ticket, its queue and its context", () => {
+    expect(retireQuestion("app", { state: "busy", active: "t1", queued: 3 }, tickets)).toBe(
+      "Retire app before it's done? Its ticket in progress, “Make the board load faster”, stops unfinished; 3 queued tickets won't run; and its working context ends.",
+    );
+    expect(retireQuestion("app", { state: "busy", active: "t9", queued: 1 }, tickets)).toBe(
+      "Retire app before it's done? Its ticket in progress, “t9”, stops unfinished; 1 queued ticket won't run; and its working context ends.",
+    );
+    expect(retireQuestion("app", { state: "busy", active: null }, tickets)).toBe(
+      "Retire app before it's done? The work in progress stops unfinished and its working context ends.",
+    );
+  });
+
+  it("counts an idle agent with queued tickets as active", () => {
+    expect(retireQuestion("ops", { state: "idle", active: null, queued: 2 }, tickets)).toBe(
+      "Retire ops before it's done? 2 queued tickets won't run and its working context ends.",
+    );
   });
 });

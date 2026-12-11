@@ -146,15 +146,13 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     })
 }
 
-/// `kitchen clock-out` a cook. The sous (the Concierge) is never retired.
+/// `kitchen clock-out` a cook, working or not (the window warns first). The
+/// sous (the Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
         None => return Err(BridgeError::Invalid(format!("{cook} isn't in this kitchen."))),
         Some(a) if a.role == "sous" => return Err(BridgeError::Invalid("The Concierge can't be retired.".into())),
-        Some(a) if a.state == "busy" || a.active.is_some() => {
-            return Err(BridgeError::Invalid(format!("{cook} is working on a ticket; retire it when it's idle.")))
-        }
         Some(_) => {}
     }
     let k = b.kitchen_of(project)?;
@@ -469,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_out_retires_a_cook_but_never_the_sous() {
+    fn clock_out_retires_an_idle_or_working_cook_but_never_the_sous() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
         assert!(matches!(clock_out(&rig.bridge, &p, "sous"), Err(BridgeError::Invalid(_))));
@@ -477,9 +475,10 @@ mod tests {
         assert!(rig.calls().iter().all(|c| c[0] == "status"));
         let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"}]}"#);
         let p = rig.project("box", "chef", "/work/chef");
-        assert!(matches!(clock_out(&rig.bridge, &p, "eng2"), Err(BridgeError::Invalid(_))));
         clock_out(&rig.bridge, &p, "eng1").unwrap();
         assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
+        clock_out(&rig.bridge, &p, "eng2").unwrap();
+        assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng2"]);
     }
 
     #[test]

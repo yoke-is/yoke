@@ -1,7 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, ensureBrief, renameAgent, retireAgent } from "../agents";
-import { agentName, agentTone, kindOf, workingLine } from "../agentLogic";
+import { agentName, agentTone, kindOf, retireQuestion, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
@@ -43,16 +43,19 @@ function row(p: Project, a: AgentState): HTMLElement {
   const tone = agentTone(a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state}`);
-  // Retiring is the host's (D9); the Concierge is never retired, nor a working agent mid-ticket.
-  const retire = state.role === "guest" || sous || r.busy ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, `Retire ${shown}? Kitchen clocks it out.`, "Retire", () => clockOut(p, a.name, shown));
+  // Retiring is the host's (D9) and never the Concierge's; a working agent's question says what it loses.
+  const question = retireQuestion(shown, a, agents.briefs.get(p.id)?.tickets);
+  const retire = state.role === "guest" || sous ? null : trashButton(`retire:${p.id}:${a.name}`, `Retire ${shown}`, question, "Retire", () => clockOut(p, a.name, shown), "Retire");
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
     mark,
     h("span", { class: "who" }, sous ? h("span", { class: "name" }, shown) : nameCell(p, a.name, shown), r.role ? h("span", { class: "role" }, r.role) : null),
-    // The question takes its own line under the row.
-    h("span", { class: "acts" }, retire?.classList.contains("trash") ? retire : null, live),
+    // Retire sits at the row's bottom right: beside the working line, or the live button on a one-line row.
+    h("span", { class: "acts" }, !line && retire?.classList.contains("retire") ? retire : null, live),
     line ? h("span", { class: "now" }, line) : null,
+    line && retire?.classList.contains("retire") ? retire : null,
+    // Its question takes a line of its own.
     retire?.classList.contains("ask-del") ? retire : null,
   );
 }

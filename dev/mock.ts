@@ -59,7 +59,7 @@ const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
     { name: "sous", role: "sous", state: "idle", active: null, backend: "claude" },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, backend: "claude" },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude" },
     { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" } },
