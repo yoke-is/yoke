@@ -31,6 +31,23 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build()
 }
 
+/// A 404 the relay itself answered with one of `codes` (not a proxy's or a
+/// wrong path's): the thing asked about is gone.
+fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, String> {
+    match r {
+        Ok(_) => Ok(false),
+        Err(ureq::Error::Status(404, resp)) => {
+            let code = resp.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_default();
+            if codes.contains(&code.as_str()) {
+                Ok(true)
+            } else {
+                Err(format!("the relay answered 404 {code}"))
+            }
+        }
+        Err(e) => Err(why(e)),
+    }
+}
+
 fn why(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, r) => format!("the relay answered {code} {}", r.status_text()),
@@ -72,10 +89,7 @@ impl Api {
 
     /// Withdraw an invite; one already gone is fine.
     pub fn drop_invite(&self, id: &str) -> Result<(), String> {
-        match agent().delete(&format!("{}/invites/{id}", self.url)).set("Authorization", &self.token).call() {
-            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
-            Err(e) => Err(why(e)),
-        }
+        gone(agent().delete(&format!("{}/invites/{id}", self.url)).set("Authorization", &self.token).call(), &["no_invite", "no_room"]).map(drop)
     }
 }
 
@@ -85,22 +99,19 @@ impl Members for Api {
         struct List {
             members: Vec<Member>,
         }
-        let r: List = match agent().get(&format!("{}/members", self.url)).set("Authorization", &self.token).call() {
-            Ok(r) => r.into_json().map_err(|e| e.to_string())?,
-            // The relay no longer has the room: it has no members.
-            Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
-            Err(e) => return Err(why(e)),
-        };
+        let r = agent().get(&format!("{}/members", self.url)).set("Authorization", &self.token).call();
+        if let Err(ureq::Error::Status(404, _)) = r {
+            gone(r, &["no_room"])?;
+            return Err(crate::room::ROOM_GONE.into());
+        }
+        let r: List = r.map_err(why)?.into_json().map_err(|e| e.to_string())?;
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
         agent().post(&format!("{}/members/{member}/admit", self.url)).set("Authorization", &self.token).call().map_err(why).map(drop)
     }
     fn revoke(&self, member: &str) -> Result<(), String> {
-        match agent().delete(&format!("{}/members/{member}", self.url)).set("Authorization", &self.token).call() {
-            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
-            Err(e) => Err(why(e)),
-        }
+        gone(agent().delete(&format!("{}/members/{member}", self.url)).set("Authorization", &self.token).call(), &["no_member", "no_room"]).map(drop)
     }
     fn drop_invite(&self, invite: &str) -> Result<(), String> {
         Api::drop_invite(self, invite)
@@ -112,20 +123,58 @@ pub fn socket_url(room: &Room) -> String {
     format!("{base}/api/rooms/{}/ws", room.room)
 }
 
+/// Frames on their way to the relay. A frame leaves only once a pong confirms
+/// the connection carried it; unconfirmed ones go again after a reconnect
+/// (guests dedupe by id). One ping at a time, so a pong always answers the ping
+/// that counted the frames before it.
+#[derive(Default)]
+struct Outgoing {
+    queue: VecDeque<Frame>,
+    sent: VecDeque<Frame>,
+    awaiting: Option<usize>,
+}
+
+impl Outgoing {
+    /// The next frame to send; `sent` once it was written.
+    fn next(&self) -> Option<&Frame> {
+        self.queue.front()
+    }
+    fn sent(&mut self) {
+        self.sent.extend(self.queue.pop_front());
+    }
+    /// Whether to ping now: none in flight. Counts the frames it will confirm.
+    fn ping(&mut self) -> bool {
+        let go = self.awaiting.is_none();
+        if go {
+            self.awaiting = Some(self.sent.len());
+        }
+        go
+    }
+    fn pong(&mut self) {
+        if let Some(n) = self.awaiting.take() {
+            self.sent.drain(..n.min(self.sent.len()));
+        }
+    }
+    /// A new connection: what wasn't confirmed goes first.
+    fn reconnect(&mut self) {
+        while let Some(f) = self.sent.pop_back() {
+            self.queue.push_front(f);
+        }
+        self.awaiting = None;
+    }
+}
+
 /// Keep `room` connected until `stop`: reconnect with exponential backoff, and
 /// send what arrives on `outbox` (frames the host's own actions produced).
 /// Frames not yet sent wait for the next connection. `changed` is called when
 /// a guest frame changed the room or the thread, or the room went on or offline.
 #[allow(clippy::too_many_arguments)]
 pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) {
-    let (mut queue, mut sent) = (VecDeque::new(), VecDeque::new());
+    let mut out = Outgoing::default();
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
-        let (greeted, r) = session(room, sous, members, url, outbox, stop, online, changed, &mut queue, &mut sent);
-        // Sent but not confirmed by a pong: the connection may have eaten them.
-        while let Some(f) = sent.pop_back() {
-            queue.push_front(f);
-        }
+        let (greeted, r) = session(room, sous, members, url, outbox, stop, online, changed, &mut out);
+        out.reconnect();
         if let Err(e) = r {
             eprintln!("yoke: room connection: {e}");
         }
@@ -182,8 +231,7 @@ fn session(
     stop: &AtomicBool,
     online: &AtomicBool,
     changed: &dyn Fn(),
-    queue: &mut VecDeque<Frame>,
-    sent: &mut VecDeque<Frame>,
+    out: &mut Outgoing,
 ) -> (bool, Result<(), String>) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut ws = match connect(url) {
@@ -195,9 +243,6 @@ fn session(
         return (false, Err(e.to_string()));
     }
     let mut greeted = false;
-    // Frames sent before the ping now awaiting its pong; one ping at a time, so
-    // a pong always answers the ping that counted them.
-    let mut awaiting: Option<usize> = None;
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
@@ -208,19 +253,18 @@ fn session(
         if heard.elapsed() >= DEAD_AFTER {
             return end(greeted, Err("no word from the relay; reconnecting".into()));
         }
-        queue.extend(outbox.try_iter());
+        out.queue.extend(outbox.try_iter());
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
             let found = crate::room::gather(sous, snap);
-            queue.extend(lock().apply(found));
+            out.queue.extend(lock().apply(found));
             ticked = Instant::now();
             if snap {
                 snapped = ticked;
             }
         }
-        if awaiting.is_none() && pinged.elapsed() >= PING_EVERY {
+        if pinged.elapsed() >= PING_EVERY && out.ping() {
             pinged = Instant::now();
-            awaiting = Some(sent.len());
             if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -240,15 +284,11 @@ fn session(
                             if !replies.is_empty() {
                                 changed();
                             }
-                            queue.extend(replies);
+                            out.queue.extend(replies);
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
-                    Message::Pong(_) => {
-                        if let Some(n) = awaiting.take() {
-                            sent.drain(..n.min(sent.len()));
-                        }
-                    }
+                    Message::Pong(_) => out.pong(),
                     Message::Close(_) => return end(greeted, if greeted { Ok(()) } else { Err("the relay refused the room's token".into()) }),
                     _ => {}
                 }
@@ -257,11 +297,11 @@ fn session(
             Err(e) => return end(greeted, Err(e.to_string())),
         }
         while greeted {
-            let Some(f) = queue.front() else { break };
+            let Some(f) = out.next() else { break };
             if let Err(e) = ws.send(Message::text(serde_json::to_string(f).expect("serializable"))) {
                 return end(greeted, Err(e.to_string()));
             }
-            sent.extend(queue.pop_front());
+            out.sent();
         }
     }
 }
@@ -292,6 +332,26 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn a_pong_confirms_only_the_frames_sent_before_its_ping() {
+        let f = |k: &str| Frame { v: 1, kind: k.into(), ..Frame::default() };
+        let kinds = |q: &VecDeque<Frame>| q.iter().map(|f| f.kind.clone()).collect::<Vec<_>>();
+        let mut o = Outgoing::default();
+        o.queue.extend([f("a"), f("b"), f("c")]);
+        o.sent();
+        assert!(o.ping());
+        o.sent();
+        assert!(!o.ping(), "one ping in flight");
+        o.pong();
+        assert_eq!(kinds(&o.sent), ["b"]);
+        // A late, unasked-for pong confirms nothing.
+        o.pong();
+        assert_eq!(kinds(&o.sent), ["b"]);
+        o.reconnect();
+        assert_eq!(kinds(&o.queue), ["b", "c"]);
+        assert!(o.ping(), "a new connection may ping");
     }
 
     #[test]

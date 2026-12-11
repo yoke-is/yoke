@@ -88,9 +88,13 @@ async fn remove_project(b: State<'_, Bridge>, r: State<'_, Arc<rooms::Rooms>>, i
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         // Its room goes with it: guests are removed and the key is forgotten.
-        if let Err(e) = r.close(&id, true) {
-            eprintln!("yoke: closing the removed project's room: {e}");
-        }
+        // The relay may be slow or away, so not while the window waits; an
+        // unfinished close is finished at the next launch.
+        std::thread::spawn(move || {
+            if let Err(e) = r.close(&id, true) {
+                eprintln!("yoke: closing the removed project's room: {e}");
+            }
+        });
         Ok(())
     })
     .await

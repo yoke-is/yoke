@@ -18,6 +18,9 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// What `Members::list` says when the relay no longer has the room.
+pub const ROOM_GONE: &str = "the relay no longer has this room";
+
 /// The `from` the relay gives the host's own frames.
 pub const HOST: &str = "host";
 /// Messages remembered for dedupe; a guest resends only its unacked few.
@@ -124,7 +127,6 @@ pub trait Sous {
     fn agents(&self) -> Result<serde_json::Value, String>;
 }
 
-/// The relay's host-only routes.
 /// The relay's host-only routes. Removing a member or invite that is already
 /// gone succeeds.
 pub trait Members {
@@ -433,8 +435,11 @@ impl HostRoom {
             }
         }
         if first.is_none() || force {
-            if let Err(e) = self.refresh(members) {
-                first.get_or_insert(e);
+            match self.refresh(members) {
+                // The relay has lost the room: nobody is left in it to remove.
+                Err(e) if e == ROOM_GONE => self.room.members.clear(),
+                Err(e) => drop(first.get_or_insert(e)),
+                Ok(()) => {}
             }
         }
         for m in self.room.members.clone() {
