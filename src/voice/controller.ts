@@ -111,7 +111,7 @@ export function takeSendCommand(draft: string, from: number): string | null {
   if (!m) return null;
   const before = draft.slice(0, m.index + m[1].length);
   if (m[1].trim() === "" && before.slice(from).trim() !== "") return null;
-  return before.trimEnd();
+  return before.replace(/[\s,;:]+$/, "");
 }
 
 export function wordCount(text: string): number {
@@ -644,6 +644,7 @@ export class VoiceController {
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";
+    this.utteranceFrom = null;
     this.s.pauseWontSend = false;
     this.timer = noteManualSend(this.timer);
     this.updateCountdown();
@@ -663,6 +664,7 @@ export class VoiceController {
       // anything is sent again.
       this.sendQueued = false;
       this.s.draft = joinTranscript(text, this.s.draft);
+      this.utteranceFrom = null;
       // Words handed back don't auto-send on a pause; only Send (or more speech) moves them.
       this.s.pauseWontSend = true;
       this.o.onDraftReplaced?.(this.s.draft);
