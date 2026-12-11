@@ -240,7 +240,8 @@ jobs:
           cp "$DMG" "$RUNNER_TEMP/Yoke.dmg"
           gh release upload "$tag" "$DMG" "$RUNNER_TEMP/Yoke.dmg" "$RUNNER_TEMP"/updater/* --clobber
           assets="$(gh release view "$tag" --json assets -q '.assets[].name')"
-          for want in Yoke.dmg latest.json; do
+          archive="$(basename "$(node -p 'require(process.argv[1]).platforms["darwin-aarch64"].url' "$RUNNER_TEMP/updater/latest.json")")"
+          for want in Yoke.dmg latest.json "$archive" "$archive.sig"; do
             grep -qx "$want" <<<"$assets" || { echo "::error::$want is missing from release $tag"; exit 1; }
           done
 
