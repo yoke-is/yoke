@@ -194,7 +194,8 @@ export class Room extends DurableObject<RoomEnv> {
       "INSERT INTO members (id, name, token_hash, created) VALUES (?, ?, ?, ?)",
       member, name, await sha256(token), Date.now(),
     );
-    // So the host can offer Admit without polling /members; stored, so an offline host gets it too.
+    // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
+    // so a host back after longer than that reads /members once after its hello.
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name });
     return json({ member, token, name }, 201);
   }
