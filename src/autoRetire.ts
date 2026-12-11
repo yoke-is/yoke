@@ -67,7 +67,8 @@ export function setDelay(s: AutoRetire, ms: number) {
 export function retiresIn(s: AutoRetire, project: string, cook: string, now: number): number | null {
   const k = clockKey(project, cook);
   const c = s.idleSince.get(k);
-  if (!s.on || !c || s.kept.has(k)) return null;
+  // Not read lately: the next reading starts it over, so there's nothing true to count down.
+  if (!s.on || !c || s.kept.has(k) || now - c.seen > GAP_MS) return null;
   return Math.max(0, s.delayMs - (now - c.since));
 }
 

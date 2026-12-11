@@ -76,19 +76,20 @@ export async function sweepIdle(now = Date.now()) {
       publish(st);
       // Only a fresh read moves the clocks: a cached one would hide the gaps.
       for (const cook of observe(autoRetire, p.id, st.agents, now)) {
-        // Keep or the switch may have changed while an earlier retire ran.
-        if (!autoRetire.on || autoRetire.kept.has(clockKey(p.id, cook))) continue;
+        // Keep, the switch or the delay may have changed while an earlier retire ran.
+        const k = clockKey(p.id, cook);
+        if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
         // Not warned: the backend refuses one that picked up work since this read.
         const err = await retireAgent(p.id, cook, false);
         // A failed one waits a whole delay before the next try.
-        if (err) autoRetire.idleSince.delete(clockKey(p.id, cook));
-        said.push(err ? `Couldn't auto-retire ${shown}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${shortTime(autoRetire.delayMs)}.`);
+        if (err) autoRetire.idleSince.delete(k);
+        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${shortTime(autoRetire.delayMs)}`);
       }
     }),
   );
   sweeping = false;
-  if (said.length) showNotice(said.join(" "));
+  if (said.length) showNotice(said.join(" · "));
   render();
 }
 
