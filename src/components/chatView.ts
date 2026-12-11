@@ -73,8 +73,9 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: t.label, to: "me", text: r.text }));
   }
   const wait = waitState(t, Date.now());
-  if (wait === "working") f.append(working(t, target));
-  if (wait === "slow") {
+  if (!target && !t.answered) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
+  else if (wait === "working") f.append(working(t, target));
+  else if (wait === "slow") {
     f.append(
       h(
         "div",

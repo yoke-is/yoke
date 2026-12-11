@@ -38,7 +38,7 @@ fn main() {
     println!("[{}] sent {id} to {label} ({} kitchen '{}' on {})", here.name, target.name, target.kitchen.name, target.kitchen.host);
 
     let start = Instant::now();
-    let mut shown = 0;
+    let mut shown = std::collections::HashSet::new();
     while start.elapsed() < timeout {
         std::thread::sleep(Duration::from_secs(4));
         let events = match threads.poll(&bridge, &here.id) {
@@ -53,16 +53,17 @@ fn main() {
                 continue;
             }
         };
-        let mine: Vec<_> = events.iter().filter(|e| matches!(e, Event::Reply { id: r, .. } if r == id)).collect();
-        for e in &mine[shown..] {
-            if let Event::Reply { file, is_final, text, .. } = e {
+        for e in &events {
+            if let Event::Reply { id: r, file, is_final, text, .. } = e {
+                if r != id || !shown.insert(file.clone()) {
+                    continue;
+                }
                 println!("[{label} after {}s, {file}{}]\n{text}\n", start.elapsed().as_secs(), if *is_final { "" } else { ", progress" });
                 if *is_final {
                     return;
                 }
             }
         }
-        shown = mine.len();
     }
     fail(&format!("no answer within {}s", timeout.as_secs()));
 }

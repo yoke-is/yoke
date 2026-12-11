@@ -109,7 +109,12 @@ impl Threads {
         }
         let _done = Done(&self.polling, thread);
         let mut errors = Vec::new();
+        let known: HashSet<String> = bridge.store().load_projects()?.unwrap_or_default().into_iter().map(|p| p.id).collect();
         for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
+            // Its project was removed from Yoke: nowhere to look, and no point retrying.
+            if !known.contains(&to) {
+                continue;
+            }
             if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
                 errors.push((id, e.to_string()));
             }
@@ -236,7 +241,7 @@ mod tests {
 
         let polled = t.poll(&rig.bridge, "T").unwrap();
         let failed: Vec<_> = polled.errors.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(failed, vec![b.as_str(), "GONE"]);
+        assert_eq!(failed, vec![b.as_str()]);
         assert!(polled.events.iter().any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
         assert!(replies.join("shown").join(format!("{a}.md")).exists());
         // Answered and recorded: the next poll doesn't record it again.
