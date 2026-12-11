@@ -56,4 +56,20 @@ check "verify: --team without a value is a usage error" 2 "$(usage_exit "$tmp" -
 check "verify: no app is a usage error" 2 "$(usage_exit --team T)"
 check "verify: an unknown option is a usage error" 2 "$(usage_exit --team T "$tmp" --bogus)"
 
+# The release workflow's preflight, with only the secrets a workflow step would have.
+preflight() { # VAR=… : prints the GITHUB_ENV it wrote, or "error"
+  local envf="$tmp/github_env" run="$tmp/runner"
+  rm -rf "$envf" "$run"; mkdir -p "$run"
+  env -i PATH="$PATH" GITHUB_ENV="$envf" RUNNER_TEMP="$run" GITHUB_REF=refs/heads/main \
+    APPLE_CERTIFICATE=c APPLE_CERTIFICATE_PASSWORD=p "APPLE_SIGNING_IDENTITY=Developer ID Application: A B (TEAM123456)" \
+    "$@" bash scripts/ci/release-preflight.sh >/dev/null 2>&1 || { echo error; return; }
+  sed "s|$run|RUN|" "$envf" | tr '\n' ' '
+}
+check "preflight: API key from the secrets alone" \
+  "TEAM=TEAM123456 APPLE_API_KEY_PATH=RUN/private_keys/AuthKey_K.p8 NOTARY_ROUTE=api-key " \
+  "$(preflight APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_P8=keydata)"
+check "preflight: Apple ID" "TEAM=TEAM123456 NOTARY_ROUTE=apple-id " "$(preflight "${AID[@]}")"
+check "preflight: no route is an error" error "$(preflight)"
+check "preflight: a malformed identity is an error" error "$(preflight "${AID[@]}" APPLE_SIGNING_IDENTITY=me)"
+
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
