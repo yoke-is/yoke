@@ -15,6 +15,7 @@ const base: VoiceView = {
   listening: true,
   speaking: false,
   pttHeld: false,
+  micFailed: false,
   levels: [],
   draft: "",
   interim: "",

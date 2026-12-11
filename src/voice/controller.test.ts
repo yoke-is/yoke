@@ -252,15 +252,6 @@ describe("Speak mode", () => {
     expect(sent).toEqual(["Ship it."]);
   });
 
-  it("muting closes the mic and shows it", async () => {
-    const { c, fb } = await setup("speak");
-    c.micButton();
-    await flush();
-    expect(fb.calls.filter((x) => x === "stop")).toHaveLength(1);
-    expect(c.view().listening).toBe(false);
-    expect(barState(c.view())).toMatchObject({ caption: "Mic off", tone: "muted" });
-  });
-
   it("leaving Speak closes the mic", async () => {
     const { c, fb } = await setup("speak");
     c.setMode("send");
@@ -564,14 +555,12 @@ describe('spoken "send it"', () => {
     expect(sent).toEqual(["Ship the memo."]);
   });
 
-  it("muting or leaving Speak in the wait cancels the command", async () => {
-    for (const act of [(c: VoiceController) => c.micButton(), (c: VoiceController) => c.setMode("send")]) {
-      const { c, fb, sent, advance } = await setup("speak", { autoSend: false });
-      say(fb, "Ship the memo. Send it.");
-      act(c);
-      advance(2_000);
-      expect(sent).toEqual([]);
-    }
+  it("leaving Speak in the wait cancels the command", async () => {
+    const { c, fb, sent, advance } = await setup("speak", { autoSend: false });
+    say(fb, "Ship the memo. Send it.");
+    c.setMode("send");
+    advance(2_000);
+    expect(sent).toEqual([]);
   });
 
   it("typed at the end of the box, a noise doesn't fire it", async () => {
@@ -731,7 +720,7 @@ describe("microphone permission", () => {
     expect(banner(c.view())).toMatchObject({ settings: false });
   });
 
-  it("an unanswered prompt is not retried in a loop, and the mic button retries", async () => {
+  it("an unanswered prompt is not retried in a loop, and Try again retries", async () => {
     const { c, fb } = await setup("speak", {
       mic: "not-determined",
       startError: { kind: "mic-unanswered", message: "The microphone prompt went unanswered." },
@@ -739,7 +728,7 @@ describe("microphone permission", () => {
     await flush();
     expect(fb.calls.filter((x) => x === "start")).toHaveLength(1);
     expect(banner(c.view())).toMatchObject({ settings: false, retry: true });
-    c.micButton();
+    c.retry();
     await flush();
     await flush();
     expect(fb.calls.filter((x) => x === "start")).toHaveLength(2);
@@ -912,14 +901,7 @@ describe("handing off to another conversation", () => {
     expect(await handed).toBe("Ship it today.");
   });
 
-  it("stays muted if it was muted, and drops a held push to talk", async () => {
-    const speak = await setup("speak");
-    speak.c.micButton();
-    await flush();
-    speak.fb.emit({ type: "final", text: "" });
-    expect(await speak.c.handOff()).toBe("");
-    expect(speak.c.view().muted).toBe(true);
-
+  it("drops a held push to talk", async () => {
     const ptt = await setup("ptt");
     ptt.c.pttDown();
     await flush();
