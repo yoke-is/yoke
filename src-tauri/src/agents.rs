@@ -475,19 +475,25 @@ mod tests {
     fn clock_out_retires_an_idle_or_working_cook_but_never_the_sous() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        assert!(matches!(clock_out(&rig.bridge, &p, "sous", true), Err(BridgeError::Invalid(_))));
+        // The Concierge: refused whether or not the warning was confirmed.
+        for warned in [false, true] {
+            assert!(matches!(clock_out(&rig.bridge, &p, "sous", warned), Err(BridgeError::Invalid(_))));
+        }
         assert!(matches!(clock_out(&rig.bridge, &p, "ghost", true), Err(BridgeError::Invalid(_))));
         assert!(rig.calls().iter().all(|c| c[0] == "status"));
         let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"},{"name":"eng3","role":"eng","state":"idle","active":null,"queued":2}]}"#);
         let p = rig.project("box", "chef", "/work/chef");
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
-        // Asked as idle, but it has work now: refused, so the window asks again with the warning.
+        // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
         assert!(matches!(clock_out(&rig.bridge, &p, "eng2", false), Err(BridgeError::Invalid(_))));
         assert!(matches!(clock_out(&rig.bridge, &p, "eng3", false), Err(BridgeError::Invalid(_))));
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "clock-out").count(), 1);
-        clock_out(&rig.bridge, &p, "eng2", true).unwrap();
-        assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng2"]);
+        // With it: retired.
+        for cook in ["eng2", "eng3"] {
+            clock_out(&rig.bridge, &p, cook, true).unwrap();
+            assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", cook]);
+        }
     }
 
     #[test]
