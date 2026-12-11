@@ -90,7 +90,10 @@ describe("live header", () => {
       retry: false,
     });
     expect(typedOutcome("eng1", { sent: false, detail: "can't reach box", kind: "unreachable" }).retry).toBe(true);
-    expect(typedOutcome("eng1", { sent: false, detail: "expected text not found", kind: "failed" }).retry).toBe(false);
+    expect(typedOutcome("eng1", { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" })).toEqual({
+      text: "Typed into eng1. Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.",
+      retry: false,
+    });
   });
 
   it("after a failed Press Enter, retries only what a retry can fix", () => {
@@ -101,6 +104,9 @@ describe("live header", () => {
       retry: false,
     });
     expect(enterFailed("failed", "boom")).toEqual({ text: "Enter didn't go through (boom).", retry: false });
+    expect(enterFailed("parse", "unexpected output: kitchen peek").text).toBe("Enter didn't go through (unexpected output: kitchen peek).");
+    expect(enterFailed("failed", "kitchen press on imac: error: unexpected argument '--expect' found").text).toMatch(/^Enter didn't go through/);
+    expect(enterFailed("failed", "kitchen press: the expected text is not on screen").text).toMatch(/^Enter wasn't pressed/);
     expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish.).");
   });
 
