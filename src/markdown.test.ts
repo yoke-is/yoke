@@ -116,7 +116,7 @@ describe("parseMarkdown inline", () => {
     expect(inline('[t](https://x.test/a "Title") z')).toEqual([link("https://x.test/a", "t"), text(" z")]);
     expect(inline("[w](https://x.test/A_(b)) z")).toEqual([link("https://x.test/A_(b)", "w"), text(" z")]);
     expect(inline("[a](javascript:x) [b](javascript:x)")).toEqual([text("[a](javascript:x) [b](javascript:x)")]);
-    // Two openers reaching the same "]" for an unsafe target: both stay text, cache or not.
+    // Two openers that reach the same "]" with an unsafe target: both stay text.
     expect(inline("[x [y](javascript:x)")).toEqual([text("[x [y](javascript:x)")]);
   });
 
