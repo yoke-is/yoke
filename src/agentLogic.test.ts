@@ -96,7 +96,11 @@ describe("live header", () => {
   it("after a failed Press Enter, retries only what a retry can fix", () => {
     expect(enterFailed("timeout", "t").retry).toBe(false);
     expect(enterFailed("unreachable", "box").retry).toBe(true);
-    expect(enterFailed("failed", "expected text not found")).toEqual({ text: "Enter didn't go through (expected text not found).", retry: false });
+    expect(enterFailed("failed", "command failed: kitchen press: expected text not found")).toEqual({
+      text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.",
+      retry: false,
+    });
+    expect(enterFailed("failed", "boom")).toEqual({ text: "Enter didn't go through (boom).", retry: false });
     expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish.).");
   });
 

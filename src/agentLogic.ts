@@ -116,12 +116,16 @@ export interface EnterOutcome {
  * after typing, or Press Enter's). A timeout may have landed, so offering
  * another would be blind; can't reach is worth a retry. Anything else is final:
  * kitchen refusing means the typed line isn't on screen, so Enter isn't safe.
- * Accepted risk: ssh also reports "unreachable" when a connection drops after the
- * remote press ran; the retry's --expect on the typed line usually refuses then.
+ * Accepted risk: ssh exit 255 after the press ran can't be told apart from a
+ * connect failure, so a retry may send a second Enter.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
   if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
   if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
+  // Kitchen refusing --expect; its exact wording is unverified, so match loosely.
+  if (/expect/i.test(detail)) {
+    return { text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.", retry: false };
+  }
   return { text: `Enter didn't go through (${detail}).`, retry: false };
 }
 
