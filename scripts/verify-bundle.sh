@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Check a Developer ID-signed Yoke.app (and its DMG) before it is handed to anyone.
+#
+# Usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]
+#   Always: the app's signature is valid and strict, signed by a Developer ID Application
+#   certificate of TEAMID, with the hardened runtime and the audio-input entitlement, and
+#   Contents/MacOS holds only `yoke`. A DMG, if given, is signed by the same team.
+#   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG.
+set -euo pipefail
+
+team="" app="" dmg="" notarized=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --team) team="${2:-}"; shift 2 ;;
+    --notarized) notarized=1; shift ;;
+    *) if [ -z "$app" ]; then app="$1"; elif [ -z "$dmg" ]; then dmg="$1"; else echo "verify: unexpected argument $1" >&2; exit 2; fi; shift ;;
+  esac
+done
+[ -n "$team" ] && [ -d "$app" ] || { echo "usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]" >&2; exit 2; }
+
+fail() { echo "verify: FAIL: $*" >&2; exit 1; }
+ok() { echo "verify: ok: $*"; }
+
+codesign --verify --strict --verbose=2 "$app" || fail "codesign --verify --strict on $app"
+info="$(codesign -dv --verbose=4 "$app" 2>&1)"
+grep -q "^Authority=Developer ID Application: .*($team)\$" <<<"$info" || fail "app not signed by a Developer ID Application certificate of team $team"
+grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "app TeamIdentifier is not $team"
+grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$info" || fail "app is not signed with the hardened runtime"
+ok "app signed by team $team with the hardened runtime"
+
+ents="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
+grep -q 'com.apple.security.device.audio-input' <<<"$ents" || fail "audio-input entitlement missing (the mic would be denied)"
+ok "audio-input entitlement present"
+
+bins="$(ls "$app/Contents/MacOS")"
+[ "$bins" = yoke ] || fail "Contents/MacOS should hold only yoke, has: $(tr '\n' ' ' <<<"$bins")"
+ok "Contents/MacOS holds only yoke"
+
+if [ -n "$dmg" ]; then
+  codesign --verify --verbose=2 "$dmg" || fail "codesign --verify on $dmg"
+  # Captured first: under pipefail, `codesign | grep -q` fails when grep stops reading early.
+  dmg_info="$(codesign -dv --verbose=4 "$dmg" 2>&1)"
+  grep -q "^TeamIdentifier=$team\$" <<<"$dmg_info" || fail "DMG TeamIdentifier is not $team"
+  ok "DMG signed by team $team"
+fi
+
+if [ "$notarized" = 1 ]; then
+  xcrun stapler validate "$app" || fail "no notarization ticket stapled to $app"
+  verdict="$(spctl --assess --type execute --verbose=4 "$app" 2>&1 || true)"
+  grep -q 'accepted' <<<"$verdict" && grep -q 'source=Notarized Developer ID' <<<"$verdict" || fail "Gatekeeper did not accept the app: $verdict"
+  ok "app notarized, stapled and accepted by Gatekeeper"
+  if [ -n "$dmg" ]; then
+    xcrun stapler validate "$dmg" || fail "no notarization ticket stapled to $dmg"
+    verdict="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg" 2>&1 || true)"
+    grep -q 'accepted' <<<"$verdict" && grep -q 'source=Notarized Developer ID' <<<"$verdict" || fail "Gatekeeper did not accept the DMG: $verdict"
+    ok "DMG notarized, stapled and accepted by Gatekeeper"
+  fi
+fi

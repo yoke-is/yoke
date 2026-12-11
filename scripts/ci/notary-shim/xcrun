@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# An `xcrun` placed ahead of the real one on PATH during the release build. It adds
+# `--no-s3-acceleration` to `xcrun notarytool submit`, including the submit the Tauri
+# CLI runs while bundling, which takes no notarytool flags of its own. Uploads over S3
+# Transfer Acceleration have crashed notarytool mid-upload with no error output; the
+# plain endpoint is only a few seconds slower. Everything else passes through as is,
+# and a caller's own --s3-acceleration/--no-s3-acceleration wins.
+set -euo pipefail
+
+REAL="${NOTARY_SHIM_REAL_XCRUN:-/usr/bin/xcrun}"
+
+if [ "${1:-}" = notarytool ] && [ "${2:-}" = submit ]; then
+  for a in "$@"; do
+    case "$a" in --s3-acceleration | --no-s3-acceleration) exec "$REAL" "$@" ;; esac
+  done
+  exec "$REAL" "$@" --no-s3-acceleration
+fi
+exec "$REAL" "$@"
