@@ -84,8 +84,16 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: yoke-binary
-          path: src-tauri/target/release
-      - run: chmod +x src-tauri/target/release/yoke
+          path: ${{ runner.temp }}/yoke-binary
+      # Only the binary crosses from the build job: one regular file, nothing else.
+      - name: Put the binary in place
+        run: |
+          set -euo pipefail
+          from="$RUNNER_TEMP/yoke-binary"
+          [ "$(ls -A "$from")" = yoke ] && [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] \
+            || { echo "::error::the build artifact should hold only the yoke binary: $(ls -A "$from" | tr '\n' ' ')"; exit 1; }
+          mkdir -p src-tauri/target/release
+          install -m 755 "$from/yoke" src-tauri/target/release/yoke
 
       - name: Preflight — tag, signing secrets, notarization route
         env:
