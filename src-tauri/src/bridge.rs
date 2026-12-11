@@ -427,7 +427,7 @@ impl KitchenBridge {
 
     /// This Mac's user, who runs its kitchens.
     pub fn host_author(&self) -> Author {
-        Author { name: self.config.lock().unwrap().user_name.clone(), role: Role::Host }
+        Author { name: self.config.lock().unwrap().user_name.clone(), role: Role::Host, ..Author::default() }
     }
 
     /// `send_to_sous` from `author`, with an optional context block (what they
