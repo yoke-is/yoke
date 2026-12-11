@@ -1,0 +1,219 @@
+//! The room relay as the host sees it: its host-only HTTP routes, and the
+//! socket loop that keeps a room connected (reconnecting with backoff) and runs
+//! the room's own polling while it is.
+
+use crate::room::{Frame, HostRoom, Member, Members, Room, Sous};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::Message;
+
+/// Staging until the relay is reviewed for yoke.is; `YOKE_RELAY` overrides.
+pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
+const TICK: Duration = Duration::from_secs(4);
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+pub fn base() -> String {
+    std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build()
+}
+
+fn why(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, r) => format!("the relay answered {code} {}", r.status_text()),
+        ureq::Error::Transport(t) => format!("couldn't reach the relay ({t})"),
+    }
+}
+
+/// A new room on the relay: its id and the host token.
+pub fn create(base: &str) -> Result<(String, String), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Made {
+        room: String,
+        host_token: String,
+    }
+    let made: Made = agent().post(&format!("{base}/api/rooms")).send_json(serde_json::json!({})).map_err(why)?.into_json().map_err(|e| e.to_string())?;
+    Ok((made.room, made.host_token))
+}
+
+/// The host-only routes of one room.
+pub struct Api {
+    url: String,
+    token: String,
+}
+
+impl Api {
+    pub fn new(room: &Room) -> Api {
+        Api { url: format!("{}/api/rooms/{}", room.relay, room.room), token: format!("Bearer {}", room.host_token) }
+    }
+
+    /// A single-use invite; returns its secret for the link's fragment.
+    pub fn invite(&self) -> Result<String, String> {
+        let r: serde_json::Value = agent().post(&format!("{}/invites", self.url)).set("Authorization", &self.token).send_json(serde_json::json!({})).map_err(why)?.into_json().map_err(|e| e.to_string())?;
+        r["secret"].as_str().map(str::to_string).ok_or_else(|| "the relay sent no invite".into())
+    }
+}
+
+impl Members for Api {
+    fn list(&self) -> Result<Vec<Member>, String> {
+        #[derive(serde::Deserialize)]
+        struct List {
+            members: Vec<Member>,
+        }
+        let r: List = agent().get(&format!("{}/members", self.url)).set("Authorization", &self.token).call().map_err(why)?.into_json().map_err(|e| e.to_string())?;
+        Ok(r.members)
+    }
+    fn admit(&self, member: &str) -> Result<(), String> {
+        agent().post(&format!("{}/members/{member}/admit", self.url)).set("Authorization", &self.token).call().map_err(why).map(drop)
+    }
+    fn revoke(&self, member: &str) -> Result<(), String> {
+        agent().delete(&format!("{}/members/{member}", self.url)).set("Authorization", &self.token).call().map_err(why).map(drop)
+    }
+}
+
+pub fn socket_url(room: &Room) -> String {
+    let base = room.relay.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
+    format!("{base}/api/rooms/{}/ws", room.room)
+}
+
+/// Keep `room` connected until `stop`: reconnect with exponential backoff, and
+/// send what arrives on `outbox` (frames the host's own actions produced).
+/// `changed` is called when a guest frame changed the room or the thread.
+#[allow(clippy::too_many_arguments)]
+pub fn run(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) {
+    let mut backoff = Duration::from_secs(1);
+    while !stop.load(Ordering::Relaxed) {
+        match session(room, sous, members, url, outbox, stop, online, changed) {
+            Ok(()) => backoff = Duration::from_secs(1),
+            Err(e) => eprintln!("yoke: room connection: {e}"),
+        }
+        online.store(false, Ordering::Relaxed);
+        let until = Instant::now() + backoff;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        backoff = (backoff * 2).min(BACKOFF_MAX);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members, url: &str, outbox: &Receiver<Frame>, stop: &AtomicBool, online: &AtomicBool, changed: &dyn Fn()) -> Result<(), String> {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut ws, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
+    let timeout = Some(Duration::from_millis(250));
+    match ws.get_mut() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
+        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(timeout),
+        _ => Ok(()),
+    }
+    .map_err(|e| e.to_string())?;
+    let auth = lock().auth();
+    ws.send(Message::text(auth)).map_err(|e| e.to_string())?;
+    online.store(true, Ordering::Relaxed);
+    let (mut ticked, mut snapped) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = ws.close(None);
+            return Ok(());
+        }
+        let mut out: Vec<Frame> = outbox.try_iter().collect();
+        if ticked.elapsed() >= TICK {
+            let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
+            out.extend(lock().tick(sous, snap));
+            ticked = Instant::now();
+            if snap {
+                snapped = ticked;
+            }
+        }
+        match ws.read() {
+            Ok(Message::Text(t)) => match serde_json::from_str::<Frame>(&t) {
+                Ok(f) => {
+                    let replies = lock().on_frame(f, sous, members);
+                    if !replies.is_empty() {
+                        changed();
+                    }
+                    out.extend(replies);
+                }
+                Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
+            },
+            Ok(Message::Close(_)) => return Ok(()),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+        for f in out {
+            ws.send(Message::text(serde_json::to_string(&f).expect("serializable"))).map_err(|e| e.to_string())?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::tests::{acks, host_room, sam, send, FakeSous};
+    use crate::room::Ack;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// A relay stand-in on a local socket: checks the auth frame, then plays `frames`.
+    fn serve(l: &TcpListener, expect_since: u64, frames: &[Frame], acks_wanted: usize) -> Vec<Frame> {
+        let (tcp, _) = l.accept().unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        let auth: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!((auth["type"].as_str(), auth["token"].as_str(), auth["since"].as_u64()), (Some("auth"), Some("host-secret"), Some(expect_since)));
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
+        ws.send(Message::text(hello.to_string())).unwrap();
+        for f in frames {
+            ws.send(Message::text(serde_json::to_string(f).unwrap())).unwrap();
+        }
+        let mut got = Vec::new();
+        while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
+            if let Ok(Message::Text(t)) = ws.read() {
+                got.push(serde_json::from_str(&t).unwrap());
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn after_a_reconnect_the_backlog_is_handled_exactly_once() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).unwrap();
+        let frames: Vec<Frame> = (1..=3).map(|n| send(&h, n, "m1", &format!("c{n}"), serde_json::json!({"text": format!("message {n}")}))).collect();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let relay = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                // The first socket drops after two messages; the second one replays
+                // the whole backlog, as a relay ignoring `since` would.
+                let first = serve(&l, 0, &frames[..2], 2);
+                let second = serve(&l, 2, &frames, 1);
+                stop.store(true, Ordering::Relaxed);
+                (first, second)
+            });
+            run(&room, &sous, &sam(), &url, &rx, &stop, &online, &|| {});
+            relay.join().unwrap()
+        });
+        let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
+        assert_eq!(sent, vec!["message 1", "message 2", "message 3"]);
+        let h = room.lock().unwrap();
+        assert_eq!(h.room.last_seq, 3);
+        assert_eq!(acks(&h, &relay.0).len(), 2);
+        assert!(matches!(&acks(&h, &relay.1)[..], [Ack::Sent { message }] if message == "T2"));
+    }
+}

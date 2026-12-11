@@ -1,3 +1,4 @@
+import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state } from "./app";
 import { h } from "./dom";
 import { addForm } from "./components/addForm";
@@ -61,6 +62,7 @@ loadProjects();
 void loadAliases();
 startLights();
 startPolling();
+watchRooms();
 installDragToChat();
 void startUpdates();
 setInterval(tickClocks, 1000);
