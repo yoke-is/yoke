@@ -49,9 +49,14 @@ export function ensureBeadIds(projectId: string) {
 }
 
 const loadingBeads = new Set<string>();
+/** Asked for while a load ran (which may predate a new bead): load once more after. */
+const beadsAgain = new Set<string>();
 
 export async function loadBeadIds(projectId: string) {
-  if (loadingBeads.has(projectId)) return;
+  if (loadingBeads.has(projectId)) {
+    beadsAgain.add(projectId);
+    return;
+  }
   loadingBeads.add(projectId);
   try {
     const beads = await call<Bead[]>("beads_list", { id: projectId });
@@ -61,6 +66,7 @@ export async function loadBeadIds(projectId: string) {
     /* no beads (yet): replies show plain ids */
   } finally {
     loadingBeads.delete(projectId);
+    if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
   }
 }
 
@@ -128,7 +134,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     if (e.kind === "reply") {
       chat.live.delete(id);
       void record(p, line("bot", e.from, e.message.body));
-      if (mayNameBeads(e.message.body)) void loadBeadIds(p.id);
+      if (mayNameBeads(e.message.body, chat.beadIds.get(p.id) ?? [])) void loadBeadIds(p.id);
     } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
       // Only lines worth keeping: a plain "sent" is the waiting indicator, and
       // "stopped listening" after replies says nothing new.

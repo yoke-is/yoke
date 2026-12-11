@@ -197,12 +197,24 @@ function eventKey(e: ChatEvent): string {
  * differs in length from what was shown.
  */
 export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: ChatEvent[]; grew: boolean } {
-  const have = new Set(polled.map(eventKey));
-  const thread = [...polled, ...shown.filter((e) => !have.has(eventKey(e)))];
+  // Counted, not a set: two bot lines can share a key (same exchange, same ms).
+  const have = new Map<string, number>();
+  for (const e of polled) have.set(eventKey(e), (have.get(eventKey(e)) ?? 0) + 1);
+  const extra = shown.filter((e) => {
+    const n = have.get(eventKey(e)) ?? 0;
+    if (n > 0) have.set(eventKey(e), n - 1);
+    return n === 0;
+  });
+  const thread = [...polled, ...extra];
   return { thread, grew: thread.length !== shown.length };
 }
 
-/** Whether text has anything shaped like a bead id (prefix-suffix with a digit), worth a bead lookup. */
-export function mayNameBeads(text: string): boolean {
-  return /\b[A-Za-z][\w]*-\w*\d\w*(?:\.\d+)*\b/.test(text);
+/**
+ * Whether text may name a bead not yet known: `<prefix>-<suffix>` for a prefix
+ * the project's beads use; with no beads known yet, any `word-x1…` token.
+ */
+export function mayNameBeads(text: string, known: Iterable<string>): boolean {
+  const prefixes = new Set([...known].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean));
+  if (!prefixes.size) return /\b[A-Za-z]\w*-\w*\d\w*\b/.test(text);
+  return [...text.matchAll(/\b([A-Za-z][\w-]*)-[a-z0-9]{3,}\b/g)].some((m) => prefixes.has(m[1]));
 }
