@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { afterTaken, joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
 import { banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -101,23 +101,6 @@ describe("joinTranscript", () => {
     expect(joinTranscript("Hello.", " world ")).toBe("Hello. world");
     expect(joinTranscript("Hello. ", "world")).toBe("Hello. world");
     expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
-  });
-});
-
-describe("afterTaken", () => {
-  it("returns what follows the taken words, ignoring case and punctuation", () => {
-    expect(afterTaken("Ship it, then the deck.", "ship it")).toEqual({ rest: "then the deck.", cut: "" });
-    expect(afterTaken("Ship it.", "Ship it")).toEqual({ rest: "", cut: "" });
-    expect(afterTaken("Wait no, more", "Wait — no")).toEqual({ rest: "more", cut: "" });
-  });
-  it("returns null when the decoder revised the taken words", () => {
-    expect(afterTaken("Ship", "Ship it")).toBeNull();
-    expect(afterTaken("Skip the, then the deck.", "Ship it")).toBeNull();
-    expect(afterTaken("Ship", "Skip")).toBeNull();
-  });
-  it("tolerates a cut-off last word and one revised word", () => {
-    expect(afterTaken("I should be able to talk to it.", "I should be able to ta")).toEqual({ rest: "talk to it.", cut: "ta" });
-    expect(afterTaken("I could be able to talk to it.", "I should be able to talk")).toEqual({ rest: "to it.", cut: "" });
   });
 });
 

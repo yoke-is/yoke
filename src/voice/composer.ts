@@ -98,7 +98,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
   row.append(modes, toggle, spacer, countdown, mic, sendBtn);
-  box.append(text, row);
+  const liveEl = el("div", "vc-live", { "aria-live": "polite" });
+  box.append(text, liveEl, row);
   root.append(listen, bannerEl, box);
 
   let disabled = false;
@@ -125,6 +126,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     stateText.textContent = bar.caption;
+    liveEl.textContent = v.interim;
+    liveEl.hidden = !v.interim;
+    text.classList.toggle("vc-hush", !!v.interim);
     hintEl.textContent = bar.hint ?? "";
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
