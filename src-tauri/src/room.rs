@@ -242,7 +242,7 @@ impl HostRoom {
         self.out("presence", "host", &serde_json::json!({"host": "online"}))
     }
 
-    fn ack(&self, id: &str, ack: &Ack) -> Frame {
+    pub(crate) fn ack(&self, id: &str, ack: &Ack) -> Frame {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
@@ -396,6 +396,8 @@ impl HostRoom {
             return (Vec::new(), Err("not a member of this room".into()));
         };
         m.admitted = true;
+        // A guest admitted after the last snapshot left the relay's backlog still gets one.
+        self.room.snapshots.clear();
         self.persist();
         if self.room.hold {
             let ids: Vec<String> = self.room.held.iter().filter(|h| h.member == member).map(|h| h.id.clone()).collect();

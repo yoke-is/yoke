@@ -101,10 +101,7 @@ fn app_mode(g: GuestState<'_>) -> AppMode {
 async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        if g.mode() == guest::Mode::Guest {
-            return from_room(Err("Leave the room first.".into()));
-        }
-        g.choose_host()?;
+        from_room(g.choose_host())?;
         b.set_guest(false);
         b.resolve_tools();
         Ok(())
@@ -468,7 +465,8 @@ pub fn run() {
             let app = app.handle().clone();
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
-            if host {
+            // A first launch may choose to host: its rooms need the callback too.
+            if joined.mode() != guest::Mode::Guest {
                 std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
             }
             Ok(())
