@@ -54,6 +54,8 @@ export interface VoiceView {
   /** Recent mic levels, oldest first; `speech` marks readings taken while speech was detected. */
   levels: LevelSample[];
   draft: string;
+  /** The last change to the draft was typing, so a pause won't send it (only speech arms). */
+  typedLast: boolean;
   countdown: { remainingMs: number; fraction: number } | null;
 }
 
@@ -139,6 +141,7 @@ export class VoiceController {
       pttHeld: false,
       levels: [],
       draft: "",
+      typedLast: false,
       countdown: null,
     };
   }
@@ -218,6 +221,7 @@ export class VoiceController {
   /** The textarea changed by typing. Typing cancels a running countdown. */
   typed(text: string): void {
     this.s.draft = text;
+    this.s.typedLast = text.trim() !== "";
     const now = this.o.now();
     this.timer = noteSpeechResumed(noteHandEdit(noteTranscript(this.timer, text, now)));
     this.updateCountdown();
@@ -336,9 +340,15 @@ export class VoiceController {
   tick(): void {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
     if (this.sending || this.handingOff) return;
+    const before = this.timer.phase;
     const d = evaluate(this.timer, this.o.now());
     this.timer = d.state;
-    if (d.action !== "wait") this.log(d.action === "fire" ? "countdown-fire" : "countdown-stale");
+    if (d.action === "fire") this.log("countdown-fire");
+    else if (before === "counting" && d.state.phase !== "counting") {
+      // Ended by the timer itself (stale, or the draft was emptied), not by the user.
+      this.log(d.action === "stale" ? "countdown-stale" : "countdown-empty");
+      this.s.countdown = null;
+    }
     if (d.action === "fire") {
       void this.doSend();
       return;
@@ -362,6 +372,7 @@ export class VoiceController {
       case "partial":
         this.log("partial", { words: wordCount(e.text) });
         this.s.draft = joinTranscript(this.s.draft, e.text);
+        this.s.typedLast = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
@@ -369,7 +380,7 @@ export class VoiceController {
         this.log("speech-end", { words: wordCount(this.s.draft) });
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) this.log("arm-skipped-speaking");
-        else if (this.timer.phase !== "disarmed" && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
+        else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
       case "final":
