@@ -424,6 +424,7 @@ mod tests {
         let room = Mutex::new(h);
         let (_tx, rx) = mpsc::channel();
         let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let seen = Mutex::new(Vec::new());
         let relay = std::thread::scope(|s| {
             let relay = s.spawn(|| {
                 // The first socket drops after two messages; the second one replays
@@ -434,7 +435,8 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 (first, second)
             });
-            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| {});
+            // What the window would see at each change: how many members are listed.
+            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| seen.lock().unwrap().push(room.try_lock().map_or(usize::MAX, |h| h.room.members.len())));
             relay.join().unwrap()
         });
         let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
@@ -443,6 +445,8 @@ mod tests {
         assert_eq!(h.room.last_seq, 4);
         let ids: Vec<(&str, bool)> = h.room.members.iter().map(|m| (m.id.as_str(), m.admitted)).collect();
         assert_eq!(ids, vec![("m1", true), ("m5", false), ("m6", false)]);
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.contains(&2) && seen.contains(&3), "the window hears of each newcomer: {seen:?}");
         assert_eq!(acks(&h, &relay.0).len(), 2);
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
