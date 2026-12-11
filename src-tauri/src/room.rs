@@ -336,11 +336,16 @@ impl HostRoom {
 
     /// Take in the relay's member list: new members (not admitted) and names.
     pub fn refresh(&mut self, members: &dyn Members) -> Result<(), String> {
-        for m in members.list()? {
+        self.merge(members.list()?);
+        Ok(())
+    }
+
+    /// Take in a member list read from the relay.
+    pub fn merge(&mut self, list: Vec<Member>) {
+        for m in list {
             self.joined(&m.id, &m.name);
         }
         self.persist();
-        Ok(())
     }
 
     /// A member the relay reports, unadmitted until the host admits them.
