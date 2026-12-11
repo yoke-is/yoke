@@ -333,6 +333,7 @@ fn unpack(tarball: &Path, dest: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
     }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let f = std::fs::File::open(tarball).map_err(|e| e.to_string())?;
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
     let counting = Counting { inner: std::io::BufReader::new(f), done: 0, last: 0, progress };
     let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(counting));
     for entry in archive.entries().map_err(|e| format!("unpack failed: {e}"))? {
@@ -343,7 +344,6 @@ fn unpack(tarball: &Path, dest: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
         }
     }
     // The tar reader stops at the end-of-archive marker, before the last compressed bytes.
-    let size = std::fs::metadata(tarball).map(|m| m.len()).unwrap_or(0);
     progress(size);
     Ok(())
 }

@@ -342,6 +342,14 @@ describe("review fixes", () => {
     expect(c.view().listening).toBe(true);
   });
 
+  it("a stream error keeps its message even if closing the dead stream fails", async () => {
+    const { c, fb } = await setup("speak");
+    fb.backend.stop = () => Promise.reject({ kind: "failed", message: "the speech pipeline stopped unexpectedly" });
+    fb.emit({ type: "error", message: "microphone stream error: device unplugged" });
+    await flush();
+    expect(c.view().problem).toEqual({ kind: "stream", message: "microphone stream error: device unplugged" });
+  });
+
   it("Try again in Push to talk reloads the model after a failed prepare", async () => {
     const fb = fakeBackend();
     let prepares = 0;

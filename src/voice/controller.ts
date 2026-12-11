@@ -395,7 +395,8 @@ export class VoiceController {
             await this.o.backend.stop();
             this.pendingFinal = final;
           } catch (e) {
-            this.s.problem = toVoiceError(e);
+            // A stream error already says why the mic stopped; keep that.
+            if (this.s.problem?.kind !== "stream") this.s.problem = toVoiceError(e);
             this.pendingFinal = null;
           }
           this.s.listening = false;
