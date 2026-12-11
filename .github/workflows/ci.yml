@@ -20,11 +20,12 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      # dev-tools also builds the command-line checks, which the app bundle leaves out.
+      # dev-tools also builds the command-line checks, which the app bundle leaves out;
+      # update-e2e (test builds only) is compiled here so it can't rot.
       matrix:
         include:
           - name: default features
-            features: "--features dev-tools"
+            features: "--features dev-tools,update-e2e"
             ui: true
           # Compiles and tests the on-device voice code; the tests that need model files are ignored.
           - name: voice
