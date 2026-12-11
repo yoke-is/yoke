@@ -181,7 +181,9 @@ impl KitchenBridge {
         self.config.lock().unwrap().clone()
     }
 
+    /// Lock order everywhere: `last_lookup` before `config`.
     fn resolve_local_tools(&self) -> Result<()> {
+        let mut last = self.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = self.config.lock().unwrap();
         // A set path that broke, or a missing core tool, triggers a lookup. A
         // missing optional tool (plow) alone does not, so startup stays fast.
@@ -190,7 +192,7 @@ impl KitchenBridge {
             .any(|t| c.tools.get(t).is_some() && !is_executable(c.tools.get(t)));
         let core_missing = ["kitchen", "bd", "ssh"].into_iter().any(|t| c.tools.get(t).is_none());
         if broken || core_missing {
-            *self.last_lookup.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            *last = Some(Instant::now());
             let found = resolve_tools_locally();
             let found = match found {
                 Ok(f) => f,
@@ -1093,9 +1095,37 @@ HOME={home} exec /bin/sh -s
         let (config, persist) = load_config(&store);
         assert!(!persist);
         assert_eq!(config, Config::default());
+        // Stub tool paths so building the bridge runs no real lookup.
+        let stub = dir.path().join("tool");
+        fs::write(&stub, "#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let stub = stub.to_str().unwrap().to_string();
+        let config = Config {
+            user_name: "Pat".into(),
+            tools: ToolPaths {
+                kitchen: Some(stub.clone()),
+                bd: Some(stub.clone()),
+                plow: Some(stub.clone()),
+                ssh: Some(stub),
+            },
+            ..config
+        };
         let b = KitchenBridge::build(store, config, dir.path().join("control"), persist);
         b.save_config(&Config { user_name: "x".into(), ..Default::default() }).unwrap();
         assert!(cfg.is_dir());
+    }
+
+    #[test]
+    fn a_broken_local_tool_path_is_missing_not_an_exec_error() {
+        let rig = Rig::new();
+        fs::remove_file(rig.dir.path().join("kitchen")).unwrap();
+        // A lookup just ran, so this call must not start another one.
+        *rig.bridge.last_lookup.lock().unwrap() = Some(Instant::now());
+        let err = rig.bridge.list_kitchens(LOCAL).unwrap_err();
+        assert!(matches!(err, BridgeError::MissingTool(_)), "{err:?}");
     }
 
     #[test]
