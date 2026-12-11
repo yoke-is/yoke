@@ -1,8 +1,8 @@
 import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, welcome } from "./guest";
-import { refreshSetup, resumeSetup, setupView } from "./setup";
-import { h, keepingFocus } from "./dom";
+import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
+import { button, h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
@@ -47,7 +47,14 @@ function render() {
   if (state.mode.kind === "settings") {
     main = h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
-  else if (!p) main = h("main", { class: "empty" }, h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"));
+  else if (!p)
+    main = h(
+      "main",
+      { class: "empty" },
+      h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"),
+      // The way back to installing tools and opening a first kitchen.
+      state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
+    );
   else if (state.view === "board") main = boardView(p);
   else {
     main = chatView(p);

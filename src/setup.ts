@@ -23,7 +23,8 @@ let checkError: string | null = null;
 let signingIn = false;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
-const PENDING = "yoke.setupPending";
+export const SETUP_PENDING = "yoke.setupPending";
+const PENDING = SETUP_PENDING;
 
 /** After choosing to host: the checklist, with a folder to open even when every tool is there.
  *  Pending until a folder is opened or setup is skipped, so a later launch resumes it. */
