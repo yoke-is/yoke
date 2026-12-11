@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, type Mentionable, type Turn } from "../thread";
 import { composer } from "./composer";
+import { roomFacts } from "../room";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -173,6 +174,8 @@ function facts(p: Project): HTMLElement {
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
+      h("dt", {}, "Room"),
+      roomFacts(p),
     ),
     factsContext(p, label),
   );

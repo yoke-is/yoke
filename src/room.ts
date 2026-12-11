@@ -1,0 +1,165 @@
+// The host's controls for a project's room: invite, admit, hold, approve.
+
+import { listen } from "@tauri-apps/api/event";
+import { call, render } from "./app";
+import { chat } from "./chat";
+import { controlContext, withContext } from "./context";
+import { button, h } from "./dom";
+import type { Project, UiError } from "./logic";
+import type { ChatEvent } from "./thread";
+
+export interface Member {
+  id: string;
+  name: string;
+  admitted: boolean;
+}
+export interface Held {
+  member: string;
+  id: string;
+  text: string;
+  context?: string;
+}
+export interface RoomView {
+  online: boolean;
+  hold: boolean;
+  members: Member[];
+  held: Held[];
+}
+
+/** Each project's room; null when it has none. */
+const rooms = new Map<string, RoomView | null>();
+const notes = new Map<string, string>();
+const loading = new Set<string>();
+/** Projects whose "Close room" was clicked once and awaits the second click. */
+const closing = new Set<string>();
+/** Projects with a saved room that can't be read, so none can be made. */
+const unreadable = new Set<string>();
+
+async function run(p: Project, f: () => Promise<RoomView | null | void>) {
+  notes.delete(p.id);
+  unreadable.delete(p.id);
+  try {
+    const v = await f();
+    if (v !== undefined) rooms.set(p.id, v);
+  } catch (e) {
+    notes.set(p.id, (e as UiError).message);
+    if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
+    // Part of it may have happened (an admit whose message failed): show the room as it is.
+    rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
+  }
+  render();
+}
+
+async function load(id: string) {
+  if (loading.has(id)) return;
+  loading.add(id);
+  try {
+    rooms.set(id, await call<RoomView | null>("room_view", { id }));
+  } finally {
+    loading.delete(id);
+  }
+  render();
+}
+
+/** A guest's message or a room change: show the thread and room as they are now. */
+export function watchRooms() {
+  void listen<string>("room-changed", async (e) => {
+    const id = e.payload;
+    chat.threads.set(id, await call<ChatEvent[]>("chat_history", { id }));
+    await load(id);
+  });
+}
+
+const act = (p: Project, act: string, args: Record<string, unknown> = {}) => run(p, () => call<RoomView | null>("room_act", { id: p.id, act, ...args }));
+
+async function invite(p: Project) {
+  await run(p, async () => {
+    await navigator.clipboard.writeText(await call<string>("room_invite", { id: p.id }));
+    notes.set(p.id, "Invite link copied. It works once, within 7 days; you admit whoever opens it.");
+  });
+}
+
+/** The Room line of a project's facts: invite, members, Hold and held messages. */
+export function roomFacts(p: Project): HTMLElement {
+  const r = rooms.get(p.id);
+  if (r === undefined) void load(p.id);
+  const note = notes.get(p.id);
+  const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
+  if (!r) {
+    const start = button("Invite someone to this project", () => run(p, () => call<RoomView>("room_create", { id: p.id })), "link");
+    // A saved room that can't be read blocks a new one until it is forgotten.
+    const forget = !unreadable.has(p.id)
+      ? null
+      : closing.has(p.id)
+        ? h(
+            "span",
+            {},
+            "Forget it? Its guests can't be removed from the relay without it. ",
+            button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
+            " · ",
+            button("Keep it", () => (closing.delete(p.id), render()), "link"),
+          )
+        : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
+    return h("dd", {}, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
+  }
+  const hold = h("input", { type: "checkbox" });
+  hold.checked = r.hold;
+  hold.addEventListener("change", () => act(p, "hold", { on: hold.checked }));
+  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
+  const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
+  return h(
+    "dd",
+    { class: "room" },
+    h(
+      "div",
+      {},
+      r.online ? "Open · " : "Connecting… · ",
+      tag(button("Copy invite link", () => invite(p), "link"), "Copy a single-use invite link to this room"),
+      " · ",
+      button("Check for guests", () => act(p, "refresh"), "link"),
+      " · ",
+      closing.has(p.id)
+        ? h(
+            "span",
+            {},
+            "Close it for good? Guests are removed and the link stops working. ",
+            button("Close room", () => (closing.delete(p.id), act(p, "close")), "link"),
+            " · ",
+            button("Keep it", () => (closing.delete(p.id), render()), "link"),
+          )
+        : tag(button("Close room…", () => (closing.add(p.id), render()), "link"), "Close this room: remove its guests and forget its key"),
+    ),
+    h("label", {}, hold, " Hold guest messages for my approval"),
+    ...r.members.map((m) =>
+      h(
+        "div",
+        {},
+        m.admitted ? m.name : `${m.name} is waiting · `,
+        m.admitted ? " · " : null,
+        m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the sous`),
+        m.admitted ? null : " · ",
+        button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+      ),
+    ),
+    ...r.held.map((x) =>
+      h(
+        "div",
+        { class: "room-held" },
+        h("b", {}, `${nameOf(x.member)}: `),
+        x.text,
+        // What goes to the sous ahead of the text: the host approves all of it.
+        x.context ? h("pre", { class: "room-context" }, x.context) : null,
+        " ",
+        admitted(x.member)
+          ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link")
+          : r.members.some((m) => m.id === x.member)
+            ? "waiting for Admit"
+            : // Joined since the member list was last read.
+              h("span", {}, "waiting for Admit · ", button("Check for guests", () => act(p, "refresh"), "link")),
+        " · ",
+        button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
+      ),
+    ),
+    note ? h("div", { class: "room-note" }, note) : null,
+  );
+}
