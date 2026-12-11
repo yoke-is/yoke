@@ -126,7 +126,8 @@ const PUNCT = /[!-/:-@[-`{-~]/;
 const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c);
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-const LINK = /\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
+/** A link's `(destination "title")`, matched at the `(` right after its label's `]`. */
+const DEST = /\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
 
 type Link = { length: number; label: string; href: string };
 
@@ -136,7 +137,8 @@ type Link = { length: number; label: string; href: string };
  */
 interface Scan {
   s: string;
-  links: Map<number, Link | null>;
+  /** Destinations by the index of the `]` before them: every `[` sharing a `]` shares one match. */
+  dests: Map<number, { end: number; href: string } | null>;
   codes: Map<number, number>;
   /** For each position, the index of the next `]` that comes before the next newline, or -1. */
   bracket: Int32Array;
@@ -148,22 +150,25 @@ function newScan(s: string): Scan {
     const c = s[i];
     bracket[i] = c === "]" ? i : c === "\n" ? -1 : (bracket[i + 1] ?? -1);
   }
-  return { s, links: new Map(), codes: new Map(), bracket };
+  return { s, dests: new Map(), codes: new Map(), bracket };
 }
 
-/** A safe link starting at `at`: its full match and target, or null. */
+/**
+ * A safe link starting at the `[` at `at`, or null. A label can't contain `]`, so it ends at the
+ * first `]` on the line; the destination is matched once per `]`.
+ */
 function linkAt(scan: Scan, at: number): Link | null {
-  // No `]` on this line: no link, without running the regex to the end of it.
-  if ((scan.bracket[at] ?? -1) === -1) return null;
-  let link = scan.links.get(at);
-  if (link === undefined) {
-    LINK.lastIndex = at;
-    const m = LINK.exec(scan.s);
-    const href = m ? safeHref(m[2] ?? "") : null;
-    link = m && href ? { length: m[0].length, label: m[1] ?? "", href } : null;
-    scan.links.set(at, link);
+  const b = scan.bracket[at] ?? -1;
+  if (b <= at + 1 || scan.s[b + 1] !== "(") return null;
+  let dest = scan.dests.get(b);
+  if (dest === undefined) {
+    DEST.lastIndex = b + 1;
+    const m = DEST.exec(scan.s);
+    const href = m ? safeHref(m[1] ?? "") : null;
+    dest = m && href ? { end: b + 1 + m[0].length, href } : null;
+    scan.dests.set(b, dest);
   }
-  return link;
+  return dest ? { length: dest.end - at, label: scan.s.slice(at + 1, b), href: dest.href } : null;
 }
 
 /** Where the backtick run of length `n` at `at` closes: the index just past the closer, or -1. */
