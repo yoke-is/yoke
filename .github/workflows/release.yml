@@ -6,6 +6,11 @@ name: Release
 # the signing secrets live in the `release` environment, and each secret is given only
 # to the steps that use it.
 #
+# Two jobs, so no dependency code shares a machine with the signing key: `build` runs the
+# dependency tree (npm install scripts, Cargo build scripts, the frontend build) with no
+# secrets, then hands over the binary. `release` installs only the Tauri CLI, with every
+# install script skipped, and signs that binary.
+#
 # The build is arm64 (macos-latest is Apple silicon); Yoke supports Apple silicon only,
 # and the DMG's name says aarch64.
 #
@@ -24,18 +29,17 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build · sign · notarize
+  build:
+    name: Build (no secrets)
     runs-on: macos-latest
-    environment: release
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -45,8 +49,41 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      # Dependencies install before any secret or key file is in reach.
       - run: npm ci
+      - run: npx tauri build --features voice --no-bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yoke-binary
+          path: src-tauri/target/release/yoke
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Sign · notarize
+    needs: build
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      # `tauri bundle` asks `cargo metadata --no-deps` for the target directory; that
+      # reads Cargo.toml and builds nothing.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install the Tauri CLI (no install scripts run)
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: yoke-binary
+          path: src-tauri/target/release
+      - run: chmod +x src-tauri/target/release/yoke
 
       - name: Preflight — tag, signing secrets, notarization route
         env:
@@ -91,20 +128,17 @@ jobs:
           esac
           xcrun --find clang >/dev/null && echo "ok: passthrough works"
 
-      # Everything that runs dependency code (build scripts, the frontend build) runs here,
-      # before any signing material exists on the runner.
-      - name: Build the app (no signing material yet)
-        run: npx tauri build --features voice --no-bundle
-
       # The .p12 and its password stop here: the key goes into a temporary keychain, not
       # exportable. While it exists only Tauri's bundler runs, and it is removed right after.
+      # The .p12 password is on `security import`'s command line while it runs; no
+      # dependency code has run in this job to see it.
       - name: Import the signing certificate into a temporary keychain
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: scripts/ci/import-certificate.sh
 
-      # `tauri bundle` packages the binary built above without compiling anything. It
+      # `tauri bundle` packages the binary from the build job without compiling anything. It
       # signs, then notarizes and staples the app before it builds the DMG, so the app
       # inside the DMG carries its ticket. Tauri treats an empty variable as set, so only
       # the chosen route's variables are left in the environment.
