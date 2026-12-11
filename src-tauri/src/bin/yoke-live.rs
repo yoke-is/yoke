@@ -32,9 +32,10 @@ fn main() {
         }
         ["type", p, cook, text] => {
             let t = agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
-            match t.detail {
-                None => println!("typed into {cook} and pressed Enter: {text}"),
-                Some(d) => fail(&format!("typed into {cook} but Enter failed: {d}")),
+            if t.sent {
+                println!("typed into {cook} and pressed Enter: {text}");
+            } else {
+                fail(&format!("typed into {cook} but Enter failed: {}", t.detail.unwrap_or_default()));
             }
         }
         _ => fail(&"usage: yoke-live peek PROJECT COOK [--json] | brief PROJECT | type PROJECT COOK TEXT"),

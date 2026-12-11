@@ -106,7 +106,8 @@ export interface Typed {
 
 /** What to say after Take control; empty when the line went through. */
 export function typedNotice(cook: string, t: Typed): string {
-  return t.sent ? "" : `Typed into ${cook}, but Enter wasn't pressed, so it isn't sent yet${t.detail ? ` (${t.detail})` : ""}.`;
+  // A timed-out press may still have landed, so don't claim it didn't.
+  return t.sent ? "" : `Typed into ${cook}, but pressing Enter failed, so it may not be sent${t.detail ? ` (${t.detail})` : ""}. Check the screen before typing it again.`;
 }
 
 /** Follow the bottom of the screen unless the reader scrolled up to read. */

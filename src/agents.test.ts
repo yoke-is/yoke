@@ -56,9 +56,7 @@ describe("status lights", () => {
     });
     const { ensureLights, lightOf } = await import("./statusLights");
     ensureLights();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(lightOf(app.state.projects[1] as never)?.color).toBe("yellow");
+    await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("yellow"));
     ensureLights();
     expect(asked).toEqual(["slow", "fast"]);
   });
