@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v) });
 
 const { installAll, needsSetup, setupView } = await import("./setup");
 
@@ -37,8 +39,17 @@ describe("host setup", () => {
     expect(setupView().textContent).toContain("kitchen: SHA256SUMS isn't signed");
   });
 
-  it("is not needed once every step is done", async () => {
+  it("is not needed once every step is done, and shows when the check itself fails", async () => {
     app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    expect(await needsSetup()).toBe(false);
+    app.call.mockRejectedValue({ kind: "failed", message: "boom" });
+    expect(await needsSetup()).toBe(true);
+  });
+
+  it("isn't offered again once finished or skipped", async () => {
+    app.call.mockResolvedValue(steps({}));
+    const skip = [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Skip")!;
+    skip.click();
     expect(await needsSetup()).toBe(false);
   });
 });

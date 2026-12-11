@@ -20,22 +20,35 @@ let working: string | null = null;
 let error: string | null = null;
 let signingIn = false;
 
-/** Load the steps; whether any is left to do. */
+/** Set once setup is finished or skipped, so later launches don't ask again. */
+const SETTLED = "yoke.setupSettled";
+
+/** Load the steps; whether any is left to do (or couldn't be checked, so the error shows). */
 export async function needsSetup(): Promise<boolean> {
-  await refreshSetup();
-  return steps.some((s) => !s.done);
+  if (localStorage.getItem(SETTLED)) return false;
+  const ok = await refreshSetup();
+  return !ok || steps.some((s) => !s.done);
 }
 
-export async function refreshSetup() {
+export async function refreshSetup(): Promise<boolean> {
   try {
     steps = await call<Step[]>("setup_status");
+    return true;
   } catch (e) {
     error = (e as UiError).message;
+    return false;
+  } finally {
+    render();
   }
-  render();
+}
+
+function leave() {
+  localStorage.setItem(SETTLED, "1");
+  state.setup = false;
 }
 
 async function run(id: string) {
+  if (working) return;
   working = id;
   error = null;
   render();
@@ -52,13 +65,22 @@ async function run(id: string) {
 
 /** Install every missing tool in order, stopping at the first failure; sign-in stays the host's. */
 export async function installAll() {
-  for (const s of steps.filter((s) => !s.done && s.id !== "sign_in")) {
-    await run(s.id);
-    if (error) return;
+  if (working || all) return;
+  all = true;
+  try {
+    for (const s of steps.filter((s) => !s.done && s.id !== "sign_in")) {
+      await run(s.id);
+      if (error) return;
+    }
+  } finally {
+    all = false;
+    render();
   }
 }
+let all = false;
 
 async function openSous() {
+  if (working || all) return;
   const folder = await open({ directory: true, multiple: false });
   if (typeof folder !== "string") return;
   working = "open";
@@ -66,7 +88,7 @@ async function openSous() {
   render();
   try {
     const p = await call<Project>("setup_open", { folder });
-    state.setup = false;
+    leave();
     await loadProjects();
     select(p.id);
   } catch (e) {
@@ -77,9 +99,14 @@ async function openSous() {
   }
 }
 
+function disable(b: HTMLButtonElement, off: boolean) {
+  b.disabled = off;
+  return b;
+}
+
 export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done);
-  const busy = working !== null;
+  const busy = working !== null || all;
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];
     return h(
@@ -101,12 +128,13 @@ export function setupView(): HTMLElement {
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
     error ? h("p", { class: "error" }, error) : null,
+    ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h(
       "div",
       { class: "actions" },
-      ready ? null : button("Install what's missing", () => void installAll(), "btn"),
-      button(working === "open" ? "Opening…" : "Choose a folder and open its sous…", () => void openSous(), ready && !busy ? "btn" : "btn secondary"),
-      button("Skip", () => ((state.setup = false), render()), "link"),
+      ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy),
+      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its sous…", () => void openSous(), "btn"), busy) : null,
+      button("Skip", () => (leave(), render()), "link"),
     ),
   );
 }

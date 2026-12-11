@@ -32,6 +32,7 @@ export function becomeGuest(v: GuestView) {
 
 let joinError: string | null = null;
 let hostError: string | null = null;
+let hosting = false;
 let busy = false;
 // Built once, so a render (the version label, an update check) keeps what was typed.
 let fields: { name: HTMLInputElement; link: HTMLTextAreaElement } | null = null;
@@ -72,16 +73,19 @@ export function welcome(start: () => void): HTMLElement {
     }
   });
   const host = async () => {
+    if (hosting) return;
+    hosting = true;
     try {
       await call("choose_host");
     } catch (e) {
       hostError = (e as UiError).message;
+      hosting = false;
       render();
       return;
     }
-    state.role = "host";
-    // A Mac without the tools gets the setup checklist first.
+    // A Mac without the tools gets the setup checklist first, before the window's first render as host.
     state.setup = await needsSetup();
+    state.role = "host";
     start();
   };
   return h(
