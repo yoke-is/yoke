@@ -97,20 +97,21 @@ export const MIN_AUTO_SEND_WORDS = 2;
 /** Quiet after the last keystroke or caret move before a paused countdown restarts. */
 export const TYPING_SETTLE_MS = 1_000;
 
-/** A spoken "send it" closing the utterance, as its own clause. Not "send it?": that asks. */
-const SEND_COMMAND = /(^|[.!?,;:]\s*|\s)send it[.!]*\s*$/i;
+/** A spoken "send it" closing the utterance, as its own sentence. Not "send it?": that asks,
+ *  and not after a comma: "if the tests pass, send it" is an instruction to pass on. */
+const SEND_COMMAND = /(^|[.!?]\s*|\s)send it[.!]*\s*$/i;
 
 /**
  * The draft without a trailing spoken "send it", or null when it doesn't end with one.
  * `from` is where this utterance's words begin in the draft: "send it" must open the
- * utterance or follow a clause break, so "can you send it" stays a sentence.
+ * utterance or follow a sentence break, so "can you send it" stays a sentence.
  */
 export function takeSendCommand(draft: string, from: number): string | null {
   const m = SEND_COMMAND.exec(draft);
   if (!m) return null;
   const before = draft.slice(0, m.index + m[1].length);
   if (m[1].trim() === "" && before.slice(from).trim() !== "") return null;
-  return before.replace(/[\s,;:]+$/, "");
+  return before.trimEnd();
 }
 
 export function wordCount(text: string): number {
@@ -278,6 +279,8 @@ export class VoiceController {
     this.s.draft = text;
     this.utteranceFrom = null;
     this.timer = noteHandEdit(noteTranscript(this.timer, text, this.o.now()));
+    // An emptied box has nothing to count down for.
+    if (!text.trim()) this.timer = noteSpeechResumed(this.timer);
     this.gesture();
     this.changed();
   }
@@ -325,7 +328,8 @@ export class VoiceController {
     this.lastGestureAt = null;
     // A failed send's error was about the old conversation.
     if (this.s.problem?.kind === "send") this.s.problem = null;
-    this.timer = noteManualSend(this.timer);
+    // A pause from typing in the old conversation must not hold the next one's countdown.
+    this.timer = resumeCountdown(noteManualSend(this.timer), this.o.now());
     this.updateCountdown();
     this.o.onDraftReplaced?.("");
     this.s.muted = wasMuted;
@@ -463,7 +467,9 @@ export class VoiceController {
           this.log("arm-skipped-speaking");
           break;
         }
-        const command = this.s.mode === "speak" ? takeSendCommand(this.s.draft, this.utteranceFrom ?? 0) : null;
+        // Only words spoken in this utterance can carry the command, never typed ones.
+        const command =
+          this.s.mode === "speak" && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
         this.utteranceFrom = null;
         if (command !== null) {
           this.log("send-command");

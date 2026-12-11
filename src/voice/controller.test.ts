@@ -165,6 +165,28 @@ describe("Speak mode", () => {
     expect(sent).toEqual(["Ship it. Actually wait, ship the memo."]);
   });
 
+  it("emptying the box cancels the countdown at once", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    c.typed("");
+    expect(c.view().countdown).toBeNull();
+  });
+
+  it("a hand-off right after typing doesn't leave the next countdown frozen", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    c.typed("for project A");
+    const handed = c.handOff();
+    await flush();
+    fb.emit({ type: "final", text: "" });
+    expect(await handed).toBe("for project A");
+    await flush();
+    fb.emit({ type: "partial", text: "Ship the memo." });
+    fb.emit({ type: "speech-end" });
+    advance(2_100);
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
   it("moving the caret pauses the countdown too", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship the memo." });
@@ -376,11 +398,14 @@ describe('spoken "send it"', () => {
     expect(fb.logged).toContain("send-command");
   });
 
-  it("after a comma, drops the comma too", async () => {
-    const { fb, sent } = await setup("speak");
-    say(fb, "Ship the memo, send it");
+  it("typed at the end of the box, a noise doesn't fire it", async () => {
+    const { c, fb, sent } = await setup("speak");
+    c.typed("Ship the memo. Send it");
+    fb.emit({ type: "speech-end" });
     await flush();
-    expect(sent).toEqual(["Ship the memo"]);
+    expect(sent).toEqual([]);
+    expect(fb.logged).not.toContain("send-command");
+    expect(c.view().draft).toBe("Ship the memo. Send it");
   });
 
   it("as its own utterance, sends what is already in the box", async () => {
@@ -409,7 +434,7 @@ describe('spoken "send it"', () => {
   });
 
   it("is ordinary words mid-sentence, inside a clause, or asked", async () => {
-    for (const text of ["Send it to Bob tomorrow.", "Can you send it", "Did you send it?"]) {
+    for (const text of ["Send it to Bob tomorrow.", "Can you send it", "Did you send it?", "If the tests pass, send it."]) {
       const { c, fb, sent } = await setup("speak");
       say(fb, text);
       await flush();

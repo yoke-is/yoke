@@ -103,4 +103,19 @@ describe("Speak mode composer (yoke-07q)", () => {
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
     expect(vc.controller.view().countdown).toMatchObject({ paused: true });
   });
+
+  it("a click, a caret key or select-all in the box pauses a running countdown", async () => {
+    for (const fire of [
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new Event("pointerdown")),
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })),
+      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true })),
+    ]) {
+      const { vc, emit } = await mount();
+      emit({ type: "partial", text: "Ship the memo." });
+      emit({ type: "speech-end" });
+      expect(vc.controller.view().countdown).toMatchObject({ paused: false });
+      fire(vc.el.querySelector("textarea")!);
+      expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+    }
+  });
 });
