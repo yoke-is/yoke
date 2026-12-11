@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Tests for scripts/notary.sh (which credentials it picks) and the notarytool upload shim.
+# Both run against a fake xcrun that prints its arguments. Run: bash scripts/tests/notary.test.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+printf '#!/usr/bin/env bash\necho "$*"\n' > "$tmp/fake-xcrun"
+chmod +x "$tmp/fake-xcrun"
+touch "$tmp/AuthKey_K.p8"
+
+failures=0
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2], got [$3]"; failures=$((failures + 1)); fi
+}
+# notary VAR=… -- ARGS…: notary.sh with only those variables set; prints its stdout, or
+# "error" when it fails.
+notary() {
+  local vars=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
+  [ $# -gt 0 ] && shift
+  env -i PATH="$PATH" NOTARY_XCRUN="$tmp/fake-xcrun" ${vars[@]+"${vars[@]}"} bash scripts/notary.sh "$@" 2>/dev/null || echo error
+}
+
+API=(APPLE_API_KEY=K APPLE_API_ISSUER=I "APPLE_API_KEY_PATH=$tmp/AuthKey_K.p8")
+AID=(APPLE_ID=a@example.com APPLE_PASSWORD=pw APPLE_TEAM_ID=T)
+
+check "nothing set is an error" error "$(notary --)"
+check "keychain profile" "profile" "$(notary NOTARY_PROFILE=yoke-notary -- route)"
+check "profile wins over the others" "profile" "$(notary NOTARY_PROFILE=p "${API[@]}" "${AID[@]}" -- route)"
+check "API key" "api-key" "$(notary "${API[@]}" -- route)"
+check "Apple ID" "apple-id" "$(notary "${AID[@]}" -- route)"
+check "API key wins over Apple ID" "api-key" "$(notary "${API[@]}" "${AID[@]}" -- route)"
+check "empty values count as unset" "apple-id" "$(notary APPLE_API_KEY= APPLE_API_ISSUER= APPLE_API_KEY_PATH= "${AID[@]}" -- route)"
+check "a partial API key is an error, not a fallthrough" error "$(notary APPLE_API_KEY=K "${AID[@]}" -- route)"
+check "a partial Apple ID is an error" error "$(notary APPLE_ID=a APPLE_PASSWORD=pw -- route)"
+check "a missing .p8 file is an error" error "$(notary APPLE_API_KEY=K APPLE_API_ISSUER=I APPLE_API_KEY_PATH="$tmp/none.p8" -- route)"
+
+check "profile args" "notarytool history --keychain-profile p" "$(notary NOTARY_PROFILE=p -- history)"
+check "API key args" "notarytool submit x.dmg --wait --key $tmp/AuthKey_K.p8 --key-id K --issuer I" "$(notary "${API[@]}" -- submit x.dmg --wait)"
+check "Apple ID args" "notarytool log 1 --apple-id a@example.com --password pw --team-id T" "$(notary "${AID[@]}" -- log 1)"
+
+shim() { NOTARY_SHIM_REAL_XCRUN="$tmp/fake-xcrun" scripts/ci/notary-shim/xcrun "$@"; }
+check "shim adds --no-s3-acceleration to submit" "notarytool submit a.zip --wait --no-s3-acceleration" "$(shim notarytool submit a.zip --wait)"
+check "shim leaves a caller's choice alone" "notarytool submit a.zip --s3-acceleration" "$(shim notarytool submit a.zip --s3-acceleration)"
+check "shim passes history through" "notarytool history" "$(shim notarytool history)"
+check "shim passes other tools through" "--find clang" "$(shim --find clang)"
+
+[ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
