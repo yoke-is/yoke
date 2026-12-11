@@ -178,9 +178,10 @@ export class VoiceController {
   private lastGestureAt: number | null = null;
   /** Where the words of the utterance in progress begin in the draft; null before its first. */
   private utteranceFrom: number | null = null;
-  /** A spoken "send it" waiting out SEND_COMMAND_WAIT_MS: the draft to send, and when it was said.
-   *  Speech, typing or a send cancels it, and the words stay in the draft as words. */
-  private command: { text: string; at: number } | null = null;
+  /** A spoken "send it" waiting out SEND_COMMAND_WAIT_MS: how many characters it takes off the
+   *  end of the draft, and when the wait began (null while more sound is being heard). New words,
+   *  typing or a send cancel it, and the words stay in the draft as words. */
+  private command: { cut: number; at: number | null } | null = null;
   private finalWaiters: (() => void)[] = [];
   private pendingFinal: Promise<void> | null = null;
   private destroyed = false;
@@ -242,6 +243,7 @@ export class VoiceController {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.mode = mode;
+    this.command = null;
     this.s.pttHeld = false;
     this.s.muted = false;
     this.micFailed = false;
@@ -265,6 +267,7 @@ export class VoiceController {
     if (this.micFailed || (this.s.problem && MIC_PROBLEMS.has(this.s.problem.kind))) return this.retry();
     if (this.s.mode === "speak") {
       this.s.muted = !this.s.muted;
+      this.command = null;
       this.armTimer();
       void this.syncMic();
       this.changed();
@@ -419,8 +422,8 @@ export class VoiceController {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
     if (this.sending || this.handingOff) return;
     const now = this.o.now();
-    if (this.command && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
-      this.s.draft = this.command.text;
+    if (this.command?.at != null && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
+      this.s.draft = this.s.draft.slice(0, this.s.draft.length - this.command.cut).replace(/[\s,;:]+$/, "");
       this.o.onDraftReplaced?.(this.s.draft);
       void this.doSend();
       return;
@@ -460,7 +463,8 @@ export class VoiceController {
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) {
           this.timer = noteSpeechResumed(this.timer);
-          this.command = null;
+          // Hold, don't cancel: only words (a partial) undo the command, not a cough.
+          if (this.command) this.command.at = null;
         }
         break;
       case "interim":
@@ -486,13 +490,18 @@ export class VoiceController {
           this.log("arm-skipped-speaking");
           break;
         }
+        // A segment that brought no words: the held command waits again from here.
+        if (this.command) {
+          this.command.at = now;
+          break;
+        }
         // Only words spoken in this utterance can carry the command, never typed ones.
         const command =
           this.s.mode === "speak" && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
         this.utteranceFrom = null;
         if (command !== null) {
           this.log("send-command");
-          this.command = { text: command, at: now };
+          this.command = { cut: this.s.draft.length - command.length, at: now };
         } else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
         // Words handed back by a failed send wait for Send unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
@@ -716,8 +725,9 @@ export class VoiceController {
   private updateCountdown(): boolean {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
+    const since = this.command ? now - (this.command.at ?? now) : 0;
     const next = this.command
-      ? { remainingMs: Math.max(0, this.command.at + SEND_COMMAND_WAIT_MS - now), fraction: Math.max(0, 1 - (now - this.command.at) / SEND_COMMAND_WAIT_MS), paused: false }
+      ? { remainingMs: Math.max(0, SEND_COMMAND_WAIT_MS - since), fraction: Math.max(0, 1 - since / SEND_COMMAND_WAIT_MS), paused: false }
       : Number.isFinite(left)
         ? { remainingMs: left, fraction: remainingFraction(this.timer, now), paused: this.timer.pausedAt !== null }
         : null;
