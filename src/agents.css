@@ -26,10 +26,12 @@
 .agent .hover-acts .link { color: var(--muted); text-decoration: underline; }
 .agent .retire { padding: 1px 7px; border-radius: 5px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); }
 .agent .retire:hover { color: var(--danger); }
-/* Auto-retire: a thin ring round the idle mark that empties as the delay runs out. */
-.agent .kind.ring { position: relative; }
-.agent .kind.ring::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; background: conic-gradient(var(--idle) calc(var(--left) * 1turn), transparent 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 0); mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 0); }
-.agent .now.soon { color: var(--faint); font-style: normal; font-size: 11.5px; }
+/* Auto-retire: a thin light ring round the idle mark empties as the delay runs out; a dark dot rides its end. */
+.agent .mark { position: relative; display: inline-flex; width: 16px; height: 16px; }
+.agent .mark .ring { position: absolute; inset: -3px; pointer-events: none; }
+.agent .mark .ring svg { display: block; width: 22px; height: 22px; overflow: visible; }
+.agent .mark .ring .arc { fill: none; stroke: #d9d7d0; stroke-width: 1.5; }
+.agent .mark .ring .dot { fill: #3a3934; }
 .trash:hover { background: rgba(21, 20, 15, 0.06); color: var(--danger); }
 .ask-del { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--ink); }
 .ask-del .danger { color: var(--danger); font-weight: 600; }

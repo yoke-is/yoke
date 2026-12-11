@@ -16,8 +16,6 @@ export interface AutoRetire {
 }
 
 export const DEFAULT_DELAY_MS = 2 * 3600_000;
-/** The "retires in 9m" line shows in the last this-many ms. */
-export const SOON_MS = 10 * 60_000;
 /** Readings further apart than this may have missed work: the clock starts over. */
 export const GAP_MS = 5 * 60_000;
 const SETTINGS = "yoke.autoRetire";
@@ -72,8 +70,9 @@ export function retiresIn(s: AutoRetire, project: string, cook: string, now: num
   return Math.max(0, s.delayMs - (now - c.since));
 }
 
-/** "1h 20m" · "9m" (rounded up, so it never says 0m early). */
+/** "1h 20m" · "9m" · "36s" in the last minute (rounded up, so it never says 0 early). */
 export function shortTime(ms: number): string {
+  if (ms < 60_000) return `${Math.max(1, Math.ceil(ms / 1000))}s`;
   const m = Math.ceil(ms / 60_000);
   return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`;
 }

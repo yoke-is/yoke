@@ -90,6 +90,6 @@ describe("auto-retire", () => {
   });
 
   it("says the time left in hours and minutes, rounding up", () => {
-    expect([shortTime(80 * M), shortTime(2 * H), shortTime(9 * M - 1), shortTime(1)]).toEqual(["1h 20m", "2h", "9m", "1m"]);
+    expect([shortTime(80 * M), shortTime(2 * H), shortTime(9 * M - 1), shortTime(M), shortTime(35_200), shortTime(0)]).toEqual(["1h 20m", "2h", "9m", "1m", "36s", "1s"]);
   });
 });
