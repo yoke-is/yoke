@@ -125,10 +125,13 @@ pub trait Sous {
 }
 
 /// The relay's host-only routes.
+/// The relay's host-only routes. Removing a member or invite that is already
+/// gone succeeds.
 pub trait Members {
     fn list(&self) -> Result<Vec<Member>, String>;
     fn admit(&self, member: &str) -> Result<(), String>;
     fn revoke(&self, member: &str) -> Result<(), String>;
+    fn drop_invite(&self, invite: &str) -> Result<(), String>;
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
@@ -333,7 +336,7 @@ impl HostRoom {
     }
 
     /// Admit a member (D13); their waiting messages go on, or to Hold. The
-    /// frames to send, and why a message couldn't go (it stays held).
+    /// frames to send, and why a message couldn't go (that is final; see `release`).
     pub fn admit(&mut self, member: &str, sous: &dyn Sous, members: &dyn Members) -> (Vec<Frame>, Result<(), String>) {
         if let Err(e) = members.admit(member) {
             return (Vec::new(), Err(e));
@@ -407,6 +410,46 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.persist();
         Ok(())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Withdraw every invite, then remove every member on the relay, dropping
+    /// each from the record once the relay confirms, then `close`. If the relay
+    /// can't be told, the room stays open, unless `force`: then every step is
+    /// still tried and the room is closed here anyway. The first error is returned.
+    pub fn shut(&mut self, members: &dyn Members, force: bool) -> Result<(), String> {
+        if self.closed {
+            return Ok(());
+        }
+        let mut first: Option<String> = None;
+        // Invites first, so no one joins while members are being removed.
+        for i in self.room.invites.clone() {
+            match members.drop_invite(&i) {
+                Ok(()) => self.room.invites.retain(|x| *x != i),
+                Err(e) => drop(first.get_or_insert(e)),
+            }
+        }
+        if first.is_none() || force {
+            if let Err(e) = self.refresh(members) {
+                first.get_or_insert(e);
+            }
+        }
+        for m in self.room.members.clone() {
+            if first.is_some() && !force {
+                break;
+            }
+            if let Err(e) = self.revoke(&m.id, members) {
+                first.get_or_insert(e);
+            }
+        }
+        self.persist();
+        if first.is_none() || force {
+            self.close().map_err(|e| e.to_string())?;
+        }
+        first.map_or(Ok(()), |e| Err(format!("{}: {e}", if force { "the room is closed here, but the relay wasn't told" } else { "the room is still open" })))
     }
 
     /// Thread events not yet broadcast, as `event` frames.
@@ -583,6 +626,66 @@ pub(crate) mod tests {
         fn revoke(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn drop_invite(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A relay where the named members and invites can't be removed (yet).
+    struct Stuck {
+        members: Vec<Member>,
+        stuck: RefCell<Vec<String>>,
+        gone: RefCell<Vec<String>>,
+    }
+
+    impl Members for Stuck {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(self.members.iter().filter(|m| !self.gone.borrow().contains(&m.id)).cloned().collect())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, id: &str) -> Result<(), String> {
+            if self.stuck.borrow().iter().any(|s| s == id) {
+                return Err(format!("{id}: relay error"));
+            }
+            self.gone.borrow_mut().push(id.into());
+            Ok(())
+        }
+        fn drop_invite(&self, id: &str) -> Result<(), String> {
+            self.revoke(id)
+        }
+    }
+
+    #[test]
+    fn closing_withdraws_invites_and_members_and_survives_a_partial_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.add_invite("inv1");
+        let two = vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m2".into(), name: "Alex".into(), admitted: true }];
+        let relay = Stuck { members: two, stuck: RefCell::new(vec!["m2".into()]), gone: RefCell::default() };
+        assert!(h.shut(&relay, false).unwrap_err().contains("still open"));
+        assert!(path(d.path(), "P").exists() && !h.is_closed());
+        assert_eq!(h.room.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["m2"]);
+        assert!(h.room.invites.is_empty());
+        // The relay recovers: closing again finishes the job.
+        relay.stuck.borrow_mut().clear();
+        h.shut(&relay, false).unwrap();
+        assert!(h.is_closed() && !path(d.path(), "P").exists());
+        assert_eq!(*relay.gone.borrow(), vec!["inv1", "m1", "m2"]);
+        h.shut(&relay, false).unwrap();
+    }
+
+    #[test]
+    fn a_forced_close_tries_everyone_and_closes_anyway() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.add_invite("inv1");
+        let two = vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m2".into(), name: "Alex".into(), admitted: true }];
+        let relay = Stuck { members: two, stuck: RefCell::new(vec!["inv1".into(), "m1".into()]), gone: RefCell::default() };
+        assert!(h.shut(&relay, true).is_err());
+        assert!(h.is_closed() && !path(d.path(), "P").exists());
+        assert_eq!(*relay.gone.borrow(), vec!["m2"]);
     }
 
     pub(crate) fn sam() -> FakeMembers {

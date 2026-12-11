@@ -85,14 +85,25 @@ impl Members for Api {
         struct List {
             members: Vec<Member>,
         }
-        let r: List = agent().get(&format!("{}/members", self.url)).set("Authorization", &self.token).call().map_err(why)?.into_json().map_err(|e| e.to_string())?;
+        let r: List = match agent().get(&format!("{}/members", self.url)).set("Authorization", &self.token).call() {
+            Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+            // The relay no longer has the room: it has no members.
+            Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
+            Err(e) => return Err(why(e)),
+        };
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
         agent().post(&format!("{}/members/{member}/admit", self.url)).set("Authorization", &self.token).call().map_err(why).map(drop)
     }
     fn revoke(&self, member: &str) -> Result<(), String> {
-        agent().delete(&format!("{}/members/{member}", self.url)).set("Authorization", &self.token).call().map_err(why).map(drop)
+        match agent().delete(&format!("{}/members/{member}", self.url)).set("Authorization", &self.token).call() {
+            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
+            Err(e) => Err(why(e)),
+        }
+    }
+    fn drop_invite(&self, invite: &str) -> Result<(), String> {
+        Api::drop_invite(self, invite)
     }
 }
 
@@ -184,8 +195,9 @@ fn session(
         return (false, Err(e.to_string()));
     }
     let mut greeted = false;
-    // Frames sent before the ping now awaiting its pong.
-    let mut awaiting = 0;
+    // Frames sent before the ping now awaiting its pong; one ping at a time, so
+    // a pong always answers the ping that counted them.
+    let mut awaiting: Option<usize> = None;
     let (mut ticked, mut snapped, mut heard, mut pinged) = (Instant::now() - TICK, Instant::now() - SNAPSHOT_EVERY, Instant::now(), Instant::now());
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
@@ -206,9 +218,9 @@ fn session(
                 snapped = ticked;
             }
         }
-        if pinged.elapsed() >= PING_EVERY {
+        if awaiting.is_none() && pinged.elapsed() >= PING_EVERY {
             pinged = Instant::now();
-            awaiting = sent.len();
+            awaiting = Some(sent.len());
             if let Err(e) = ws.send(Message::Ping(Vec::new().into())) {
                 return end(greeted, Err(e.to_string()));
             }
@@ -233,8 +245,9 @@ fn session(
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
                     Message::Pong(_) => {
-                        sent.drain(..awaiting.min(sent.len()));
-                        awaiting = 0;
+                        if let Some(n) = awaiting.take() {
+                            sent.drain(..n.min(sent.len()));
+                        }
                     }
                     Message::Close(_) => return end(greeted, if greeted { Ok(()) } else { Err("the relay refused the room's token".into()) }),
                     _ => {}

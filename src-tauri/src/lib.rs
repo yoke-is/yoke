@@ -278,7 +278,7 @@ async fn on_rooms<T: Send + 'static>(r: RoomsState<'_>, f: impl FnOnce(&rooms::R
     tauri::async_runtime::spawn_blocking(move || f(&r))
         .await
         .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
-        .map_err(|message| UiError { kind: "failed".into(), message })
+        .map_err(|message| UiError { kind: if message == rooms::UNREADABLE { "unreadable_room" } else { "failed" }.into(), message })
 }
 
 #[tauri::command]
