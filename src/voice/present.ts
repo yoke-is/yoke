@@ -93,6 +93,12 @@ export interface Banner {
 /** The one-line notice under the bar, or null. The System Settings link appears only when
  *  Yoke is actually listed there (denied), never for a prompt nobody answered yet. */
 export function banner(v: VoiceView): Banner | null {
+  const b = problemBanner(v);
+  // In Push to talk the mic opens only while held, so holding is the retry; only the model reloads on its own.
+  return b && v.mode === "ptt" && v.problem?.kind !== "model" ? { ...b, retry: false } : b;
+}
+
+function problemBanner(v: VoiceView): Banner | null {
   const p = v.problem;
   if (!p) return null;
   switch (p.kind) {
