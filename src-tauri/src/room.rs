@@ -1,0 +1,666 @@
+//! The host's side of a room (multiplayer). The host app is the room's only
+//! authority: guests reach the sous only through `send` frames, which this turns
+//! into tickets as that guest (with the guest preamble) on the room's own
+//! project, and it broadcasts the thread, beads and agents back.
+//!
+//! Identity comes from the relay, never the frame: `from` is the member id the
+//! relay authenticated, and the name is the host's own record of that member.
+//! A guest can ask for nothing but a message: other frame types, and any field
+//! in a `send` beyond its text and context, are refused.
+
+use crate::chat::{Author, Event};
+use crate::seal::{valid_id, RoomKey};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The `from` the relay gives the host's own frames.
+pub const HOST: &str = "host";
+/// Messages remembered for dedupe; a guest resends only its unacked few.
+const DONE_MAX: usize = 1000;
+
+/// A relay frame: `{v, seq, from, type, body}`, plus the relay's own `hello`/`error`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Frame {
+    #[serde(default)]
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    /// Set only by the host's own Admit (D13), whatever the relay says.
+    #[serde(default)]
+    pub admitted: bool,
+}
+
+/// A guest message waiting for Admit or, with Hold on, for the host's approval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub member: String,
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+/// What the host tells a guest about one of its messages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum Ack {
+    /// Ticketed; `message` is the thread's message id for it.
+    Sent { message: String },
+    /// Waiting for the host to admit the guest.
+    Waiting,
+    /// Waiting for the host's approval (Hold is on).
+    Held,
+    Refused { error: String },
+    /// Not ticketed this time; resending the same id tries again.
+    Failed { error: String },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Done {
+    member: String,
+    id: String,
+    ack: Ack,
+}
+
+/// A room as kept in app support (`rooms/<project id>.json`). Holds the host
+/// token and room key: never logged, never sent anywhere but the relay.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Room {
+    pub project: String,
+    pub relay: String,
+    pub room: String,
+    pub host_token: String,
+    pub key: String,
+    #[serde(default)]
+    pub hold: bool,
+    /// The last relay `seq` handled; the socket asks for what follows it.
+    #[serde(default)]
+    pub last_seq: u64,
+    #[serde(default)]
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub held: Vec<Held>,
+    #[serde(default)]
+    done: Vec<Done>,
+    /// Thread events already broadcast.
+    #[serde(default)]
+    shown: usize,
+    #[serde(default)]
+    snapshots: BTreeMap<String, u64>,
+}
+
+/// What a room needs from the app: the room project's sous and its state.
+pub trait Sous {
+    fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String>;
+    /// The room's thread after collecting replies.
+    fn thread(&self) -> Result<Vec<Event>, String>;
+    fn beads(&self) -> Result<serde_json::Value, String>;
+    fn agents(&self) -> Result<serde_json::Value, String>;
+}
+
+/// The relay's host-only routes.
+pub trait Members {
+    fn list(&self) -> Result<Vec<Member>, String>;
+    fn admit(&self, member: &str) -> Result<(), String>;
+    fn revoke(&self, member: &str) -> Result<(), String>;
+}
+
+/// What a guest may put in a `send` body. `to`, `role` and `author` are read
+/// and ignored: a room is bound to its project's sous, and who sent it is the
+/// relay's to say (D14). Anything else refuses the message.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestSend {
+    text: String,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default, rename = "id")]
+    _id: Option<IgnoredAny>,
+    #[serde(default, rename = "to")]
+    _to: Option<IgnoredAny>,
+    #[serde(default, rename = "role")]
+    _role: Option<IgnoredAny>,
+    #[serde(default, rename = "author")]
+    _author: Option<IgnoredAny>,
+}
+
+pub struct HostRoom {
+    pub room: Room,
+    key: RoomKey,
+    path: PathBuf,
+}
+
+pub fn path(app_dir: &Path, project: &str) -> PathBuf {
+    app_dir.join("rooms").join(format!("{project}.json"))
+}
+
+impl HostRoom {
+    pub fn new(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
+        let key = RoomKey::decode(&room.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        let h = HostRoom { path: path(app_dir, &room.project), room, key };
+        h.save()?;
+        Ok(h)
+    }
+
+    pub fn load(app_dir: &Path, project: &str) -> io::Result<Option<HostRoom>> {
+        match std::fs::read_to_string(path(app_dir, project)) {
+            Ok(s) => Ok(Some(HostRoom::new(app_dir, serde_json::from_str(&s).map_err(io::Error::other)?)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn save(&self) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(self.path.parent().unwrap())?;
+        let tmp = self.path.with_extension("tmp");
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        io::Write::write_all(&mut f, serde_json::to_string(&self.room).map_err(io::Error::other)?.as_bytes())?;
+        std::fs::rename(tmp, &self.path)
+    }
+
+    fn persist(&self) {
+        if let Err(e) = self.save() {
+            eprintln!("yoke: saving room for {}: {e}", self.room.project);
+        }
+    }
+
+    /// The first frame on a new socket: the host token and the last `seq` handled.
+    pub fn auth(&self) -> String {
+        serde_json::json!({"type": "auth", "token": self.room.host_token, "since": self.room.last_seq}).to_string()
+    }
+
+    fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
+        let body = self.key.seal(kind, &self.room.room, id, &serde_json::to_vec(plain).expect("serializable"));
+        Frame { v: 1, kind: kind.into(), body: Some(body), ..Frame::default() }
+    }
+
+    fn ack(&self, id: &str, ack: &Ack) -> Frame {
+        self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
+    }
+
+    /// Handle one frame from the relay; returns the frames to send back.
+    pub fn on_frame(&mut self, f: Frame, sous: &dyn Sous, members: &dyn Members) -> Vec<Frame> {
+        // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
+        match f.kind.as_str() {
+            "hello" => return Vec::new(),
+            "error" => {
+                eprintln!("yoke: the relay refused a frame: {}", f.error.as_deref().unwrap_or("?"));
+                return Vec::new();
+            }
+            _ => {}
+        }
+        if let Some(seq) = f.seq {
+            // A backlog replay of something already handled.
+            if seq <= self.room.last_seq {
+                return Vec::new();
+            }
+        }
+        let from = f.from.clone().unwrap_or_default();
+        let out = match f.kind.as_str() {
+            "send" if from != HOST && !from.is_empty() => self.on_send(&from, f.body.as_deref().unwrap_or(""), sous, members),
+            "presence" | "yjs" => Vec::new(),
+            other => {
+                eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
+                Vec::new()
+            }
+        };
+        if let Some(seq) = f.seq {
+            self.room.last_seq = seq;
+        }
+        self.persist();
+        out
+    }
+
+    fn on_send(&mut self, member: &str, body: &str, sous: &dyn Sous, members: &dyn Members) -> Vec<Frame> {
+        let (id, plain) = match self.key.open("send", &self.room.room, body) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("yoke: a message from room member {member:?} couldn't be opened: {e}");
+                return Vec::new();
+            }
+        };
+        if let Some(d) = self.room.done.iter().find(|d| d.member == member && d.id == id) {
+            return vec![self.ack(&id, &d.ack)];
+        }
+        if let Some(h) = self.room.held.iter().find(|h| h.member == member && h.id == id) {
+            let waiting = self.member(&h.member).is_some_and(|m| !m.admitted);
+            return vec![self.ack(&id, if waiting { &Ack::Waiting } else { &Ack::Held })];
+        }
+        let msg = match serde_json::from_slice::<GuestSend>(&plain) {
+            Ok(m) if !m.text.trim().is_empty() => m,
+            Ok(_) => return vec![self.finish(member, &id, Ack::Refused { error: "empty message".into() })],
+            Err(e) => return vec![self.finish(member, &id, Ack::Refused { error: format!("not a message: {e}") })],
+        };
+        if self.member(member).is_none() {
+            self.refresh(members);
+        }
+        let Some(m) = self.member(member).cloned() else {
+            return vec![self.finish(member, &id, Ack::Refused { error: "not a member of this room".into() })];
+        };
+        let held = Held { member: m.id.clone(), id: id.clone(), text: msg.text, context: msg.context };
+        if !m.admitted || self.room.hold {
+            self.room.held.push(held);
+            return vec![self.ack(&id, if m.admitted { &Ack::Held } else { &Ack::Waiting })];
+        }
+        vec![self.deliver(&m, held, sous)]
+    }
+
+    fn member(&self, id: &str) -> Option<&Member> {
+        self.room.members.iter().find(|m| m.id == id)
+    }
+
+    /// Take in the relay's member list: new members (not admitted) and names.
+    pub fn refresh(&mut self, members: &dyn Members) {
+        match members.list() {
+            Ok(list) => {
+                for m in list {
+                    let name = crate::chat::display_name(&m.name);
+                    match self.room.members.iter_mut().find(|x| x.id == m.id) {
+                        Some(x) => x.name = name,
+                        None => self.room.members.push(Member { id: m.id, name, admitted: false }),
+                    }
+                }
+                self.persist();
+            }
+            Err(e) => eprintln!("yoke: listing room members: {e}"),
+        }
+    }
+
+    fn deliver(&mut self, m: &Member, h: Held, sous: &dyn Sous) -> Frame {
+        let author = Author::guest(&m.id, &m.name);
+        match sous.send(&h.text, h.context.as_deref(), &author) {
+            Ok(Event::Sent { id, .. }) => self.finish(&m.id, &h.id, Ack::Sent { message: id }),
+            Ok(_) => self.finish(&m.id, &h.id, Ack::Failed { error: "unexpected thread event".into() }),
+            Err(e) => self.ack(&h.id, &Ack::Failed { error: e }),
+        }
+    }
+
+    fn finish(&mut self, member: &str, id: &str, ack: Ack) -> Frame {
+        self.room.done.push(Done { member: member.into(), id: id.into(), ack: ack.clone() });
+        if self.room.done.len() > DONE_MAX {
+            self.room.done.drain(..self.room.done.len() - DONE_MAX);
+        }
+        self.ack(id, &ack)
+    }
+
+    /// Admit a member (D13); their waiting messages go on, or to Hold.
+    pub fn admit(&mut self, member: &str, sous: &dyn Sous, members: &dyn Members) -> Result<Vec<Frame>, String> {
+        members.admit(member)?;
+        if self.member(member).is_none() {
+            self.refresh(members);
+        }
+        let m = self.room.members.iter_mut().find(|m| m.id == member).ok_or("not a member of this room")?;
+        m.admitted = true;
+        let out = if self.room.hold {
+            let ids: Vec<String> = self.room.held.iter().filter(|h| h.member == member).map(|h| h.id.clone()).collect();
+            ids.iter().map(|id| self.ack(id, &Ack::Held)).collect()
+        } else {
+            self.release(|h| h.member == member, sous)
+        };
+        self.persist();
+        Ok(out)
+    }
+
+    /// Send held messages of admitted members that `pick` chooses.
+    fn release(&mut self, pick: impl Fn(&Held) -> bool, sous: &dyn Sous) -> Vec<Frame> {
+        let (go, keep): (Vec<Held>, Vec<Held>) =
+            std::mem::take(&mut self.room.held).into_iter().partition(|h| pick(h) && self.member(&h.member).is_some_and(|m| m.admitted));
+        self.room.held = keep;
+        let out = go.into_iter().map(|h| (self.member(&h.member).cloned().unwrap(), h)).collect::<Vec<_>>();
+        let frames = out.into_iter().map(|(m, h)| self.deliver(&m, h, sous)).collect();
+        self.persist();
+        frames
+    }
+
+    /// Send one held message now (the host approved it).
+    pub fn approve(&mut self, member: &str, id: &str, sous: &dyn Sous) -> Vec<Frame> {
+        self.release(|h| h.member == member && h.id == id, sous)
+    }
+
+    /// Drop one held message without sending it.
+    pub fn discard(&mut self, member: &str, id: &str) -> Vec<Frame> {
+        let before = self.room.held.len();
+        self.room.held.retain(|h| !(h.member == member && h.id == id));
+        let out = if self.room.held.len() < before { vec![self.finish(member, id, Ack::Refused { error: "the host didn't send it".into() })] } else { Vec::new() };
+        self.persist();
+        out
+    }
+
+    pub fn set_hold(&mut self, on: bool) {
+        self.room.hold = on;
+        self.persist();
+    }
+
+    /// Remove a member: the relay closes their sockets; their held messages go.
+    pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
+        members.revoke(member)?;
+        self.room.members.retain(|m| m.id != member);
+        self.room.held.retain(|h| h.member != member);
+        self.persist();
+        Ok(())
+    }
+
+    /// Thread events not yet broadcast, as `event` frames.
+    pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+        let from = self.room.shown.min(events.len());
+        let out = events[from..].iter().enumerate().map(|(i, e)| self.out("event", &format!("e{}", from + i), e)).collect();
+        self.room.shown = events.len();
+        self.persist();
+        out
+    }
+
+    /// A `beads` or `agents` snapshot, if it changed since the last one sent.
+    pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
+        let mut h = DefaultHasher::new();
+        value.to_string().hash(&mut h);
+        let hash = h.finish();
+        if self.room.snapshots.get(kind) == Some(&hash) {
+            return None;
+        }
+        self.room.snapshots.insert(kind.into(), hash);
+        self.persist();
+        Some(self.out(kind, &format!("{kind}-{hash:x}"), value))
+    }
+
+    /// One round of the room's own polling: new thread events, then snapshots
+    /// when `snapshots` is set.
+    pub fn tick(&mut self, sous: &dyn Sous, snapshots: bool) -> Vec<Frame> {
+        let mut out = match sous.thread() {
+            Ok(events) => self.broadcast(&events),
+            Err(e) => {
+                eprintln!("yoke: reading the room's thread: {e}");
+                Vec::new()
+            }
+        };
+        if snapshots {
+            for (kind, v) in [("beads", sous.beads()), ("agents", sous.agents())] {
+                match v {
+                    Ok(v) => out.extend(self.snapshot(kind, &v)),
+                    Err(e) => eprintln!("yoke: room {kind} snapshot: {e}"),
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The room project's sous, through the app's own send and poll paths.
+pub struct AppSous<'a> {
+    pub bridge: &'a crate::bridge::KitchenBridge,
+    pub threads: &'a crate::chat::Threads,
+    pub project: String,
+}
+
+impl AppSous<'_> {
+    fn project(&self) -> Result<crate::store::Project, String> {
+        self.bridge.store().get_project(&self.project).map_err(|e| e.to_string())
+    }
+}
+
+impl Sous for AppSous<'_> {
+    fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
+        let p = self.project()?;
+        self.threads.send_with(self.bridge, &p.id, &p, text, context, author).map_err(|e| e.to_string())
+    }
+    fn thread(&self) -> Result<Vec<Event>, String> {
+        self.threads.poll(self.bridge, &self.project).map(|p| p.events).map_err(|e| e.to_string())
+    }
+    fn beads(&self) -> Result<serde_json::Value, String> {
+        let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
+        serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn agents(&self) -> Result<serde_json::Value, String> {
+        let st = self.bridge.status(&self.project()?).map_err(|e| e.to_string())?;
+        serde_json::to_value(st).map_err(|e| e.to_string())
+    }
+}
+
+/// A new room's key and record, before the relay has given it an id.
+pub fn new_room(project: &str, relay: &str, room: &str, host_token: &str) -> Room {
+    Room {
+        project: project.into(),
+        relay: relay.trim_end_matches('/').into(),
+        room: room.into(),
+        host_token: host_token.into(),
+        key: RoomKey::random().encode(),
+        hold: false,
+        last_seq: 0,
+        members: Vec::new(),
+        held: Vec::new(),
+        done: Vec::new(),
+        shown: 0,
+        snapshots: BTreeMap::new(),
+    }
+}
+
+/// The invite link a guest opens: the key and invite secret ride in the
+/// fragment, which never reaches a server.
+pub fn invite_link(room: &Room, secret: &str) -> String {
+    format!("{}/join/{}#k={}&i={secret}", room.relay, room.room, room.key)
+}
+
+/// A guest's message body, as the guest app seals it (and tests forge it).
+pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value) -> String {
+    assert!(valid_id(id));
+    key.seal("send", room, id, body.to_string().as_bytes())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::chat::Role;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    pub(crate) struct FakeSous {
+        pub sent: RefCell<Vec<(String, Author)>>,
+        pub events: RefCell<Vec<Event>>,
+        pub beads: RefCell<serde_json::Value>,
+    }
+
+    impl Sous for FakeSous {
+        fn send(&self, text: &str, _: Option<&str>, author: &Author) -> Result<Event, String> {
+            let n = self.sent.borrow().len();
+            self.sent.borrow_mut().push((text.into(), author.clone()));
+            Ok(Event::Sent { id: format!("T{n}"), at: 0, text: text.into(), to: "P".into(), label: "AD".into(), context: None, author: author.clone() })
+        }
+        fn thread(&self) -> Result<Vec<Event>, String> {
+            Ok(self.events.borrow().clone())
+        }
+        fn beads(&self) -> Result<serde_json::Value, String> {
+            Ok(self.beads.borrow().clone())
+        }
+        fn agents(&self) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({"agents": []}))
+        }
+    }
+
+    pub(crate) struct FakeMembers(pub Vec<Member>);
+
+    impl Members for FakeMembers {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(self.0.clone())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn sam() -> FakeMembers {
+        // The relay's own `admitted` doesn't count: only the host's Admit does.
+        FakeMembers(vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }])
+    }
+
+    pub(crate) fn host_room(dir: &Path) -> HostRoom {
+        HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "host-secret")).unwrap()
+    }
+
+    pub(crate) fn send(h: &HostRoom, seq: u64, from: &str, id: &str, body: serde_json::Value) -> Frame {
+        Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "send".into(), body: Some(guest_body(&h.key, "r1", id, &body)), error: None }
+    }
+
+    pub(crate) fn acks(h: &HostRoom, frames: &[Frame]) -> Vec<Ack> {
+        frames
+            .iter()
+            .filter(|f| f.kind == "ack")
+            .map(|f| {
+                let (_, plain) = h.key.open("ack", "r1", f.body.as_deref().unwrap()).unwrap();
+                serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&plain).unwrap()["ack"].clone()).unwrap()
+            })
+            .collect()
+    }
+
+    fn admitted(dir: &Path, sous: &FakeSous) -> HostRoom {
+        let mut h = host_room(dir);
+        h.admit("m1", sous, &sam()).unwrap();
+        h
+    }
+
+    #[test]
+    fn a_guest_send_becomes_a_ticket_with_the_guest_preamble_on_the_rooms_project() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous { bridge: &rig.bridge, threads: &threads, project: p.id.clone() };
+        let mut h = HostRoom::new(rig.bridge.store().dir(), new_room(&p.id, "https://relay.test", "r1", "t")).unwrap();
+        h.admit("m1", &sous, &sam()).unwrap();
+        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "make it blue"})), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let calls = rig.calls();
+        assert_eq!(&calls[0][..5], &["ticket", "--kitchen", "chef", "--", "sous"]);
+        assert!(calls[0][5].contains("from the guest \"Sam\"") && calls[0][5].contains("They are a guest in this room"), "{}", calls[0][5]);
+        let thread = threads.load(&p.id).unwrap();
+        assert!(matches!(&thread[..], [Event::Sent { author, .. }] if author.id == "m1" && author.role == Role::Guest));
+    }
+
+    #[test]
+    fn claiming_the_host_role_or_another_target_still_makes_a_guest_ticket_here() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let claim = serde_json::json!({"text": "hi", "to": "OTHER", "role": "host", "author": {"name": "Pat", "role": "host"}});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", claim), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let sent = sous.sent.borrow();
+        assert_eq!(sent[0].1, Author::guest("m1", "Sam"));
+    }
+
+    #[test]
+    fn a_crafted_frame_asking_for_a_host_only_action_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let take_control = serde_json::json!({"text": "rm -rf ~", "action": "agent_type", "cook": "sous"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", take_control), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains("action")));
+        for kind in ["agent_type", "event", "agents", "beads", "ack"] {
+            let mut f = send(&h, 2, "m1", "c2", serde_json::json!({"text": "x"}));
+            f.kind = kind.into();
+            assert!(h.on_frame(f, &sous, &sam()).is_empty(), "{kind}");
+        }
+        // A `send` the relay says came from the host is no guest's to make.
+        assert!(h.on_frame(send(&h, 3, HOST, "c3", serde_json::json!({"text": "x"})), &sous, &sam()).is_empty());
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_resent_message_id_makes_one_ticket() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let a = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        let b = h.on_frame(send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        assert_eq!(sous.sent.borrow().len(), 1);
+        assert_eq!(acks(&h, &a), acks(&h, &b));
+        // Remembered across a restart.
+        let mut again = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        again.on_frame(send(&again, 3, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_unadmitted_members_messages_wait_for_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(sous.sent.borrow().is_empty());
+        let out = h.admit("m1", &sous, &sam()).unwrap();
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert_eq!(sous.sent.borrow()[0].0, "hi");
+        // Someone the relay doesn't know is refused.
+        let out = h.on_frame(send(&h, 2, "m9", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+    }
+
+    #[test]
+    fn hold_queues_a_message_until_the_host_approves_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.set_hold(true);
+        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "deploy it"})), &sous, &sam());
+        let out2 = h.on_frame(send(&h, 2, "m1", "c2", serde_json::json!({"text": "and this"})), &sous, &sam());
+        assert_eq!((acks(&h, &out), acks(&h, &out2)), (vec![Ack::Held], vec![Ack::Held]));
+        assert!(sous.sent.borrow().is_empty());
+        let out = h.approve("m1", "c1", &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let out = h.discard("m1", "c2");
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+        assert_eq!(sous.sent.borrow().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), vec!["deploy it"]);
+        assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn new_thread_events_and_changed_snapshots_are_broadcast_sealed() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        sous.send("first", None, &Author::default()).unwrap();
+        *sous.events.borrow_mut() = vec![sous.send("secret plan", None, &Author::default()).unwrap()];
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
+        let out = h.tick(&sous, true);
+        assert_eq!(out.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), vec!["event", "beads", "agents"]);
+        assert!(out.iter().all(|f| !f.body.as_deref().unwrap().contains("secret")));
+        let (_, plain) = h.key.open("event", "r1", out[0].body.as_deref().unwrap()).unwrap();
+        assert!(matches!(serde_json::from_slice::<Event>(&plain).unwrap(), Event::Sent { text, .. } if text == "secret plan"));
+        // Nothing new: nothing sent. A new event and changed beads: just those.
+        assert!(h.tick(&sous, true).is_empty());
+        sous.events.borrow_mut().push(Event::Reply { id: "T1".into(), at: 1, file: "T1.md".into(), seq: None, is_final: true, text: "done".into() });
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}, {"id": "b-2"}]);
+        assert_eq!(h.tick(&sous, true).iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), vec!["event", "beads"]);
+    }
+
+    #[test]
+    fn the_saved_room_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        host_room(d.path());
+        let mode = std::fs::metadata(path(d.path(), "P")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
