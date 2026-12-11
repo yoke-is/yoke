@@ -12,7 +12,7 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
 // browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; turns: number }>();
+const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; mine: number }>();
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -22,8 +22,9 @@ export function chatView(p: Project): HTMLElement {
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
-  const sentNew = turns.length > s.turns && isMine(turns[turns.length - 1], chat.viewer);
-  s.turns = turns.length;
+  const mine = turns.filter((t) => isMine(t, chat.viewer)).length;
+  const sentNew = mine > s.mine;
+  s.mine = mine;
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), facts(p), ...turns.map((t) => turn(p, t, known)), sendProblem(p)));
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
@@ -35,7 +36,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, top: 0, atBottom: true, turns: 0 };
+    const made = { el, top: 0, atBottom: true, mine: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -93,14 +94,14 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "working") f.append(working(t, target));
-  // Asking again resends as the viewer, so only for their own messages.
-  else if (wait === "slow" && mine) {
+  else if (wait === "slow") {
     f.append(
       h(
         "div",
         { class: "working slow" },
         `No answer from ${t.label} after 10 minutes.`,
-        withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)),
+        // Asking again resends as the viewer, so only for their own messages.
+        mine ? withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)) : null,
       ),
     );
   }
