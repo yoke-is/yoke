@@ -51,16 +51,20 @@ export function afterCheck(current: UpdateState, manual: boolean, outcome: Outco
   return { phase: "done", manual: shown, outcome };
 }
 
-/** Whether a background check is due: `every` has passed since the last check, or the timer
- *  stalled for several ticks, which means the Mac slept and has just woken. */
-export function checkDue(now: number, lastCheck: number, lastTick: number, every: number, tick: number): boolean {
-  return now - lastCheck >= every || now - lastTick > 3 * tick;
+/** Whether the timer stalled for several ticks, which means the Mac slept and has just woken. */
+export function woke(now: number, lastTick: number, tick: number): boolean {
+  return now - lastTick > 3 * tick;
 }
 
-/** The "last check" to record after the `failures`-th automatic check in a row fails, so the
- *  next one comes `retry` later rather than a whole interval (just after a wake, the network
- *  may not be back yet). From the fourth, the full interval, so a broken release isn't
- *  downloaded every few minutes. */
+/** Whether a background check is due: `every` has passed since the last check, or a wake. */
+export function checkDue(now: number, lastCheck: number, lastTick: number, every: number, tick: number): boolean {
+  return now - lastCheck >= every || woke(now, lastTick, tick);
+}
+
+/** The "last check" to record after the `failures`-th automatic check in a row fails (counted
+ *  afresh from each wake), so the next one comes `retry` later rather than a whole interval:
+ *  just after a wake, the network may not be back yet. From the fourth, the full interval, so
+ *  a broken release isn't downloaded every few minutes. */
 export function failedCheckBase(now: number, every: number, retry: number, failures: number): number {
   return failures > 3 ? now : now - every + Math.min(retry, every);
 }

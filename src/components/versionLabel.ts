@@ -4,7 +4,7 @@
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { afterCheck, checkDue, failedCheckBase, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+import { afterCheck, checkDue, failedCheckBase, promptFor, woke, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 const updates = { version: "", state: { phase: "idle" } as UpdateState, lastCheck: 0, failures: 0, dismissed: null as string | null };
 
@@ -30,8 +30,8 @@ export async function checkForUpdate(manual: boolean) {
   } catch (e) {
     outcome = { kind: "error", message: message(e) };
   }
-  updates.failures = outcome.kind === "error" ? updates.failures + 1 : 0;
-  if (!manual && outcome.kind === "error") updates.lastCheck = failedCheckBase(Date.now(), schedule.check_ms, 5 * 60_000, updates.failures);
+  if (outcome.kind !== "error") updates.failures = 0;
+  else if (!manual) updates.lastCheck = failedCheckBase(Date.now(), schedule.check_ms, 5 * 60_000, ++updates.failures);
   updates.state = afterCheck(updates.state, manual, outcome);
   render();
 }
@@ -72,6 +72,7 @@ export async function startUpdates() {
   setInterval(async () => {
     const now = Date.now();
     const due = checkDue(now, updates.lastCheck, lastTick, schedule.check_ms, tick);
+    if (woke(now, lastTick, tick)) updates.failures = 0;
     lastTick = now;
     if (due && (await autoOn())) await checkForUpdate(false);
   }, tick);
