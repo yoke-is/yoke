@@ -53,11 +53,9 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
     expect(chat.blocked.get("p")).toBe(1);
     // A board that can no longer be read doesn't keep claiming blocked tasks.
-    let fail = true;
-    answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => (fail ? Promise.reject({ kind: "failed", message: "bd broke" }) : beads));
+    answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)?.color).toBe("green");
-    fail = false;
+    expect([lightOf(p)?.color, chat.blocked.has("p")]).toEqual(["green", false]);
   });
 
   it("says a kitchen's agents are shared when another project uses the same kitchen", () => {
