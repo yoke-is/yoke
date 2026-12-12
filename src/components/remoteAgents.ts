@@ -1,12 +1,14 @@
 // The agents panel's Remote group: other Macs' agents, shown in every project.
 // Opening one shows its chat, as selecting a project does.
 
-import { call, loadProjects, removeProject, select, showNotice, state } from "../app";
+import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
 import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, type Project, type UiError } from "../logic";
+import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
+import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 
 /** Remote agents other than `here`, under a Remote heading; null when there are none. */
@@ -27,16 +29,19 @@ function remoteRow(r: Project): HTMLElement {
   const open = withContext(button(r.name, () => select(r.id), "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
   open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
   const host = state.role !== "guest";
+  // Renamed here because the sidebar, where projects are renamed, doesn't list it.
+  const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   return h(
     "li",
     { class: `agent ${sous ? agentTone(sous) : "idle"}` },
     mark,
-    h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
-    host
+    host && !renaming
       ? h(
           "span",
           { class: "hover-acts" },
+          withContext(button("Rename", () => setMode({ kind: "rename", id: r.id }), "link"), controlContext(`Rename ${r.name}`)),
           toProject(r),
           // The sidebar doesn't list it, so forgetting it is here.
           trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)),

@@ -22,6 +22,9 @@
 .agent.idle .name { font-weight: 500; }
 .agent .name:hover { background: rgba(21, 20, 15, 0.06); }
 .agent-rename input { width: 120px; font: inherit; font-style: normal; color: var(--ink); padding: 1px 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); }
+/* A Remote row being renamed: the sidebar's rename form, in the name's cell and looking like .agent-rename. */
+.agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
+.agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
