@@ -97,15 +97,27 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
   row.append(modes, toggle, spacer, sendBtn);
-  const liveEl = el("div", "vc-live");
-  box.append(text, liveEl, row);
+  // The words still being transcribed, drawn after the draft's last character: a layer over the
+  // textarea with the same font and wrapping holds an invisible copy of the draft, then the words.
+  const field = el("div", "vc-field");
+  const ghost = el("div", "vc-ghost", { "aria-hidden": "true" });
+  const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
+  const liveEl = ghost.appendChild(el("span", "vc-interim"));
+  field.append(text, ghost);
+  box.append(field, row);
   root.append(listen, bannerEl, box);
 
   let disabled = false;
 
   const autosize = () => {
     text.style.height = "auto";
+    text.style.paddingBottom = ghost.style.paddingBottom = "";
+    // Room under the draft for live words that wrap past it, so the box grows and scrolls to them.
+    const extra = Math.max(0, ghost.scrollHeight - text.scrollHeight);
+    if (extra) text.style.paddingBottom = ghost.style.paddingBottom = `calc(6px + ${extra}px)`;
     text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
+    if (liveEl.textContent) text.scrollTop = text.scrollHeight;
+    ghost.scrollTop = text.scrollTop;
   };
 
   const inFront = () => !document.hidden && document.hasFocus();
@@ -128,8 +140,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
     stateText.textContent = bar.caption;
-    liveEl.textContent = v.interim;
-    liveEl.hidden = !v.interim;
+    const live = v.interim && text.value && !/\s$/.test(text.value) ? ` ${v.interim}` : v.interim;
+    if (ghostDraft.textContent !== text.value || liveEl.textContent !== live) {
+      ghostDraft.textContent = text.value;
+      liveEl.textContent = live;
+      autosize();
+    }
     text.classList.toggle("vc-hush", !!v.interim);
     hintEl.textContent = bar.hint ?? "";
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
@@ -167,6 +183,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.disabled = disabled;
   }
 
+  text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
   text.addEventListener("input", () => {
     autosize();
     controller.typed(text.value);
