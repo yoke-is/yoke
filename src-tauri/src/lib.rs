@@ -6,6 +6,7 @@ pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
+pub mod capture;
 pub mod chat;
 pub mod devserver;
 pub mod exec;
@@ -41,6 +42,11 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // Attaching reads the host's files and screen.
+    "chat_attach",
+    "screenshot_access",
+    "screenshot_take",
+    "screenshot_open_settings",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -996,6 +1002,49 @@ async fn agent_hire(
     .await
 }
 
+/// Make a file the person picked readable by `id`'s agents; returns where they can read it.
+#[tauri::command]
+async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+    blocking(&b, move |b| {
+        Ok(capture::attach(
+            b,
+            &b.store().get_project(&id)?,
+            std::path::Path::new(&path),
+        )?)
+    })
+    .await
+}
+
+/// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
+#[tauri::command]
+fn screenshot_access() -> &'static str {
+    capture::screen_access()
+}
+
+/// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
+#[tauri::command]
+async fn screenshot_take() -> R<Option<String>> {
+    tauri::async_runtime::spawn_blocking(capture::take_screenshot)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map(|p| p.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn screenshot_open_settings() -> R<()> {
+    tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
 #[tauri::command]
 async fn agent_paste_image(
@@ -1202,6 +1251,10 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            chat_attach,
+            screenshot_access,
+            screenshot_take,
+            screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
     builder

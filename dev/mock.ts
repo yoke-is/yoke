@@ -16,6 +16,7 @@ const unreachable = params.has("unreachable");
 const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
+let shots = 0;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
@@ -450,7 +451,20 @@ mockIPC(async (cmd, args) => {
       return { state: "hired" };
     }
     case "plugin:dialog|open":
+      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    // ?noscreen: Yoke hasn't been given Screen Recording yet.
+    case "screenshot_access":
+      return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+    case "screenshot_take":
+      localStorage.setItem("yoke.mock.screenGranted", "1");
+      return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
+    case "screenshot_open_settings":
+      return null;
+    case "chat_attach": {
+      const path = String(a.path);
+      return { path, name: path.split("/").pop() };
+    }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
