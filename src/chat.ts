@@ -69,10 +69,11 @@ const loadingBeads = new Set<string>();
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
-export async function loadBeadIds(projectId: string) {
+/** False when the read failed; a read asked for while one runs is left to that one's repeat. */
+export async function loadBeadIds(projectId: string): Promise<boolean> {
   if (loadingBeads.has(projectId)) {
     beadsAgain.add(projectId);
-    return;
+    return true;
   }
   loadingBeads.add(projectId);
   try {
@@ -82,8 +83,10 @@ export async function loadBeadIds(projectId: string) {
     chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
     chat.beadClaims.set(projectId, claimsOf(beads));
     render();
+    return true;
   } catch {
     /* no beads (yet): replies show plain ids */
+    return false;
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
