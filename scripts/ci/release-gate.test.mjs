@@ -66,7 +66,8 @@ describe("evaluate", () => {
   it("has nothing to ask of a release with only chores and the version bump", () => {
     const r = evaluate({ ...base, commits: [chore, bump], docsCommits: [], featuresCommits: [], changelogHtml: "" });
     expect([r.blocked, r.gaps]).toEqual([false, []]);
-    expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none/);
+    expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none\n\nNothing for the docs, the Features page or the changelog to catch up with\./);
+    expect(r.report).not.toMatch(/NOT CHECKED|WARNING ONLY/);
   });
 });
 

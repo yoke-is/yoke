@@ -64,6 +64,11 @@ export function parseWaivers(values) {
 // warning, or blocking), the report text, and whether the release is blocked.
 export function evaluate({ since, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
+  if (!visible.length) {
+    const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
+      "Nothing for the docs, the Features page or the changelog to catch up with.", "", "Release gate passed."].join("\n");
+    return { gaps: [], blocked: false, report };
+  }
   const gaps = [];
   if (visible.length) {
     if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
@@ -96,7 +101,7 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
 
 // ---- Gathering the facts ----------------------------------------------------------------------------------
 
-const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
 const gh = (args) => run("gh", args);
 
 // yoke-site commits on main since DATE touching any of PATHS, as "sha7 subject", newest first.
@@ -137,6 +142,14 @@ async function main(argv) {
   since ||= git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).trim();
   const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
   const commits = readRange(git, `${since}..HEAD`);
+  // With nothing user-visible there is nothing to look up, so a release of chores doesn't
+  // depend on yoke.is or the site repo answering.
+  if (!commits.some((c) => !choreReason(c))) {
+    const result = evaluate({ since, commits, waivers });
+    console.log(result.report);
+    if (log) writeFileSync(log, result.report + "\n");
+    return 0;
+  }
   let res;
   try {
     res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
