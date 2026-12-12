@@ -1,0 +1,40 @@
+name: Changelog health
+
+# Daily: fails if a commit on main older than 2 hours is in neither yoke.is/changelog nor its skip
+# list, so a changelog that stopped updating (an expired key, an outage) shows up as a red run rather
+# than going quiet. Makes no model call. Off, green, until changelog sync has both of its secrets.
+on:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Every commit on main is in the changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check secrets
+        id: secrets
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ] && [ -n "$CHANGELOG_TOKEN" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Changelog health is off until changelog sync's secrets are set."; echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          fetch-depth: 600
+      - uses: actions/setup-node@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          node-version: 22
+      - name: Check
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+        run: node scripts/changelog/build-changelog.mjs --check
