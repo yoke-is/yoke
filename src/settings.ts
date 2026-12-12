@@ -101,7 +101,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   let replacementSaves: Promise<void> = Promise.resolve();
   const saveReplacements = () => {
     const rows = (replacements ?? []).filter((r) => r.heard.trim()).map((r) => ({ ...r }));
-    replacementSaves = replacementSaves.then(() => save(() => call("set_replacements", { rows }), "Saved text replacements."));
+    replacementSaves = replacementSaves.catch(() => {}).then(() => save(() => call("set_replacements", { rows }), "Saved text replacements."));
   };
   const drawReplacements = () => {
     replacementRows.replaceChildren(
