@@ -303,8 +303,25 @@ describe("remote agents", () => {
       input.value = "  Pool House  ";
       form.requestSubmit();
       expect(app.renameProject).toHaveBeenCalledWith("ph", "Pool House", "");
+
+      // A subtitle the row doesn't show is kept; Escape renames nothing.
+      vi.mocked(app.renameProject).mockClear();
+      app.state.projects = [p, { ...ph, subtitle: "the iMac" }, repo];
+      const { dropForms } = await import("./forms");
+      dropForms();
+      const again = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      again.querySelector("input")!.value = "Pool";
+      again.requestSubmit();
+      expect(app.renameProject).toHaveBeenCalledWith("ph", "Pool", "the iMac");
+      vi.mocked(app.renameProject).mockClear();
+      dropForms();
+      const cancel = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
+      expect(app.renameProject).not.toHaveBeenCalled();
     } finally {
       app.state.mode = { kind: "view" };
+      app.state.projects = [p, ph, repo];
     }
   });
 

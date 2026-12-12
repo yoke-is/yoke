@@ -35,7 +35,7 @@ function remoteRow(r: Project): HTMLElement {
     "li",
     { class: `agent ${sous ? agentTone(sous) : "idle"}` },
     mark,
-    renaming ? cachedForm(`rename:${r.id}`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
     host && !renaming
       ? h(
