@@ -1152,12 +1152,8 @@ async fn agent_type(
 #[tauri::command]
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
-        Ok(agents::clock_out(
-            b,
-            &b.store().get_project(&id)?,
-            &cook,
-            warned,
-        )?)
+        agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
+        Ok(owners::retired(b.store(), &id, &cook)?)
     })
     .await
 }
@@ -1182,9 +1178,7 @@ async fn agent_hire(
             account.as_deref(),
         )?;
         if hire == agents::Hire::Hired {
-            if let Some(who) = owners::current(b) {
-                owners::hired(b.store(), &id, &name, who)?;
-            }
+            owners::hired(b.store(), &id, &name, owners::current(b))?;
         }
         Ok(hire)
     })
