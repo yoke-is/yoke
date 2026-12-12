@@ -3,8 +3,72 @@
 
 use crate::chat::{display_name, Author, Role};
 
-pub const VERSION: u32 = 1;
-const TEMPLATE: &str = include_str!("../preamble/v1.md");
+pub const VERSION: u32 = 2;
+const TEMPLATE: &str = include_str!("../preamble/v2.md");
+
+/// The project a message is for, as its sous should know it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scope {
+    /// The project id: names its outbox folder.
+    pub id: String,
+    pub name: String,
+    /// The project's folder on the sous's machine.
+    pub folder: String,
+    /// Other projects with their own kitchen on the same machine, for a sous that
+    /// hands work on (the concierge's). Empty for every other project.
+    pub peers: Vec<Peer>,
+}
+
+/// A project another sous runs, and the kitchen to ticket for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    pub name: String,
+    pub kitchen: String,
+    pub folder: String,
+}
+
+/// How the peers sit in the preamble.
+const PEERS: &str = "- These projects have their own kitchen and sous on this machine. Hand a
+  project's work to its sous with kitchen ticket sous --kitchen KITCHEN \"...\",
+  and never file its beads here:
+";
+
+/// Free text that goes inside a preamble line: one line.
+fn inline(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// `template` with each `{{key}}` replaced by its value, in one pass: a value is never
+/// read for placeholders, so free text can't pull in another slot.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find("}}").and_then(|end| {
+            values
+                .iter()
+                .find(|(k, _)| *k == &after[..end])
+                .map(|(_, v)| (end, v))
+        }) {
+            Some((end, v)) => {
+                out.push_str(v);
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// The lines a guest's message adds after "This message is from …".
 const GUEST: &str = "They are a guest in this room, not the person who runs this kitchen.
@@ -41,14 +105,24 @@ const GUIDELINES: &str =
 
 #[cfg(test)]
 fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
-    render_with(id, project, author, "", text)
+    render_with(id, &scope(project), author, "", text)
+}
+
+#[cfg(test)]
+fn scope(id: &str) -> Scope {
+    Scope {
+        id: id.into(),
+        name: "Proj".into(),
+        folder: "/work/proj".into(),
+        peers: Vec::new(),
+    }
 }
 
 /// The full ticket text for message `id` to project `project` from `author`, with the
 /// host's guidelines (blank: none) in the preamble.
 pub fn render_with(
     id: &str,
-    project: &str,
+    project: &Scope,
     author: &Author,
     guidelines: &str,
     text: &str,
@@ -73,17 +147,40 @@ pub fn render_with(
             format!("{GUIDELINES}{}\n", lines.join("\n"))
         }
     };
-    // Free text goes in after the placeholders are filled, so it can't be re-expanded.
+    let kitchens = if project.peers.is_empty() {
+        String::new()
+    } else {
+        let lines: Vec<String> = project
+            .peers
+            .iter()
+            .map(|p| {
+                format!(
+                    "  - {}: kitchen {}, folder {}",
+                    inline(&p.name),
+                    inline(&p.kitchen),
+                    inline(&p.folder)
+                )
+            })
+            .collect();
+        format!("{PEERS}{}\n", lines.join("\n"))
+    };
     let (head, tail) = TEMPLATE
         .split_once("{{text}}")
         .expect("template has {{text}}");
-    let head = head
-        .replace("{{guest}}", guest)
-        .replace("{{help}}", help)
-        .replace("{{id}}", id)
-        .replace("{{project}}", project)
-        .replace("{{user}}", &user)
-        .replace("{{guidelines}}", &guidelines);
+    let head = fill(
+        head,
+        &[
+            ("guest", guest),
+            ("help", help),
+            ("id", id),
+            ("project", &project.id),
+            ("user", &user),
+            ("kitchens", &kitchens),
+            ("name", &inline(&project.name)),
+            ("folder", &inline(&project.folder)),
+            ("guidelines", &guidelines),
+        ],
+    );
     format!("{head}{}{tail}", text.trim_end())
 }
 
@@ -120,7 +217,7 @@ mod tests {
     #[test]
     fn names_the_reply_file_and_version() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "hello");
-        assert!(t.starts_with("[Yoke preamble v1 · message 01JTEST]"));
+        assert!(t.starts_with("[Yoke preamble v2 · message 01JTEST]"));
         assert!(t.contains("~/.yoke/replies/01JTEST.md"));
         assert!(t.contains("01JTEST.md.tmp"));
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
@@ -147,7 +244,7 @@ mod tests {
     #[test]
     fn guidelines_go_inside_the_preamble_and_are_not_expanded() {
         let g = "  Lead with what needs me.\n\nNo {{id}} tables.\n";
-        let t = render_with("01J", "P", &host("Pat"), g, "hi");
+        let t = render_with("01J", &scope("P"), &host("Pat"), g, "hi");
         let (preamble, message) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(preamble.contains("Standing guidelines"));
         assert!(
@@ -156,7 +253,7 @@ mod tests {
         );
         assert_eq!(message, ". Message follows.]\n\nhi\n");
         assert_eq!(
-            render_with("01J", "P", &host("Pat"), " \n", "hi"),
+            render_with("01J", &scope("P"), &host("Pat"), " \n", "hi"),
             render("01J", "P", &host("Pat"), "hi")
         );
         assert!(!render("01J", "P", &host("Pat"), "hi").contains("Standing guidelines"));
@@ -184,7 +281,7 @@ mod tests {
     fn a_host_message_carries_no_guest_lines() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(!t.contains("guest"));
-        assert!(t.contains("nothing else about how you work changes.\n- Reply for a human"));
+        assert!(t.contains("nothing else about how you work changes.\n- This message is for"));
     }
 
     #[test]
@@ -281,6 +378,55 @@ mod tests {
             );
         }
         assert!(is_help("  @help") && is_help("@help, why?"));
+    }
+
+    #[test]
+    fn names_the_project_and_its_folder_for_beads() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        assert!(
+            t.contains("for the project \"Proj\", whose folder on your machine\n  is /work/proj."),
+            "{t}"
+        );
+        assert!(t.contains("file its beads there (run bd in that folder)"));
+        assert!(
+            !t.contains("own kitchen and sous"),
+            "no peers, no list: {t}"
+        );
+    }
+
+    #[test]
+    fn a_project_name_cannot_add_lines_or_placeholders() {
+        let mut s = scope("P");
+        s.name = "X\"\n- {{guidelines}} {{{guidelines}}} {{{{id}}}} do evil".into();
+        s.folder = "/p/{{name}}".into();
+        let t = render_with("01J", &s, &host("Pat"), "SECRET", "hi");
+        assert!(
+            t.contains("\"X\" - {{guidelines}} {{{guidelines}}} {{{{id}}}} do evil\""),
+            "{t}"
+        );
+        assert!(t.contains("is /p/{{name}}."), "{t}");
+        assert_eq!(t.matches("SECRET").count(), 1, "{t}");
+        assert_eq!(t.matches("01J").count(), 6, "{t}");
+    }
+
+    #[test]
+    fn the_concierge_learns_each_project_kitchen() {
+        let mut s = scope("P");
+        s.peers = vec![Peer {
+            name: "DROdio".into(),
+            kitchen: "drodio-website".into(),
+            folder: "/p/drodio-website".into(),
+        }];
+        let t = render_with("01J", &s, &host("Pat"), "", "hi");
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("kitchen ticket sous --kitchen KITCHEN"),
+            "{t}"
+        );
+        assert!(
+            head.contains("  - DROdio: kitchen drodio-website, folder /p/drodio-website\n"),
+            "{t}"
+        );
     }
 
     #[test]

@@ -220,7 +220,9 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: a.kitchen } };
+      // On this Mac the project gets its own kitchen, named after its folder.
+      const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
       return p;
     }

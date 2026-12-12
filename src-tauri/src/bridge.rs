@@ -554,9 +554,10 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
+        let scope = self.scope(project);
         let body = preamble::render_with(
             &id,
-            &project.id,
+            &scope,
             author,
             &guidelines,
             &preamble::with_context(context, text),
@@ -566,6 +567,18 @@ impl KitchenBridge {
             message_id: id,
             ticket: out.trim().to_string(),
         })
+    }
+
+    /// What the preamble tells the sous about the project it answers for.
+    fn scope(&self, project: &Project) -> preamble::Scope {
+        let projects = match self.store.load_projects() {
+            Ok(p) => p.unwrap_or_default(),
+            Err(e) => {
+                eprintln!("yoke: reading projects for the preamble: {e}");
+                Vec::new()
+            }
+        };
+        scope_of(project, &projects)
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
@@ -760,12 +773,18 @@ impl KitchenBridge {
         if project.folder.is_empty() {
             return Err(BridgeError::Invalid("project has no folder".into()));
         }
-        let out = self.run(
-            &project.kitchen.host,
-            Some(&project.folder),
-            &["bd".into(), "init".into()],
-            Duration::from_secs(60),
-        )?;
+        let host = &project.kitchen.host;
+        let bd = self.tool(host, "bd")?;
+        let script = format!(
+            "set -- {} {}\n{BD_INIT_SCRIPT}",
+            sh_quote(&project.folder),
+            sh_quote(&bd)
+        );
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, Duration::from_secs(60))?
+        };
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "bd init: {}",
@@ -775,6 +794,68 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 }
+
+/// The preamble's view of `project` among `projects`. The first project is the
+/// concierge: its sous also learns the other projects that have their own kitchen on
+/// its machine, so it can hand their work on.
+pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
+    // The stored copy may know a folder that `project` was loaded before discovering.
+    let me = projects
+        .iter()
+        .find(|p| p.id == project.id)
+        .unwrap_or(project);
+    let peers = match projects.first() {
+        Some(c) if c.id == me.id => projects
+            .iter()
+            .filter(|p| {
+                p.id != me.id
+                    && p.kitchen.host == me.kitchen.host
+                    && !p.kitchen.name.is_empty()
+                    && p.kitchen.name != me.kitchen.name
+            })
+            .map(|p| preamble::Peer {
+                name: p.name.clone(),
+                kitchen: p.kitchen.name.clone(),
+                folder: p.folder.clone(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    preamble::Scope {
+        id: me.id.clone(),
+        name: me.name.clone(),
+        folder: me.folder.clone(),
+        peers,
+    }
+}
+
+/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already. bd is never
+/// left to install git hooks itself: it writes them wherever core.hooksPath resolves,
+/// which may be a global folder every repo shares. A repo with its own (local)
+/// hooksPath gets bd's hooks there. Any other repo gets them in `.beads/hooks`, seeded
+/// first with the hooks git runs today so none stop running, and its local hooksPath
+/// points there. A folder outside git needs no hooks.
+const BD_INIT_SCRIPT: &str = r#"{
+cd "$1" || exit 1
+bd=$2
+[ -d .beads ] && exit 0
+"$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
+git rev-parse --git-dir >/dev/null 2>&1 </dev/null || exit 0
+if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
+  "$bd" hooks install </dev/null
+  exit $?
+fi
+src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
+mkdir -p .beads/hooks || exit 1
+for f in "$src"/*; do
+  [ -f "$f" ] || continue
+  case "$f" in *.sample) continue ;; esac
+  [ -e ".beads/hooks/${f##*/}" ] || cp -p "$f" .beads/hooks/ || exit 1
+done
+"$bd" hooks install --beads </dev/null || exit $?
+git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null
+}
+"#;
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
@@ -1494,6 +1575,181 @@ HOME={home} exec /bin/sh -s
                 "host {host}: {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn bd_init_never_lets_bd_install_hooks_where_git_points() {
+        // Plain `bd init` installs git hooks wherever core.hooksPath resolves, which can be
+        // a global folder every repo on the Mac shares.
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("plain");
+        fs::create_dir(&folder).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        rig.bridge.bd_init(&p).unwrap();
+        let calls = rig.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0][0], "init");
+        assert!(calls[0].iter().any(|a| a == "--skip-hooks"), "{calls:?}");
+    }
+
+    /// Run BD_INIT_SCRIPT in `folder` with a fake bd and a global git config whose
+    /// hooksPath is `global`; returns bd's calls, one line each.
+    fn bd_init_in(d: &Path, folder: &Path, global: &Path) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let bd = d.join("bd");
+        let log = d.join("bd.log");
+        fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                sh_quote(log.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+        let gitconfig = d.join("gitconfig");
+        fs::write(
+            &gitconfig,
+            format!("[core]\n\thooksPath = {}\n", global.display()),
+        )
+        .unwrap();
+        let script = format!(
+            "set -- {} {}\n{BD_INIT_SCRIPT}",
+            sh_quote(folder.to_str().unwrap()),
+            sh_quote(bd.to_str().unwrap())
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .env("GIT_CONFIG_GLOBAL", &gitconfig)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", d)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn bd_init_puts_hooks_in_the_repo_and_keeps_the_global_ones_running() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        fs::write(global.join("post-commit"), "#!/bin/sh\necho review\n").unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let calls = bd_init_in(d.path(), &repo, &global);
+        assert_eq!(
+            calls,
+            [
+                "init --skip-hooks --non-interactive --quiet",
+                "hooks install --beads"
+            ]
+        );
+        let hooks = repo.join(".beads/hooks");
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            hooks.to_str().unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(hooks.join("post-commit")).unwrap(),
+            "#!/bin/sh\necho review\n",
+            "the hook git ran before still runs"
+        );
+        assert_eq!(
+            fs::read_to_string(hooks.join("pre-commit")).unwrap(),
+            "bd\n"
+        );
+        let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
+        assert_eq!(left.len(), 1, "the global hooks folder is untouched");
+    }
+
+    #[test]
+    fn bd_init_uses_a_repos_own_hooks_path_and_skips_a_folder_with_beads() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "--local", "core.hooksPath", ".githooks"]);
+        assert_eq!(
+            bd_init_in(d.path(), &repo, &global),
+            [
+                "init --skip-hooks --non-interactive --quiet",
+                "hooks install"
+            ]
+        );
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert!(bd_init_in(d.path(), &repo, &global).is_empty());
+        let plain = d.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &plain, &global),
+            ["init --skip-hooks --non-interactive --quiet"]
+        );
+        assert_eq!(fs::read_dir(&global).unwrap().count(), 0);
+    }
+
+    fn proj(id: &str, host: &str, kitchen: &str, folder: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: id.to_uppercase(),
+            folder: folder.into(),
+            kitchen: KitchenRef {
+                host: host.into(),
+                name: kitchen.into(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+        }
+    }
+
+    #[test]
+    fn only_the_first_project_learns_the_other_kitchens_on_its_machine() {
+        let all = [
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("site", LOCAL, "site", "/s"),
+            proj("shared", LOCAL, "yoke", "/d"),
+            proj("unknown", LOCAL, "", "/u"),
+            proj("imac", "imac", "pool", "/p"),
+        ];
+        let s = scope_of(&all[0], &all);
+        assert_eq!((s.id.as_str(), s.folder.as_str()), ("yoke", "/y"));
+        assert_eq!(
+            s.peers,
+            vec![preamble::Peer {
+                name: "SITE".into(),
+                kitchen: "site".into(),
+                folder: "/s".into()
+            }]
+        );
+        for p in &all[1..] {
+            let s = scope_of(p, &all);
+            assert!(s.peers.is_empty(), "{}", p.id);
+            assert_eq!(s.name, p.id.to_uppercase());
+        }
+        // A copy loaded before its folder was discovered gets the stored folder.
+        let stale = proj("site", LOCAL, "site", "");
+        assert_eq!(scope_of(&stale, &all).folder, "/s");
     }
 
     #[test]

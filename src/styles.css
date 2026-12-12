@@ -285,6 +285,7 @@ button.link { text-decoration: underline; font-weight: 500; }
 .form-view { padding: 28px 0; }
 .add-form { display: flex; flex-direction: column; gap: 12px; width: min(520px, 100% - 64px); margin-inline: auto; }
 .add-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: 7px; background: var(--white); color: var(--ink); }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .row input { flex: 1; }
