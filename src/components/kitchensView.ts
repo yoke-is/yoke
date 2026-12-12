@@ -11,18 +11,23 @@ let cards: KitchenCard[] | null = null;
 let problem: string | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let reading = false;
+/** Bumped on leaving the view, so a read still on its way is dropped. */
+let session = 0;
 
 async function read() {
   if (reading) return;
   reading = true;
+  const mine = session;
   try {
     const next = await call<KitchenCard[]>("kitchens_overview");
+    if (mine !== session) return;
     // An unchanged read leaves the page as it is, keeping hover, focus and scroll.
     const same = problem === null && JSON.stringify(next) === JSON.stringify(cards);
     cards = next;
     problem = null;
     if (same) return;
   } catch (e) {
+    if (mine !== session) return;
     // No old counts under a failed read: the view says it couldn't read them.
     cards = null;
     problem = (e as UiError).message;
@@ -37,6 +42,7 @@ async function read() {
 export function stopKitchens() {
   if (timer) clearInterval(timer);
   timer = null;
+  session++;
   // Reopened, the view reads afresh instead of showing old counts.
   cards = null;
   problem = null;
