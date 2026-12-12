@@ -4,6 +4,8 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
+import { openReport } from "./components/reportProblem";
 import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
@@ -96,6 +98,8 @@ export async function loadThreads(projects: Project[]) {
  * staff). `context` (a selection's block) goes ahead of the text.
  */
 export async function sendMessage(p: Project, text: string, context?: string): Promise<boolean> {
+  if (isBareHelp(text)) return startHelp(p);
+  text = continueHelp(text, threadTurns(p.id));
   // A guest's message goes to the room's own sous, whatever it @-mentions.
   if (state.role === "guest") return sendTo(p, p.id, text, context);
   let t = route(text, p, state.projects, chat.bots);
@@ -115,11 +119,25 @@ export async function sendMessage(p: Project, text: string, context?: string): P
 }
 
 /**
+ * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
+ * a guest, a kitchen that's down), the "Report a problem" dialog opens instead.
+ */
+export async function startHelp(p: Project | undefined): Promise<boolean> {
+  if (!p || !conciergeUp(p, state.role, state.status.get(p.id))) return (openReport(), true);
+  const id = `help${Date.now()}`;
+  if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
+  return record(p, helpLine(id, GREETING));
+}
+
+/** A line from Help in turn `id`. */
+export const helpLine = (id: string, text: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias: "help", role: "bot", from: HELP, text });
+
+/**
  * Save a bot line and show it. The human's own line shows only once saved (the
  * composer gets its text back otherwise); the bot's lines show regardless,
  * since they can't be asked for again.
  */
-async function record(p: Project, e: ChatEvent): Promise<boolean> {
+export async function record(p: Project, e: ChatEvent): Promise<boolean> {
   let saved = true;
   try {
     await call("chat_record", { id: p.id, event: e });
