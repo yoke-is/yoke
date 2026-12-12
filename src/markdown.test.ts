@@ -37,9 +37,9 @@ describe("parseMarkdown blocks", () => {
     ]);
   });
 
-  it("keeps fenced code verbatim, language tag dropped, unclosed fence runs to the end", () => {
+  it("keeps fenced code verbatim with its language tag, unclosed fence runs to the end", () => {
     expect(parseMarkdown("```ts\nconst a = **1**;\n\n<b>x</b>\n```\nafter")).toEqual([
-      { kind: "code", text: "const a = **1**;\n\n<b>x</b>" },
+      { kind: "code", text: "const a = **1**;\n\n<b>x</b>", lang: "ts" },
       para(text("after")),
     ]);
     expect(parseMarkdown("```\nopen")).toEqual([{ kind: "code", text: "open" }]);

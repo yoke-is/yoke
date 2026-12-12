@@ -362,3 +362,6 @@ button.link { text-decoration: underline; font-weight: 500; }
 .term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
 .term-host { height: 100%; }
 .term-host[hidden] { display: none; }
+/* A command block's copy and Run in terminal buttons, one above the other */
+.code-actions { display: flex; flex-direction: column; gap: 2px; }
+.term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
