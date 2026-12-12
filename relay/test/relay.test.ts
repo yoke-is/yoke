@@ -2,7 +2,7 @@ import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { ALERT, JWT_TTL_MS, providerToken } from "../src/push";
+import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room } from "../src/room";
 
 const BASE = "https://relay.test";
@@ -985,6 +985,10 @@ describe("push", () => {
       expect(JSON.stringify(s.body)).not.toContain("c2VhbGVk");
       expect(s.headers.get("apns-topic")).toBe("is.yoke.ios");
       expect(s.headers.get("apns-push-type")).toBe("alert");
+      expect(s.headers.get("apns-collapse-id")).toBe(r.room);
+      const expiry = Number(s.headers.get("apns-expiration")) - Date.now() / 1000;
+      expect(expiry).toBeGreaterThan(EXPIRY_S - 60);
+      expect(expiry).toBeLessThanOrEqual(EXPIRY_S);
       const jwt = s.headers.get("authorization")!.replace(/^bearer /, "");
       const { payload, protectedHeader } = await jwtVerify(jwt, await importSPKI(env.TEST_APNS_PUBLIC, "ES256"));
       expect(protectedHeader).toMatchObject({ alg: "ES256", kid: "KEYID12345" });
@@ -1000,24 +1004,29 @@ describe("push", () => {
     const p = await createRoom();
     const pm = await authed(p.room, p.hostToken);
     pm.send({ type: "notify", body: "x" });
-    await new Promise((ok) => setTimeout(ok, 300));
-    expect(apns.sent).toEqual([]);
+    // A notify after all of them: once its push lands, anything the others caused would have too.
+    await pm.quiet();
+    r.mac.send({ type: "notify", body: "last" });
+    await until(() => apns.sent.length > 0);
+    // Seven stored host frames and the phone's control come first (presence is not stored).
+    expect(apns.sent.map((s) => s.body.seq)).toEqual([9]);
   });
 
   it("forgets a device APNs says is gone (410, or 400 BadDeviceToken) and keeps one with any other error", async () => {
-    const [gone, bad, busy] = ["c", "d", "e"].map((x) => x.repeat(64));
+    const [gone, bad, busy, big] = ["c", "d", "e", "9"].map((x) => x.repeat(64));
     apns.answer.set(gone, { status: 410, reason: "Unregistered" });
     apns.answer.set(bad, { status: 400, reason: "BadDeviceToken" });
     apns.answer.set(busy, { status: 429, reason: "TooManyRequests" });
-    const r = await paired([gone, bad, busy].map((token) => ({ token, env: "sandbox" })));
+    apns.answer.set(big, { status: 400, reason: "PayloadTooLarge" });
+    const r = await paired([gone, bad, busy, big].map((token) => ({ token, env: "sandbox" })));
     r.mac.send({ type: "notify", body: "x" });
-    await until(() => apns.sent.length === 3);
+    await until(() => apns.sent.length === 4);
     let left: string[] = [];
-    for (let i = 0; i < 50 && left.length !== 1; i++) {
+    for (let i = 0; i < 50 && left.length !== 2; i++) {
       await new Promise((ok) => setTimeout(ok, 20));
       left = await listed(r);
     }
-    expect(left).toEqual([r.ids[2]]);
+    expect(left).toEqual([r.ids[2], r.ids[3]]);
   });
 
   it(`reuses the provider token for ${JWT_TTL_MS / 60000} minutes, then makes a new one`, async () => {
@@ -1025,5 +1034,32 @@ describe("push", () => {
     const a = await providerToken(env, t0);
     expect(await providerToken(env, t0 + JWT_TTL_MS - 1)).toBe(a);
     expect(await providerToken(env, t0 + JWT_TTL_MS)).not.toBe(a);
+  });
+
+  it("makes a new provider token when the config changes", async () => {
+    const t0 = Date.now() + 2 * 365 * 24 * 3600 * 1000;
+    const a = await providerToken(env, t0);
+    expect(await providerToken({ ...env, APNS_TEAM_ID: "OTHERTEAM1" }, t0 + 1)).not.toBe(a);
+  });
+
+  it("replaces a provider token APNs refuses, but not one younger than Apple's 20-minute floor", async () => {
+    const t0 = Date.now() + 3 * 365 * 24 * 3600 * 1000;
+    const d = [{ id: "0123456789abcdef", token: APNS, env: "sandbox" }];
+    apns.answer.set(APNS, { status: 403, reason: "ExpiredProviderToken" });
+    await pushAll(env, d, "r", 1, t0);
+    await pushAll(env, d, "r", 2, t0 + JWT_MIN_MS - 1);
+    expect(apns.sent[1].headers.get("authorization")).toBe(apns.sent[0].headers.get("authorization"));
+    await pushAll(env, d, "r", 3, t0 + JWT_MIN_MS);
+    await pushAll(env, d, "r", 4, t0 + JWT_MIN_MS + 1);
+    expect(apns.sent[3].headers.get("authorization")).not.toBe(apns.sent[0].headers.get("authorization"));
+  });
+
+  it("sends nothing while any APNs setting is unset, or to a device with an unknown env", async () => {
+    const d = { id: "0123456789abcdef", token: APNS, env: "sandbox" };
+    for (const k of ["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC"] as const) {
+      expect(await pushAll({ ...env, [k]: undefined }, [d], "r", 1)).toEqual([]);
+    }
+    await pushAll(env, [{ ...d, env: "staging" }], "r", 1);
+    expect(apns.sent).toEqual([]);
   });
 });

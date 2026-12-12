@@ -86,7 +86,9 @@ frame type pushes.
 Config: `APNS_KEY` (the team's .p8 auth key, a Worker secret only),
 `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_TOPIC` (the app's bundle id). With any
 unset, nothing is pushed. The provider token is signed with ES256 and reused
-for 50 minutes.
+for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
+refuses it. Alerts for one room replace each other on the phone
+(`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
 
 ## WebSocket `GET /api/rooms/<room>/ws`
 
