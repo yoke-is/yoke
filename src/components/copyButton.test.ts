@@ -59,6 +59,25 @@ describe("copy on hover", () => {
     expect(await copyFrom(btn)).toBe("npm test");
   });
 
+  it("says 'Copy failed' when the clipboard refuses or is missing", async () => {
+    const el = await view();
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me button.copy")!;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    btn.click();
+    await vi.waitFor(() => expect(btn.getAttribute("aria-label")).toBe("Copy failed"));
+    expect(btn.classList.contains("failed")).toBe(true);
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    try {
+      const again = (await view()).querySelector<HTMLButtonElement>(".msg.me button.copy")!;
+      expect(() => again.click()).not.toThrow();
+      await vi.waitFor(() => expect(again.dataset.tip).toBe("Copy failed"));
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      error.mockRestore();
+    }
+  });
+
   it("shows a check and 'Copied' for 1.5 s, then goes back", async () => {
     const el = await view();
     const btn = el.querySelector<HTMLButtonElement>(".msg.me button.copy")!;
