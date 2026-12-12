@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { elapsed, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { helpCard, helpName } from "./helpCard";
@@ -113,6 +113,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
+  if (!help && notFiled(t, chat.beadIds.get(t.to) ?? [])) {
+    f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
+  }
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;
