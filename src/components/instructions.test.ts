@@ -119,6 +119,22 @@ describe("agent instructions from the ⋯ menu", () => {
     expect(d.querySelector("textarea")!.readOnly).toBe(true);
   });
 
+  it("says when the instructions can't be loaded, and offers nothing to save", async () => {
+    answers({});
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "agent_instructions") throw { kind: "unreachable", message: "can't reach box" };
+      return null;
+    });
+    const m = await modules();
+    more(rowOf(m.panel(), "app"))!.click();
+    itemOf(m.panel(), "Edit instructions").click();
+    const d = m.overlay()!;
+    await tick();
+    expect(d.textContent).toContain("Couldn't load app's instructions: can't reach box");
+    expect(d.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(true);
+    expect(d.querySelector("textarea")!.readOnly).toBe(true);
+  });
+
   it("closes the menu on Escape and on a click elsewhere", async () => {
     const m = await modules();
     const el = m.panel();
