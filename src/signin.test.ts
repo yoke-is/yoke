@@ -20,11 +20,11 @@ const click = (root: ParentNode, text: string) => [...root.querySelectorAll("but
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 /** The backend: signed out until `auth_sign_in`, with a room `p1` when `room` is set. */
-function backend(room: unknown = null) {
+function backend(room: unknown = null, as: typeof ANA = ANA) {
   let who: typeof ANA | null = null;
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "auth_person") return who;
-    if (cmd === "auth_sign_in") return (who = ANA);
+    if (cmd === "auth_sign_in") return (who = as);
     if (cmd === "auth_sign_out") return (who = null);
     if (cmd === "room_view") return room;
     if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
@@ -85,6 +85,39 @@ describe("sign-in", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(calls()).not.toContain("guest_join");
     await signInFromStep("Sign in to join this room");
+    expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
+  });
+
+  it("joins under the email's name, then the account id, when the Clerk profile has no name", async () => {
+    for (const [as, name] of [
+      [{ ...ANA, name: " " }, "ana"],
+      [{ ...ANA, name: "", email: "" }, "user_1"],
+    ] as const) {
+      resetSignIn();
+      backend(null, as);
+      await loadPerson();
+      const form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      await signInFromStep("Sign in to join this room");
+      await settle();
+      expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
+    }
+  });
+
+  it("waits for the saved session before asking to sign in", async () => {
+    resetSignIn();
+    let give!: (p: unknown) => void;
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_person" ? new Promise((r) => (give = r)) : Promise.resolve(null)));
+    const loading = loadPerson();
+    const form = welcome(() => {}).querySelector("form")!;
+    form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(signInOverlay()).toBeNull();
+    give(ANA);
+    await loading;
+    await settle();
+    expect(signInOverlay()).toBeNull();
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 

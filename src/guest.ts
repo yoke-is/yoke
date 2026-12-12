@@ -13,7 +13,7 @@ import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread"
 import { selectionTagLine } from "./drag/tag";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
-import { signedIn, signedInPerson } from "./signin";
+import { shownName, signedIn, signedInPerson } from "./signin";
 
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };
@@ -62,7 +62,7 @@ export function welcome(start: () => void): HTMLElement {
     joinError = null;
     render();
     try {
-      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: signedInPerson()?.name ?? "" }));
+      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: shownName(signedInPerson()) }));
       start();
     } catch (e) {
       joinError = (e as UiError).message;
