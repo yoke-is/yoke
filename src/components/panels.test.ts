@@ -51,8 +51,38 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("blocked")).toBe(true);
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
-    expect(css).toContain(".agent.blocked .kind { color: var(--bad); }");
-    expect(css).toContain(".bar .concierge-mark.blocked .kind { color: var(--bad); }");
+    // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
+    for (const [tone, colour] of [["ok", "--ok"], ["problem", "--warn"], ["blocked", "--bad"]]) {
+      expect(css).toContain(`.agent.${tone} .kind, .live-name.${tone} .kind { color: var(${colour}); }`);
+      expect(css).toContain(`.bar .concierge-mark.${tone} .kind { color: var(${colour}); }`);
+    }
+    expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
+    expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
+  });
+
+  it("says why kitchen holds an agent, and doesn't call a stalled one blocked", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents.push({ name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } });
+    const el = await panel();
+    const guest = row(el, "guest");
+    expect([guest.classList.contains("problem"), guest.classList.contains("blocked")]).toEqual([true, false]);
+    expect(guest.querySelector(".kind")!.getAttribute("title")).toBe("Claude Code, not taking tickets");
+    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+    expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
+  });
+
+  it("renames the Concierge from its row, as the project's Concierge", async () => {
+    app.state.projects = [p];
+    call.mockImplementation(async (cmd: unknown) => (cmd === "set_chief" ? { ...p, chief: "AD" } : null));
+    const el = await panel();
+    click(row(el, "Concierge").querySelector("button.name"));
+    const form = (await panel()).querySelector<HTMLFormElement>("form.agent-rename")!;
+    form.querySelector("input")!.value = "AD";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_chief", { id: "p", chief: "AD" }));
+    await vi.waitFor(() => expect((app.state.projects[0] as { chief?: string }).chief).toBe("AD"));
+    expect(row((await import("./agentsPanel")).agentsPanel(app.state.projects[0] as never), "AD")).toBeTruthy();
+    call.mockImplementation(async () => null);
   });
 
   it("offers Retire on every agent but the Concierge, and retires an idle one at once", async () => {

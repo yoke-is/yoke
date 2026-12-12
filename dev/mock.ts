@@ -63,6 +63,7 @@ const status: KitchenStatus = {
     { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" } },
+    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
   ],
 };
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
@@ -153,6 +154,10 @@ mockIPC(async (cmd, args) => {
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
+      return find(a.id);
+    }
+    case "set_chief": {
+      save(load().map((p) => (p.id === a.id ? { ...p, chief: a.chief.trim() || undefined } : p)));
       return find(a.id);
     }
     case "remove_project":

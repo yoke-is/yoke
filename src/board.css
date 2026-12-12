@@ -45,7 +45,7 @@
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card.in-progress { background: var(--b-wash); box-shadow: 0 0 0 1px #f3d27a; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
-.board-view .card .why { margin: 4px 0 0; font-size: 11.5px; color: #8a1c12; }
+.board-view .card .why { margin: 4px 0 0; font-size: 11.5px; color: var(--bad); }
 .board-view .card .s { margin-top: 6px; display: flex; gap: 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); white-space: nowrap; overflow: hidden; }
 
 .board-view .chip, .board-view .drawer .chip {

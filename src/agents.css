@@ -1,14 +1,16 @@
 /* Status colours: the agent's mark and the project's initial carry them. */
-:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #c8321e; }
+:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #a61b1b; }
 
 /* Agent rows: kind mark (status colour) · name (click to rename) · live-view button; the line below; Retire on hover. */
 .agent { grid-template-columns: 16px 1fr auto; position: relative; }
 .agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
 .agent .kind:empty::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
-.agent.ok .kind { color: var(--ok); }
-.agent.problem .kind { color: var(--warn); }
-.agent.blocked .kind { color: var(--bad); }
+/* The live view's header shows the agent's mark in the same colour as its row. */
+.live-view .live-name .kind { color: var(--idle); }
+.agent.ok .kind, .live-name.ok .kind { color: var(--ok); }
+.agent.problem .kind, .live-name.problem .kind { color: var(--warn); }
+.agent.blocked .kind, .live-name.blocked .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent .who .role { margin-left: 0; }
@@ -69,7 +71,6 @@
 .projects li { position: relative; }
 .proj .mono.green { background: var(--ok); }
 .proj .mono.gray { background: var(--idle); }
-.proj .mono.orange { background: var(--warn); }
 .proj .mono.red { background: var(--bad); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
 .projects li > .ask-del { padding: 4px 10px 8px 38px; }
