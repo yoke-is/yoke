@@ -204,6 +204,16 @@ describe("a card's Canvas tab", () => {
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
   });
 
+  it("saves an unsaved edit when the page goes away, though it still reads as visible", async () => {
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    expect(document.visibilityState).toBe("visible");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(call.mock.calls.filter((c) => c[0] === "canvas_save")).toHaveLength(1));
+  });
+
   it("closes the canvas when another card opens", async () => {
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
