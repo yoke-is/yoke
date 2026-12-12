@@ -46,11 +46,16 @@ export function sourceOf(key: string): Source {
   return key.startsWith("agent:") ? "agent" : "person";
 }
 
-const BEAD_ID = /\b[a-z][a-z0-9]*-[a-z0-9]+(?:\.\d+)*\b/g;
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The ids of `known` beads that `text` names, in order, once each. */
+/** The ids of `known` beads that `text` names (in any case), in order, once each. */
 export function beadRefs(text: string, known: Set<string>): string[] {
-  return [...new Set(text.match(BEAD_ID) ?? [])].filter((id) => known.has(id));
+  if (!known.size) return [];
+  const byLower = new Map([...known].map((id) => [id.toLowerCase(), id]));
+  // Longest first, so srch-42.1 isn't read as srch-42; an id inside a longer one doesn't count.
+  const alt = [...known].sort((a, b) => b.length - a.length).map(escape).join("|");
+  const re = new RegExp(`(?<![\\w-])(${alt})(?![\\w-]|\\.\\d)`, "gi");
+  return [...new Set([...text.matchAll(re)].map((m) => byLower.get(m[1].toLowerCase())!))];
 }
 
 /** Sparkle's title without the "Name · " it starts with (the view credits the speaker itself), else the words said. */

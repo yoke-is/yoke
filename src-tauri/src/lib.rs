@@ -417,6 +417,9 @@ async fn remove_project(
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
+        // Its chat stops going to Sparkle, and what was kept from it goes too.
+        let _ = b.set_sparkle(&id, false);
+        sparkle::forget(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         // Its room goes with it: guests are removed and the key is forgotten.
@@ -722,7 +725,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             replacements_moved: moved.map(|p| p.display().to_string()),
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
-                has_key: matches!(sparkle::key(), Ok(Some(_))),
+                has_key: sparkle::has_key(),
             },
         })
     })
@@ -796,6 +799,8 @@ async fn memory_read(
                 &p.name,
                 &events,
                 &host,
+                sparkle::WAIT,
+                &|| b.config().sparkle_projects.contains(&id),
             ) {
                 Ok(moments) => sparkle::MemoryState::Ready { moments },
                 Err(message) => sparkle::MemoryState::Error { message },
