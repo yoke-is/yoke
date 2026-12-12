@@ -295,8 +295,9 @@ pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
 }
 
-/// A dev build gets `is.yoke.app.dev`, so a debug binary never reads or acts on
-/// the installed app's projects, threads and rooms.
+/// A dev build of the app gets `is.yoke.app.dev`, so it never reads or acts on
+/// the installed app's projects, threads and rooms; [`Store::app_dir`] is the
+/// deliberate exception for the command-line checks.
 fn data_dir(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathBuf {
     match chosen.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
@@ -388,6 +389,16 @@ mod tests {
             data_dir(Some("".into()), true, home),
             home.join("Library/Application Support/is.yoke.app.dev")
         );
+    }
+
+    #[test]
+    fn this_dev_build_uses_the_dev_dir_and_the_checks_use_the_apps() {
+        if std::env::var_os("YOKE_DATA_DIR").is_some_and(|d| !d.is_empty()) {
+            return;
+        }
+        assert!(tauri::is_dev());
+        assert!(Store::default_dir().ends_with("is.yoke.app.dev"));
+        assert!(Store::app_dir().ends_with("is.yoke.app"));
     }
 
     fn store() -> (tempfile::TempDir, Store) {
