@@ -83,6 +83,13 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
 
+## Releasing
+A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` from a fresh clone of main, after a version-bump PR. Publishing it is irreversible, so it asks first. Every release also updates the docs, the yoke.is Features page and the changelog:
+- Before publishing, list which features changed, which docs pages and Features sections changed with them, and which changelog entries cover them. `release-local.sh` runs the release gate (`scripts/ci/release-gate.mjs`) before building; it prints that list and stops the release when user-visible changes have no docs change, no Features page change, or no changelog entry.
+- Fix a gap in yoke-is/yoke-site, or let it through with `--waive KEY=REASON` (`docs`, `features`, `changelog:SHA7`) and a reason a reader would accept. The reason is kept in the gate's report (`release-gate.log` next to the bundle).
+- Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds.
+- The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
+
 ## Ending a task: the report
 Every task ends with a report in this shape:
 
