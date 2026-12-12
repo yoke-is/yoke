@@ -152,7 +152,7 @@ button.link { text-decoration: underline; font-weight: 500; }
 .add-form .row button { padding: 6px 12px; border-radius: 7px; box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }
 .errors, .error { color: var(--danger); }
-.empty { display: grid; place-items: center; color: var(--muted); }
+.empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
 
 /* Guest mode: the first-launch fork, and messages still on their way to the host */
 .welcome { display: flex; flex-direction: column; align-items: center; gap: 32px; height: 100vh; overflow: auto; box-sizing: border-box; }
@@ -161,3 +161,9 @@ button.link { text-decoration: underline; font-weight: 500; }
 .welcome textarea { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: 7px; font: inherit; resize: vertical; }
 .msg.pending .bubble { opacity: 0.6; }
 .msg.pending .note { margin-top: 4px; }
+
+/* Host setup checklist */
+.setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
+.setup-steps li.done .note { opacity: 0.7; }
+.setup-mark { text-align: center; }

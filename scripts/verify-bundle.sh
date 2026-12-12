@@ -4,7 +4,8 @@
 # Usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]
 #   Always: the app's signature is valid and strict, signed by a Developer ID Application
 #   certificate of TEAMID, with the hardened runtime and audio-input as its only entitlement, and
-#   Contents/MacOS holds only `yoke`. A DMG, if given, is signed by the same team.
+#   Contents/MacOS holds only `tmux` and `yoke`, tmux signed by TEAMID with the hardened runtime.
+#   A DMG, if given, is signed by the same team.
 #   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG, and
 #   the ticket stapled to the copy of the app inside the DMG.
 set -euo pipefail
@@ -34,9 +35,12 @@ ok "app signed by team $team with the hardened runtime"
 "$(dirname "$0")/check-entitlements.sh" "$app" || fail "entitlements of $app"
 ok "the only entitlement is audio-input"
 
-bins="$(ls "$app/Contents/MacOS")"
-[ "$bins" = yoke ] || fail "Contents/MacOS should hold only yoke, has: $(tr '\n' ' ' <<<"$bins")"
-ok "Contents/MacOS holds only yoke"
+bins="$(ls "$app/Contents/MacOS" | tr '\n' ' ')"
+[ "$bins" = "tmux yoke " ] || fail "Contents/MacOS should hold only tmux and yoke, has: $bins"
+tmux_info="$(codesign -dv --verbose=4 "$app/Contents/MacOS/tmux" 2>&1)"
+grep -q "^TeamIdentifier=$team\$" <<<"$tmux_info" || fail "tmux TeamIdentifier is not $team"
+grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$tmux_info" || fail "tmux is not signed with the hardened runtime"
+ok "Contents/MacOS holds only tmux and yoke; tmux signed by team $team with the hardened runtime"
 
 if [ -n "$dmg" ]; then
   codesign --verify --verbose=2 "$dmg" || fail "codesign --verify on $dmg"

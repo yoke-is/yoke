@@ -11,6 +11,7 @@ import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
 import { selectionTagLine } from "./drag/tag";
+import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 
 export function viewerOf(v: GuestView): Author {
@@ -31,6 +32,7 @@ export function becomeGuest(v: GuestView) {
 
 let joinError: string | null = null;
 let hostError: string | null = null;
+let hosting = false;
 let busy = false;
 // Built once, so a render (the version label, an update check) keeps what was typed.
 let fields: { name: HTMLInputElement; link: HTMLTextAreaElement } | null = null;
@@ -71,14 +73,24 @@ export function welcome(start: () => void): HTMLElement {
     }
   });
   const host = async () => {
+    if (hosting) return;
+    hosting = true;
+    hostError = null;
+    // Pending before anything slow, so quitting now still brings setup back.
+    localStorage.setItem(SETUP_PENDING, "1");
+    render();
     try {
       await call("choose_host");
     } catch (e) {
       hostError = (e as UiError).message;
+      hosting = false;
+      localStorage.removeItem(SETUP_PENDING);
       render();
       return;
     }
+    // The setup checklist comes first, from the window's first render as host.
     state.role = "host";
+    void startSetup();
     start();
   };
   return h(
@@ -91,7 +103,7 @@ export function welcome(start: () => void): HTMLElement {
       h("h2", {}, "Host a room"),
       h("p", { class: "note" }, "Run your agents on this Mac, with kitchen, Claude Code and bd, and invite others to your projects."),
       hostError ? h("p", { class: "error" }, hostError) : null,
-      h("div", { class: "actions" }, button("Host on this Mac", () => void host(), "btn")),
+      h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
     ),
     form,
   );

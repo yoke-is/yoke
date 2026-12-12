@@ -70,6 +70,7 @@ bundle=src-tauri/target/release/bundle
 rm -rf "$bundle/macos" "$bundle/dmg" "$bundle/updater"
 
 echo "==> Building and signing (team $team)…"
+scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
 # script does from the keychain profile below. CI=true makes Tauri's DMG script skip the
 # Finder layout step, which needs Automation permission for Finder.
@@ -78,7 +79,7 @@ env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
   -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PATH -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
   APPLE_SIGNING_IDENTITY="$identity" CI=true \
-  npx tauri build --features voice ${test_config:+--config "$test_config"}
+  npx tauri build --features voice --config src-tauri/tauri.bundle-tmux.json ${test_config:+--config "$test_config"}
 
 shopt -s nullglob
 apps=("$bundle"/macos/*.app)
