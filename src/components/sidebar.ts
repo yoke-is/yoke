@@ -9,6 +9,7 @@ import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
+import { personChip } from "../signin";
 
 export function sidebar(): HTMLElement {
   ensureLights();
@@ -56,6 +57,7 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
+    personChip(),
     state.role === "guest"
       ? null
       : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),

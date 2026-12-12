@@ -29,9 +29,9 @@ describe("guest banner", () => {
 describe("welcome", () => {
   it("keeps what was typed across renders", () => {
     const first = welcome(() => {});
-    first.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
+    first.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "https://yoke.is/join/r#k=x";
     const again = welcome(() => {});
-    expect(again.querySelector<HTMLInputElement>("input[name=name]")!.value).toBe("Sam");
+    expect(again.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("https://yoke.is/join/r#k=x");
   });
 });
 
