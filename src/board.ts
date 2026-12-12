@@ -98,7 +98,7 @@ class Board {
     /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
     private readonly room = false,
     private readonly tell: Tell = async () => false,
-    /** Told each list of beads a poll brings. */
+    /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
   ) {
     this.el.addEventListener("click", (ev) => {

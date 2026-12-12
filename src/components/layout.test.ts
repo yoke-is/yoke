@@ -182,7 +182,11 @@ describe("toolbar", () => {
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
-    noteBeads("p", [blocked("d", { status: "open" })]);
+    // The same list again changes nothing shown, so the chat poll draws nothing.
+    expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
+    expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
+    expect((await import("./toolbar")).toolbar().querySelector(".view-toggle .badge")?.textContent).toBe("99+");
+    expect(noteBeads("p", [blocked("d", { status: "open" })])).toBe(true);
     expect(chat.blocked.get("p")).toBe(0);
     const none = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
