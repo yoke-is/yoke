@@ -81,3 +81,34 @@ export function listProblem(list: ChatList | { state: "error"; message: string }
       return `Yoke couldn't load your Plow chats (${list.message}): click Try again, or enter a chat ID manually.`;
   }
 }
+
+/** The runtimes Add agent can start a cook on, as kitchen's `--backend` names them. */
+export type HireBackend = "claude" | "codex";
+
+/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, or one not offered yet. */
+export interface AgentType {
+  key: string;
+  label: string;
+  /** Initials drawn in a circle: no product logos here. */
+  glyph: string;
+  blurb: string;
+  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "soon" };
+}
+
+export const AGENT_TYPES: AgentType[] = [
+  { key: "claude", label: "Claude", glyph: "Cl", blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
+  { key: "codex", label: "Codex", glyph: "Cx", blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
+  { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
+  { key: "grok", label: "Grok", glyph: "Gr", blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "hermes", label: "Hermes", glyph: "He", blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
+];
+
+/** The first of "codex-1", "codex-2"… that isn't one of `taken`. */
+export function nextCookName(backend: HireBackend, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  for (let n = 1; ; n++) if (!used.has(`${backend}-${n}`)) return `${backend}-${n}`;
+}
+
+/** What `agent_hire` came to: started, or something to fix first (with the command to run, if any). */
+export type Hire = { state: "hired" } | { state: "problem"; message: string; command: string | null };

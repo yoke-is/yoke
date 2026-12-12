@@ -34,6 +34,10 @@ const mockChats = [
   { uid: "cht_mockpair", name: "Patrick, Sam", members: ["You", "Patrick", "Sam"], kind: "people", people: ["Patrick", "Sam"] },
   { uid: "cht_mockself", name: "Just you", members: ["You"], kind: "own_line", people: [] },
 ];
+// Add agent's Claude and Codex tiles: `?hire=signedout`, `?hire=missing` or `?hire=error`; otherwise
+// the cook is hired and joins the mock's status.
+const hireMode = params.get("hire") ?? "hired";
+const hiredCooks: { name: string; backend: string }[] = [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -184,7 +188,7 @@ mockIPC(async (cmd, args) => {
     retired.add(a.cook);
     return null;
   }
-  if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     case "auth_person":
@@ -234,7 +238,8 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      return { ...status, agents: status.agents.filter((x) => !retired.has(x.name)) };
+      const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend }));
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name)) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
@@ -407,6 +412,15 @@ mockIPC(async (cmd, args) => {
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
+    case "agent_hire": {
+      await new Promise((r) => setTimeout(r, 800));
+      const label = a.backend === "codex" ? "Codex" : "Claude Code";
+      if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
+      if (hireMode === "signedout") return { state: "problem", message: `${label} isn't signed in on this Mac. Sign in in Terminal, then click Add again.`, command: a.backend === "codex" ? "codex login" : "claude auth login" };
+      if (hireMode === "missing") return { state: "problem", message: `Yoke can't find ${label} on this Mac. If it isn't installed, install it in Terminal and sign in, then click Add again.`, command: a.backend === "codex" ? "npm install -g @openai/codex" : "curl -fsSL https://claude.ai/install.sh | bash" };
+      hiredCooks.push({ name: a.name, backend: a.backend });
+      return { state: "hired" };
+    }
     case "plugin:dialog|open":
       return "/Users/me/projects/new-thing";
     default:
