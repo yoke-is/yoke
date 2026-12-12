@@ -86,10 +86,13 @@ const LEAKS = [
   [/[\w.+-]+@[\w-]+\.[\w.]+/, "an email address"],
   [/\b(sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][\w-]{8,}/i, "a key"],
   [/\b[0-9a-f]{16,}\b/i, "a long hex string"],
-  [/(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}/, "a long token"],
+  // A token mixes upper case, lower case and digits; hyphenated or slash-joined words don't.
+  [/(?=[A-Za-z0-9+/_]*\d)(?=[A-Za-z0-9+/_]*[a-z])(?=[A-Za-z0-9+/_]*[A-Z])[A-Za-z0-9+/_]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
-  [/\b(yoke|bd)-[a-z0-9]{3}(\.\d+)*\b/, "a bead id"],
+  // Bead ids are already public in commit subjects; this keeps them out of the prose. An id with a digit
+  // or a child number is caught; one of letters only (yoke-dqq) reads as a word and is left to the prompt.
+  [/\b(yoke|bd)-([a-z0-9]{2,5}\.\d+|(?=[a-z]*\d)[a-z0-9]{2,5})\b/i, "a bead id"],
 ];
 export function leak(entry) {
   const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
@@ -125,17 +128,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The Messages API, tried up to 3 times on a rate limit, an overload, a server error or a dropped
 // connection, waiting as long as Retry-After asks (at most 2 minutes).
 export async function callApi(batch, { fetch: f = fetch, wait = sleep, key = process.env.ANTHROPIC_API_KEY } = {}) {
+  const body = JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] });
   for (let attempt = 1; ; attempt++) {
     let res;
     try {
       res = await f("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] }),
+        body,
         signal: AbortSignal.timeout(120_000),
       });
     } catch (err) {
-      if (attempt >= 3) throw err;
+      const dropped = err instanceof TypeError || err?.name === "TimeoutError" || err?.name === "AbortError";
+      if (!dropped || attempt >= 3) throw err;
       await wait(15_000 * attempt);
       continue;
     }
@@ -146,8 +151,8 @@ export async function callApi(batch, { fetch: f = fetch, wait = sleep, key = pro
       continue;
     }
     if (!res.ok) throw new Error(`Anthropic API: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-    const body = await res.json();
-    return body.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+    const reply = await res.json();
+    return reply.content.filter((b) => b.type === "text").map((b) => b.text).join("");
   }
 }
 
@@ -232,6 +237,8 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
   const recent = (e) => now - Date.parse(e.shippedAt) <= NEWS_MS;
   const news = backfill ? [] : entries.filter(recent).sort((x, y) => Date.parse(y.shippedAt) - Date.parse(x.shippedAt)).slice(0, NEWS_PER_RUN);
   const old = entries.filter((e) => !news.includes(e));
+  const capped = backfill ? 0 : entries.filter(recent).length - news.length;
+  if (capped > 0) warn(`${capped} recent entries over this run's limit of ${NEWS_PER_RUN} emails are stored without an email.`);
   let inserted = 0;
   for (const part of chunks(old, skipped)) inserted += await post({ ...part, backfill: true });
   for (const part of chunks(news, [])) inserted += await post({ ...part, backfill: false });
