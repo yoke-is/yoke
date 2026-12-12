@@ -4,6 +4,7 @@ import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bo
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
+import { openReport } from "./components/reportProblem";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -203,6 +204,13 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           { class: "help" },
           "A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check.",
         ),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Help"),
+        h("p", { class: "help" }, "Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
+        btn("Report a problem", openReport),
       ),
       h(
         "section",

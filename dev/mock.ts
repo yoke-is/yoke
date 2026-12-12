@@ -204,6 +204,22 @@ mockIPC(async (cmd, args) => {
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
       return updated ? "0.2.0" : "0.1.0";
+    case "report_preview":
+      // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
+      return {
+        version: "0.1.0",
+        os: "macos 15.1 aarch64",
+        diagnostics: [
+          "Yoke 0.1.0", "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
+          "yoke: kitchen status for ~/Plow/agents/yoke: ok",
+          "yoke: relay connect failed: Authorization: «redacted»",
+          "yoke: bot send via https://pat:«redacted»@relay.example/c/1",
+          "yoke: closing the removed project's room: connection reset",
+        ].join("\n"),
+      };
+    case "report_send":
+      await new Promise((r) => setTimeout(r, 600));
+      return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     case "whats_new":
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
