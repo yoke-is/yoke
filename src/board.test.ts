@@ -448,3 +448,55 @@ describe("the host's card panel and moves", () => {
     expect(writes.length).toBe(2);
   });
 });
+
+describe("a card's 'Mentioned in chat'", () => {
+  const proj: Project = { id: "mc", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+  const setup = (mentions: { key: string; at: number; who: string; text: string }[]) => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return beads;
+      if (cmd === "bead_show") return { bead: beads[0], comments: [] };
+      throw new Error(cmd);
+    });
+    const jump = vi.fn();
+    const el = boardView(proj, call as never, false, undefined, undefined, { mentions: () => mentions, jump });
+    document.body.append(el);
+    return { el, jump };
+  };
+
+  afterEach(() => document.body.replaceChildren());
+
+  it("lists each message that names the bead, and a click jumps to it in the chat", async () => {
+    const { el, jump } = setup([
+      { key: "m2#0", at: Date.parse("2026-12-12T10:00:00Z"), who: "AD", text: "Working on demo-1 now" },
+      { key: "m1", at: Date.parse("2026-12-12T09:00:00Z"), who: "You", text: "Please do demo-1" },
+    ]);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    const list = el.querySelector<HTMLDetailsElement>(".drawer details.chat-refs")!;
+    expect(list.querySelector("summary")!.textContent).toBe("Mentioned in chat (2)");
+    expect(list.open).toBe(false);
+    const items = [...list.querySelectorAll<HTMLButtonElement>("button")];
+    expect(items.map((b) => b.querySelector(".text")!.textContent)).toEqual(["Working on demo-1 now", "Please do demo-1"]);
+    expect(items[1].querySelector(".who")!.textContent).toMatch(/^You · /);
+    items[1].click();
+    expect(jump).toHaveBeenCalledWith("m1");
+  });
+
+  it("stays open from one render to the next once opened", async () => {
+    const { el } = setup([{ key: "m1", at: 1, who: "You", text: "demo-1" }]);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    const list = el.querySelector<HTMLDetailsElement>("details.chat-refs")!;
+    list.open = true;
+    list.dispatchEvent(new Event("toggle"));
+    await openBead("demo-1");
+    expect(el.querySelector<HTMLDetailsElement>("details.chat-refs")!.open).toBe(true);
+  });
+
+  it("isn't there when no message names the bead", async () => {
+    const { el } = setup([]);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer")!.textContent).not.toContain("Mentioned in chat");
+  });
+});

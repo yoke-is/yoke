@@ -361,3 +361,5 @@ button.link { text-decoration: underline; font-weight: 500; }
 .term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
 .term-host { height: 100%; }
 .term-host[hidden] { display: none; }
+/* A message jumped to from a card's "Mentioned in chat": an amber mark at its edge, briefly. */
+.msg.jumped { outline: 2px solid var(--amber); outline-offset: 6px; border-radius: 0; }

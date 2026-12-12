@@ -154,3 +154,14 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-prompt p { margin: 0; width: 100%; font-weight: 600; font-size: 13px; }
 .board-prompt input { flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--b-rule); border-radius: 6px; }
 .board-prompt button[type="button"] { background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px var(--b-rule); }
+
+/* A card's "Mentioned in chat": each message that names it, a click away in the chat. Square corners. */
+.board-view .drawer .chat-refs { margin: 14px 0 0; }
+.board-view .drawer .chat-refs summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--b-muted); padding: 4px 0; }
+.board-view .drawer .chat-refs button {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 7px 8px; margin: 4px 0 0;
+  background: #fff; border: 0; border-radius: 0; box-shadow: inset 0 0 0 1px var(--b-rule); cursor: pointer; font: inherit; color: var(--ink);
+}
+.board-view .drawer .chat-refs button:hover, .board-view .drawer .chat-refs button:focus-visible { box-shadow: inset 0 0 0 1px var(--ink), inset 3px 0 0 var(--amber); }
+.board-view .drawer .chat-refs .who { font-size: 11px; color: var(--b-faint); }
+.board-view .drawer .chat-refs .text { font-size: 12.5px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

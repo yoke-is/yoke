@@ -25,6 +25,20 @@ import { Trash2 } from "lucide";
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
+/** A message asked for from elsewhere (a card's "Mentioned in chat"): shown once its thread draws. */
+let jump: { project: string; key: string } | null = null;
+/** The message jumped to, marked until `until` across renders (each one draws the thread anew). */
+let marked: { project: string; key: string; until: number } | null = null;
+
+/** Switch to the chat and scroll to message `key` (a `data-msg`) of `project`'s thread. */
+export function jumpToMessage(project: string, key: string) {
+  jump = { project, key };
+  setView("chat");
+}
+
+/** How long a message jumped to stays marked. */
+const JUMPED_MS = 2000;
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
@@ -43,6 +57,16 @@ export function chatView(p: Project): HTMLElement {
   rail.update(prompts);
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    const to = jump?.project === p.id ? s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(jump.key)}"]`) : null;
+    if (to) {
+      to.scrollIntoView({ block: "center" });
+      s.top = s.el.scrollTop;
+      s.atBottom = false;
+      marked = { ...jump!, until: Date.now() + JUMPED_MS };
+      jump = null;
+      setTimeout(() => s.el.querySelector(".msg.jumped")?.classList.remove("jumped"), JUMPED_MS);
+    }
+    if (marked?.project === p.id && Date.now() < marked.until) s.el.querySelector(`[data-msg="${CSS.escape(marked.key)}"]`)?.classList.add("jumped");
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
@@ -84,7 +108,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   const sent = h(
     "div",
-    { class: mine ? "msg me" : "msg them" },
+    { class: mine ? "msg me" : "msg them", "data-msg": t.id },
     mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
     t.context ? selectionTagLine(t.context) : null,
     h(
@@ -101,7 +125,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
-  for (const r of t.replies) {
+  for (const [i, r] of t.replies.entries()) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
@@ -110,7 +134,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const where = `${t.bot && !help ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${i}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
       ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
