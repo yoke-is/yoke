@@ -291,6 +291,42 @@ describe("remote agents", () => {
     await vi.waitFor(() => expect(app.removeProject).toHaveBeenCalledWith(ph));
   });
 
+  it("renames a remote agent from its Remote row", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group .hover-acts button")].find((b) => b.textContent === "Rename")!);
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "ph" });
+    app.state.mode = { kind: "rename", id: "ph" };
+    try {
+      const form = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      const [input, ...rest] = [...form.querySelectorAll("input")];
+      expect([input.value, rest.length]).toEqual(["Pool House iMac", 0]);
+      input.value = "  Pool House  ";
+      form.requestSubmit();
+      expect(app.renameProject).toHaveBeenCalledWith("ph", "Pool House", "");
+
+      // A subtitle the row doesn't show is kept; Escape renames nothing.
+      vi.mocked(app.renameProject).mockClear();
+      app.state.projects = [p, { ...ph, subtitle: "the iMac" }, repo];
+      const { dropForms } = await import("./forms");
+      dropForms();
+      const again = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      again.querySelector("input")!.value = "Pool";
+      again.requestSubmit();
+      expect(app.renameProject).toHaveBeenCalledWith("ph", "Pool", "the iMac");
+      vi.mocked(app.renameProject).mockClear();
+      dropForms();
+      const cancel = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      vi.mocked(app.setMode).mockClear();
+      cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
+      expect(app.renameProject).not.toHaveBeenCalled();
+    } finally {
+      app.state.mode = { kind: "view" };
+      app.state.projects = [p, ph, repo];
+      (await import("./forms")).dropForms();
+    }
+  });
+
   it("offers a remote agent's own panel the way back to Projects", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
