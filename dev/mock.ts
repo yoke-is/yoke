@@ -204,6 +204,13 @@ mockIPC(async (cmd, args) => {
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
       return updated ? "0.2.0" : "0.1.0";
+    case "whats_new":
+      // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
+      if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
+      return { version: "0.2.0", notes: "- **What's new after an update.** Yoke shows this release's notes once, the first time it opens after updating.\n- **Clickable links in chat.** Web addresses and Markdown links open in your browser.\n- **A countdown ring on idle agents** shows how long until an idle agent is retired." };
+    case "whats_new_seen":
+      localStorage.setItem("yoke-mock-seen", String(a.version));
+      return null;
     case "update_check": {
       updateChecks.push(new Date().toISOString());
       await new Promise((r) => setTimeout(r, 1000));
