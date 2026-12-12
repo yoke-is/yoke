@@ -832,30 +832,43 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
 /// `bd init` in folder `$1` with bd at `$2`, unless it has beads already. bd is never
 /// left to install git hooks itself: it writes them wherever core.hooksPath resolves,
 /// which may be a global folder every repo shares. A repo with its own (local)
-/// hooksPath gets bd's hooks there. Any other repo gets them in `.beads/hooks`, seeded
-/// first with the hooks git runs today so none stop running, and its local hooksPath
-/// points there. A folder outside git needs no hooks.
-const BD_INIT_SCRIPT: &str = r#"{
+/// hooksPath gets bd's hooks there. Any other repo gets them in `.beads/hooks`, each
+/// hook git ran before kept running through a one-line call to it, and its local
+/// hooksPath points there. A folder outside git, or in a linked worktree, gets no hooks. Until the hooks are done `.beads/yoke-hooks-pending`
+/// stays, so a run that failed halfway is finished by the next.
+const BD_INIT_SCRIPT: &str = r##"{
 cd "$1" || exit 1
 bd=$2
-[ -d .beads ] && exit 0
-"$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
-git rev-parse --git-dir >/dev/null 2>&1 </dev/null || exit 0
-if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
-  "$bd" hooks install </dev/null
-  exit $?
+pending=.beads/yoke-hooks-pending
+if [ ! -d .beads ]; then
+  "$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
+  mkdir -p .beads && : > "$pending" || exit 1
 fi
-src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
-mkdir -p .beads/hooks || exit 1
-for f in "$src"/*; do
-  [ -f "$f" ] || continue
-  case "$f" in *.sample) continue ;; esac
-  [ -e ".beads/hooks/${f##*/}" ] || cp -p "$f" .beads/hooks/ || exit 1
-done
-"$bd" hooks install --beads </dev/null || exit $?
-git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null
+[ -f "$pending" ] || exit 0
+# A linked worktree shares its repo's config: a hooks path set here would point every
+# worktree at this one's folder, so its hooks are left as they are.
+if git rev-parse --git-dir >/dev/null 2>&1 </dev/null &&
+  [ "$(git rev-parse --absolute-git-dir </dev/null)" = "$(git rev-parse --path-format=absolute --git-common-dir </dev/null)" ]; then
+  if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
+    "$bd" hooks install </dev/null || exit $?
+  else
+    src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
+    mkdir -p .beads/hooks || exit 1
+    for f in "$src"/*; do
+      [ -f "$f" ] && [ -x "$f" ] || continue
+      case "$f" in *.sample) continue ;; esac
+      h=.beads/hooks/${f##*/}
+      [ -e "$h" ] && continue
+      q=$(printf '%s' "$f" | sed "s/'/'\\''/g")
+      printf "#!/bin/sh\n'%s' \"\$@\" || exit \$?\n" "$q" > "$h" && chmod +x "$h" || exit 1
+    done
+    "$bd" hooks install --beads </dev/null || exit $?
+    git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
+  fi
+fi
+rm -f "$pending"
 }
-"#;
+"##;
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
@@ -1601,8 +1614,9 @@ HOME={home} exec /bin/sh -s
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
-                sh_quote(log.to_str().unwrap())
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                sh_quote(log.to_str().unwrap()),
+                sh_quote(d.join("fail-hooks").to_str().unwrap())
             ),
         )
         .unwrap();
@@ -1626,7 +1640,11 @@ HOME={home} exec /bin/sh -s
             .env("HOME", d)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            out.status.success(),
+            !d.join("fail-hooks").exists(),
+            "{out:?}"
+        );
         fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
@@ -1651,7 +1669,14 @@ HOME={home} exec /bin/sh -s
         let d = tempfile::tempdir().unwrap();
         let global = d.path().join("global-hooks");
         fs::create_dir(&global).unwrap();
-        fs::write(global.join("post-commit"), "#!/bin/sh\necho review\n").unwrap();
+        let review = global.join("post-commit");
+        fs::write(&review, "#!/bin/sh\necho \"review $1\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&review, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Not executable, so git never ran it: not carried over.
+        fs::write(global.join("pre-push"), "#!/bin/sh\n").unwrap();
         let repo = d.path().join("repo");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
@@ -1668,17 +1693,56 @@ HOME={home} exec /bin/sh -s
             git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
             hooks.to_str().unwrap()
         );
+        let ran = std::process::Command::new("/bin/sh")
+            .arg(hooks.join("post-commit"))
+            .arg("x")
+            .output()
+            .unwrap();
         assert_eq!(
-            fs::read_to_string(hooks.join("post-commit")).unwrap(),
-            "#!/bin/sh\necho review\n",
-            "the hook git ran before still runs"
+            String::from_utf8_lossy(&ran.stdout),
+            "review x\n",
+            "the hook git ran before still runs, as it is now"
         );
+        assert!(!hooks.join("pre-push").exists());
         assert_eq!(
             fs::read_to_string(hooks.join("pre-commit")).unwrap(),
             "bd\n"
         );
+        assert!(!repo.join(".beads/yoke-hooks-pending").exists());
         let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
-        assert_eq!(left.len(), 1, "the global hooks folder is untouched");
+        assert_eq!(left.len(), 2, "the global hooks folder is untouched");
+        assert_eq!(
+            fs::read_to_string(&review).unwrap(),
+            "#!/bin/sh\necho \"review $1\"\n"
+        );
+    }
+
+    #[test]
+    fn bd_init_that_failed_after_making_beads_is_finished_by_the_next_run() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(d.path().join("fail-hooks"), "").unwrap();
+        bd_init_in(d.path(), &repo, &global);
+        assert!(repo.join(".beads").is_dir());
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            ""
+        );
+        fs::remove_file(d.path().join("fail-hooks")).unwrap();
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &repo, &global),
+            ["hooks install --beads"],
+            "no second init"
+        );
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            repo.join(".beads/hooks").to_str().unwrap()
+        );
     }
 
     #[test]
@@ -1699,6 +1763,34 @@ HOME={home} exec /bin/sh -s
         );
         fs::remove_file(d.path().join("bd.log")).unwrap();
         assert!(bd_init_in(d.path(), &repo, &global).is_empty());
+        git(&repo, &["config", "--local", "--unset", "core.hooksPath"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        let linked = d.path().join("linked");
+        git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        // The run above made no bd calls, so there is no log to clear.
+        assert_eq!(
+            bd_init_in(d.path(), &linked, &global),
+            ["init --skip-hooks --non-interactive --quiet"]
+        );
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            "",
+            "the shared config is untouched"
+        );
+        fs::remove_file(d.path().join("bd.log")).unwrap();
         let plain = d.path().join("plain");
         fs::create_dir(&plain).unwrap();
         assert_eq!(

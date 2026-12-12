@@ -406,7 +406,12 @@ mod tests {
         );
         assert!(t.contains("is /p/{{name}}."), "{t}");
         assert_eq!(t.matches("SECRET").count(), 1, "{t}");
-        assert_eq!(t.matches("01J").count(), 6, "{t}");
+        let plain = render("01J", "P", &host("Pat"), "hi");
+        assert_eq!(
+            t.matches("01J").count(),
+            plain.matches("01J").count(),
+            "{t}"
+        );
     }
 
     #[test]

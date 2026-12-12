@@ -219,6 +219,11 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
 /// a new one. Never a kitchen in another folder, so each project gets its own sous.
 /// A folder without beads gets them. `name` blank: the folder's name.
 pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Project> {
+    if !folder.starts_with('/') {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "the project's folder must be an absolute path".into(),
+        ));
+    }
     let kitchen = ensure_kitchen(b, folder)?;
     // A kitchen already added (by an earlier try, or found running at launch) isn't added twice.
     let projects = b.store().load_projects()?.unwrap_or_default();
@@ -249,21 +254,18 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
 /// Beads for a project whose folder has none. Best effort: the project is there either
 /// way, and its board offers the same step while beads are missing.
 pub fn ensure_beads(b: &KitchenBridge, p: &Project) {
-    match b.has_beads(p) {
-        Ok(false) => {
-            if let Err(e) = b.bd_init(p) {
-                eprintln!("yoke: setting up beads for {}: {e}", p.name);
-            }
-        }
-        Ok(true) => {}
-        Err(e) => eprintln!("yoke: checking beads for {}: {e}", p.name),
+    // bd_init does nothing for a folder whose beads are set up, and finishes a half-done one.
+    if let Err(e) = b.bd_init(p) {
+        eprintln!("yoke: setting up beads for {}: {e}", p.name);
     }
 }
 
 /// The running kitchen whose folder is `folder`, starting one there when none runs.
 /// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
 pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
-    if let Some(k) = kitchen_in(&b.list_kitchens(LOCAL)?, folder, true) {
+    // Kitchens that can't be listed yet (none started on this Mac) count as none running.
+    let running = b.list_kitchens(LOCAL).unwrap_or_default();
+    if let Some(k) = kitchen_in(&running, folder, true) {
         return Ok(k);
     }
     let failed = crate::bridge::BridgeError::Failed;
@@ -304,7 +306,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
         )));
     }
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
-        Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, false))
+        Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
     .ok_or_else(|| failed("the kitchen started but isn't listed".into()))
 }
@@ -674,6 +676,22 @@ mod tests {
         assert_eq!(kitchen_in(&ks, &folder, true).unwrap().name, "site");
         let other = d.path().join("other");
         assert_eq!(kitchen_in(&ks, other.to_str().unwrap(), false), None);
+    }
+
+    #[test]
+    fn adding_a_folder_whose_kitchen_runs_reuses_it_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert_eq!((p.name.as_str(), p.kitchen.name.as_str()), ("Chef", "chef"));
+        assert_eq!(open_named(&rig.bridge, "/work/chef", "Again").unwrap(), p);
+        assert_eq!(
+            rig.bridge.store().load_projects().unwrap().unwrap().len(),
+            1
+        );
+        assert!(matches!(
+            open_named(&rig.bridge, "work/chef", ""),
+            Err(crate::bridge::BridgeError::Invalid(_))
+        ));
     }
 
     #[test]
