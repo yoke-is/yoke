@@ -540,7 +540,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
-        let guidelines = self.store.guidelines().unwrap_or_default();
+        let guidelines = self.store.guidelines_or_empty();
         let body = preamble::render_with(
             &id,
             &project.id,
