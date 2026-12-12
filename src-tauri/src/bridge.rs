@@ -141,6 +141,25 @@ pub struct Sent {
     pub ticket: String,
 }
 
+/// What the chief of staff is told when the human cancels message `id`: the
+/// message quoted (its start, if long) so it can tell which ticket that was.
+fn cancel_notice(id: &str, text: &str) -> String {
+    const QUOTE: usize = 300;
+    let mut quoted: String = text.trim().chars().take(QUOTE).collect();
+    if text.trim().chars().count() > QUOTE {
+        quoted.push('…');
+    }
+    let quoted = quoted
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
+         Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+    )
+}
+
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
 /// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
@@ -505,6 +524,22 @@ impl KitchenBridge {
         parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
     }
 
+    /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
+    /// Claude Code's status-line windows, which kitchen shows per cook, and the kitchen.json
+    /// account the cook was hired under (none for this Mac's own login). A kitchen that can't be
+    /// read is skipped.
+    pub fn cook_usage(&self) -> Vec<(Option<String>, serde_json::Value)> {
+        let Ok(kitchens) = self.list_kitchens(LOCAL) else {
+            return Vec::new();
+        };
+        kitchens
+            .iter()
+            .filter(|k| k.running)
+            .filter_map(|k| self.kitchen_call(LOCAL, &k.id, &["status"]).ok())
+            .flat_map(|out| parse_usage(&out))
+            .collect()
+    }
+
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
         let k = self.kitchen_of(project)?;
         parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)
@@ -534,16 +569,30 @@ impl KitchenBridge {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Sent> {
+        let (_, agent) = chief_of_staff(project);
+        self.send_ticket_with(project, agent, text, context, author)
+    }
+
+    /// Ticket `agent` in the project's kitchen with `text` behind the Yoke
+    /// preamble, so it answers in a reply file like the sous does.
+    pub fn send_ticket_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Sent> {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
-        let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
+        let scope = self.scope(project);
         let body = preamble::render_with(
             &id,
-            &project.id,
+            &scope,
             author,
             &guidelines,
             &preamble::with_context(context, text),
@@ -553,6 +602,33 @@ impl KitchenBridge {
             message_id: id,
             ticket: out.trim().to_string(),
         })
+    }
+
+    /// Tell the project's chief of staff that message `message_id` (whose text was
+    /// `text`) is cancelled: a notice, so no reply is asked for.
+    pub fn cancel_to_sous(&self, project: &Project, message_id: &str, text: &str) -> Result<()> {
+        check_id(message_id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = cancel_notice(message_id, text);
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
+    /// What the preamble tells the sous about the project it answers for.
+    fn scope(&self, project: &Project) -> preamble::Scope {
+        let projects = match self.store.load_projects() {
+            Ok(p) => p.unwrap_or_default(),
+            Err(e) => {
+                eprintln!("yoke: reading projects for the preamble: {e}");
+                Vec::new()
+            }
+        };
+        scope_of(project, &projects)
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
@@ -747,12 +823,18 @@ impl KitchenBridge {
         if project.folder.is_empty() {
             return Err(BridgeError::Invalid("project has no folder".into()));
         }
-        let out = self.run(
-            &project.kitchen.host,
-            Some(&project.folder),
-            &["bd".into(), "init".into()],
-            Duration::from_secs(60),
-        )?;
+        let host = &project.kitchen.host;
+        let bd = self.tool(host, "bd")?;
+        let script = format!(
+            "set -- {} {}\n{BD_INIT_SCRIPT}",
+            sh_quote(&project.folder),
+            sh_quote(&bd)
+        );
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, Duration::from_secs(60))?
+        };
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "bd init: {}",
@@ -762,6 +844,106 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 }
+
+/// The preamble's view of `project` among `projects`. The first project is the
+/// concierge: its sous also learns the other projects that have their own kitchen on
+/// its machine, so it can hand their work on.
+pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
+    // The stored copy may know a folder that `project` was loaded before discovering.
+    let me = projects
+        .iter()
+        .find(|p| p.id == project.id)
+        .unwrap_or(project);
+    let peers = match projects.first() {
+        Some(c) if c.id == me.id => projects
+            .iter()
+            .filter(|p| {
+                p.id != me.id
+                    && p.kitchen.host == me.kitchen.host
+                    && !p.kitchen.name.is_empty()
+                    && p.kitchen.name != me.kitchen.name
+            })
+            .map(|p| preamble::Peer {
+                name: p.name.clone(),
+                kitchen: p.kitchen.name.clone(),
+                folder: p.folder.clone(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    preamble::Scope {
+        id: me.id.clone(),
+        name: me.name.clone(),
+        folder: me.folder.clone(),
+        peers,
+    }
+}
+
+/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already.
+///
+/// bd is never left to install git hooks itself: it writes them wherever
+/// core.hooksPath resolves, which may be a global folder every repo shares.
+/// - A repo with its own (local) hooksPath gets bd's hooks there.
+/// - Any other repo gets them in `.beads/hooks` (excluded from commits in
+///   `.git/info/exclude`), and its local hooksPath points there.
+///   Each hook git ran before is kept as a call to the original, made only while it
+///   exists, so later updates to it apply. Hooks that read stdin get it buffered, so
+///   bd's part of the hook reads it too.
+/// - A folder outside git, or in a linked worktree (whose config its repo shares),
+///   gets no hooks.
+///
+/// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
+/// the repo's git folder (never committed), so a run that failed halfway is finished
+/// by the next.
+const BD_INIT_SCRIPT: &str = r##"{
+cd "$1" || exit 1
+bd=$2
+# A linked worktree shares its repo's config: a hooks path set there would point every
+# worktree at that one's folder, so only a main checkout gets hooks.
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null </dev/null)
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null </dev/null)
+[ -n "$gitdir" ] && [ "$gitdir" = "$common" ] || gitdir=
+pending=$gitdir/yoke-beads-hooks-pending
+if [ ! -d .beads ]; then
+  [ -z "$gitdir" ] || : > "$pending" || exit 1
+  # A failed init leaves nothing behind: the .beads it began is this run's own (Yoke
+  # sets up one project at a time).
+  "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
+    { rc=$?; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
+fi
+[ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
+if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
+  "$bd" hooks install </dev/null || exit $?
+else
+  src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
+  mkdir -p .beads/hooks || exit 1
+  for f in "$src"/*; do
+    [ -f "$f" ] && [ -x "$f" ] || continue
+    case "$f" in *.sample) continue ;; esac
+    h=.beads/hooks/${f##*/}
+    [ -e "$h" ] && continue
+    q=$(printf '%s' "$f" | sed "s/'/'\\\\''/g")
+    case "${f##*/}" in
+      pre-push|post-rewrite|reference-transaction)
+        printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  trap 'rm -f \"\$in\"' EXIT\n  trap 'rm -f \"\$in\"; exit 130' INT\n  trap 'rm -f \"\$in\"; exit 143' TERM\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || exit \$?\n  exec < \"\$in\"\n  rm -f \"\$in\"\n  trap - EXIT INT TERM\nfi\n" "$q" "$q" ;;
+      *)
+        printf "#!/bin/sh\nif [ -x '%s' ]; then '%s' \"\$@\" || exit \$?; fi\n" "$q" "$q" ;;
+    esac > "$h" && chmod +x "$h" || exit 1
+  done
+  "$bd" hooks install --beads </dev/null || exit $?
+  # The calls name this Mac's hook folders: kept out of commits.
+  exclude=$gitdir/info/exclude
+  line=/$(git rev-parse --show-prefix </dev/null).beads/hooks/
+  mkdir -p "$gitdir/info" || exit 1
+  if ! grep -qxF "$line" "$exclude" 2>/dev/null; then
+    [ -s "$exclude" ] && [ -n "$(tail -c1 "$exclude")" ] && echo >> "$exclude"
+    printf '%s\n' "$line" >> "$exclude" || exit 1
+  fi
+  git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
+fi
+rm -f "$pending"
+}
+"##;
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
@@ -1007,6 +1189,20 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     serde_json::from_str::<Ls>(stdout)
         .map(|l| l.kitchens)
         .map_err(|e| BridgeError::Parse(format!("kitchen ls: {e}")))
+}
+
+fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
+    let status: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
+    status["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["rate_limits"].is_object())
+        .map(|a| {
+            let account = a["account"].as_str().map(str::to_string);
+            (account, a["rate_limits"].clone())
+        })
+        .collect()
 }
 
 fn parse_status(stdout: &str) -> Result<KitchenStatus> {
@@ -1293,6 +1489,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cook_usage_comes_from_status_rows_that_report_rate_limits() {
+        let out = r#"{"agents":[
+            {"name":"sous","ctx_percent":3.0},
+            {"name":"a","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":5}}},
+            {"name":"b","account":"work","rate_limits":{"seven_day":{"used_percentage":20,"resets_at":9}}},
+            {"name":"c","account":"work","rate_limits":null}]}"#;
+        assert_eq!(
+            parse_usage(out),
+            vec![
+                (
+                    None,
+                    serde_json::json!({"five_hour":{"used_percentage":10,"resets_at":5}})
+                ),
+                (
+                    Some("work".into()),
+                    serde_json::json!({"seven_day":{"used_percentage":20,"resets_at":9}})
+                ),
+            ]
+        );
+        assert!(parse_usage("not json").is_empty());
+    }
+
+    #[test]
     fn kitchen_ls_and_status_parse() {
         let ls = r#"{"kitchens":[{"attach_command":null,"cwd":"/p","id":"09d9","name":"yoke","running":true}]}"#;
         assert_eq!(parse_kitchens(ls).unwrap()[0].name, "yoke");
@@ -1481,6 +1700,348 @@ HOME={home} exec /bin/sh -s
                 "host {host}: {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn bd_init_never_lets_bd_install_hooks_where_git_points() {
+        // Plain `bd init` installs git hooks wherever core.hooksPath resolves, which can be
+        // a global folder every repo on the Mac shares.
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("plain");
+        fs::create_dir(&folder).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        rig.bridge.bd_init(&p).unwrap();
+        let calls = rig.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0][0], "init");
+        assert!(calls[0].iter().any(|a| a == "--skip-hooks"), "{calls:?}");
+    }
+
+    /// Run BD_INIT_SCRIPT in `folder` with a fake bd and a global git config whose
+    /// hooksPath is `global`; returns bd's calls, one line each.
+    fn bd_init_in(d: &Path, folder: &Path, global: &Path) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let bd = d.join("bd");
+        let log = d.join("bd.log");
+        fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                sh_quote(log.to_str().unwrap()),
+                sh_quote(d.join("fail-hooks").to_str().unwrap()),
+                fail = sh_quote(d.join("fail").to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+        let gitconfig = d.join("gitconfig");
+        fs::write(
+            &gitconfig,
+            format!("[core]\n\thooksPath = {}\n", global.display()),
+        )
+        .unwrap();
+        let script = format!(
+            "set -- {} {}\n{BD_INIT_SCRIPT}",
+            sh_quote(folder.to_str().unwrap()),
+            sh_quote(bd.to_str().unwrap())
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .env("GIT_CONFIG_GLOBAL", &gitconfig)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", d)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            !d.join("fail-hooks").exists() && !d.join("fail-init").exists(),
+            "{out:?}"
+        );
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn bd_init_puts_hooks_in_the_repo_and_keeps_the_global_ones_running() {
+        let d = tempfile::tempdir().unwrap();
+        // An apostrophe in the path, as in a home folder like /Users/O'Brien.
+        let global = d.path().join("O'Brien hooks");
+        fs::create_dir(&global).unwrap();
+        let review = global.join("post-commit");
+        fs::write(&review, "#!/bin/sh\necho \"review $1\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&review, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Not executable, so git never ran it: not carried over.
+        fs::write(global.join("pre-rebase"), "#!/bin/sh\n").unwrap();
+        let push = global.join("pre-push");
+        let pushed = d.path().join("pushed");
+        fs::write(
+            &push,
+            format!("#!/bin/sh\ncat > {}\n", sh_quote(pushed.to_str().unwrap())),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&push, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        // An exclude file that doesn't end in a newline.
+        fs::write(repo.join(".git/info/exclude"), "foo").unwrap();
+        let calls = bd_init_in(d.path(), &repo, &global);
+        assert_eq!(
+            calls,
+            [
+                "init --skip-hooks --non-interactive --quiet",
+                "hooks install --beads"
+            ]
+        );
+        let hooks = repo.join(".beads/hooks");
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            hooks.to_str().unwrap()
+        );
+        let ran = std::process::Command::new("/bin/sh")
+            .arg(hooks.join("post-commit"))
+            .arg("x")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            "review x\n",
+            "the hook git ran before still runs, as it is now"
+        );
+        assert!(!hooks.join("pre-rebase").exists());
+        assert_eq!(
+            fs::read_to_string(hooks.join("pre-commit")).unwrap(),
+            "bd\n"
+        );
+        assert!(!repo.join(".git/yoke-beads-hooks-pending").exists());
+        let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
+        assert_eq!(left.len(), 3, "the global hooks folder is untouched");
+
+        // pre-push reads the refs on stdin: the original and bd's part (here, a
+        // line appended after the call) both get them.
+        let wrapper = hooks.join("pre-push");
+        let rest = d.path().join("rest");
+        let mut body = fs::read_to_string(&wrapper).unwrap();
+        body.push_str(&format!("cat > {}\n", sh_quote(rest.to_str().unwrap())));
+        fs::write(&wrapper, body).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&wrapper)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let refs = b"refs/heads/x 1 refs/heads/x 0\n";
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        for f in [&pushed, &rest] {
+            assert_eq!(fs::read(f).unwrap(), refs, "{}", f.display());
+        }
+
+        assert_eq!(
+            fs::read_to_string(&review).unwrap(),
+            "#!/bin/sh\necho \"review $1\"\n"
+        );
+        // An original that fails stops the hook with its code.
+        let tmp = d.path().join("tmp");
+        fs::create_dir(&tmp).unwrap();
+        let run_push = || {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg(&wrapper)
+                .env("TMPDIR", &tmp)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs).unwrap();
+            drop(child.stdin.take());
+            child.wait().unwrap().code()
+        };
+        fs::write(&push, "#!/bin/sh\nexit 7\n").unwrap();
+        fs::remove_file(&rest).unwrap();
+        assert_eq!(run_push(), Some(7));
+        assert!(!rest.exists());
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "no stdin copy left");
+
+        // An original that's gone no longer runs, doesn't block the hook, and leaves
+        // stdin for the rest of it.
+        fs::remove_file(&review).unwrap();
+        fs::remove_file(&push).unwrap();
+        let ran = std::process::Command::new("/bin/sh")
+            .arg(hooks.join("post-commit"))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(run_push(), Some(0));
+        assert_eq!(fs::read(&rest).unwrap(), refs);
+        fs::write(&push, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&push, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(run_push(), Some(0));
+        assert_eq!(fs::read(&rest).unwrap(), refs);
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "no stdin copy left");
+        assert_eq!(
+            fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
+            "foo\n/.beads/hooks/\n"
+        );
+    }
+
+    #[test]
+    fn bd_init_that_failed_after_making_beads_is_finished_by_the_next_run() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        fs::write(d.path().join("fail-hooks"), "").unwrap();
+        let marker = repo.join(".git/yoke-beads-hooks-pending");
+        // A failed init leaves no half-made beads and no marker.
+        fs::write(d.path().join("fail-init"), "").unwrap();
+        bd_init_in(d.path(), &repo, &global);
+        assert!(!repo.join(".beads").exists() && !marker.exists());
+        fs::remove_file(d.path().join("fail-init")).unwrap();
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+
+        bd_init_in(d.path(), &repo, &global);
+        assert!(repo.join(".beads").is_dir() && marker.exists());
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            ""
+        );
+        fs::remove_file(d.path().join("fail-hooks")).unwrap();
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &repo, &global),
+            ["hooks install --beads"],
+            "no second init"
+        );
+        assert!(!marker.exists());
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            repo.join(".beads/hooks").to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn bd_init_uses_a_repos_own_hooks_path_and_skips_a_folder_with_beads() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "--local", "core.hooksPath", ".githooks"]);
+        assert_eq!(
+            bd_init_in(d.path(), &repo, &global),
+            [
+                "init --skip-hooks --non-interactive --quiet",
+                "hooks install"
+            ]
+        );
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert!(bd_init_in(d.path(), &repo, &global).is_empty());
+        git(&repo, &["config", "--local", "--unset", "core.hooksPath"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        let linked = d.path().join("linked");
+        git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        // The run above made no bd calls, so there is no log to clear.
+        assert_eq!(
+            bd_init_in(d.path(), &linked, &global),
+            ["init --skip-hooks --non-interactive --quiet"]
+        );
+        assert_eq!(
+            git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
+            "",
+            "the shared config is untouched"
+        );
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        let plain = d.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &plain, &global),
+            ["init --skip-hooks --non-interactive --quiet"]
+        );
+        assert_eq!(fs::read_dir(&global).unwrap().count(), 0);
+    }
+
+    fn proj(id: &str, host: &str, kitchen: &str, folder: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: id.to_uppercase(),
+            folder: folder.into(),
+            kitchen: KitchenRef {
+                host: host.into(),
+                name: kitchen.into(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+        }
+    }
+
+    #[test]
+    fn only_the_first_project_learns_the_other_kitchens_on_its_machine() {
+        let all = [
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("site", LOCAL, "site", "/s"),
+            proj("shared", LOCAL, "yoke", "/d"),
+            proj("unknown", LOCAL, "", "/u"),
+            proj("imac", "imac", "pool", "/p"),
+        ];
+        let s = scope_of(&all[0], &all);
+        assert_eq!((s.id.as_str(), s.folder.as_str()), ("yoke", "/y"));
+        assert_eq!(
+            s.peers,
+            vec![preamble::Peer {
+                name: "SITE".into(),
+                kitchen: "site".into(),
+                folder: "/s".into()
+            }]
+        );
+        for p in &all[1..] {
+            let s = scope_of(p, &all);
+            assert!(s.peers.is_empty(), "{}", p.id);
+            assert_eq!(s.name, p.id.to_uppercase());
+        }
+        // A copy loaded before its folder was discovered gets the stored folder.
+        let stale = proj("site", LOCAL, "site", "");
+        assert_eq!(scope_of(&stale, &all).folder, "/s");
     }
 
     #[test]

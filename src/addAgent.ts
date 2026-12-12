@@ -1,6 +1,8 @@
 // Add agent's logic, without DOM: the aliases it suggests and the words for
 // each state of the Plow chat list.
 
+import { KINDS } from "./agentLogic";
+
 /** One Plow chat this Mac's agent line is in, as `list_plow_chats` names it. */
 export interface PlowChat {
   uid: string;
@@ -90,17 +92,17 @@ export type HireBackend = "claude" | "codex";
 export interface AgentType {
   key: string;
   label: string;
-  /** Initials drawn in a circle: no product logos here. */
+  /** Initials drawn in a circle, the same as the agent's mark once added: no product logos. */
   glyph: string;
   blurb: string;
   action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
-  { key: "claude", label: "Claude", glyph: "Cl", blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
-  { key: "codex", label: "Codex", glyph: "Cx", blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
+  { key: "claude", label: "Claude", glyph: KINDS.claude.mono, blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
+  { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
   { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
-  { key: "grok", label: "Grok", glyph: "Gr", blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "Coming soon", action: { kind: "soon" } },
   { key: "hermes", label: "Hermes", glyph: "He", blurb: "Coming soon", action: { kind: "soon" } },
   { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
 ];

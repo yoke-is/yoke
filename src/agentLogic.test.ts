@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
 import type { AgentState } from "./logic";
 
 const agent = (over: Partial<AgentState> = {}): AgentState => ({ name: "eng1", role: "eng", state: "idle", active: null, ...over });
 
 describe("kindOf", () => {
   it("knows the kinds yoke.is shows and nothing else", () => {
-    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code" });
+    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code", mono: "Cl" });
     expect(kindOf("Codex")?.key).toBe("codex");
     expect(kindOf("gemini-cli")?.key).toBe("gemini");
     expect(kindOf("grok")?.key).toBe("grok");
@@ -114,6 +114,26 @@ describe("statusLight", () => {
     expect(statusLight([], null)?.color).toBe("gray");
   });
 
+  it("is red when the project's board has blocked tasks, whatever its agents do", () => {
+    expect(statusLight([a("busy")], null, { blockedTasks: 3 })).toEqual({ color: "red", why: "3 tasks are blocked; 1 agent is working" });
+    expect(statusLight([a("idle")], null, { blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; no agent is working" });
+    // Known before the kitchen answers, too.
+    expect(statusLight(null, null, { blockedTasks: 2 })).toEqual({ color: "red", why: "2 tasks are blocked" });
+    expect(statusLight([a("busy")], null, { blockedTasks: 0 })?.color).toBe("green");
+  });
+
+  it("counts a shared kitchen's agents as the kitchen's, not the project's", () => {
+    const shared = { kitchen: "yoke", sharedWith: ["DROdio"] };
+    expect(statusLight([a("busy"), a("busy"), a("idle")], null, shared)).toEqual({ color: "green", why: "2 agents are working in the yoke kitchen, which this project shares with DROdio" });
+    expect(statusLight([a("busy", { reason: "permission prompt" })], null, { kitchen: "yoke", sharedWith: ["DROdio", "Site"] })).toEqual({
+      color: "red",
+      why: "1 agent is blocked in the yoke kitchen, which this project shares with DROdio and Site",
+    });
+    expect(statusLight([a("idle")], null, shared)?.why).toBe("No agent is working in the yoke kitchen, which this project shares with DROdio");
+    // Blocked tasks are the project's own, and come first.
+    expect(statusLight([a("busy")], null, { ...shared, blockedTasks: 2 })?.why).toBe("2 tasks are blocked; 1 agent is working in the yoke kitchen, which this project shares with DROdio");
+  });
+
   it("doesn't call a project blocked for an agent kitchen stopped handing tickets to", () => {
     expect(statusLight([a("blocked", GUEST_STALL.blocked)], null)?.color).toBe("gray");
   });
@@ -207,5 +227,68 @@ describe("retireQuestion", () => {
     expect(retireQuestion("ops", { state: "idle", active: null, queued: 2 }, tickets)).toBe(
       "Retire ops before it's done? 2 queued tickets won't run and its working context ends.",
     );
+  });
+});
+
+describe("cooksOf", () => {
+  it("lists the kitchen's cooks but not the Concierge, by the name Yoke shows", () => {
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "codex-1", role: "eng", state: "idle", active: null }, { name: "app", role: "eng", state: "busy", active: "t" }] };
+    expect(cooksOf(st, { "codex-1": "Builder" })).toEqual([{ name: "codex-1", label: "Builder" }, { name: "app", label: "app" }]);
+    expect(cooksOf("loading", undefined)).toEqual([]);
+    expect(cooksOf({ kind: "unreachable", message: "x" }, undefined)).toEqual([]);
+  });
+});
+
+describe("an agent's task bead", () => {
+  const known = new Set(["yoke-131", "yoke-131.2", "yoke-9rp"]);
+
+  it("reads a known bead id at the very start of the ticket, and nothing else", () => {
+    expect(leadingBead("yoke-131: Read the brief first.", known)).toBe("yoke-131");
+    expect(leadingBead("  yoke-131.2 — the preview", known)).toBe("yoke-131.2");
+    // Later in the text, unknown, a longer id that merely starts with a known one, or a hyphenated word.
+    expect(leadingBead("Next: yoke-131, now P1.", known)).toBeNull();
+    expect(leadingBead("yoke-zzz: something", known)).toBeNull();
+    expect(leadingBead("yoke-131.25: something", known)).toBeNull();
+    expect(leadingBead("yoke-131x: something", known)).toBeNull();
+    expect(leadingBead("Re-review the fix", new Set(["Re-review"]))).toBe("Re-review");
+    expect(leadingBead(undefined, known)).toBeNull();
+    // Sentence punctuation after the id.
+    expect(leadingBead("yoke-131. Build the panel", known)).toBe("yoke-131");
+    expect(leadingBead("yoke-131.2.", known)).toBe("yoke-131.2");
+    // A file name or dotted word isn't an id.
+    expect(leadingBead("yoke-131.md has the plan", known)).toBeNull();
+    expect(leadingBead("yoke-131.foo", known)).toBeNull();
+    for (const t of ["yoke-131)", "yoke-131.)", "yoke-131...", 'yoke-131."']) expect(leadingBead(t, known)).toBe("yoke-131");
+  });
+
+  it("takes the ticket's bead first, else the in-progress bead claimed under the agent's name", () => {
+    const claims = new Map([["panel", "yoke-9rp"]]);
+    const tickets = { t1: "yoke-131: build it", t2: "Answers: (1) yes" };
+    expect(taskBead({ name: "panel", active: "t1" }, tickets, known, claims)).toBe("yoke-131");
+    expect(taskBead({ name: "panel", active: "t2" }, tickets, known, claims)).toBe("yoke-9rp");
+    expect(taskBead({ name: "panel", active: null }, tickets, known, claims)).toBe("yoke-9rp");
+    expect(taskBead({ name: "other", active: "t2" }, tickets, known, claims)).toBeNull();
+    // The brief hasn't named the ticket yet.
+    expect(taskBead({ name: "other", active: "t9" }, tickets, known, undefined)).toBeNull();
+  });
+
+  it("maps each assignee to the in-progress bead they updated last", () => {
+    const b = (id: string, status: string, assignee: string | null, updated_at: string | null) => ({ id, status, assignee, updated_at });
+    const claims = claimsOf([
+      b("a-1", "in_progress", "panel", "2026-12-12T10:00:00Z"),
+      b("a-2", "in_progress", "panel", "2026-12-12T11:00:00Z"),
+      b("a-3", "closed", "panel", "2026-12-12T12:00:00Z"),
+      b("a-4", "open", "ops", "2026-12-12T12:00:00Z"),
+      b("a-5", "in_progress", null, "2026-12-12T12:00:00Z"),
+      b("a-6", "in_progress", "ops", null),
+      // Later as text, earlier in time (09:00Z); and a tie, which goes to the lower id.
+      b("a-7", "in_progress", "rev", "2026-12-12T12:00:00.5+03:00"),
+      b("a-8", "in_progress", "rev", "2026-12-12T10:30:00Z"),
+      b("a-10", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-09", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-11", "in_progress", "odd", "not a time"),
+      b("a-12", "in_progress", "odd", "2026-01-01T00:00:00Z"),
+    ]);
+    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
   });
 });

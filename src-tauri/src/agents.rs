@@ -95,7 +95,7 @@ pub struct Brief {
 }
 
 /// Cook names are kitchen's: letters, digits, `-` and `_`.
-fn check_cook(name: &str) -> Result<()> {
+pub(crate) fn check_cook(name: &str) -> Result<()> {
     if !name.is_empty()
         && name.len() <= 64
         && name
