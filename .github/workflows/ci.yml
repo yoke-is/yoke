@@ -39,6 +39,8 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -76,9 +78,16 @@ jobs:
               break
             done
           done
+      - name: Rust format
+        if: matrix.ui
+        working-directory: src-tauri
+        run: cargo fmt --check
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings

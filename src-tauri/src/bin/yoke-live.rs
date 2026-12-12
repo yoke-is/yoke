@@ -6,9 +6,9 @@
 //!   yoke-live type PROJECT COOK TEXT       Take control: type TEXT and press Enter
 //!   yoke-live accounts                     Settings > Accounts as JSON (for dev/accounts.local.json)
 
-use yoke_lib::{accounts, agents};
 use yoke_lib::bridge::KitchenBridge;
 use yoke_lib::store::Store;
+use yoke_lib::{accounts, agents};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,8 +18,19 @@ fn main() {
     }
     let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));
-    let project = |name: &str| projects.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| fail(&format!("no project {name}")));
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let project = |name: &str| {
+        projects
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .unwrap_or_else(|| fail(&format!("no project {name}")))
+    };
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["peek", p, cook, rest @ ..] => {
             let s = agents::peek(&bridge, &project(p), cook, true).unwrap_or_else(|e| fail(&e));
             if rest.contains(&"--json") {
@@ -36,14 +47,20 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&b).unwrap());
         }
         ["type", p, cook, text] => {
-            let t = agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
+            let t =
+                agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
             if t.sent {
                 println!("typed into {cook} and pressed Enter: {text}");
             } else {
-                fail(&format!("typed into {cook} but Enter failed: {}", t.detail.unwrap_or_default()));
+                fail(&format!(
+                    "typed into {cook} but Enter failed: {}",
+                    t.detail.unwrap_or_default()
+                ));
             }
         }
-        _ => fail(&"usage: yoke-live peek PROJECT COOK [--json] | brief PROJECT | type PROJECT COOK TEXT"),
+        _ => fail(
+            &"usage: yoke-live peek PROJECT COOK [--json] | brief PROJECT | type PROJECT COOK TEXT",
+        ),
     }
 }
 

@@ -36,13 +36,23 @@ pub enum UiEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum OtherEvent {
-    ModelProgress { stage: &'static str, done: u64, total: u64 },
-    Error { message: String },
+    ModelProgress {
+        stage: &'static str,
+        done: u64,
+        total: u64,
+    },
+    Error {
+        message: String,
+    },
     /// The screen locked or the Mac is going to sleep: Speak closes the mic until focus returns.
-    Paused { reason: &'static str },
+    Paused {
+        reason: &'static str,
+    },
     /// The Mac woke or unlocked: Speak listens again if the window is in front and, after a
     /// lock, only on the unlock.
-    Resumed { reason: &'static str },
+    Resumed {
+        reason: &'static str,
+    },
 }
 
 struct Session {
@@ -74,7 +84,10 @@ pub struct VoiceStatus {
 }
 
 fn err(kind: &str, message: impl Into<String>) -> UiError {
-    UiError { kind: kind.into(), message: message.into() }
+    UiError {
+        kind: kind.into(),
+        message: message.into(),
+    }
 }
 
 fn emit(app: &AppHandle, ev: UiEvent) {
@@ -89,7 +102,14 @@ fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
         let due = l.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) || p.done >= p.total;
         if due {
             *l = Some(Instant::now());
-            emit(&app, UiEvent::Other(OtherEvent::ModelProgress { stage: p.stage.as_str(), done: p.done, total: p.total }));
+            emit(
+                &app,
+                UiEvent::Other(OtherEvent::ModelProgress {
+                    stage: p.stage.as_str(),
+                    done: p.done,
+                    total: p.total,
+                }),
+            );
         }
     }
 }
@@ -114,7 +134,11 @@ fn voice_status(state: State<'_, Arc<VoiceState>>) -> VoiceStatus {
         settings_link: permission::settings_has_entry(mic),
         model_ready: model::is_ready(&model::default_root()),
         model_loaded: transcribe::decoder_loaded(),
-        listening: state.session.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+        listening: state
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some(),
     }
 }
 
@@ -123,7 +147,9 @@ fn voice_status(state: State<'_, Arc<VoiceState>>) -> VoiceStatus {
 async fn voice_prepare(app: AppHandle) -> Result<(), UiError> {
     tauri::async_runtime::spawn_blocking(move || {
         let progress = progress_emitter(app);
-        engine::prepare(&model::default_root(), &progress).map(|_| ()).map_err(|m| err("model", m))
+        engine::prepare(&model::default_root(), &progress)
+            .map(|_| ())
+            .map_err(|m| err("model", m))
     })
     .await
     .map_err(|e| err("failed", e.to_string()))?
@@ -141,12 +167,18 @@ async fn voice_start(app: AppHandle, state: State<'_, Arc<VoiceState>>) -> Resul
 fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     let gen = state.generation.load(Ordering::SeqCst);
     let _starting = state.starting.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = state.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(s) = state
+        .session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         return Ok(s.capture.device_name.clone());
     }
     mic_gate()?;
     let progress = progress_emitter(app.clone());
-    let (paths, decoder) = engine::prepare(&model::default_root(), &progress).map_err(|m| err("model", m))?;
+    let (paths, decoder) =
+        engine::prepare(&model::default_root(), &progress).map_err(|m| err("model", m))?;
     if state.generation.load(Ordering::SeqCst) != gen {
         return Err(err("cancelled", "stopped before the microphone opened"));
     }
@@ -189,7 +221,11 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
         return Err(err("cancelled", "stopped before the microphone opened"));
     }
     eprintln!("yoke voice: listening on {device}");
-    *slot = Some(Session { capture, done: done_rx, live });
+    *slot = Some(Session {
+        capture,
+        done: done_rx,
+        live,
+    });
     Ok(device)
 }
 
@@ -213,10 +249,17 @@ fn stop(state: &VoiceState) -> Result<String, UiError> {
         return Ok(String::new());
     };
     session.capture.stop();
-    let result = session.done.recv_timeout(Duration::from_secs(20)).map_err(|e| match e {
-        mpsc::RecvTimeoutError::Timeout => err("timeout", "transcribing the last words took too long"),
-        mpsc::RecvTimeoutError::Disconnected => err("failed", "the speech pipeline stopped unexpectedly"),
-    });
+    let result = session
+        .done
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => {
+                err("timeout", "transcribing the last words took too long")
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                err("failed", "the speech pipeline stopped unexpectedly")
+            }
+        });
     // Whatever arrives after this belongs to no session the UI is waiting on.
     session.live.store(false, Ordering::SeqCst);
     result
@@ -232,14 +275,30 @@ fn voice_open_settings() -> Result<(), UiError> {
         .current_dir("/")
         .status()
         .map_err(|e| err("failed", e.to_string()))
-        .and_then(|s| if s.success() { Ok(()) } else { Err(err("failed", format!("open exited with {s}"))) })
+        .and_then(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(err("failed", format!("open exited with {s}")))
+            }
+        })
 }
 
 /// Append one line to `~/Library/Logs/is.yoke.app/voice.log` (see [`timeline`]).
 #[tauri::command]
-fn voice_log(app: AppHandle, kind: String, data: std::collections::BTreeMap<String, f64>) -> Result<(), UiError> {
-    let dir = app.path().app_log_dir().map_err(|e| err("failed", e.to_string()))?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+fn voice_log(
+    app: AppHandle,
+    kind: String,
+    data: std::collections::BTreeMap<String, f64>,
+) -> Result<(), UiError> {
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|e| err("failed", e.to_string()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
 }
 
@@ -249,30 +308,64 @@ fn voice_log(app: AppHandle, kind: String, data: std::collections::BTreeMap<Stri
 pub fn watch_lock_and_sleep(app: AppHandle) {
     use block2::RcBlock;
     use objc2_app_kit::{
-        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
-        NSWorkspaceWillSleepNotification,
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+        NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
     };
-    use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSString};
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName,
+        NSString,
+    };
     use std::ptr::NonNull;
-    let observe = |center: &NSNotificationCenter, name: &NSNotificationName, pause: bool, reason: &'static str| {
+    let observe = |center: &NSNotificationCenter,
+                   name: &NSNotificationName,
+                   pause: bool,
+                   reason: &'static str| {
         let app = app.clone();
-        let ev = move || UiEvent::Other(if pause { OtherEvent::Paused { reason } } else { OtherEvent::Resumed { reason } });
+        let ev = move || {
+            UiEvent::Other(if pause {
+                OtherEvent::Paused { reason }
+            } else {
+                OtherEvent::Resumed { reason }
+            })
+        };
         let block = RcBlock::new(move |_: NonNull<NSNotification>| emit(&app, ev()));
         // SAFETY: no object filter; with no queue the block runs on the posting thread, and it
         // only emits an event, which is thread-safe. The observer is kept for the app's life.
-        std::mem::forget(unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) });
+        std::mem::forget(unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        });
     };
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit's notification names are immutable statics.
     unsafe {
         observe(&workspace, NSWorkspaceWillSleepNotification, true, "sleep");
-        observe(&workspace, NSWorkspaceScreensDidSleepNotification, true, "sleep");
+        observe(
+            &workspace,
+            NSWorkspaceScreensDidSleepNotification,
+            true,
+            "sleep",
+        );
         observe(&workspace, NSWorkspaceDidWakeNotification, false, "wake");
-        observe(&workspace, NSWorkspaceScreensDidWakeNotification, false, "wake");
+        observe(
+            &workspace,
+            NSWorkspaceScreensDidWakeNotification,
+            false,
+            "wake",
+        );
     }
     let distributed = NSDistributedNotificationCenter::defaultCenter();
-    observe(&distributed, &NSString::from_str("com.apple.screenIsLocked"), true, "lock");
-    observe(&distributed, &NSString::from_str("com.apple.screenIsUnlocked"), false, "unlock");
+    observe(
+        &distributed,
+        &NSString::from_str("com.apple.screenIsLocked"),
+        true,
+        "lock",
+    );
+    observe(
+        &distributed,
+        &NSString::from_str("com.apple.screenIsUnlocked"),
+        false,
+        "unlock",
+    );
 }
 
 pub fn state() -> Arc<VoiceState> {
@@ -281,7 +374,14 @@ pub fn state() -> Arc<VoiceState> {
 
 /// The voice commands, for the app's invoke handler to route `voice_*` calls to.
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![voice_status, voice_prepare, voice_start, voice_stop, voice_open_settings, voice_log]
+    tauri::generate_handler![
+        voice_status,
+        voice_prepare,
+        voice_start,
+        voice_stop,
+        voice_open_settings,
+        voice_log
+    ]
 }
 
 #[cfg(test)]
@@ -292,9 +392,16 @@ mod tests {
     fn a_pause_reaches_the_ui_as_the_type_it_listens_for() {
         for reason in ["lock", "sleep"] {
             let json = serde_json::to_value(UiEvent::Other(OtherEvent::Paused { reason })).unwrap();
-            assert_eq!(json, serde_json::json!({ "type": "paused", "reason": reason }));
+            assert_eq!(
+                json,
+                serde_json::json!({ "type": "paused", "reason": reason })
+            );
         }
-        let json = serde_json::to_value(UiEvent::Other(OtherEvent::Resumed { reason: "unlock" })).unwrap();
-        assert_eq!(json, serde_json::json!({ "type": "resumed", "reason": "unlock" }));
+        let json =
+            serde_json::to_value(UiEvent::Other(OtherEvent::Resumed { reason: "unlock" })).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "resumed", "reason": "unlock" })
+        );
     }
 }

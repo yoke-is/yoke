@@ -36,7 +36,10 @@ pub fn load(store: &Store) -> Result<BotSettings> {
 }
 
 /// Read-change-write `bots.json` under the store lock.
-pub fn update(store: &Store, change: impl FnOnce(&mut BotSettings) -> Result<()>) -> Result<BotSettings> {
+pub fn update(
+    store: &Store,
+    change: impl FnOnce(&mut BotSettings) -> Result<()>,
+) -> Result<BotSettings> {
     let _g = store.lock();
     let mut s = load(store)?;
     change(&mut s)?;
@@ -66,7 +69,9 @@ pub fn set_plow_home(store: &Store, home: Option<&str>) -> Result<BotSettings> {
     let home = home.map(str::trim).filter(|h| !h.is_empty());
     if let Some(h) = home {
         if !h.starts_with('/') {
-            return Err(BridgeError::Invalid("Plow home must be an absolute path".into()));
+            return Err(BridgeError::Invalid(
+                "Plow home must be an absolute path".into(),
+            ));
         }
     }
     update(store, |s| {
@@ -78,10 +83,16 @@ pub fn set_plow_home(store: &Store, home: Option<&str>) -> Result<BotSettings> {
 /// `@Grok` / `grok` → `grok`. Letters, digits, `-` and `_` only.
 pub fn normalize_alias(alias: &str) -> Result<String> {
     let a = alias.trim().trim_start_matches('@').to_ascii_lowercase();
-    if !a.is_empty() && a.len() <= 32 && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !a.is_empty()
+        && a.len() <= 32
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         Ok(a)
     } else {
-        Err(BridgeError::Invalid(format!("an alias is letters, digits, - or _: {alias:?}")))
+        Err(BridgeError::Invalid(format!(
+            "an alias is letters, digits, - or _: {alias:?}"
+        )))
     }
 }
 
@@ -89,11 +100,15 @@ fn check_chat(chat: &str) -> Result<()> {
     let ok = chat.len() > 4
         && chat.len() <= 80
         && chat.starts_with("cht_")
-        && chat.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        && chat
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if ok {
         Ok(())
     } else {
-        Err(BridgeError::Invalid(format!("a Plow chat uid looks like cht_…: {chat:?}")))
+        Err(BridgeError::Invalid(format!(
+            "a Plow chat uid looks like cht_…: {chat:?}"
+        )))
     }
 }
 
@@ -101,13 +116,19 @@ fn check_chat(chat: &str) -> Result<()> {
 pub fn for_alias(b: &KitchenBridge, alias: &str) -> Result<(Plow, String)> {
     let settings = load(b.store())?;
     let alias = normalize_alias(alias)?;
-    let chat = settings
-        .aliases
-        .get(&alias)
-        .cloned()
-        .ok_or_else(|| BridgeError::Invalid(format!("@{alias} isn't set up: add its Plow chat in Settings")))?;
+    let chat = settings.aliases.get(&alias).cloned().ok_or_else(|| {
+        BridgeError::Invalid(format!(
+            "@{alias} isn't set up: add its Plow chat in Settings"
+        ))
+    })?;
     let program = b.tool(crate::store::LOCAL, "plow")?;
-    Ok((Plow { program, home: settings.plow_home }, chat))
+    Ok((
+        Plow {
+            program,
+            home: settings.plow_home,
+        },
+        chat,
+    ))
 }
 
 /// One message from the bot's chat, as the thread shows it.
@@ -134,7 +155,11 @@ pub struct BotSent {
 impl BotSent {
     /// Where replies start: after our own message, else after the baseline.
     pub fn boundaries(&self) -> Vec<String> {
-        self.sent_uid.iter().chain(self.baseline.iter()).cloned().collect()
+        self.sent_uid
+            .iter()
+            .chain(self.baseline.iter())
+            .cloned()
+            .collect()
     }
 }
 
@@ -234,12 +259,23 @@ fn messages(page: &Value) -> Vec<Raw> {
                     let uid = m.get("uid")?.as_str()?.to_string();
                     Some(Raw {
                         uid: uid.clone(),
-                        direction: m.get("direction").and_then(Value::as_str).unwrap_or("").to_string(),
+                        direction: m
+                            .get("direction")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
                         msg: BotMessage {
                             uid,
-                            body: m.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
+                            body: m
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                             sender: m.get("sender").cloned().unwrap_or(Value::Null),
-                            created_at: m.get("created_at").and_then(Value::as_str).map(str::to_string),
+                            created_at: m
+                                .get("created_at")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
                         },
                     })
                 })
@@ -272,14 +308,22 @@ fn plow_error(stderr: &str, stdout: &str) -> BridgeError {
         .iter()
         .find_map(|s| serde_json::from_str::<Value>(s.trim()).ok())
         .and_then(|v| v.get("error").cloned());
-    let code = parsed.as_ref().and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or("");
+    let code = parsed
+        .as_ref()
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let msg = parsed
         .as_ref()
         .and_then(|e| e.get("message"))
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| {
-            let s = if stderr.trim().is_empty() { stdout } else { stderr };
+            let s = if stderr.trim().is_empty() {
+                stdout
+            } else {
+                stderr
+            };
             s.trim().lines().next().unwrap_or("failed").to_string()
         });
     match code {
@@ -332,7 +376,12 @@ mod tests {
             {"uid": "msg_x", "direction": "inbound", "body": "interloper"},
             {"uid": "msg_2", "direction": "inbound", "body": "baseline"}
         ]});
-        let bodies = |after: &[&str]| replies_after(&p, after).into_iter().map(|m| m.body).collect::<Vec<_>>();
+        let bodies = |after: &[&str]| {
+            replies_after(&p, after)
+                .into_iter()
+                .map(|m| m.body)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(bodies(&["msg_3", "msg_2"]), vec!["the reply"]);
         // Without a confirmed send uid, the baseline is all we have.
         assert_eq!(bodies(&["msg_2"]), vec!["interloper", "the reply"]);
@@ -352,11 +401,25 @@ mod tests {
 
     #[test]
     fn plow_errors_map_to_clear_states() {
-        let e = plow_error(r#"{"error":{"code":"no_credential","exit":2,"message":"this machine has no Plow agent credential"}}"#, "");
-        assert_eq!(e, BridgeError::Invalid("Plow isn't set up on this Mac: this machine has no Plow agent credential".into()));
-        let e = plow_error(r#"{"error":{"code":"plow_denied","exit":4,"message":"no"}}"#, "");
+        let e = plow_error(
+            r#"{"error":{"code":"no_credential","exit":2,"message":"this machine has no Plow agent credential"}}"#,
+            "",
+        );
+        assert_eq!(
+            e,
+            BridgeError::Invalid(
+                "Plow isn't set up on this Mac: this machine has no Plow agent credential".into()
+            )
+        );
+        let e = plow_error(
+            r#"{"error":{"code":"plow_denied","exit":4,"message":"no"}}"#,
+            "",
+        );
         assert_eq!(e, BridgeError::Failed("plow plow_denied: no".into()));
-        assert_eq!(plow_error("boom\nmore", ""), BridgeError::Failed("plow: boom".into()));
+        assert_eq!(
+            plow_error("boom\nmore", ""),
+            BridgeError::Failed("plow: boom".into())
+        );
     }
 
     #[test]
@@ -421,7 +484,10 @@ esac
     #[test]
     fn send_then_read_the_reply_through_a_stub_plow() {
         let dir = tempfile::tempdir().unwrap();
-        let plow = Plow { program: stub(dir.path(), 0), home: Some("/tmp/plow-home".into()) };
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: Some("/tmp/plow-home".into()),
+        };
         let sent = plow.send(CHAT, "hello grok; it's \"$HOME\" `x`\n").unwrap();
         assert_eq!(sent.baseline.as_deref(), Some("msg_2"));
         assert_eq!(sent.sent_uid.as_deref(), Some("msg_3"));
@@ -442,13 +508,19 @@ esac
             ]
         );
         // The text goes on stdin, byte for byte, never on the command line.
-        assert_eq!(fs::read_to_string(dir.path().join("stdin.log")).unwrap(), "hello grok; it's \"$HOME\" `x`\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("stdin.log")).unwrap(),
+            "hello grok; it's \"$HOME\" `x`\n"
+        );
     }
 
     #[test]
     fn inherited_plow_env_never_reaches_plow_without_a_configured_home() {
         let dir = tempfile::tempdir().unwrap();
-        let plow = Plow { program: stub(dir.path(), 0), home: None };
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: None,
+        };
         plow.newest(CHAT).unwrap();
         let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
         assert!(log.starts_with("PLOW_HOME=|chat|read|"), "{log}");
@@ -457,7 +529,10 @@ esac
     #[test]
     fn a_lost_send_is_reported_as_outcome_unknown_not_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let plow = Plow { program: stub(dir.path(), 5), home: None };
+        let plow = Plow {
+            program: stub(dir.path(), 5),
+            home: None,
+        };
         let sent = plow.send(CHAT, "hello").unwrap();
         assert!(sent.outcome_unknown);
         assert_eq!(sent.sent_uid, None);
@@ -467,14 +542,20 @@ esac
     #[test]
     fn a_failed_read_stops_the_send_before_anything_is_posted() {
         let dir = tempfile::tempdir().unwrap();
-        let plow = Plow { program: stub(dir.path(), 0), home: None };
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: None,
+        };
         // The stub refuses an unknown chat read the same way plow does.
         fs::write(
             dir.path().join("plow"),
             format!("#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\necho '{{\"error\":{{\"code\":\"no_credential\",\"message\":\"none\"}}}}' >&2\nexit 2\n", dir.path().join("argv.log").display()),
         )
         .unwrap();
-        assert!(matches!(plow.send(CHAT, "hello"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            plow.send(CHAT, "hello"),
+            Err(BridgeError::Invalid(_))
+        ));
         let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
         assert!(!log.contains("send"), "{log}");
     }
@@ -482,7 +563,10 @@ esac
     #[test]
     fn bad_input_never_runs_plow() {
         let dir = tempfile::tempdir().unwrap();
-        let plow = Plow { program: stub(dir.path(), 0), home: None };
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: None,
+        };
         assert!(plow.send("--help", "x").is_err());
         assert!(plow.send(CHAT, "  ").is_err());
         assert!(!dir.path().join("argv.log").exists());

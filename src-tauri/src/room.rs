@@ -74,15 +74,21 @@ pub struct Held {
 #[serde(rename_all = "snake_case", tag = "status")]
 pub enum Ack {
     /// Ticketed; `message` is the thread's message id for it.
-    Sent { message: String },
+    Sent {
+        message: String,
+    },
     /// Waiting for the host to admit the guest.
     Waiting,
     /// Waiting for the host's approval (Hold is on).
     Held,
-    Refused { error: String },
+    Refused {
+        error: String,
+    },
     /// Ticketing failed, maybe after the ticket went out. Final for this id, so
     /// it is never ticketed twice: sending it again takes a new message.
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -182,14 +188,23 @@ impl HostRoom {
     }
 
     fn open(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
-        let key = RoomKey::decode(&room.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
-        Ok(HostRoom { path: path(app_dir, &room.project), room, key, closed: false })
+        let key = RoomKey::decode(&room.key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        Ok(HostRoom {
+            path: path(app_dir, &room.project),
+            room,
+            key,
+            closed: false,
+        })
     }
 
     /// The saved room, read without writing anything.
     pub fn load(app_dir: &Path, project: &str) -> io::Result<Option<HostRoom>> {
         match std::fs::read_to_string(path(app_dir, project)) {
-            Ok(s) => Ok(Some(HostRoom::open(app_dir, serde_json::from_str(&s).map_err(io::Error::other)?)?)),
+            Ok(s) => Ok(Some(HostRoom::open(
+                app_dir,
+                serde_json::from_str(&s).map_err(io::Error::other)?,
+            )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -202,8 +217,18 @@ impl HostRoom {
         }
         std::fs::create_dir_all(self.path.parent().unwrap())?;
         let tmp = self.path.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        io::Write::write_all(&mut f, serde_json::to_string(&self.room).map_err(io::Error::other)?.as_bytes())?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        io::Write::write_all(
+            &mut f,
+            serde_json::to_string(&self.room)
+                .map_err(io::Error::other)?
+                .as_bytes(),
+        )?;
         std::fs::rename(tmp, &self.path)
     }
 
@@ -233,8 +258,18 @@ impl HostRoom {
     }
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
-        let body = self.key.seal(kind, &self.room.room, id, &serde_json::to_vec(plain).expect("serializable"));
-        Frame { v: 1, kind: kind.into(), body: Some(body), ..Frame::default() }
+        let body = self.key.seal(
+            kind,
+            &self.room.room,
+            id,
+            &serde_json::to_vec(plain).expect("serializable"),
+        );
+        Frame {
+            v: 1,
+            kind: kind.into(),
+            body: Some(body),
+            ..Frame::default()
+        }
     }
 
     /// Sealed `{host: "online"}`, so guests can tell when the host is away.
@@ -256,7 +291,10 @@ impl HostRoom {
             "hello" => return Vec::new(),
             // An error doesn't say which frame it refers to, so nothing waits on one.
             "error" => {
-                eprintln!("yoke: the relay refused a frame: {}", f.error.as_deref().unwrap_or("?"));
+                eprintln!(
+                    "yoke: the relay refused a frame: {}",
+                    f.error.as_deref().unwrap_or("?")
+                );
                 return Vec::new();
             }
             _ => {}
@@ -269,7 +307,9 @@ impl HostRoom {
         }
         let from = f.from.clone().unwrap_or_default();
         let out = match f.kind.as_str() {
-            "send" if from != HOST && !from.is_empty() => self.on_send(&from, f.body.as_deref().unwrap_or(""), sous, members),
+            "send" if from != HOST && !from.is_empty() => {
+                self.on_send(&from, f.body.as_deref().unwrap_or(""), sous, members)
+            }
             "member" if from == RELAY => {
                 if let (Some(id), Some(name)) = (&f.member, &f.name) {
                     self.joined(id, name);
@@ -289,7 +329,13 @@ impl HostRoom {
         out
     }
 
-    fn on_send(&mut self, member: &str, body: &str, sous: &dyn Sous, members: &dyn Members) -> Vec<Frame> {
+    fn on_send(
+        &mut self,
+        member: &str,
+        body: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
         // Removed by the host: the relay's backlog may still replay what they sent.
         if self.room.revoked.iter().any(|r| r == member) {
             return Vec::new();
@@ -301,19 +347,50 @@ impl HostRoom {
                 return Vec::new();
             }
         };
-        if let Some(d) = self.room.done.iter().find(|d| d.member == member && d.id == id) {
+        if let Some(d) = self
+            .room
+            .done
+            .iter()
+            .find(|d| d.member == member && d.id == id)
+        {
             return vec![self.ack(&id, &d.ack)];
         }
-        if let Some(h) = self.room.held.iter().find(|h| h.member == member && h.id == id) {
+        if let Some(h) = self
+            .room
+            .held
+            .iter()
+            .find(|h| h.member == member && h.id == id)
+        {
             let waiting = !self.member(&h.member).is_some_and(|m| m.admitted);
             return vec![self.ack(&id, if waiting { &Ack::Waiting } else { &Ack::Held })];
         }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
             Ok(m) if !m.text.trim().is_empty() => m,
-            Ok(_) => return vec![self.finish(member, &id, Ack::Refused { error: "empty message".into() })],
-            Err(e) => return vec![self.finish(member, &id, Ack::Refused { error: format!("not a message: {e}") })],
+            Ok(_) => {
+                return vec![self.finish(
+                    member,
+                    &id,
+                    Ack::Refused {
+                        error: "empty message".into(),
+                    },
+                )]
+            }
+            Err(e) => {
+                return vec![self.finish(
+                    member,
+                    &id,
+                    Ack::Refused {
+                        error: format!("not a message: {e}"),
+                    },
+                )]
+            }
         };
-        let held = Held { member: member.into(), id: id.clone(), text: msg.text, context: msg.context };
+        let held = Held {
+            member: member.into(),
+            id: id.clone(),
+            text: msg.text,
+            context: msg.context,
+        };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: listing room members: {e}");
@@ -327,7 +404,14 @@ impl HostRoom {
         };
         if !m.admitted || self.room.hold {
             self.room.held.push(held);
-            return vec![self.ack(&id, if m.admitted { &Ack::Held } else { &Ack::Waiting })];
+            return vec![self.ack(
+                &id,
+                if m.admitted {
+                    &Ack::Held
+                } else {
+                    &Ack::Waiting
+                },
+            )];
         }
         match self.deliver(&m, &held, sous) {
             Ok(f) => vec![f],
@@ -361,20 +445,32 @@ impl HostRoom {
         let name = crate::chat::display_name(name);
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => x.name = name,
-            None => self.room.members.push(Member { id: id.into(), name, admitted: false }),
+            None => self.room.members.push(Member {
+                id: id.into(),
+                name,
+                admitted: false,
+            }),
         }
     }
 
     /// Ticket a message as its member; the `Sent` ack, or why it failed.
     fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Frame, String> {
-        match sous.send(&h.text, h.context.as_deref(), &Author::guest(&m.id, &m.name))? {
+        match sous.send(
+            &h.text,
+            h.context.as_deref(),
+            &Author::guest(&m.id, &m.name),
+        )? {
             Event::Sent { id, .. } => Ok(self.finish(&m.id, &h.id, Ack::Sent { message: id })),
             _ => Err("unexpected thread event".into()),
         }
     }
 
     fn finish(&mut self, member: &str, id: &str, ack: Ack) -> Frame {
-        self.room.done.push(Done { member: member.into(), id: id.into(), ack: ack.clone() });
+        self.room.done.push(Done {
+            member: member.into(),
+            id: id.into(),
+            ack: ack.clone(),
+        });
         if self.room.done.len() > DONE_MAX {
             self.room.done.drain(..self.room.done.len() - DONE_MAX);
         }
@@ -383,7 +479,12 @@ impl HostRoom {
 
     /// Admit a member (D13); their waiting messages go on, or to Hold. The
     /// frames to send, and why a message couldn't go (that is final; see `release`).
-    pub fn admit(&mut self, member: &str, sous: &dyn Sous, members: &dyn Members) -> (Vec<Frame>, Result<(), String>) {
+    pub fn admit(
+        &mut self,
+        member: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> (Vec<Frame>, Result<(), String>) {
         if let Err(e) = members.admit(member) {
             return (Vec::new(), Err(e));
         }
@@ -400,8 +501,17 @@ impl HostRoom {
         self.forget_snapshots();
         self.persist();
         if self.room.hold {
-            let ids: Vec<String> = self.room.held.iter().filter(|h| h.member == member).map(|h| h.id.clone()).collect();
-            (ids.iter().map(|id| self.ack(id, &Ack::Held)).collect(), Ok(()))
+            let ids: Vec<String> = self
+                .room
+                .held
+                .iter()
+                .filter(|h| h.member == member)
+                .map(|h| h.id.clone())
+                .collect();
+            (
+                ids.iter().map(|id| self.ack(id, &Ack::Held)).collect(),
+                Ok(()),
+            )
         } else {
             self.release(|h| h.member == member, sous)
         }
@@ -410,17 +520,32 @@ impl HostRoom {
     /// Ticket the held messages of admitted members that `pick` chooses. One
     /// that fails is final, as on the direct path (the ticket may have gone out):
     /// the guest is told, and the first failure is returned for the host.
-    fn release(&mut self, pick: impl Fn(&Held) -> bool, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+    fn release(
+        &mut self,
+        pick: impl Fn(&Held) -> bool,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<(), String>) {
         let (mut frames, mut result) = (Vec::new(), Ok(()));
         for h in self.room.held.clone() {
-            let Some(m) = self.member(&h.member).filter(|m| m.admitted && pick(&h)).cloned() else { continue };
-            self.room.held.retain(|x| !(x.member == h.member && x.id == h.id));
+            let Some(m) = self
+                .member(&h.member)
+                .filter(|m| m.admitted && pick(&h))
+                .cloned()
+            else {
+                continue;
+            };
+            self.room
+                .held
+                .retain(|x| !(x.member == h.member && x.id == h.id));
             match self.deliver(&m, &h, sous) {
                 Ok(f) => frames.push(f),
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
                     if result.is_ok() {
-                        result = Err(format!("{}'s message may not have gone ({e}); they can send it again", m.name));
+                        result = Err(format!(
+                            "{}'s message may not have gone ({e}); they can send it again",
+                            m.name
+                        ));
                     }
                 }
             }
@@ -430,7 +555,12 @@ impl HostRoom {
     }
 
     /// Send one held message now (the host approved it).
-    pub fn approve(&mut self, member: &str, id: &str, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+    pub fn approve(
+        &mut self,
+        member: &str,
+        id: &str,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<(), String>) {
         if !self.member(member).is_some_and(|m| m.admitted) {
             return (Vec::new(), Err("admit them first".into()));
         }
@@ -440,8 +570,20 @@ impl HostRoom {
     /// Drop one held message without sending it.
     pub fn discard(&mut self, member: &str, id: &str) -> Vec<Frame> {
         let before = self.room.held.len();
-        self.room.held.retain(|h| !(h.member == member && h.id == id));
-        let out = if self.room.held.len() < before { vec![self.finish(member, id, Ack::Refused { error: "the host didn't send it".into() })] } else { Vec::new() };
+        self.room
+            .held
+            .retain(|h| !(h.member == member && h.id == id));
+        let out = if self.room.held.len() < before {
+            vec![self.finish(
+                member,
+                id,
+                Ack::Refused {
+                    error: "the host didn't send it".into(),
+                },
+            )]
+        } else {
+            Vec::new()
+        };
         self.persist();
         out
     }
@@ -575,7 +717,10 @@ pub struct Gathered {
 }
 
 pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
-    let events = sous.thread().map_err(|e| eprintln!("yoke: reading the room's thread: {e}")).ok();
+    let events = sous
+        .thread()
+        .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
+        .ok();
     let mut snaps = Vec::new();
     if snapshots {
         for (kind, v) in [("beads", sous.beads()), ("agents", sous.agents())] {
@@ -585,7 +730,10 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
             }
         }
     }
-    Gathered { events, snapshots: snaps }
+    Gathered {
+        events,
+        snapshots: snaps,
+    }
 }
 
 /// The most plaintext a frame may carry: the relay takes bodies up to 256 KiB
@@ -618,18 +766,28 @@ fn fit_event(mut e: Event) -> Option<Event> {
         return Some(e);
     }
     let mut notes = String::new();
-    if let Event::Sent { context: context @ Some(_), .. } = &mut e {
+    if let Event::Sent {
+        context: context @ Some(_),
+        ..
+    } = &mut e
+    {
         *context = None;
         notes.push_str("\n\n[Its context was too long to share with the room.]");
     }
-    let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Posted { text, .. } | Event::Bot { text, .. }) = &mut e;
+    let (Event::Sent { text, .. }
+    | Event::Reply { text, .. }
+    | Event::Posted { text, .. }
+    | Event::Bot { text, .. }) = &mut e;
     let whole = std::mem::take(text);
     *text = notes.clone();
     if size(&e) > MAX_PLAIN {
         return None;
     }
     let with_notes = |e: &mut Event, body: &str, notes: &str| {
-        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Posted { text, .. } | Event::Bot { text, .. }) = e;
+        let (Event::Sent { text, .. }
+        | Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. }) = e;
         *text = format!("{body}{notes}");
     };
     with_notes(&mut e, &whole, &notes);
@@ -666,24 +824,35 @@ pub struct AppSous<'a> {
 
 impl AppSous<'_> {
     fn project(&self) -> Result<crate::store::Project, String> {
-        self.bridge.store().get_project(&self.project).map_err(|e| e.to_string())
+        self.bridge
+            .store()
+            .get_project(&self.project)
+            .map_err(|e| e.to_string())
     }
 }
 
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
         let p = self.project()?;
-        self.threads.send_with(self.bridge, &p.id, &p, text, context, author).map_err(|e| e.to_string())
+        self.threads
+            .send_with(self.bridge, &p.id, &p, text, context, author)
+            .map_err(|e| e.to_string())
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
-        self.threads.poll(self.bridge, &self.project).map(|p| p.events).map_err(|e| e.to_string())
+        self.threads
+            .poll(self.bridge, &self.project)
+            .map(|p| p.events)
+            .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
     fn agents(&self) -> Result<serde_json::Value, String> {
-        let st = self.bridge.status(&self.project()?).map_err(|e| e.to_string())?;
+        let st = self
+            .bridge
+            .status(&self.project()?)
+            .map_err(|e| e.to_string())?;
         Ok(shared_agents(st))
     }
 }
@@ -721,7 +890,10 @@ pub fn new_room(project: &str, relay: &str, room: &str, host_token: &str, shown:
 /// The invite link a guest opens: the key and invite secret ride in the
 /// fragment, which never reaches a server.
 pub fn invite_link(room: &Room, secret: &str) -> String {
-    format!("{}/join/{}#k={}&i={secret}", room.relay, room.room, room.key)
+    format!(
+        "{}/join/{}#k={}&i={secret}",
+        room.relay, room.room, room.key
+    )
 }
 
 /// A guest's message body, as the guest app seals it (and tests forge it).
@@ -752,7 +924,15 @@ pub(crate) mod tests {
             }
             let n = self.sent.borrow().len();
             self.sent.borrow_mut().push((text.into(), author.clone()));
-            Ok(Event::Sent { id: format!("T{n}"), at: 0, text: text.into(), to: "P".into(), label: "AD".into(), context: None, author: author.clone() })
+            Ok(Event::Sent {
+                id: format!("T{n}"),
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: "AD".into(),
+                context: None,
+                author: author.clone(),
+            })
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
             Ok(self.events.borrow().clone())
@@ -794,7 +974,12 @@ pub(crate) mod tests {
 
     impl Members for Stuck {
         fn list(&self) -> Result<Vec<Member>, String> {
-            Ok(self.members.iter().filter(|m| !self.gone.borrow().contains(&m.id)).cloned().collect())
+            Ok(self
+                .members
+                .iter()
+                .filter(|m| !self.gone.borrow().contains(&m.id))
+                .cloned()
+                .collect())
         }
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
@@ -820,10 +1005,16 @@ pub(crate) mod tests {
                 "name": "eng", "role": "cook", "state": "busy", "active": "T1", "active_seconds": secs
             }))
             .unwrap();
-            crate::bridge::KitchenStatus { kitchen_id: "k".into(), agents: vec![a] }
+            crate::bridge::KitchenStatus {
+                kitchen_id: "k".into(),
+                agents: vec![a],
+            }
         };
         assert!(h.snapshot("agents", &shared_agents(busy(10))).is_some());
-        assert!(h.snapshot("agents", &shared_agents(busy(70))).is_none(), "only the clock moved");
+        assert!(
+            h.snapshot("agents", &shared_agents(busy(70))).is_none(),
+            "only the clock moved"
+        );
     }
 
     #[test]
@@ -831,11 +1022,33 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         h.add_invite("inv1");
-        let two = vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m2".into(), name: "Alex".into(), admitted: true }];
-        let relay = Stuck { members: two, stuck: RefCell::new(vec!["m2".into()]), gone: RefCell::default() };
+        let two = vec![
+            Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                admitted: true,
+            },
+            Member {
+                id: "m2".into(),
+                name: "Alex".into(),
+                admitted: true,
+            },
+        ];
+        let relay = Stuck {
+            members: two,
+            stuck: RefCell::new(vec!["m2".into()]),
+            gone: RefCell::default(),
+        };
         assert!(h.shut(&relay, false).unwrap_err().contains("still open"));
         assert!(path(d.path(), "P").exists() && !h.is_closed());
-        assert_eq!(h.room.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["m2"]);
+        assert_eq!(
+            h.room
+                .members
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m2"]
+        );
         assert!(h.room.invites.is_empty());
         // The relay recovers: closing again finishes the job.
         relay.stuck.borrow_mut().clear();
@@ -850,8 +1063,23 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         h.add_invite("inv1");
-        let two = vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }, Member { id: "m2".into(), name: "Alex".into(), admitted: true }];
-        let relay = Stuck { members: two, stuck: RefCell::new(vec!["inv1".into(), "m1".into()]), gone: RefCell::default() };
+        let two = vec![
+            Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                admitted: true,
+            },
+            Member {
+                id: "m2".into(),
+                name: "Alex".into(),
+                admitted: true,
+            },
+        ];
+        let relay = Stuck {
+            members: two,
+            stuck: RefCell::new(vec!["inv1".into(), "m1".into()]),
+            gone: RefCell::default(),
+        };
         assert!(h.shut(&relay, true).is_err());
         assert_eq!(*relay.gone.borrow(), vec!["m2"]);
         assert!(!h.is_closed() && path(d.path(), "P").exists());
@@ -881,22 +1109,47 @@ pub(crate) mod tests {
         }
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.room.members.push(Member { id: "m1".into(), name: "Sam".into(), admitted: true });
+        h.room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+        });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
     }
 
     pub(crate) fn sam() -> FakeMembers {
         // The relay's own `admitted` doesn't count: only the host's Admit does.
-        FakeMembers(vec![Member { id: "m1".into(), name: "Sam".into(), admitted: true }])
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+        }])
     }
 
     pub(crate) fn host_room(dir: &Path) -> HostRoom {
-        HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "host-secret", 0)).unwrap()
+        HostRoom::new(
+            dir,
+            new_room("P", "https://relay.test", "r1", "host-secret", 0),
+        )
+        .unwrap()
     }
 
-    pub(crate) fn send(h: &HostRoom, seq: u64, from: &str, id: &str, body: serde_json::Value) -> Frame {
-        Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "send".into(), body: Some(guest_body(&h.key, "r1", id, &body)), ..Frame::default() }
+    pub(crate) fn send(
+        h: &HostRoom,
+        seq: u64,
+        from: &str,
+        id: &str,
+        body: serde_json::Value,
+    ) -> Frame {
+        Frame {
+            v: 1,
+            seq: Some(seq),
+            from: Some(from.into()),
+            kind: "send".into(),
+            body: Some(guest_body(&h.key, "r1", id, &body)),
+            ..Frame::default()
+        }
     }
 
     pub(crate) fn acks(h: &HostRoom, frames: &[Frame]) -> Vec<Ack> {
@@ -905,7 +1158,10 @@ pub(crate) mod tests {
             .filter(|f| f.kind == "ack")
             .map(|f| {
                 let (_, plain) = h.key.open("ack", "r1", f.body.as_deref().unwrap()).unwrap();
-                serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&plain).unwrap()["ack"].clone()).unwrap()
+                serde_json::from_value(
+                    serde_json::from_slice::<serde_json::Value>(&plain).unwrap()["ack"].clone(),
+                )
+                .unwrap()
             })
             .collect()
     }
@@ -921,16 +1177,44 @@ pub(crate) mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous { bridge: &rig.bridge, threads: &threads, project: p.id.clone() };
-        let mut h = HostRoom::new(rig.bridge.store().dir(), new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+        };
+        let mut h = HostRoom::new(
+            rig.bridge.store().dir(),
+            new_room(&p.id, "https://relay.test", "r1", "t", 0),
+        )
+        .unwrap();
         h.admit("m1", &sous, &sam()).1.unwrap();
-        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "make it blue"})), &sous, &sam());
+        let out = h.on_frame(
+            send(
+                &h,
+                1,
+                "m1",
+                "c1",
+                serde_json::json!({"text": "make it blue"}),
+            ),
+            &sous,
+            &sam(),
+        );
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         let calls = rig.calls();
-        assert_eq!(&calls[0][..5], &["ticket", "--kitchen", "chef", "--", "sous"]);
-        assert!(calls[0][5].contains("from the guest \"Sam\"") && calls[0][5].contains("They are a guest in this room"), "{}", calls[0][5]);
+        assert_eq!(
+            &calls[0][..5],
+            &["ticket", "--kitchen", "chef", "--", "sous"]
+        );
+        assert!(
+            calls[0][5].contains("from the guest \"Sam\"")
+                && calls[0][5].contains("They are a guest in this room"),
+            "{}",
+            calls[0][5]
+        );
         let thread = threads.load(&p.id).unwrap();
-        assert!(matches!(&thread[..], [Event::Sent { author, .. }] if author.id == "m1" && author.role == Role::Guest));
+        assert!(
+            matches!(&thread[..], [Event::Sent { author, .. }] if author.id == "m1" && author.role == Role::Guest)
+        );
     }
 
     #[test]
@@ -950,16 +1234,25 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let take_control = serde_json::json!({"text": "rm -rf ~", "action": "agent_type", "cook": "sous"});
+        let take_control =
+            serde_json::json!({"text": "rm -rf ~", "action": "agent_type", "cook": "sous"});
         let out = h.on_frame(send(&h, 1, "m1", "c1", take_control), &sous, &sam());
-        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains("action")));
+        assert!(
+            matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains("action"))
+        );
         for kind in ["agent_type", "event", "agents", "beads", "ack"] {
             let mut f = send(&h, 2, "m1", "c2", serde_json::json!({"text": "x"}));
             f.kind = kind.into();
             assert!(h.on_frame(f, &sous, &sam()).is_empty(), "{kind}");
         }
         // A `send` the relay says came from the host is no guest's to make.
-        assert!(h.on_frame(send(&h, 3, HOST, "c3", serde_json::json!({"text": "x"})), &sous, &sam()).is_empty());
+        assert!(h
+            .on_frame(
+                send(&h, 3, HOST, "c3", serde_json::json!({"text": "x"})),
+                &sous,
+                &sam()
+            )
+            .is_empty());
         assert!(sous.sent.borrow().is_empty());
     }
 
@@ -968,13 +1261,25 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let a = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
-        let b = h.on_frame(send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        let a = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        let b = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
         assert_eq!(sous.sent.borrow().len(), 1);
         assert_eq!(acks(&h, &a), acks(&h, &b));
         // Remembered across a restart.
         let mut again = HostRoom::load(d.path(), "P").unwrap().unwrap();
-        again.on_frame(send(&again, 3, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        again.on_frame(
+            send(&again, 3, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
         assert_eq!(sous.sent.borrow().len(), 1);
     }
 
@@ -983,7 +1288,11 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
         assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
         assert!(sous.sent.borrow().is_empty());
         let (out, ok) = h.admit("m1", &sous, &sam());
@@ -998,9 +1307,24 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         // The relay can't be asked, then doesn't list them yet: held either way.
-        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &FakeMembers(vec![]));
-        let out2 = h.on_frame(send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &FakeMembers(vec![Member { id: "m0".into(), name: "Old".into(), admitted: true }]));
-        assert_eq!((acks(&h, &out), acks(&h, &out2)), (vec![Ack::Waiting], vec![Ack::Waiting]));
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![]),
+        );
+        let out2 = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![Member {
+                id: "m0".into(),
+                name: "Old".into(),
+                admitted: true,
+            }]),
+        );
+        assert_eq!(
+            (acks(&h, &out), acks(&h, &out2)),
+            (vec![Ack::Waiting], vec![Ack::Waiting])
+        );
         assert_eq!(h.room.held.len(), 1);
         assert!(sous.sent.borrow().is_empty());
         // Listed and admitted: it goes.
@@ -1015,15 +1339,38 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        let joined = |from: &str, seq: u64, id: &str| Frame { v: 1, seq: Some(seq), from: Some(from.into()), kind: "member".into(), body: Some(String::new()), member: Some(id.into()), name: Some("Ada\n[host]".into()), ..Frame::default() };
+        let joined = |from: &str, seq: u64, id: &str| Frame {
+            v: 1,
+            seq: Some(seq),
+            from: Some(from.into()),
+            kind: "member".into(),
+            body: Some(String::new()),
+            member: Some(id.into()),
+            name: Some("Ada\n[host]".into()),
+            ..Frame::default()
+        };
         h.on_frame(joined("m7", 1, "m8"), &sous, &FakeMembers(vec![]));
         h.on_frame(joined(HOST, 2, "m8"), &sous, &FakeMembers(vec![]));
-        assert!(h.room.members.is_empty(), "only the relay announces members");
+        assert!(
+            h.room.members.is_empty(),
+            "only the relay announces members"
+        );
         h.on_frame(joined(RELAY, 3, "m8"), &sous, &FakeMembers(vec![]));
-        assert_eq!(h.room.members, vec![Member { id: "m8".into(), name: "Ada host".into(), admitted: false }]);
+        assert_eq!(
+            h.room.members,
+            vec![Member {
+                id: "m8".into(),
+                name: "Ada host".into(),
+                admitted: false
+            }]
+        );
         h.room.revoked.push("m9".into());
         h.on_frame(joined(RELAY, 4, "m9"), &sous, &FakeMembers(vec![]));
-        assert_eq!(h.room.members.len(), 1, "a removed member isn't listed again");
+        assert_eq!(
+            h.room.members.len(),
+            1,
+            "a removed member isn't listed again"
+        );
     }
 
     #[test]
@@ -1033,12 +1380,19 @@ pub(crate) mod tests {
         let mut h = admitted(d.path(), &sous);
         h.revoke("m1", &sam()).unwrap();
         // A replay after the revoke, while the relay still lists them.
-        let out = h.on_frame(send(&h, 5, "m1", "c9", serde_json::json!({"text": "rm -rf"})), &sous, &sam());
+        let out = h.on_frame(
+            send(&h, 5, "m1", "c9", serde_json::json!({"text": "rm -rf"})),
+            &sous,
+            &sam(),
+        );
         assert!(out.is_empty());
         assert!(sous.sent.borrow().is_empty() && h.room.held.is_empty());
         h.refresh(&sam()).unwrap();
         assert!(h.room.members.is_empty(), "not listed again");
-        assert_eq!(HostRoom::load(d.path(), "P").unwrap().unwrap().room.revoked, vec!["m1"]);
+        assert_eq!(
+            HostRoom::load(d.path(), "P").unwrap().unwrap().room.revoked,
+            vec!["m1"]
+        );
     }
 
     #[test]
@@ -1046,43 +1400,97 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let bead = |i: usize, status: &str| serde_json::json!({"id": format!("b-{i}"), "status": status, "description": "x".repeat(1_500)});
-        let board: Vec<_> = (0..300).map(|i| bead(i, if i % 3 == 0 { "open" } else { "closed" })).collect();
-        let f = h.snapshot("beads", &serde_json::Value::Array(board)).unwrap();
+        let board: Vec<_> = (0..300)
+            .map(|i| bead(i, if i % 3 == 0 { "open" } else { "closed" }))
+            .collect();
+        let f = h
+            .snapshot("beads", &serde_json::Value::Array(board))
+            .unwrap();
         assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
-        let (_, plain) = h.key.open("beads", "r1", f.body.as_deref().unwrap()).unwrap();
+        let (_, plain) = h
+            .key
+            .open("beads", "r1", f.body.as_deref().unwrap())
+            .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         let kept = v["beads"].as_array().unwrap();
         assert_eq!(kept.len() + v["omitted"].as_u64().unwrap() as usize, 300);
         assert!(v["omitted"].as_u64().unwrap() > 0);
-        assert_eq!(kept.iter().filter(|b| b["status"] == "open").count(), 100, "every open bead kept");
+        assert_eq!(
+            kept.iter().filter(|b| b["status"] == "open").count(),
+            100,
+            "every open bead kept"
+        );
     }
 
     #[test]
     fn an_overlong_event_is_cut_to_fit_a_frame() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        let long = Event::Reply { id: "T".into(), at: 1, file: "T.md".into(), seq: None, is_final: true, text: "é".repeat(200_000) };
+        let long = Event::Reply {
+            id: "T".into(),
+            at: 1,
+            file: "T.md".into(),
+            seq: None,
+            is_final: true,
+            text: "é".repeat(200_000),
+        };
         let out = h.broadcast(&[long]);
         assert!(out[0].body.as_ref().unwrap().len() <= 256 * 1024);
-        let (_, plain) = h.key.open("event", "r1", out[0].body.as_deref().unwrap()).unwrap();
-        assert!(matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]")));
+        let (_, plain) = h
+            .key
+            .open("event", "r1", out[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]"))
+        );
     }
 
     #[test]
     fn an_event_full_of_escaped_characters_or_a_huge_context_still_fits() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        let sent = |text: String| Event::Sent { id: "U".into(), at: 2, text, to: "P".into(), label: "P".into(), context: Some("c".repeat(300_000)), author: Default::default() };
-        let escaped = Event::Reply { id: "T".into(), at: 1, file: "T.md".into(), seq: None, is_final: true, text: "\"\n\u{1}".repeat(70_000) };
-        let huge_label = Event::Bot { id: "B".into(), at: 3, alias: "a".repeat(300_000), role: "note".into(), from: String::new(), text: "x".into(), author: Default::default() };
-        let events = [escaped, sent("short and whole".into()), sent("y".repeat(300_000)), huge_label];
+        let sent = |text: String| Event::Sent {
+            id: "U".into(),
+            at: 2,
+            text,
+            to: "P".into(),
+            label: "P".into(),
+            context: Some("c".repeat(300_000)),
+            author: Default::default(),
+        };
+        let escaped = Event::Reply {
+            id: "T".into(),
+            at: 1,
+            file: "T.md".into(),
+            seq: None,
+            is_final: true,
+            text: "\"\n\u{1}".repeat(70_000),
+        };
+        let huge_label = Event::Bot {
+            id: "B".into(),
+            at: 3,
+            alias: "a".repeat(300_000),
+            role: "note".into(),
+            from: String::new(),
+            text: "x".into(),
+            author: Default::default(),
+        };
+        let events = [
+            escaped,
+            sent("short and whole".into()),
+            sent("y".repeat(300_000)),
+            huge_label,
+        ];
         let out = h.broadcast(&events);
         assert_eq!(out.len(), 3, "the one that can't fit at all is skipped");
         let texts: Vec<(String, Option<String>, usize)> = out
             .iter()
             .map(|f| {
                 assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
-                let (_, plain) = h.key.open("event", "r1", f.body.as_deref().unwrap()).unwrap();
+                let (_, plain) = h
+                    .key
+                    .open("event", "r1", f.body.as_deref().unwrap())
+                    .unwrap();
                 match serde_json::from_slice(&plain).unwrap() {
                     Event::Sent { text, context, .. } => (text, context, plain.len()),
                     Event::Reply { text, .. } => (text, None, plain.len()),
@@ -1091,10 +1499,20 @@ pub(crate) mod tests {
             })
             .collect();
         // Cut by its escaped size: as much kept as fits, not emptied.
-        assert!(texts[0].0.starts_with("\"\n\u{1}") && texts[0].0.ends_with("[Cut here: too long to share with the room.]"));
+        assert!(
+            texts[0].0.starts_with("\"\n\u{1}")
+                && texts[0]
+                    .0
+                    .ends_with("[Cut here: too long to share with the room.]")
+        );
         assert!(texts[0].2 > MAX_PLAIN - 20, "nearly full: {}", texts[0].2);
         // A whole text keeps itself; only the context goes, and says so.
-        assert!(texts[1].1.is_none() && texts[1].0.starts_with("short and whole") && !texts[1].0.contains("Cut here") && texts[1].0.contains("context was too long"));
+        assert!(
+            texts[1].1.is_none()
+                && texts[1].0.starts_with("short and whole")
+                && !texts[1].0.contains("Cut here")
+                && texts[1].0.contains("context was too long")
+        );
         // Both too long: both notes survive the cut.
         assert!(texts[2].0.contains("Cut here") && texts[2].0.contains("context was too long"));
     }
@@ -1103,8 +1521,18 @@ pub(crate) mod tests {
     fn an_event_with_no_room_left_for_the_cut_note_is_skipped() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        let bot = |alias: String, text: String| Event::Bot { id: "B".into(), at: 3, alias, role: "note".into(), from: String::new(), text, author: Default::default() };
-        let bare = serde_json::to_string(&bot(String::new(), String::new())).unwrap().len();
+        let bot = |alias: String, text: String| Event::Bot {
+            id: "B".into(),
+            at: 3,
+            alias,
+            role: "note".into(),
+            from: String::new(),
+            text,
+            author: Default::default(),
+        };
+        let bare = serde_json::to_string(&bot(String::new(), String::new()))
+            .unwrap()
+            .len();
         let e = bot("a".repeat(MAX_PLAIN - bare - 10), "x".repeat(100));
         assert!(h.broadcast(&[e]).is_empty());
     }
@@ -1115,16 +1543,34 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         h.set_hold(true);
-        let out = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "deploy it"})), &sous, &sam());
-        let out2 = h.on_frame(send(&h, 2, "m1", "c2", serde_json::json!({"text": "and this"})), &sous, &sam());
-        assert_eq!((acks(&h, &out), acks(&h, &out2)), (vec![Ack::Held], vec![Ack::Held]));
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "deploy it"})),
+            &sous,
+            &sam(),
+        );
+        let out2 = h.on_frame(
+            send(&h, 2, "m1", "c2", serde_json::json!({"text": "and this"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            (acks(&h, &out), acks(&h, &out2)),
+            (vec![Ack::Held], vec![Ack::Held])
+        );
         assert!(sous.sent.borrow().is_empty());
         let (out, ok) = h.approve("m1", "c1", &sous);
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         let out = h.discard("m1", "c2");
         assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
-        assert_eq!(sous.sent.borrow().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), vec!["deploy it"]);
+        assert_eq!(
+            sous.sent
+                .borrow()
+                .iter()
+                .map(|s| s.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["deploy it"]
+        );
         assert!(h.room.held.is_empty());
     }
 
@@ -1134,15 +1580,27 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         *sous.fail.borrow_mut() = Some("kitchen down".into());
-        let a = h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        let a = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
         *sous.fail.borrow_mut() = None;
-        let b = h.on_frame(send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam());
+        let b = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
         assert!(matches!(&acks(&h, &a)[..], [Ack::Failed { .. }]));
         assert_eq!(acks(&h, &a), acks(&h, &b), "never ticketed twice");
         assert!(sous.sent.borrow().is_empty());
 
         h.set_hold(true);
-        h.on_frame(send(&h, 3, "m1", "c2", serde_json::json!({"text": "held"})), &sous, &sam());
+        h.on_frame(
+            send(&h, 3, "m1", "c2", serde_json::json!({"text": "held"})),
+            &sous,
+            &sam(),
+        );
         *sous.fail.borrow_mut() = Some("kitchen down".into());
         let (out, err) = h.approve("m1", "c2", &sous);
         assert!(err.unwrap_err().contains("kitchen down"));
@@ -1160,7 +1618,13 @@ pub(crate) mod tests {
         // What a socket thread still running would do next.
         *sous.events.borrow_mut() = vec![sous.send("x", None, &Author::default()).unwrap()];
         assert!(h.tick(&sous, true).is_empty());
-        assert!(h.on_frame(send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})), &sous, &sam()).is_empty());
+        assert!(h
+            .on_frame(
+                send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+                &sous,
+                &sam()
+            )
+            .is_empty());
         h.set_hold(true);
         assert!(!path(d.path(), "P").exists());
         assert_eq!(sous.sent.borrow().len(), 1);
@@ -1172,18 +1636,42 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         sous.send("first", None, &Author::default()).unwrap();
-        *sous.events.borrow_mut() = vec![sous.send("secret plan", None, &Author::default()).unwrap()];
+        *sous.events.borrow_mut() =
+            vec![sous.send("secret plan", None, &Author::default()).unwrap()];
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
         let out = h.tick(&sous, true);
-        assert_eq!(out.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), vec!["event", "beads", "agents"]);
-        assert!(out.iter().all(|f| !f.body.as_deref().unwrap().contains("secret")));
-        let (_, plain) = h.key.open("event", "r1", out[0].body.as_deref().unwrap()).unwrap();
-        assert!(matches!(serde_json::from_slice::<Event>(&plain).unwrap(), Event::Sent { text, .. } if text == "secret plan"));
+        assert_eq!(
+            out.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
+            vec!["event", "beads", "agents"]
+        );
+        assert!(out
+            .iter()
+            .all(|f| !f.body.as_deref().unwrap().contains("secret")));
+        let (_, plain) = h
+            .key
+            .open("event", "r1", out[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&plain).unwrap(), Event::Sent { text, .. } if text == "secret plan")
+        );
         // Nothing new: nothing sent. A new event and changed beads: just those.
         assert!(h.tick(&sous, true).is_empty());
-        sous.events.borrow_mut().push(Event::Reply { id: "T1".into(), at: 1, file: "T1.md".into(), seq: None, is_final: true, text: "done".into() });
+        sous.events.borrow_mut().push(Event::Reply {
+            id: "T1".into(),
+            at: 1,
+            file: "T1.md".into(),
+            seq: None,
+            is_final: true,
+            text: "done".into(),
+        });
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}, {"id": "b-2"}]);
-        assert_eq!(h.tick(&sous, true).iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), vec!["event", "beads"]);
+        assert_eq!(
+            h.tick(&sous, true)
+                .iter()
+                .map(|f| f.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["event", "beads"]
+        );
     }
 
     #[test]
@@ -1191,7 +1679,10 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         host_room(d.path());
-        let mode = std::fs::metadata(path(d.path(), "P")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(path(d.path(), "P"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 }

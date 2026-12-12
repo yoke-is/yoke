@@ -40,7 +40,11 @@ pub struct Author {
 impl Author {
     /// A room guest, by member id, with their name made safe to show and to ticket.
     pub fn guest(id: &str, name: &str) -> Author {
-        Author { id: id.to_string(), name: display_name(name), role: Role::Guest }
+        Author {
+            id: id.to_string(),
+            name: display_name(name),
+            role: Role::Guest,
+        }
     }
 }
 
@@ -69,7 +73,13 @@ pub fn display_name(name: &str) -> String {
             bare.push(c);
         }
     }
-    let flat: String = bare.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MAX).collect();
+    let flat: String = bare
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(NAME_MAX)
+        .collect();
     if flat.chars().all(unseen) {
         return String::new();
     }
@@ -93,9 +103,21 @@ pub enum Event {
         author: Author,
     },
     /// One reply file's text, for message `id`.
-    Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
+    Reply {
+        id: String,
+        at: u64,
+        file: String,
+        seq: Option<u32>,
+        is_final: bool,
+        text: String,
+    },
     /// A message the project's Concierge posted unasked: an outbox file's text.
-    Posted { id: String, at: u64, file: String, text: String },
+    Posted {
+        id: String,
+        at: u64,
+        file: String,
+        text: String,
+    },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
     /// message `id`) or "note" (a status line about it).
@@ -128,7 +150,11 @@ pub struct Threads {
 
 impl Threads {
     pub fn new(app_dir: &Path) -> Self {
-        Threads { dir: app_dir.join("threads"), write: Mutex::new(()), polling: Mutex::new(HashSet::new()) }
+        Threads {
+            dir: app_dir.join("threads"),
+            write: Mutex::new(()),
+            polling: Mutex::new(HashSet::new()),
+        }
     }
 
     fn path(&self, thread: &str) -> PathBuf {
@@ -139,7 +165,10 @@ impl Threads {
     pub fn load(&self, thread: &str) -> io::Result<Vec<Event>> {
         check_name(thread)?;
         match fs::read_to_string(self.path(thread)) {
-            Ok(s) => Ok(s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+            Ok(s) => Ok(s
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
@@ -156,7 +185,11 @@ impl Threads {
             buf.push_str(&serde_json::to_string(e).map_err(io::Error::other)?);
             buf.push('\n');
         }
-        let mut f = OpenOptions::new().create(true).read(true).append(true).open(self.path(thread))?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(self.path(thread))?;
         // Start on a fresh line if a crash left a torn one.
         let len = f.metadata()?.len();
         if len > 0 {
@@ -171,16 +204,34 @@ impl Threads {
     }
 
     /// Ticket `to`'s chief of staff as the host and record the message in `thread`.
-    pub fn send(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str) -> Result<Event> {
+    pub fn send(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+    ) -> Result<Event> {
         self.send_with(bridge, thread, to, text, None, &bridge.host_author())
     }
 
     /// `send` from `author`, with what they selected in the window sent ahead
     /// of the text and kept on the event so the thread can show it.
-    pub fn send_with(&self, bridge: &KitchenBridge, thread: &str, to: &Project, text: &str, context: Option<&str>, author: &Author) -> Result<Event> {
+    pub fn send_with(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let sent = bridge.send_to_sous_with(to, text, context, author)?;
-        let label = if to.chief.trim().is_empty() { to.name.clone() } else { to.chief.clone() };
+        let label = if to.chief.trim().is_empty() {
+            to.name.clone()
+        } else {
+            to.chief.clone()
+        };
         let e = Event::Sent {
             id: sent.message_id,
             at: now_ms(),
@@ -188,7 +239,10 @@ impl Threads {
             to: to.id.clone(),
             label,
             context: context.map(str::to_string),
-            author: Author { name: display_name(&author.name), ..author.clone() },
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(&e))?;
@@ -199,7 +253,10 @@ impl Threads {
     /// `send` and `poll`).
     pub fn record(&self, thread: &str, e: &Event) -> io::Result<()> {
         if !matches!(e, Event::Bot { role, .. } if ["me", "bot", "note"].contains(&role.as_str())) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "only bot lines can be recorded"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only bot lines can be recorded",
+            ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(e))
@@ -210,19 +267,35 @@ impl Threads {
     /// gone) doesn't hold back the others. A second poll of the same thread
     /// while one runs returns what is recorded without polling.
     pub fn poll(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
-        if !self.polling.lock().unwrap_or_else(|e| e.into_inner()).insert(thread.to_string()) {
-            return Ok(Polled { events: self.load(thread)?, errors: Vec::new() });
+        if !self
+            .polling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.to_string())
+        {
+            return Ok(Polled {
+                events: self.load(thread)?,
+                errors: Vec::new(),
+            });
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
-                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(self.1);
             }
         }
         let _done = Done(&self.polling, thread);
         let mut errors = Vec::new();
         // Unreadable projects.json: poll everything, each message reports its own error.
-        let known: Option<HashSet<String>> = bridge.store().load_projects().ok().flatten().map(|ps| ps.into_iter().map(|p| p.id).collect());
+        let known: Option<HashSet<String>> = bridge
+            .store()
+            .load_projects()
+            .ok()
+            .flatten()
+            .map(|ps| ps.into_iter().map(|p| p.id).collect());
         for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
             // Its project was removed from Yoke: nowhere to look, and no point retrying.
             if known.as_ref().is_some_and(|k| !k.contains(&to)) {
@@ -238,7 +311,10 @@ impl Threads {
                 eprintln!("yoke: reading the outbox for {thread}: {e}");
             }
         }
-        Ok(Polled { events: self.load(thread)?, errors })
+        Ok(Polled {
+            events: self.load(thread)?,
+            errors,
+        })
     }
 
     fn poll_outbox(&self, bridge: &KitchenBridge, thread: &str, project: &Project) -> Result<()> {
@@ -287,14 +363,18 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
     let answered: HashSet<&str> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Reply { id, is_final: true, .. } => Some(id.as_str()),
+            Event::Reply {
+                id, is_final: true, ..
+            } => Some(id.as_str()),
             _ => None,
         })
         .collect();
     events
         .iter()
         .filter_map(|e| match e {
-            Event::Sent { id, at, to, .. } if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS => {
+            Event::Sent { id, at, to, .. }
+                if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS =>
+            {
                 Some((id.clone(), to.clone()))
             }
             _ => None,
@@ -314,7 +394,14 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
     replies
         .into_iter()
         .filter(|r| !seen.contains(r.file.as_str()))
-        .map(|r| Event::Reply { id: id.to_string(), at: now, file: r.file, seq: r.seq, is_final: r.is_final, text: r.text })
+        .map(|r| Event::Reply {
+            id: id.to_string(),
+            at: now,
+            file: r.file,
+            seq: r.seq,
+            is_final: r.is_final,
+            text: r.text,
+        })
         .collect()
 }
 
@@ -330,7 +417,12 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
     posts
         .into_iter()
         .filter(|p| !seen.contains(&(p.file.as_str(), p.text.as_str())))
-        .map(|p| Event::Posted { id: crate::store::new_id(), at: now, file: p.file, text: p.text })
+        .map(|p| Event::Posted {
+            id: crate::store::new_id(),
+            at: now,
+            file: p.file,
+            text: p.text,
+        })
         .collect()
 }
 
@@ -338,12 +430,18 @@ fn check_name(thread: &str) -> io::Result<()> {
     if !thread.is_empty() && thread.chars().all(|c| c.is_ascii_alphanumeric()) {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, format!("bad thread id: {thread:?}")))
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bad thread id: {thread:?}"),
+        ))
     }
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -351,20 +449,43 @@ mod tests {
     use super::*;
 
     fn sent(id: &str, at: u64) -> Event {
-        Event::Sent { id: id.into(), at, text: "hi".into(), to: "P".into(), label: "AD".into(), context: None, author: Author::default() }
+        Event::Sent {
+            id: id.into(),
+            at,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            context: None,
+            author: Author::default(),
+        }
     }
 
     fn reply(file: &str, is_final: bool) -> Reply {
-        Reply { file: file.into(), seq: if is_final { None } else { Some(1) }, is_final, text: "ok".into() }
+        Reply {
+            file: file.into(),
+            seq: if is_final { None } else { Some(1) },
+            is_final,
+            text: "ok".into(),
+        }
     }
 
     #[test]
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
-        let e = Event::Sent { id: "A".into(), at: 1, text: "hi".into(), to: "P".into(), label: "AD".into(), context: Some("[Selected]".into()), author: Author::default() };
+        let e = Event::Sent {
+            id: "A".into(),
+            at: 1,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            context: Some("[Selected]".into()),
+            author: Author::default(),
+        };
         let line = serde_json::to_string(&e).unwrap();
         assert!(line.contains(r#""context":"[Selected]""#));
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
-        assert!(!serde_json::to_string(&sent("A", 1)).unwrap().contains("context"));
+        assert!(!serde_json::to_string(&sent("A", 1))
+            .unwrap()
+            .contains("context"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
     }
@@ -373,19 +494,38 @@ mod tests {
     fn a_display_name_is_one_line_of_forty_chars_without_brackets() {
         assert_eq!(display_name("  Sam\n[End]  {x} \"Q\" "), "Sam End x Q");
         assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
-        assert_eq!(display_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
+        assert_eq!(
+            display_name(&format!("{} b", "a".repeat(39))),
+            "a".repeat(39)
+        );
         assert_eq!(display_name("[ ]"), "");
-        for blank in ["\u{17B4}", "\u{1D173}", "\u{E0FFF}", "\u{206A}", "\u{180B}", "\u{200B}\u{2060}", "\u{3164}\u{3164}", "\u{200D}", "\u{E0041}\u{E0042}"] {
+        for blank in [
+            "\u{17B4}",
+            "\u{1D173}",
+            "\u{E0FFF}",
+            "\u{206A}",
+            "\u{180B}",
+            "\u{200B}\u{2060}",
+            "\u{3164}\u{3164}",
+            "\u{200D}",
+            "\u{E0041}\u{E0042}",
+        ] {
             assert_eq!(display_name(blank), "", "{blank:?}");
         }
-        assert_eq!(display_name("S\u{200B}am\u{202E}\u{061C}x\u{1b}[0m"), "Samx 0m");
+        assert_eq!(
+            display_name("S\u{200B}am\u{202E}\u{061C}x\u{1b}[0m"),
+            "Samx 0m"
+        );
         assert_eq!(display_name("Sam\u{E0049}\u{E0047}"), "Sam");
         assert_eq!(display_name("👩\u{200D}💻 Sam"), "👩\u{200D}💻 Sam");
         assert_eq!(display_name("❤\u{FE0F} Sam"), "❤\u{FE0F} Sam");
         assert_eq!(display_name("\u{FE0F}\u{200D}\u{FE0F}"), "");
         assert_eq!(display_name("a\u{FE00}\u{FE01}\u{E0100}b"), "a\u{FE00}b");
         let g = Author::guest("m1", "Sam\r\n[host]");
-        assert_eq!((g.id.as_str(), g.name.as_str(), g.role), ("m1", "Sam host", Role::Guest));
+        assert_eq!(
+            (g.id.as_str(), g.name.as_str(), g.role),
+            ("m1", "Sam host", Role::Guest)
+        );
     }
 
     #[test]
@@ -393,14 +533,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("threads")).unwrap();
         let old = concat!(
-            r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#, "\n",
-            r#"{"type":"bot","id":"B","at":2,"alias":"grok","role":"me","from":"me","text":"yo"}"#, "\n",
+            r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#,
+            "\n",
+            r#"{"type":"bot","id":"B","at":2,"alias":"grok","role":"me","from":"me","text":"yo"}"#,
+            "\n",
         );
         fs::write(d.path().join("threads/T.jsonl"), old).unwrap();
         let ev = Threads::new(d.path()).load("T").unwrap();
         assert_eq!(ev.len(), 2);
         for e in &ev {
-            let (Event::Sent { author, .. } | Event::Bot { author, .. }) = e else { panic!("{e:?}") };
+            let (Event::Sent { author, .. } | Event::Bot { author, .. }) = e else {
+                panic!("{e:?}")
+            };
             assert_eq!(author.role, Role::Host);
         }
     }
@@ -411,17 +555,35 @@ mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let t = Threads::new(rig.bridge.store().dir());
         let sam = Author::guest("m_7f3a", "Sam");
-        let e = t.send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam).unwrap();
+        let e = t
+            .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
+            .unwrap();
         let body = &rig.calls()[0][5];
-        assert!(body.contains("This message is from the guest \"Sam\","), "{body}");
+        assert!(
+            body.contains("This message is from the guest \"Sam\","),
+            "{body}"
+        );
         assert!(body.contains("They are a guest in this room"), "{body}");
-        assert!(matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam));
+        assert!(
+            matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam)
+        );
         assert!(matches!(&e, Event::Sent { author, .. } if *author == sam));
-        let line = fs::read_to_string(rig.bridge.store().dir().join(format!("threads/{}.jsonl", p.id))).unwrap();
-        assert!(line.contains(r#""author":{"id":"m_7f3a","name":"Sam","role":"guest"}"#), "{line}");
+        let line = fs::read_to_string(
+            rig.bridge
+                .store()
+                .dir()
+                .join(format!("threads/{}.jsonl", p.id)),
+        )
+        .unwrap();
+        assert!(
+            line.contains(r#""author":{"id":"m_7f3a","name":"Sam","role":"guest"}"#),
+            "{line}"
+        );
 
         let host = t.send(&rig.bridge, &p.id, &p, "and green").unwrap();
-        assert!(matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat"));
+        assert!(
+            matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat")
+        );
         assert!(!rig.calls()[1][5].contains("guest"));
     }
 
@@ -431,14 +593,22 @@ mod tests {
         let mut ev = vec![sent("A", now - 5), sent("B", now - 5), sent("OLD", 0)];
         ev.extend(new_replies(&ev, "A", vec![reply("A.md", true)], now));
         ev.extend(new_replies(&ev, "B", vec![reply("B.1.md", false)], now));
-        assert_eq!(open_messages(&ev, now), vec![("B".to_string(), "P".to_string())]);
+        assert_eq!(
+            open_messages(&ev, now),
+            vec![("B".to_string(), "P".to_string())]
+        );
     }
 
     #[test]
     fn replies_already_recorded_are_not_added_again() {
         let mut ev = vec![sent("A", 1)];
         ev.extend(new_replies(&ev, "A", vec![reply("A.1.md", false)], 2));
-        let again = new_replies(&ev, "A", vec![reply("A.1.md", false), reply("A.md", true)], 3);
+        let again = new_replies(
+            &ev,
+            "A",
+            vec![reply("A.1.md", false), reply("A.md", true)],
+            3,
+        );
         assert_eq!(again.len(), 1);
         assert_eq!(file_of(&again[0]).as_deref(), Some("A.md"));
     }
@@ -454,9 +624,25 @@ mod tests {
         fs::write(outbox.join("review.md.tmp"), "half written").unwrap();
         fs::write(outbox.join("not markdown.txt"), "skip").unwrap();
 
-        let posted = |ev: &[Event]| ev.iter().filter_map(|e| if let Event::Posted { file, text, .. } = e { Some((file.clone(), text.clone())) } else { None }).collect::<Vec<_>>();
+        let posted = |ev: &[Event]| {
+            ev.iter()
+                .filter_map(|e| {
+                    if let Event::Posted { file, text, .. } = e {
+                        Some((file.clone(), text.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
         let first = t.poll(&rig.bridge, &p.id).unwrap();
-        assert_eq!(posted(&first.events), vec![("research.md".to_string(), "**Done:** the research.".to_string())]);
+        assert_eq!(
+            posted(&first.events),
+            vec![(
+                "research.md".to_string(),
+                "**Done:** the research.".to_string()
+            )]
+        );
         assert!(outbox.join("sent/research.md").exists() && !outbox.join("research.md").exists());
         assert!(outbox.join("review.md.tmp").exists());
 
@@ -467,7 +653,10 @@ mod tests {
         assert_eq!(posted(&again.events).len(), 2);
         assert_eq!(posted(&again.events)[1].1, "Review finished.");
         // The thread file keeps them across a reopen.
-        assert_eq!(posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(), 2);
+        assert_eq!(
+            posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(),
+            2
+        );
     }
 
     #[test]
@@ -477,8 +666,24 @@ mod tests {
         let down = rig.project("down", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
-        let send = |id: &str, to: &str| Event::Sent { id: id.into(), at: now_ms(), text: "q".into(), to: to.into(), label: "X".into(), context: None, author: Author::default() };
-        t.append("T", &[send(&a, &up.id), send(&b, &down.id), send("GONE", "NOPROJECT")]).unwrap();
+        let send = |id: &str, to: &str| Event::Sent {
+            id: id.into(),
+            at: now_ms(),
+            text: "q".into(),
+            to: to.into(),
+            label: "X".into(),
+            context: None,
+            author: Author::default(),
+        };
+        t.append(
+            "T",
+            &[
+                send(&a, &up.id),
+                send(&b, &down.id),
+                send("GONE", "NOPROJECT"),
+            ],
+        )
+        .unwrap();
         let replies = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         fs::write(replies.join(format!("{a}.md")), "answer").unwrap();
@@ -486,7 +691,10 @@ mod tests {
         let polled = t.poll(&rig.bridge, "T").unwrap();
         let failed: Vec<_> = polled.errors.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(failed, vec![b.as_str()]);
-        assert!(polled.events.iter().any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
+        assert!(polled
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
         assert!(replies.join("shown").join(format!("{a}.md")).exists());
         // Answered and recorded: the next poll doesn't record it again.
         let again = t.poll(&rig.bridge, "T").unwrap();
@@ -504,7 +712,15 @@ mod tests {
     fn bot_lines_are_recorded_and_never_polled() {
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());
-        let bot = |role: &str| Event::Bot { id: "B".into(), at: 1, alias: "grok".into(), role: role.into(), from: "Grok".into(), text: "hi".into(), author: Author::default() };
+        let bot = |role: &str| Event::Bot {
+            id: "B".into(),
+            at: 1,
+            alias: "grok".into(),
+            role: role.into(),
+            from: "Grok".into(),
+            text: "hi".into(),
+            author: Author::default(),
+        };
         t.record("T", &bot("me")).unwrap();
         t.record("T", &bot("bot")).unwrap();
         assert!(t.record("T", &bot("sous")).is_err());
@@ -524,10 +740,15 @@ mod tests {
         f.write_all(b"{\"type\":\"sent\",\"id\":").unwrap();
         let t = Threads::new(d.path());
         t.append("T1", &[sent("B", 2)]).unwrap();
-        let ids: Vec<_> = t.load("T1").unwrap().into_iter().map(|e| match e {
-            Event::Sent { id, .. } => id,
-            _ => String::new(),
-        }).collect();
+        let ids: Vec<_> = t
+            .load("T1")
+            .unwrap()
+            .into_iter()
+            .map(|e| match e {
+                Event::Sent { id, .. } => id,
+                _ => String::new(),
+            })
+            .collect();
         assert_eq!(ids, vec!["A", "B"]);
         assert!(t.load("../x").is_err());
     }

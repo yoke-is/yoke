@@ -76,32 +76,61 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     // Plain http carries the invite secret and token in the clear: only to this Mac or a private network.
     let private = |host: &str| {
         let ip = host.rsplit_once(':').map_or(host, |(h, _)| h);
-        ip == "localhost" || ip.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback() || a.is_private() || (a.octets()[0] == 100 && (64..128).contains(&a.octets()[1])))
+        ip == "localhost"
+            || ip.parse::<std::net::Ipv4Addr>().is_ok_and(|a| {
+                a.is_loopback()
+                    || a.is_private()
+                    || (a.octets()[0] == 100 && (64..128).contains(&a.octets()[1]))
+            })
     };
     let (relay, path) = if let Some(rest) = head.strip_prefix("yoke://") {
-        (default_relay.trim_end_matches('/').to_string(), rest.to_string())
+        (
+            default_relay.trim_end_matches('/').to_string(),
+            rest.to_string(),
+        )
     } else {
-        let (scheme, rest) = head.split_once("://").filter(|(s, _)| *s == "https" || *s == "http").ok_or_else(bad)?;
+        let (scheme, rest) = head
+            .split_once("://")
+            .filter(|(s, _)| *s == "https" || *s == "http")
+            .ok_or_else(bad)?;
         let (host, path) = rest.split_once('/').ok_or_else(bad)?;
         // Userinfo ("user@host") could make a public host read as a private one.
         if host.contains('@') {
             return Err(bad());
         }
         if scheme == "http" && !private(host) {
-            return Err("This invite link isn't secure (http). Ask the host for an https link.".into());
+            return Err(
+                "This invite link isn't secure (http). Ask the host for an https link.".into(),
+            );
         }
         (format!("{scheme}://{host}"), path.to_string())
     };
-    let room = path.trim_end_matches('/').strip_prefix("join/").ok_or_else(bad)?;
+    let room = path
+        .trim_end_matches('/')
+        .strip_prefix("join/")
+        .ok_or_else(bad)?;
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
-    let field = |k: &str| frag.split('&').find_map(|kv| kv.strip_prefix(k)).filter(|v| !v.is_empty()).map(str::to_string);
+    let field = |k: &str| {
+        frag.split('&')
+            .find_map(|kv| kv.strip_prefix(k))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
     let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
     if RoomKey::decode(&key).is_none() || !valid_id(&secret) {
-        return Err("This invite link is damaged: its key doesn't read. Ask the host to copy it again.".into());
+        return Err(
+            "This invite link is damaged: its key doesn't read. Ask the host to copy it again."
+                .into(),
+        );
     }
-    Ok(Invite { relay, room: room.to_ascii_lowercase(), key, secret })
+    Ok(Invite {
+        relay,
+        room: room.to_ascii_lowercase(),
+        key,
+        secret,
+    })
 }
 
 /// Redeeming an invite on the relay: the member id, its token and the name kept.
@@ -114,12 +143,20 @@ pub struct RelayRedeem;
 impl Redeem for RelayRedeem {
     fn redeem(&self, i: &Invite, name: &str) -> Result<(String, String, String), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
-        let r = agent.post(&url).send_json(serde_json::json!({"invite": i.secret, "name": name}));
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .build();
+        let r = agent
+            .post(&url)
+            .send_json(serde_json::json!({"invite": i.secret, "name": name}));
         let v: serde_json::Value = match r {
             Ok(r) => r.into_json().map_err(|e| e.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
-                let err = r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_default();
+                let err = r
+                    .into_json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(str::to_string))
+                    .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
@@ -130,7 +167,11 @@ impl Redeem for RelayRedeem {
             }
             Err(e) => return Err(format!("couldn't reach the room's relay ({e})")),
         };
-        match (v["member"].as_str(), v["token"].as_str(), v["name"].as_str()) {
+        match (
+            v["member"].as_str(),
+            v["token"].as_str(),
+            v["name"].as_str(),
+        ) {
             (Some(m), Some(t), Some(n)) => Ok((m.into(), t.into(), n.into())),
             _ => Err("the relay didn't let us in".into()),
         }
@@ -208,18 +249,30 @@ pub struct GuestRoom {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn new_id() -> String {
     let mut b = [0u8; 12];
     getrandom::getrandom(&mut b).expect("the system random source failed");
-    format!("g{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+    format!(
+        "g{}",
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+    )
 }
 
 impl GuestRoom {
     /// Redeem the invite and keep the room.
-    pub fn join(dir: &Path, link: &str, name: &str, default_relay: &str, relay: &dyn Redeem) -> Result<GuestRoom, String> {
+    pub fn join(
+        dir: &Path,
+        link: &str,
+        name: &str,
+        default_relay: &str,
+        relay: &dyn Redeem,
+    ) -> Result<GuestRoom, String> {
         let i = parse_link(link, default_relay)?;
         let clean = crate::chat::display_name(name);
         if clean.is_empty() {
@@ -242,18 +295,31 @@ impl GuestRoom {
             outbox: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
-        g.save().map_err(|e| format!("couldn't save the room: {e}"))?;
+        g.save()
+            .map_err(|e| format!("couldn't save the room: {e}"))?;
         Ok(g)
     }
 
     fn open(dir: &Path, j: Joined) -> io::Result<GuestRoom> {
-        let key = RoomKey::decode(&j.key).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
-        Ok(GuestRoom { j, key, path: dir.join(FILE), connected: false, host_seen: None, problem: None, closed: false })
+        let key = RoomKey::decode(&j.key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        Ok(GuestRoom {
+            j,
+            key,
+            path: dir.join(FILE),
+            connected: false,
+            host_seen: None,
+            problem: None,
+            closed: false,
+        })
     }
 
     pub fn load(dir: &Path) -> io::Result<Option<GuestRoom>> {
         match std::fs::read_to_string(dir.join(FILE)) {
-            Ok(s) => Ok(Some(GuestRoom::open(dir, serde_json::from_str(&s).map_err(io::Error::other)?)?)),
+            Ok(s) => Ok(Some(GuestRoom::open(
+                dir,
+                serde_json::from_str(&s).map_err(io::Error::other)?,
+            )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -266,8 +332,18 @@ impl GuestRoom {
         }
         std::fs::create_dir_all(self.path.parent().unwrap())?;
         let tmp = self.path.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        io::Write::write_all(&mut f, serde_json::to_string(&self.j).map_err(io::Error::other)?.as_bytes())?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        io::Write::write_all(
+            &mut f,
+            serde_json::to_string(&self.j)
+                .map_err(io::Error::other)?
+                .as_bytes(),
+        )?;
         std::fs::rename(tmp, &self.path)
     }
 
@@ -278,7 +354,8 @@ impl GuestRoom {
     }
 
     pub fn auth(&self) -> String {
-        serde_json::json!({"type": "auth", "token": self.j.token, "since": self.j.last_seq}).to_string()
+        serde_json::json!({"type": "auth", "token": self.j.token, "since": self.j.last_seq})
+            .to_string()
     }
 
     /// Put a message in the outbox; the socket sends it when it can.
@@ -289,8 +366,19 @@ impl GuestRoom {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
         }
-        self.j.outbox.push(Pending { id: new_id(), text: text.into(), context: context.map(str::to_string), at: now_ms(), ack: None });
-        if self.frame(self.j.outbox.last().unwrap()).body.map_or(0, |b| b.len()) > BODY_MAX {
+        self.j.outbox.push(Pending {
+            id: new_id(),
+            text: text.into(),
+            context: context.map(str::to_string),
+            at: now_ms(),
+            ack: None,
+        });
+        if self
+            .frame(self.j.outbox.last().unwrap())
+            .body
+            .map_or(0, |b| b.len())
+            > BODY_MAX
+        {
             self.j.outbox.pop();
             return Err("That's too long to send in one message.".into());
         }
@@ -303,7 +391,9 @@ impl GuestRoom {
 
     /// Forget a message the host refused or that failed.
     pub fn dismiss(&mut self, id: &str) {
-        self.j.outbox.retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
+        self.j
+            .outbox
+            .retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
         self.persist();
     }
 
@@ -322,8 +412,15 @@ impl GuestRoom {
         if let Some(c) = &p.context {
             body["context"] = c.clone().into();
         }
-        let sealed = self.key.seal("send", &self.j.room, &p.id, body.to_string().as_bytes());
-        Frame { v: 1, kind: "send".into(), body: Some(sealed), ..Frame::default() }
+        let sealed = self
+            .key
+            .seal("send", &self.j.room, &p.id, body.to_string().as_bytes());
+        Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(sealed),
+            ..Frame::default()
+        }
     }
 
     /// The relay's `hello`: connected, and whether the host has admitted us.
@@ -356,7 +453,11 @@ impl GuestRoom {
         self.persist();
     }
 
-    fn open_body<T: serde::de::DeserializeOwned>(&mut self, kind: &str, body: &str) -> Option<(String, T)> {
+    fn open_body<T: serde::de::DeserializeOwned>(
+        &mut self,
+        kind: &str,
+        body: &str,
+    ) -> Option<(String, T)> {
         match self.key.open(kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
                 Ok(v) => Some((id, v)),
@@ -367,7 +468,9 @@ impl GuestRoom {
             },
             Err(e) => {
                 eprintln!("yoke: a {kind} frame couldn't be opened: {e}");
-                self.problem = Some(format!("Messages in this room can't be opened: {e}. Ask the host for a new link."));
+                self.problem = Some(format!(
+                    "Messages in this room can't be opened: {e}. Ask the host for a new link."
+                ));
                 None
             }
         }
@@ -378,7 +481,10 @@ impl GuestRoom {
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if f.from.as_deref() != Some(HOST) {
             if f.kind == "error" {
-                eprintln!("yoke: the relay refused a frame: {}", f.error.as_deref().unwrap_or("?"));
+                eprintln!(
+                    "yoke: the relay refused a frame: {}",
+                    f.error.as_deref().unwrap_or("?")
+                );
             }
             return;
         }
@@ -388,7 +494,10 @@ impl GuestRoom {
         let body = f.body.clone().unwrap_or_default();
         match f.kind.as_str() {
             "presence" => {
-                if self.open_body::<serde_json::Value>("presence", &body).is_some() {
+                if self
+                    .open_body::<serde_json::Value>("presence", &body)
+                    .is_some()
+                {
                     self.host_seen = Some(now);
                 }
                 return;
@@ -400,8 +509,18 @@ impl GuestRoom {
                     }
                 }
             }
-            "beads" => self.j.beads = self.open_body("beads", &body).map(|(_, v)| v).or(self.j.beads.take()),
-            "agents" => self.j.agents = self.open_body("agents", &body).map(|(_, v)| v).or(self.j.agents.take()),
+            "beads" => {
+                self.j.beads = self
+                    .open_body("beads", &body)
+                    .map(|(_, v)| v)
+                    .or(self.j.beads.take())
+            }
+            "agents" => {
+                self.j.agents = self
+                    .open_body("agents", &body)
+                    .map(|(_, v)| v)
+                    .or(self.j.agents.take())
+            }
             "ack" => {
                 #[derive(Deserialize)]
                 struct Acked {
@@ -409,7 +528,12 @@ impl GuestRoom {
                     ack: Ack,
                 }
                 if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body) {
-                    if let Some(p) = self.j.outbox.iter_mut().find(|p| p.id == a.id && a.id == sealed_id) {
+                    if let Some(p) = self
+                        .j
+                        .outbox
+                        .iter_mut()
+                        .find(|p| p.id == a.id && a.id == sealed_id)
+                    {
                         p.ack = Some(a.ack);
                     }
                 }
@@ -426,12 +550,28 @@ impl GuestRoom {
 
     /// Drop sent messages once the thread shows them.
     fn prune(&mut self) {
-        let shown: HashSet<&str> = self.j.events.values().filter_map(|e| if let Event::Sent { id, .. } = e { Some(id.as_str()) } else { None }).collect();
-        self.j.outbox.retain(|p| !matches!(&p.ack, Some(Ack::Sent { message }) if shown.contains(message.as_str())));
+        let shown: HashSet<&str> = self
+            .j
+            .events
+            .values()
+            .filter_map(|e| {
+                if let Event::Sent { id, .. } = e {
+                    Some(id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.j.outbox.retain(
+            |p| !matches!(&p.ack, Some(Ack::Sent { message }) if shown.contains(message.as_str())),
+        );
     }
 
     pub fn host_online(&self, now: Instant) -> bool {
-        self.connected && self.host_seen.is_some_and(|t| now.duration_since(t) < HOST_GONE_AFTER)
+        self.connected
+            && self
+                .host_seen
+                .is_some_and(|t| now.duration_since(t) < HOST_GONE_AFTER)
     }
 
     pub fn view(&self, now: Instant) -> GuestView {
@@ -444,7 +584,12 @@ impl GuestRoom {
             admitted: self.j.admitted,
             removed: self.j.removed,
             problem: self.problem.clone(),
-            omitted_beads: self.j.beads.as_ref().and_then(|b| b["omitted"].as_u64()).unwrap_or(0),
+            omitted_beads: self
+                .j
+                .beads
+                .as_ref()
+                .and_then(|b| b["omitted"].as_u64())
+                .unwrap_or(0),
             outbox: self.j.outbox.clone(),
         }
     }
@@ -466,12 +611,21 @@ impl GuestRoom {
 
     /// The room as the window's one project.
     pub fn project(&self) -> Project {
-        let chief = self.j.events.values().rev().find_map(|e| if let Event::Sent { label, .. } = e { Some(label.clone()) } else { None });
+        let chief = self.j.events.values().rev().find_map(|e| {
+            if let Event::Sent { label, .. } = e {
+                Some(label.clone())
+            } else {
+                None
+            }
+        });
         Project {
             id: self.j.room.clone(),
             name: "Shared project".into(),
             folder: String::new(),
-            kitchen: KitchenRef { host: "the host's Mac".into(), name: "kitchen".into() },
+            kitchen: KitchenRef {
+                host: "the host's Mac".into(),
+                name: "kitchen".into(),
+            },
             chief: chief.unwrap_or_default(),
             subtitle: String::new(),
             remote_agent: None,
@@ -480,7 +634,12 @@ impl GuestRoom {
 
     /// The shared beads; the host fits its snapshot to a frame as `{beads, omitted}`.
     pub fn beads(&self) -> serde_json::Value {
-        self.j.beads.as_ref().map(|b| b["beads"].clone()).filter(|b| b.is_array()).unwrap_or_else(|| serde_json::json!([]))
+        self.j
+            .beads
+            .as_ref()
+            .map(|b| b["beads"].clone())
+            .filter(|b| b.is_array())
+            .unwrap_or_else(|| serde_json::json!([]))
     }
 
     pub fn agents(&self) -> Option<serde_json::Value> {
@@ -501,7 +660,11 @@ pub fn run(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
         let greeted = session(room, url, stop, changed);
         lock().disconnected();
         changed();
-        backoff = if greeted { Duration::from_secs(1) } else { (backoff * 2).min(BACKOFF_MAX) };
+        backoff = if greeted {
+            Duration::from_secs(1)
+        } else {
+            (backoff * 2).min(BACKOFF_MAX)
+        };
         let until = Instant::now() + backoff;
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
@@ -547,9 +710,14 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                 heard = Instant::now();
                 match m {
                     Message::Text(t) => {
-                        let Ok(f) = serde_json::from_str::<Frame>(&t) else { continue };
+                        let Ok(f) = serde_json::from_str::<Frame>(&t) else {
+                            continue;
+                        };
                         if f.kind == "hello" {
-                            let admitted = serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["admitted"].as_bool()).unwrap_or(false);
+                            let admitted = serde_json::from_str::<serde_json::Value>(&t)
+                                .ok()
+                                .and_then(|v| v["admitted"].as_bool())
+                                .unwrap_or(false);
                             greeted = true;
                             if lock().hello(admitted) {
                                 sent.clear();
@@ -566,7 +734,10 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                     Message::Close(c) => {
                         // 4003: the host removed us; 4001 "unauthorized": our token no longer works.
                         // (4001 "auth timeout" is a slow connection: try again.)
-                        if c.as_ref().is_some_and(|c| u16::from(c.code) == 4003 || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")) {
+                        if c.as_ref().is_some_and(|c| {
+                            u16::from(c.code) == 4003
+                                || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")
+                        }) {
                             lock().removed();
                             changed();
                         }
@@ -575,7 +746,11 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                     _ => {}
                 }
             }
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
             Err(_) => return greeted,
         }
         let online = lock().host_online(Instant::now());
@@ -588,7 +763,12 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                 if sent.contains(&id) {
                     continue;
                 }
-                if ws.send(Message::text(serde_json::to_string(&f).expect("serializable"))).is_err() {
+                if ws
+                    .send(Message::text(
+                        serde_json::to_string(&f).expect("serializable"),
+                    ))
+                    .is_err()
+                {
                     return greeted;
                 }
                 sent.insert(id);
@@ -611,7 +791,12 @@ pub struct Guest {
 impl Guest {
     pub fn new(dir: PathBuf) -> Guest {
         let mode = launch_mode(&dir);
-        Guest { dir, mode: Mutex::new(mode), live: Mutex::new(None), notify: Mutex::new(None) }
+        Guest {
+            dir,
+            mode: Mutex::new(mode),
+            live: Mutex::new(None),
+            notify: Mutex::new(None),
+        }
     }
 
     pub fn mode(&self) -> Mode {
@@ -626,7 +811,8 @@ impl Guest {
         }
         let saved = self.dir.join(FILE);
         if saved.exists() {
-            std::fs::rename(&saved, self.dir.join("guest.unreadable.json")).map_err(|e| e.to_string())?;
+            std::fs::rename(&saved, self.dir.join("guest.unreadable.json"))
+                .map_err(|e| e.to_string())?;
         }
         choose_host(&self.dir).map_err(|e| e.to_string())?;
         *self.mode.lock().unwrap() = Mode::Host;
@@ -644,7 +830,13 @@ impl Guest {
     }
 
     fn connect(&self, r: GuestRoom) {
-        let url = format!("{}/api/rooms/{}/ws", r.j.relay.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1), r.j.room);
+        let url = format!(
+            "{}/api/rooms/{}/ws",
+            r.j.relay
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1),
+            r.j.room
+        );
         let room = Arc::new(Mutex::new(r));
         let stop = Arc::new(AtomicBool::new(false));
         let notify = self.notify.lock().unwrap().clone();
@@ -669,14 +861,18 @@ impl Guest {
         }
         let r = GuestRoom::join(&self.dir, link, name, &crate::relay::base(), &RelayRedeem)?;
         self.connect(r);
-        self.view().ok_or_else(|| "joined, but the room isn't open".into())
+        self.view()
+            .ok_or_else(|| "joined, but the room isn't open".into())
     }
 
     /// Leave: stop the connection and forget the room (its key and token).
     pub fn leave(&self) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
-            room.lock().unwrap_or_else(|e| e.into_inner()).close().map_err(|e| e.to_string())?;
+            room.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .close()
+                .map_err(|e| e.to_string())?;
         }
         match std::fs::remove_file(self.dir.join(FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -736,7 +932,14 @@ mod tests {
         h.room.room = ROOM.into();
         h.room.relay = "https://relay.test".into();
         let link = invite_link(&h.room, "inv-secret");
-        let g = GuestRoom::join(&d.join("guest"), &link, "Sam", "https://unused.test", &FakeRelay).unwrap();
+        let g = GuestRoom::join(
+            &d.join("guest"),
+            &link,
+            "Sam",
+            "https://unused.test",
+            &FakeRelay,
+        )
+        .unwrap();
         (h, g)
     }
 
@@ -758,12 +961,42 @@ mod tests {
     #[test]
     fn links_parse_in_both_forms_and_bad_ones_are_refused() {
         let key = RoomKey::random().encode();
-        let i = parse_link(&format!(" https://relay.test/join/{ROOM}#k={key}&i=abc_-1 "), "https://d.test").unwrap();
-        assert_eq!(i, Invite { relay: "https://relay.test".into(), room: ROOM.into(), key: key.clone(), secret: "abc_-1".into() });
-        let i = parse_link(&format!("yoke://join/{ROOM}#k={key}&i=abc"), "https://d.test/").unwrap();
+        let i = parse_link(
+            &format!(" https://relay.test/join/{ROOM}#k={key}&i=abc_-1 "),
+            "https://d.test",
+        )
+        .unwrap();
+        assert_eq!(
+            i,
+            Invite {
+                relay: "https://relay.test".into(),
+                room: ROOM.into(),
+                key: key.clone(),
+                secret: "abc_-1".into()
+            }
+        );
+        let i = parse_link(
+            &format!("yoke://join/{ROOM}#k={key}&i=abc"),
+            "https://d.test/",
+        )
+        .unwrap();
         assert_eq!(i.relay, "https://d.test");
-        assert_eq!(parse_link(&format!("http://127.0.0.1:8787/join/{ROOM}#i=x&k={key}"), "").unwrap().relay, "http://127.0.0.1:8787");
-        for bad in [format!("https://relay.test/join/{ROOM}"), format!("https://relay.test/join/xyz#k={key}&i=a"), format!("ftp://r/join/{ROOM}#k={key}&i=a"), format!("https://relay.test/join/{ROOM}#k=short&i=a"), format!("https://relay.test/join/{ROOM}#k={key}")] {
+        assert_eq!(
+            parse_link(
+                &format!("http://127.0.0.1:8787/join/{ROOM}#i=x&k={key}"),
+                ""
+            )
+            .unwrap()
+            .relay,
+            "http://127.0.0.1:8787"
+        );
+        for bad in [
+            format!("https://relay.test/join/{ROOM}"),
+            format!("https://relay.test/join/xyz#k={key}&i=a"),
+            format!("ftp://r/join/{ROOM}#k={key}&i=a"),
+            format!("https://relay.test/join/{ROOM}#k=short&i=a"),
+            format!("https://relay.test/join/{ROOM}#k={key}"),
+        ] {
             assert!(parse_link(&bad, "https://d.test").is_err(), "{bad}");
         }
     }
@@ -774,9 +1007,14 @@ mod tests {
         let (mut h, mut g) = pair(d.path());
         let sous = FakeSous::default();
         h.admit("m1", &sous, &sam()).1.unwrap();
-        g.queue("make the button blue", Some("[Selected in Yoke]")).unwrap();
+        g.queue("make the button blue", Some("[Selected in Yoke]"))
+            .unwrap();
         let mut seq = 0;
-        let out = relayed(g.unacked().into_iter().map(|(_, f)| f).collect(), "m1", &mut seq);
+        let out = relayed(
+            g.unacked().into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut seq,
+        );
         assert!(!out[0].body.as_ref().unwrap().contains("blue"), "sealed");
         let acks = h.on_frame(out[0].clone(), &sous, &sam());
         assert_eq!(sous.sent.borrow()[0].0, "make the button blue");
@@ -787,8 +1025,23 @@ mod tests {
         }
         assert!(matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if message == "T0"));
         assert!(g.unacked().is_empty(), "acked: not sent again");
-        let reply = Event::Reply { id: "T0".into(), at: 1, file: "T0.md".into(), seq: None, is_final: true, text: "Done.".into() };
-        let sent = Event::Sent { id: "T0".into(), at: 0, text: "make the button blue".into(), to: "P".into(), label: "AD".into(), context: None, author: crate::chat::Author::guest("m1", "Sam") };
+        let reply = Event::Reply {
+            id: "T0".into(),
+            at: 1,
+            file: "T0.md".into(),
+            seq: None,
+            is_final: true,
+            text: "Done.".into(),
+        };
+        let sent = Event::Sent {
+            id: "T0".into(),
+            at: 0,
+            text: "make the button blue".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            context: None,
+            author: crate::chat::Author::guest("m1", "Sam"),
+        };
         *sous.events.borrow_mut() = vec![sent, reply];
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1", "title": "Blue button"}]);
         let frames = relayed(h.tick(&sous, true), HOST, &mut seq);
@@ -798,7 +1051,10 @@ mod tests {
         let thread = g.thread();
         assert_eq!(thread.len(), 2, "replayed events are deduped");
         assert!(matches!(&thread[0], Event::Sent { to, .. } if to == ROOM));
-        assert!(g.j.outbox.is_empty(), "shown in the thread, so out of the outbox");
+        assert!(
+            g.j.outbox.is_empty(),
+            "shown in the thread, so out of the outbox"
+        );
         assert!(g.has_beads() && g.project().chief == "AD");
         assert!(g.host_online(now) == g.connected);
     }
@@ -815,7 +1071,11 @@ mod tests {
         assert_eq!(first.len(), 1);
         // Sent twice (two connections): the host tickets it once, after Admit.
         let mut seq = 0;
-        let twice = relayed(vec![first[0].1.clone(), g.unacked()[0].1.clone()], "m1", &mut seq);
+        let twice = relayed(
+            vec![first[0].1.clone(), g.unacked()[0].1.clone()],
+            "m1",
+            &mut seq,
+        );
         let mut acks = h.on_frame(twice[0].clone(), &sous, &sam());
         acks.extend(h.on_frame(twice[1].clone(), &sous, &sam()));
         let now = Instant::now();
@@ -842,7 +1102,11 @@ mod tests {
         let mut seq = 0;
         let send = relayed(vec![g.unacked()[0].1.clone()], "m1", &mut seq).remove(0);
         // The host can't read its member list: the message is held, not refused.
-        let acks = h.on_frame(send.clone(), &sous, &crate::room::tests::FakeMembers(Vec::new()));
+        let acks = h.on_frame(
+            send.clone(),
+            &sous,
+            &crate::room::tests::FakeMembers(Vec::new()),
+        );
         for f in relayed(acks, HOST, &mut seq) {
             g.on_frame(f, Instant::now());
         }
@@ -871,10 +1135,24 @@ mod tests {
         assert!(g.host_seen.is_none());
         g.connected = true;
         g.on_frame(relayed(vec![h.presence()], HOST, &mut seq)[0].clone(), now);
-        assert!(g.host_online(now) && !g.host_online(now + HOST_GONE_AFTER), "host offline once presence stops");
+        assert!(
+            g.host_online(now) && !g.host_online(now + HOST_GONE_AFTER),
+            "host offline once presence stops"
+        );
         h.room.key = RoomKey::random().encode();
         let mut other = HostRoom::new(&d.path().join("other"), h.room.clone()).unwrap();
-        let frames = relayed(other.broadcast(&[Event::Reply { id: "x".into(), at: 0, file: "f".into(), seq: None, is_final: true, text: "secret".into() }]), HOST, &mut seq);
+        let frames = relayed(
+            other.broadcast(&[Event::Reply {
+                id: "x".into(),
+                at: 0,
+                file: "f".into(),
+                seq: None,
+                is_final: true,
+                text: "secret".into(),
+            }]),
+            HOST,
+            &mut seq,
+        );
         g.on_frame(frames[0].clone(), now);
         assert!(g.thread().is_empty());
         assert!(g.view(now).problem.unwrap().contains("can't be opened"));
@@ -887,12 +1165,32 @@ mod tests {
     struct EchoSous(Mutex<Vec<Event>>);
 
     impl crate::room::Sous for EchoSous {
-        fn send(&self, text: &str, _: Option<&str>, author: &crate::chat::Author) -> Result<Event, String> {
+        fn send(
+            &self,
+            text: &str,
+            _: Option<&str>,
+            author: &crate::chat::Author,
+        ) -> Result<Event, String> {
             let mut t = self.0.lock().unwrap();
             let id = format!("T{}", t.len());
-            let e = Event::Sent { id: id.clone(), at: now_ms(), text: text.into(), to: "P".into(), label: "AD".into(), context: None, author: author.clone() };
+            let e = Event::Sent {
+                id: id.clone(),
+                at: now_ms(),
+                text: text.into(),
+                to: "P".into(),
+                label: "AD".into(),
+                context: None,
+                author: author.clone(),
+            };
             t.push(e.clone());
-            t.push(Event::Reply { id: id.clone(), at: now_ms(), file: format!("{id}.md"), seq: None, is_final: true, text: format!("pong: {text}") });
+            t.push(Event::Reply {
+                id: id.clone(),
+                at: now_ms(),
+                file: format!("{id}.md"),
+                seq: None,
+                is_final: true,
+                text: format!("pong: {text}"),
+            });
             Ok(e)
         }
         fn thread(&self) -> Result<Vec<Event>, String> {
@@ -902,7 +1200,9 @@ mod tests {
             Ok(serde_json::json!([{"id": "b-1", "title": "Blue button", "status": "open"}]))
         }
         fn agents(&self) -> Result<serde_json::Value, String> {
-            Ok(serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle", "active": null}]}))
+            Ok(
+                serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle", "active": null}]}),
+            )
         }
     }
 
@@ -928,10 +1228,16 @@ mod tests {
         let api = Api::new(&room);
         let (_, secret) = api.invite().unwrap();
         let link = invite_link(&room, &secret);
-        let host = Arc::new(Mutex::new(HostRoom::new(&d.path().join("host"), room).unwrap()));
+        let host = Arc::new(Mutex::new(
+            HostRoom::new(&d.path().join("host"), room).unwrap(),
+        ));
         let sous = Arc::new(EchoSous::default());
         let start_host = |stop: Arc<AtomicBool>| {
-            let (h, s, url) = (Arc::clone(&host), Arc::clone(&sous), relay::socket_url(&host.lock().unwrap().room));
+            let (h, s, url) = (
+                Arc::clone(&host),
+                Arc::clone(&sous),
+                relay::socket_url(&host.lock().unwrap().room),
+            );
             let online = Arc::new(AtomicBool::new(false));
             let (tx, rx) = std::sync::mpsc::channel();
             let t = std::thread::spawn(move || {
@@ -941,7 +1247,8 @@ mod tests {
             (t, tx)
         };
         // The guest joins and types before anyone is connected.
-        let mut g = GuestRoom::join(&d.path().join("guest"), &link, "Sam", &base, &RelayRedeem).unwrap();
+        let mut g =
+            GuestRoom::join(&d.path().join("guest"), &link, "Sam", &base, &RelayRedeem).unwrap();
         g.queue("first, typed before connecting", None).unwrap();
         let member = g.j.member.clone();
         let guest = Arc::new(Mutex::new(g));
@@ -951,27 +1258,60 @@ mod tests {
         let gt = std::thread::spawn(move || run(&gr, &url, &gs, &|| {}));
         let hstop = Arc::new(AtomicBool::new(false));
         let (ht, tx) = start_host(Arc::clone(&hstop));
-        let ack = |n: usize| guest.lock().unwrap().j.outbox.get(n).and_then(|p| p.ack.clone());
+        let ack = |n: usize| {
+            guest
+                .lock()
+                .unwrap()
+                .j
+                .outbox
+                .get(n)
+                .and_then(|p| p.ack.clone())
+        };
         // Before Admit the relay shows a guest nothing, not even the host's ack.
-        wait_for("the host holding it for Admit", 20, || !host.lock().unwrap().room.held.is_empty());
+        wait_for("the host holding it for Admit", 20, || {
+            !host.lock().unwrap().room.held.is_empty()
+        });
         assert!(ack(0).is_none() && !guest.lock().unwrap().j.admitted);
         let (frames, r) = host.lock().unwrap().admit(&member, sous.as_ref(), &api);
         r.unwrap();
         frames.into_iter().for_each(|f| tx.send(f).unwrap());
-        wait_for("the reply in the guest's thread", 30, || guest.lock().unwrap().thread().iter().any(|e| matches!(e, Event::Reply { text, .. } if text.contains("typed before"))));
-        wait_for("snapshots", 30, || guest.lock().unwrap().has_beads() && guest.lock().unwrap().agents().is_some());
+        wait_for("the reply in the guest's thread", 30, || {
+            guest
+                .lock()
+                .unwrap()
+                .thread()
+                .iter()
+                .any(|e| matches!(e, Event::Reply { text, .. } if text.contains("typed before")))
+        });
+        wait_for("snapshots", 30, || {
+            guest.lock().unwrap().has_beads() && guest.lock().unwrap().agents().is_some()
+        });
         assert!(guest.lock().unwrap().j.outbox.is_empty());
         assert!(guest.lock().unwrap().host_online(Instant::now()));
         // The host quits: the guest says so, and keeps what it types.
         hstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
-        wait_for("Host offline", 90, || !guest.lock().unwrap().host_online(Instant::now()));
-        guest.lock().unwrap().queue("second, typed while the host was away", None).unwrap();
+        wait_for("Host offline", 90, || {
+            !guest.lock().unwrap().host_online(Instant::now())
+        });
+        guest
+            .lock()
+            .unwrap()
+            .queue("second, typed while the host was away", None)
+            .unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let hstop = Arc::new(AtomicBool::new(false));
         let (ht, _tx) = start_host(Arc::clone(&hstop));
-        wait_for("delivery after the host is back", 40, || guest.lock().unwrap().thread().iter().any(|e| matches!(e, Event::Reply { text, .. } if text.contains("while the host was away"))));
-        let sent = sous.0.lock().unwrap().iter().filter(|e| matches!(e, Event::Sent { .. })).count();
+        wait_for("delivery after the host is back", 40, || {
+            guest.lock().unwrap().thread().iter().any(|e| matches!(e, Event::Reply { text, .. } if text.contains("while the host was away")))
+        });
+        let sent = sous
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Event::Sent { .. }))
+            .count();
         assert_eq!(sent, 2, "each message ticketed once");
         hstop.store(true, Ordering::Relaxed);
         gstop.store(true, Ordering::Relaxed);
@@ -986,13 +1326,36 @@ mod tests {
         g.close().unwrap();
         // A frame the connection read just before it stopped writes nothing back.
         let mut seq = 0;
-        g.on_frame(relayed(vec![h.ack("x", &Ack::Held)], HOST, &mut seq)[0].clone(), Instant::now());
+        g.on_frame(
+            relayed(vec![h.ack("x", &Ack::Held)], HOST, &mut seq)[0].clone(),
+            Instant::now(),
+        );
         assert!(!d.path().join("guest").join(FILE).exists());
         let key = RoomKey::random().encode();
-        assert!(parse_link(&format!("http://relay.example.com/join/{ROOM}#k={key}&i=a"), "").unwrap_err().contains("https"));
-        assert!(parse_link(&format!("http://127.0.0.1:x@relay.example.com/join/{ROOM}#k={key}&i=a"), "").is_err(), "userinfo");
-        for ok in ["localhost:8787", "127.0.0.1:8787", "192.168.1.5:8787", "100.109.68.74:8787"] {
-            assert!(parse_link(&format!("http://{ok}/join/{ROOM}#k={key}&i=a"), "").is_ok(), "{ok}");
+        assert!(parse_link(
+            &format!("http://relay.example.com/join/{ROOM}#k={key}&i=a"),
+            ""
+        )
+        .unwrap_err()
+        .contains("https"));
+        assert!(
+            parse_link(
+                &format!("http://127.0.0.1:x@relay.example.com/join/{ROOM}#k={key}&i=a"),
+                ""
+            )
+            .is_err(),
+            "userinfo"
+        );
+        for ok in [
+            "localhost:8787",
+            "127.0.0.1:8787",
+            "192.168.1.5:8787",
+            "100.109.68.74:8787",
+        ] {
+            assert!(
+                parse_link(&format!("http://{ok}/join/{ROOM}#k={key}&i=a"), "").is_ok(),
+                "{ok}"
+            );
         }
     }
 
@@ -1002,7 +1365,9 @@ mod tests {
         let (mut h, mut g) = pair(d.path());
         let big = "x".repeat(100 * 1024);
         let board: Vec<_> = (0..4).map(|i| serde_json::json!({"id": format!("b-{i}"), "title": "t", "status": "open", "description": big})).collect();
-        let f = h.snapshot("beads", &serde_json::Value::Array(board)).unwrap();
+        let f = h
+            .snapshot("beads", &serde_json::Value::Array(board))
+            .unwrap();
         let mut seq = 0;
         g.on_frame(relayed(vec![f], HOST, &mut seq).remove(0), Instant::now());
         let kept = g.beads().as_array().unwrap().len();
@@ -1027,13 +1392,22 @@ mod tests {
         let sous = FakeSous::default();
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
-        assert!(!h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "unchanged: not sent again");
+        assert!(
+            !h.tick(&sous, true).iter().any(|f| f.kind == "beads"),
+            "unchanged: not sent again"
+        );
         h.admit("m1", &sous, &sam()).1.unwrap();
-        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"), "sent again for the new guest");
+        assert!(
+            h.tick(&sous, true).iter().any(|f| f.kind == "beads"),
+            "sent again for the new guest"
+        );
     }
 
     /// A relay stand-in: takes one socket, checks its auth frame, says hello, then runs `then`.
-    fn stand_in(l: &std::net::TcpListener, then: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>)) {
+    fn stand_in(
+        l: &std::net::TcpListener,
+        then: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>),
+    ) {
         // A guest that gave up instead of reconnecting fails here rather than hanging.
         l.set_nonblocking(true).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
@@ -1046,14 +1420,19 @@ mod tests {
         };
         tcp.set_nonblocking(false).unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
-        let auth: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        let auth: serde_json::Value =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(auth["type"], "auth");
         then(&mut ws);
     }
 
     fn close(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, reason: &str) {
         use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
-        ws.close(Some(CloseFrame { code: CloseCode::from(4001), reason: reason.into() })).unwrap();
+        ws.close(Some(CloseFrame {
+            code: CloseCode::from(4001),
+            reason: reason.into(),
+        }))
+        .unwrap();
         while ws.read().is_ok() {}
     }
 
@@ -1066,7 +1445,9 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/ws", l.local_addr().unwrap());
         let stop = AtomicBool::new(false);
-        let hello = |admitted: bool| Message::text(serde_json::json!({"v": 1, "type": "hello", "member": "m1", "role": "guest", "admitted": admitted, "seq": 0}).to_string());
+        let hello = |admitted: bool| {
+            Message::text(serde_json::json!({"v": 1, "type": "hello", "member": "m1", "role": "guest", "admitted": admitted, "seq": 0}).to_string())
+        };
         let sends = std::thread::scope(|s| {
             let relay = s.spawn(|| {
                 stand_in(&l, |ws| close(ws, "auth timeout"));
@@ -1087,7 +1468,10 @@ mod tests {
         });
         assert_eq!(sends, [true, true]);
         let g = room.lock().unwrap();
-        assert!(g.j.removed && g.j.admitted, "removed only by the second close");
+        assert!(
+            g.j.removed && g.j.admitted,
+            "removed only by the second close"
+        );
     }
 
     #[test]
@@ -1107,7 +1491,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(launch_mode(d.path()), Mode::Fresh);
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
-        assert_eq!(launch_mode(d.path()), Mode::Host, "a single-player install stays a host");
+        assert_eq!(
+            launch_mode(d.path()),
+            Mode::Host,
+            "a single-player install stays a host"
+        );
         let e = tempfile::tempdir().unwrap();
         choose_host(e.path()).unwrap();
         assert_eq!(launch_mode(e.path()), Mode::Host);

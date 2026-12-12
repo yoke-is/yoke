@@ -47,9 +47,15 @@ pub struct Schedule {
 #[tauri::command]
 pub fn update_schedule() -> Schedule {
     if cfg!(feature = "update-e2e") {
-        Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) }
+        Schedule {
+            check_ms: 15_000,
+            e2e_restart_ms: Some(5_000),
+        }
     } else {
-        Schedule { check_ms: 3_600_000, e2e_restart_ms: None }
+        Schedule {
+            check_ms: 3_600_000,
+            e2e_restart_ms: None,
+        }
     }
 }
 
@@ -59,7 +65,10 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 }
 
 #[tauri::command]
-pub async fn update_check<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<Outcome, ()> {
+pub async fn update_check<R: Runtime>(
+    app: AppHandle<R>,
+    staged: State<'_, Staged>,
+) -> Result<Outcome, String> {
     Ok(check(&app, &staged).await)
 }
 
@@ -77,7 +86,8 @@ pub fn spawn_checks<R: Runtime>(app: AppHandle<R>, auto: impl Fn() -> bool + Sen
             if !due.tick(SystemTime::now()) || !auto() {
                 continue;
             }
-            let outcome = tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner()));
+            let outcome =
+                tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner()));
             due.checked(SystemTime::now(), matches!(outcome, Outcome::Error { .. }));
             if let Outcome::Ready { .. } = outcome {
                 let _ = app.emit("update-ready", outcome);
@@ -101,7 +111,13 @@ struct Due {
 impl Due {
     fn new(every: Duration, now: SystemTime) -> Self {
         let tick = (every / 4).min(Duration::from_secs(60));
-        Due { every, tick, last_check: now - every, last_tick: now, failures: 0 }
+        Due {
+            every,
+            tick,
+            last_check: now - every,
+            last_tick: now,
+            failures: 0,
+        }
     }
 
     /// One tick of the timer at `now`: whether to check.
@@ -120,13 +136,22 @@ impl Due {
         self.last_tick = now;
         self.failures = if failed { self.failures + 1 } else { 0 };
         let retry = Duration::from_secs(300).min(self.every);
-        self.last_check = if (1..=3).contains(&self.failures) { now - self.every + retry } else { now };
+        self.last_check = if (1..=3).contains(&self.failures) {
+            now - self.every + retry
+        } else {
+            now
+        };
     }
 }
 
 async fn check<R: Runtime>(app: &AppHandle<R>, staged: &Staged) -> Outcome {
     let _one_at_a_time = staged.checking.lock().await;
-    let held = staged.update.lock().await.as_ref().map(|(update, _)| update.version.clone());
+    let held = staged
+        .update
+        .lock()
+        .await
+        .as_ref()
+        .map(|(update, _)| update.version.clone());
     let found = match fetch(app, held.as_deref()).await {
         Ok(Some((update, bytes))) => {
             let version = update.version.clone();
@@ -150,10 +175,17 @@ fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcom
 
 /// Replace the bundle with the staged update and start it.
 #[tauri::command]
-pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
+pub async fn update_restart<R: Runtime>(
+    app: AppHandle<R>,
+    staged: State<'_, Staged>,
+) -> Result<(), String> {
     let slot = staged.update.lock().await;
     let (update, bytes) = slot.clone().ok_or("no update is ready")?;
-    crate::whatsnew::save(&crate::store::Store::default_dir(), &update.version, update.body.as_deref());
+    crate::whatsnew::save(
+        &crate::store::Store::default_dir(),
+        &update.version,
+        update.body.as_deref(),
+    );
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| e.to_string())?
@@ -162,7 +194,10 @@ pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Sta
 }
 
 /// Download and vet a release newer than this app, unless it is the one already staged.
-async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Option<(Update, Vec<u8>)>, String> {
+async fn fetch<R: Runtime>(
+    app: &AppHandle<R>,
+    held: Option<&str>,
+) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
     let own = tauri::async_runtime::spawn_blocking(|| {
         let exe = std::env::current_exe().ok()?;
@@ -174,7 +209,11 @@ async fn fetch<R: Runtime>(app: &AppHandle<R>, held: Option<&str>) -> Result<Opt
         .ok_or("this copy of Yoke isn't signed with a Developer ID, so it doesn't update itself")?;
     // A stalled connection (a Mac asleep mid-download) must not block later checks forever.
     let limit = std::time::Duration::from_secs(600);
-    let updater = app.updater_builder().timeout(limit).build().map_err(|e| s(&e))?;
+    let updater = app
+        .updater_builder()
+        .timeout(limit)
+        .build()
+        .map_err(|e| s(&e))?;
     let Some(mut update) = updater.check().await.map_err(|e| s(&e))? else {
         return Ok(None);
     };
@@ -218,21 +257,39 @@ fn vet(tar_gz: &[u8], team: &str) -> Result<(), String> {
     std::fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
     let archive = dir.0.join("update.tar.gz");
     std::fs::write(&archive, tar_gz).map_err(|e| e.to_string())?;
-    let untar = Command::new("/usr/bin/tar").arg("-xzf").arg(&archive).arg("-C").arg(&dir.0).status();
+    let untar = Command::new("/usr/bin/tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&dir.0)
+        .status();
     if !untar.is_ok_and(|s| s.success()) {
         return Err("the update could not be unpacked".into());
     }
     let app = app_in(&dir.0).ok_or("the update holds no app")?;
-    let verified = Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep"]).arg(&app).status();
+    let verified = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", "--deep"])
+        .arg(&app)
+        .status();
     if !verified.is_ok_and(|s| s.success()) {
         return Err("the update's signature is not valid".into());
     }
     match team_of(&codesign_info(&app)) {
         Some(t) if t == team => {}
-        other => return Err(format!("the update is signed by {}, not by this app's team {team}", other.as_deref().unwrap_or("no team"))),
+        other => {
+            return Err(format!(
+                "the update is signed by {}, not by this app's team {team}",
+                other.as_deref().unwrap_or("no team")
+            ))
+        }
     }
-    let spctl = Command::new("/usr/sbin/spctl").args(["-a", "-t", "exec", "-vv"]).arg(&app).output();
-    let said = spctl.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
+    let spctl = Command::new("/usr/sbin/spctl")
+        .args(["-a", "-t", "exec", "-vv"])
+        .arg(&app)
+        .output();
+    let said = spctl
+        .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
+        .unwrap_or_default();
     if !notarized(&said) {
         return Err("Gatekeeper doesn't accept the update as notarized".into());
     }
@@ -260,7 +317,11 @@ pub fn team_of(info: &str) -> Option<String> {
 /// Whether `spctl -a -vv` accepted the app as a notarized Developer ID app.
 pub fn notarized(spctl: &str) -> bool {
     let mut lines = spctl.lines().map(str::trim);
-    lines.clone().next().is_some_and(|l| l.ends_with(": accepted")) && lines.any(|l| l == "source=Notarized Developer ID")
+    lines
+        .clone()
+        .next()
+        .is_some_and(|l| l.ends_with(": accepted"))
+        && lines.any(|l| l == "source=Notarized Developer ID")
 }
 
 #[cfg(test)]
@@ -278,15 +339,22 @@ mod tests {
     #[test]
     fn only_a_notarized_developer_id_app_passes() {
         assert!(notarized("/t/Yoke.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: X (T)"));
-        assert!(!notarized("/t/Yoke.app: accepted\nsource=Unnotarized Developer ID"));
-        assert!(!notarized("/t/Yoke.app: rejected\nsource=Notarized Developer ID"));
+        assert!(!notarized(
+            "/t/Yoke.app: accepted\nsource=Unnotarized Developer ID"
+        ));
+        assert!(!notarized(
+            "/t/Yoke.app: rejected\nsource=Notarized Developer ID"
+        ));
         assert!(!notarized(""));
     }
 
     #[test]
     fn the_bundle_is_three_levels_above_the_binary() {
         let p = |s: &str| bundle_of(Path::new(s));
-        assert_eq!(p("/Applications/Yoke.app/Contents/MacOS/yoke"), Some(PathBuf::from("/Applications/Yoke.app")));
+        assert_eq!(
+            p("/Applications/Yoke.app/Contents/MacOS/yoke"),
+            Some(PathBuf::from("/Applications/Yoke.app"))
+        );
         assert_eq!(p("/repo/src-tauri/target/debug/yoke"), None);
         assert_eq!(p("/yoke"), None);
     }
@@ -308,15 +376,31 @@ mod tests {
     fn only_test_builds_shorten_the_check_or_restart_by_themselves() {
         let s = update_schedule();
         if cfg!(feature = "update-e2e") {
-            assert_eq!(s, Schedule { check_ms: 15_000, e2e_restart_ms: Some(5_000) });
+            assert_eq!(
+                s,
+                Schedule {
+                    check_ms: 15_000,
+                    e2e_restart_ms: Some(5_000)
+                }
+            );
         } else {
-            assert_eq!(s, Schedule { check_ms: 3_600_000, e2e_restart_ms: None });
+            assert_eq!(
+                s,
+                Schedule {
+                    check_ms: 3_600_000,
+                    e2e_restart_ms: None
+                }
+            );
         }
     }
 
     #[test]
     fn the_loop_checks_at_its_first_tick_then_hourly() {
-        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let (t0, hour, min) = (
+            SystemTime::UNIX_EPOCH + Duration::from_secs(86_400),
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+        );
         let mut due = Due::new(hour, t0);
         assert!(due.tick(t0 + min));
         due.checked(t0 + min, false);
@@ -326,45 +410,83 @@ mod tests {
 
     #[test]
     fn a_slow_failed_check_is_not_a_wake_and_retries_are_capped() {
-        let (t0, hour, min) = (SystemTime::UNIX_EPOCH + Duration::from_secs(86_400), Duration::from_secs(3600), Duration::from_secs(60));
+        let (t0, hour, min) = (
+            SystemTime::UNIX_EPOCH + Duration::from_secs(86_400),
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+        );
         let mut due = Due::new(hour, t0);
         // Minutes from `t` until the once-a-minute timer says to check.
-        let wait = |due: &mut Due, t: SystemTime| (1..=60).find(|m| due.tick(t + *m * min)).unwrap_or(99);
+        let wait =
+            |due: &mut Due, t: SystemTime| (1..=60).find(|m| due.tick(t + *m * min)).unwrap_or(99);
         let mut t = t0;
         assert_eq!(wait(&mut due, t), 1);
         t += min;
         for _ in 0..3 {
             t += 9 * min; // a download that stalls, then fails
             due.checked(t, true);
-            assert_eq!(wait(&mut due, t), 5, "retried after 5 minutes; the slow check is not a wake");
+            assert_eq!(
+                wait(&mut due, t),
+                5,
+                "retried after 5 minutes; the slow check is not a wake"
+            );
             t += 5 * min;
         }
         t += 9 * min;
         due.checked(t, true);
-        assert_eq!(wait(&mut due, t), 60, "the fourth failure waits the full interval");
+        assert_eq!(
+            wait(&mut due, t),
+            60,
+            "the fourth failure waits the full interval"
+        );
         t += 60 * min;
         due.checked(t, true);
         assert!(due.tick(t + 30 * min), "a wake checks at once");
         due.checked(t + 30 * min, true);
-        assert_eq!(wait(&mut due, t + 30 * min), 5, "and gets quick retries again");
+        assert_eq!(
+            wait(&mut due, t + 30 * min),
+            5,
+            "and gets quick retries again"
+        );
     }
 
     #[test]
     fn a_staged_update_gives_way_only_to_another_release_from_the_feed() {
         let ready = |v: &str| Outcome::Ready { version: v.into() };
-        assert_eq!(report(Some("0.2.0".into()), Ok(Some("0.3.0".into()))), ready("0.3.0"));
+        assert_eq!(
+            report(Some("0.2.0".into()), Ok(Some("0.3.0".into()))),
+            ready("0.3.0")
+        );
         assert_eq!(report(Some("0.2.0".into()), Ok(None)), ready("0.2.0"));
-        assert_eq!(report(Some("0.2.0".into()), Err("offline".into())), ready("0.2.0"));
+        assert_eq!(
+            report(Some("0.2.0".into()), Err("offline".into())),
+            ready("0.2.0")
+        );
         assert_eq!(report(None, Ok(Some("0.2.0".into()))), ready("0.2.0"));
         assert_eq!(report(None, Ok(None)), Outcome::UpToDate);
-        assert_eq!(report(None, Err("offline".into())), Outcome::Error { message: "offline".into() });
+        assert_eq!(
+            report(None, Err("offline".into())),
+            Outcome::Error {
+                message: "offline".into()
+            }
+        );
     }
 
     #[test]
     fn outcomes_reach_the_ui_tagged() {
         let json = |o: Outcome| serde_json::to_string(&o).unwrap();
         assert_eq!(json(Outcome::UpToDate), r#"{"kind":"up-to-date"}"#);
-        assert_eq!(json(Outcome::Ready { version: "0.2.0".into() }), r#"{"kind":"ready","version":"0.2.0"}"#);
-        assert_eq!(json(Outcome::Error { message: "x".into() }), r#"{"kind":"error","message":"x"}"#);
+        assert_eq!(
+            json(Outcome::Ready {
+                version: "0.2.0".into()
+            }),
+            r#"{"kind":"ready","version":"0.2.0"}"#
+        );
+        assert_eq!(
+            json(Outcome::Error {
+                message: "x".into()
+            }),
+            r#"{"kind":"error","message":"x"}"#
+        );
     }
 }

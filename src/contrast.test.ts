@@ -1,0 +1,74 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+// WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
+const css = ["styles.css", "board.css", "agents.css", "voice/voice.css"]
+  .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
+  .join("\n");
+
+/** The first value each custom property is given, with `var(--x, fallback)` resolved. */
+function vars(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [, name, value] of css.matchAll(/(--[\w-]+):\s*([^;]+);/g)) {
+    if (!out.has(name)) out.set(name, value.trim());
+  }
+  return out;
+}
+
+function hex(v: string, all = vars()): string {
+  const ref = /^var\((--[\w-]+)(?:,\s*([^)]+))?\)$/.exec(v);
+  if (ref) return hex(all.get(ref[1]) ?? ref[2] ?? "", all);
+  if (!/^#[0-9a-f]{6}$/i.test(v)) throw new Error(`not a #rrggbb colour: ${v}`);
+  return v;
+}
+
+function luminance(c: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const s = parseInt(c.slice(i, i + 2), 16) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(hex(a)), luminance(hex(b))].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const BUBBLE = "#f4f3ef";
+const ERROR_BANNER = "#fbedeb";
+// [text colour, surfaces it is set on]
+const PAIRS: [string, string[]][] = [
+  ["--ink", ["--white", "--side", "--side-sel", BUBBLE]],
+  ["--muted", ["--white", "--side", "--side-sel", BUBBLE]],
+  ["--faint", ["--white", "--side", BUBBLE]],
+  ["--danger", ["--white", ERROR_BANNER]],
+  ["--b-muted", ["--white", "--side"]],
+  ["--b-faint", ["--white", "--side"]],
+  ["--vc-muted", ["--white"]],
+];
+
+describe("text contrast", () => {
+  it("reads the colours from the stylesheets", () => {
+    expect(contrast("#000000", "#ffffff")).toBeCloseTo(21);
+    expect(contrast("var(--ink)", "var(--white)")).toBeGreaterThan(15);
+    expect(() => hex("var(--no-such-colour)")).toThrow();
+  });
+
+  for (const [ink, surfaces] of PAIRS) {
+    it(`${ink} is set as a text colour somewhere`, () => {
+      expect(css).toMatch(new RegExp(`\\bcolor: var\\(${ink}\\)`));
+    });
+    for (const surface of surfaces) {
+      const bg = surface.startsWith("--") ? `var(${surface})` : surface;
+      it(`${ink} on ${surface} is at least 4.5:1`, () => {
+        expect(contrast(`var(${ink})`, bg)).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+
+  it("amber is never a text colour: it is 1.8:1 on white", () => {
+    expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
+    expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);
+  });
+});

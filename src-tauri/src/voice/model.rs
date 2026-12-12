@@ -101,7 +101,11 @@ pub fn default_root() -> PathBuf {
 fn check_size(f: &Path, want: u64) -> Result<(), String> {
     match std::fs::metadata(f) {
         Ok(md) if md.len() == want => Ok(()),
-        Ok(md) => Err(format!("{} is {} bytes, expected {want} (truncated or corrupt)", f.display(), md.len())),
+        Ok(md) => Err(format!(
+            "{} is {} bytes, expected {want} (truncated or corrupt)",
+            f.display(),
+            md.len()
+        )),
         Err(e) => Err(format!("{}: {e}", f.display())),
     }
 }
@@ -124,7 +128,9 @@ pub fn sha256_file(f: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("{}: {e}", f.display()))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
         if n == 0 {
             break;
         }
@@ -142,7 +148,11 @@ pub fn check_pinned(f: &Path, pin: Pinned) -> Result<(), String> {
     check_size(f, pin.size)?;
     let got = sha256_file(f)?;
     if got != pin.sha256 {
-        return Err(format!("{} has SHA-256 {got}, expected {} (corrupt download)", f.display(), pin.sha256));
+        return Err(format!(
+            "{} has SHA-256 {got}, expected {} (corrupt download)",
+            f.display(),
+            pin.sha256
+        ));
     }
     Ok(())
 }
@@ -178,7 +188,11 @@ pub fn ensure(root: &Path, progress: &dyn Fn(Progress)) -> Result<ModelPaths, St
     ensure_from(root, RELEASE, progress)
 }
 
-pub(crate) fn ensure_from(root: &Path, base: &str, progress: &dyn Fn(Progress)) -> Result<ModelPaths, String> {
+pub(crate) fn ensure_from(
+    root: &Path,
+    base: &str,
+    progress: &dyn Fn(Progress),
+) -> Result<ModelPaths, String> {
     let paths = model_paths(root);
     if is_ready(root) {
         return Ok(paths);
@@ -189,23 +203,35 @@ pub(crate) fn ensure_from(root: &Path, base: &str, progress: &dyn Fn(Progress)) 
 
     if check_pinned(&paths.vad, VAD).is_err() {
         let tmp = staging.path.join(VAD_FILE);
-        with_retry("silero_vad.onnx download", || download(&format!("{base}/{VAD_FILE}"), &tmp, VAD, &|_, _| {}))?;
+        with_retry("silero_vad.onnx download", || {
+            download(&format!("{base}/{VAD_FILE}"), &tmp, VAD, &|_, _| {})
+        })?;
         std::fs::rename(&tmp, &paths.vad).map_err(|e| e.to_string())?;
     }
 
     let asr_dir = root.join(ASR_DIR);
-    let asr_ok = ASR_FILES.iter().all(|pin| check_pinned(&asr_dir.join(pin.name), *pin).is_ok());
+    let asr_ok = ASR_FILES
+        .iter()
+        .all(|pin| check_pinned(&asr_dir.join(pin.name), *pin).is_ok());
     if !asr_ok {
         let tarball = staging.path.join(ASR_TARBALL.name);
         let url = format!("{base}/{}", ASR_TARBALL.name);
         with_retry("speech model download", || {
             download(&url, &tarball, ASR_TARBALL, &|done, total| {
-                progress(Progress { stage: Stage::Download, done, total })
+                progress(Progress {
+                    stage: Stage::Download,
+                    done,
+                    total,
+                })
             })
         })?;
         let unpacked = staging.path.join("unpacked");
         unpack(&tarball, &unpacked, &|done| {
-            progress(Progress { stage: Stage::Unpack, done, total: ASR_TARBALL.size })
+            progress(Progress {
+                stage: Stage::Unpack,
+                done,
+                total: ASR_TARBALL.size,
+            })
         })?;
         let _ = std::fs::remove_file(&tarball);
         let staged_dir = unpacked.join(ASR_DIR);
@@ -214,12 +240,17 @@ pub(crate) fn ensure_from(root: &Path, base: &str, progress: &dyn Fn(Progress)) 
         for pin in ASR_FILES {
             check_pinned(&staged_dir.join(pin.name), pin)?;
             done += pin.size;
-            progress(Progress { stage: Stage::Verify, done, total });
+            progress(Progress {
+                stage: Stage::Verify,
+                done,
+                total,
+            });
         }
         if asr_dir.exists() {
             std::fs::remove_dir_all(&asr_dir).map_err(|e| e.to_string())?;
         }
-        std::fs::rename(&staged_dir, &asr_dir).map_err(|e| format!("failed to install the speech model: {e}"))?;
+        std::fs::rename(&staged_dir, &asr_dir)
+            .map_err(|e| format!("failed to install the speech model: {e}"))?;
     }
 
     verify_sizes(&paths)?;
@@ -248,7 +279,9 @@ impl Drop for Staging {
 }
 
 fn clean_stale_staging(root: &Path) {
-    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
     for e in rd.flatten() {
         if e.file_name().to_string_lossy().starts_with(STAGING_PREFIX) {
             let _ = std::fs::remove_dir_all(e.path());
@@ -274,14 +307,21 @@ fn with_retry(what: &str, mut attempt: impl FnMut() -> Result<(), String>) -> Re
 }
 
 /// Stream `url` to `dest`, hashing as it goes, and accept it only if size and digest match.
-fn download(url: &str, dest: &Path, pin: Pinned, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+fn download(
+    url: &str,
+    dest: &Path,
+    pin: Pinned,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(60))
         .build();
     let resp = agent.get(url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => format!("the model server returned HTTP {code}"),
-        ureq::Error::Transport(t) => format!("couldn't reach the model server; check your internet connection ({t})"),
+        ureq::Error::Transport(t) => {
+            format!("couldn't reach the model server; check your internet connection ({t})")
+        }
     })?;
     let mut body = resp.into_reader();
     let mut out = std::fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -289,25 +329,37 @@ fn download(url: &str, dest: &Path, pin: Pinned, progress: &dyn Fn(u64, u64)) ->
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;
     loop {
-        let n = body.read(&mut buf).map_err(|e| format!("download interrupted: {e}"))?;
+        let n = body
+            .read(&mut buf)
+            .map_err(|e| format!("download interrupted: {e}"))?;
         if n == 0 {
             break;
         }
         done += n as u64;
         if done > pin.size {
-            return Err(format!("{} is larger than the expected {} bytes", pin.name, pin.size));
+            return Err(format!(
+                "{} is larger than the expected {} bytes",
+                pin.name, pin.size
+            ));
         }
         h.update(&buf[..n]);
-        out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", dest.display()))?;
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("{}: {e}", dest.display()))?;
         progress(done, pin.size);
     }
     out.flush().map_err(|e| e.to_string())?;
     if done != pin.size {
-        return Err(format!("{} is {done} bytes, expected {}", pin.name, pin.size));
+        return Err(format!(
+            "{} is {done} bytes, expected {}",
+            pin.name, pin.size
+        ));
     }
     let got = hex(&h.finalize());
     if got != pin.sha256 {
-        return Err(format!("{} has SHA-256 {got}, expected {}", pin.name, pin.sha256));
+        return Err(format!(
+            "{} has SHA-256 {got}, expected {}",
+            pin.name, pin.sha256
+        ));
     }
     Ok(())
 }
@@ -334,12 +386,23 @@ fn unpack(tarball: &Path, dest: &Path, progress: &dyn Fn(u64)) -> Result<(), Str
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let f = std::fs::File::open(tarball).map_err(|e| e.to_string())?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
-    let counting = Counting { inner: std::io::BufReader::new(f), done: 0, last: 0, progress };
+    let counting = Counting {
+        inner: std::io::BufReader::new(f),
+        done: 0,
+        last: 0,
+        progress,
+    };
     let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(counting));
-    for entry in archive.entries().map_err(|e| format!("unpack failed: {e}"))? {
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("unpack failed: {e}"))?
+    {
         let mut entry = entry.map_err(|e| format!("unpack failed: {e}"))?;
         // `unpack_in` refuses paths with `..` or absolute roots.
-        if !entry.unpack_in(dest).map_err(|e| format!("unpack failed: {e}"))? {
+        if !entry
+            .unpack_in(dest)
+            .map_err(|e| format!("unpack failed: {e}"))?
+        {
             return Err("unpack failed: the archive has a path outside its folder".into());
         }
     }
@@ -356,7 +419,11 @@ mod tests {
         let mut h = Sha256::new();
         h.update(data);
         let digest: &'static str = Box::leak(hex(&h.finalize()).into_boxed_str());
-        Pinned { name, size: data.len() as u64, sha256: digest }
+        Pinned {
+            name,
+            size: data.len() as u64,
+            sha256: digest,
+        }
     }
 
     #[test]
@@ -396,7 +463,12 @@ mod tests {
         std::fs::write(dir.path().join(MARKER), b"").unwrap();
         assert!(is_ready(dir.path()));
         // A file truncated after verification is caught by the size check.
-        std::fs::File::options().write(true).open(&m.joiner).unwrap().set_len(10).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&m.joiner)
+            .unwrap()
+            .set_len(10)
+            .unwrap();
         assert!(!is_ready(dir.path()));
         assert!(verify_sizes(&m).unwrap_err().contains("joiner.int8.onnx"));
     }
