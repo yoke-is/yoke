@@ -72,6 +72,24 @@ reaches a Mac that was offline. The host must therefore act on each one at most
 once: it keeps the last `seq` it handled, and dedupes on the command id inside
 the sealed body.
 
+## Push
+
+When the host sends a `notify` frame in a control room, the relay sends an APNs
+alert to each registered device, at `api.push.apple.com` or
+`api.sandbox.push.apple.com` by the device's `env`. The alert is always the
+same words ("An agent is waiting on you"), because the relay can't read the
+frame. Its payload carries only `{"room","seq"}`: the app catches up to that
+`seq` and opens the sealed frame itself. If APNs answers 410, or 400 with
+`BadDeviceToken` or `DeviceTokenNotForTopic`, the device is forgotten. No other
+frame type pushes.
+
+Config: `APNS_KEY` (the team's .p8 auth key, a Worker secret only),
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_TOPIC` (the app's bundle id). With any
+unset, nothing is pushed. The provider token is signed with ES256 and reused
+for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
+refuses it. Alerts for one room replace each other on the phone
+(`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
+
 ## WebSocket `GET /api/rooms/<room>/ws`
 
 1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,

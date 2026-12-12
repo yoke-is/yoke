@@ -40,7 +40,7 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind);
+  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
   if (!created) return json({ error: "conflict" }, 409);
   return json({ room, org, kind }, 201);
 }
