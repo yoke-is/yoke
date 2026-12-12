@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod chat;
 pub mod devserver;
 pub mod exec;
+pub mod grok;
 pub mod guest;
 pub mod links;
 pub mod preamble;
@@ -67,6 +68,10 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "bot_send",
     "bot_poll",
+    "grok_status",
+    "grok_save_key",
+    "grok_add",
+    "grok_ask",
     "set_agent_alias",
     "agent_peek",
     "agent_brief",
@@ -736,6 +741,26 @@ async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<b
 }
 
 #[tauri::command]
+async fn grok_status(b: State<'_, Bridge>) -> R<grok::KeyStatus> {
+    blocking(&b, |_| Ok(grok::status(tauri::is_dev())?)).await
+}
+
+#[tauri::command]
+async fn grok_save_key(b: State<'_, Bridge>, key: String) -> R<grok::KeyStatus> {
+    blocking(&b, move |_| Ok(grok::save_key(tauri::is_dev(), &key)?)).await
+}
+
+#[tauri::command]
+async fn grok_add(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::add_grok(b.store(), &alias)?)).await
+}
+
+#[tauri::command]
+async fn grok_ask(b: State<'_, Bridge>, messages: Vec<grok::Message>) -> R<grok::Answer> {
+    blocking(&b, move |_| Ok(grok::ask(tauri::is_dev(), &messages)?)).await
+}
+
+#[tauri::command]
 async fn rename_bot_alias(b: State<'_, Bridge>, from: String, to: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::rename_alias(b.store(), &from, &to)?)).await
 }
@@ -1170,6 +1195,10 @@ pub fn run() {
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            grok_status,
+            grok_save_key,
+            grok_add,
+            grok_ask,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
