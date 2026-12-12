@@ -15,6 +15,10 @@
 .agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent .who .role { margin-left: 0; }
 .agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent button.name { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.agent button.name .label { overflow: hidden; text-overflow: ellipsis; }
+.agent button.name .pencil { flex: none; color: var(--muted); opacity: 0; }
+.agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }
 .agent.idle .name { font-weight: 500; }
 .agent .name:hover { background: rgba(21, 20, 15, 0.06); }
 .agent-rename input { width: 120px; font: inherit; font-style: normal; color: var(--ink); padding: 1px 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); }
