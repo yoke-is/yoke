@@ -774,6 +774,24 @@ describe("control rooms", () => {
     expect(await res.json()).toEqual({ error: "bad_kind" });
   });
 
+  it("refuses an unknown device", async () => {
+    const r = await createControlRoom();
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: r.hostToken, device: "ipad" });
+    expect(await c.closed).toBe(4001);
+  });
+
+  it("refuses anyone but its creator at auth, even with a member row", async () => {
+    const r = await createControlRoom();
+    const eve = seat(r.org, "Eve");
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, admitted, created) VALUES (?, 1, ?)", eve, Date.now());
+    });
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: await token(eve) });
+    expect(await c.closed).toBe(4001);
+  });
+
   it("has no invites, and no one but its creator gets in, not even an org admin", async () => {
     const r = await createControlRoom();
     const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken });
@@ -846,9 +864,13 @@ describe("control rooms", () => {
     const mac = await authed(r.room, r.hostToken, 1);
     const gc = await authed(r.room, g.token);
     for (const type of ["ask", "notify"]) mac.send({ type, body: "x" });
-    const phone = await remote(r.room, r.hostToken);
+    // Joins after the member announcement (1), the ask (2) and the notify (3).
+    const phone = await remote(r.room, r.hostToken, 3);
     phone.send({ type: "control", body: "x" });
     expect((await mac.next()).type).toBe("control");
+    mac.send({ type: "event", body: "e" });
+    expect(await gc.next()).toMatchObject({ type: "event", body: "e" });
+    expect(await phone.next()).toMatchObject({ type: "event", body: "e" });
     await gc.quiet();
   });
 });
@@ -875,7 +897,7 @@ describe("devices", () => {
   it("cleans the device name", async () => {
     const r = await createControlRoom();
     const path = `/api/rooms/${r.room}/devices`;
-    await call(path, { token: r.hostToken, body: { token: APNS, name: `Hal's\niPhone [x] <b>${"y".repeat(60)}`, env: "sandbox" } });
+    await call(path, { token: r.hostToken, body: { token: APNS, name: `Hal's\niPhone\u202e\u200b [x] <b>${"y".repeat(60)}`, env: "sandbox" } });
     const { devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(devices[0].name).toBe(`Hal's iPhone x b${"y".repeat(60)}`.slice(0, 40));
   });
@@ -905,8 +927,15 @@ describe("devices", () => {
       ids.push(((await res.json()) as Msg).id);
       await new Promise((r) => setTimeout(r, 2));
     }
-    const { devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg;
+    let { devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(devices.map((d: Msg) => d.id)).toEqual(ids.slice(1));
+    // The oldest survivor registers again at launch, so the next newcomer evicts the one after it.
+    await call(path, { token: r.hostToken, body: { token: (1).toString(16).padStart(64, "0"), name: "p1", env: "sandbox" } });
+    await new Promise((r) => setTimeout(r, 2));
+    await call(path, { token: r.hostToken, body: { token: "f".repeat(64), name: "new", env: "sandbox" } });
+    ({ devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg);
+    expect(devices.map((d: Msg) => d.id)).toContain(ids[1]);
+    expect(devices.map((d: Msg) => d.id)).not.toContain(ids[2]);
   });
 
   it("belong only to control rooms", async () => {

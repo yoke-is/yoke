@@ -44,7 +44,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The relay keeps the newest 10 |
+| `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
 
@@ -67,6 +67,10 @@ phone signs in as the same Clerk user as the host and says `"device":"remote"`
 in its `auth` frame. The host's app and the phone are then one member on two
 devices, and the relay stamps each frame's `device` (`host` or `remote`) so they
 can tell each other apart. A phone may send only `control` and `presence`.
+`control` frames are stored and replayed like any other, so a phone's command
+reaches a Mac that was offline. The host must therefore act on each one at most
+once: it keeps the last `seq` it handled, and dedupes on the command id inside
+the sealed body.
 
 ## WebSocket `GET /api/rooms/<room>/ws`
 
