@@ -168,13 +168,14 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
+      const outgoing = messageFor(p.id, text);
       try {
-        ok = await sendMessage(p, messageFor(p.id, text));
+        ok = await sendMessage(p, outgoing.message);
       } catch (error) {
         failed = { error };
       }
       if (ok) {
-        sentWith(p.id);
+        sentWith(p.id, outgoing.sent);
         render();
         return;
       }
