@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { beadIds, callApi, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -169,39 +172,30 @@ describe("sync", () => {
   });
 });
 
-describe("callApi", () => {
-  const ok = () => new Response(JSON.stringify({ content: [{ type: "text", text: "[]" }] }), { status: 200 });
-  it("retries a rate limit as long as Retry-After asks, and a dropped connection, then gives up after 3 tries", async () => {
-    const waits = [];
-    const replies = [new Response("busy", { status: 429, headers: { "retry-after": "7" } }), "drop", ok()];
-    const f = async () => { const r = replies.shift(); if (r === "drop") throw new TypeError("fetch failed"); return r; };
-    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
-    expect(waits).toEqual([7000, 30000]);
-    const always = async () => new Response("down", { status: 503 });
-    await expect(callApi([c()], { fetch: always, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 503");
-  });
-  it("retries a timeout and a dropped connection, and gives up after 3 tries", async () => {
-    const waits = [];
-    const errs = [new DOMException("", "TimeoutError"), new TypeError("fetch failed")];
-    const f = async () => { if (errs.length) throw errs.shift(); return ok(); };
-    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
-    expect(waits).toEqual([15000, 30000]);
-    let calls = 0;
-    const never = async () => { calls++; throw new TypeError("fetch failed"); };
-    await expect(callApi([c()], { fetch: never, wait: async () => {}, key: "k" })).rejects.toThrow("fetch failed");
-    expect(calls).toBe(3);
-  });
-  it("does not retry a fault of its own", async () => {
-    let calls = 0;
-    const f = async () => { calls++; throw new RangeError("bug"); };
-    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("bug");
-    expect(calls).toBe(1);
-  });
-  it("does not retry a refused request", async () => {
-    let calls = 0;
-    const f = async () => { calls++; return new Response("bad", { status: 400 }); };
-    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 400");
-    expect(calls).toBe(1);
+describe("callCli", () => {
+  // A stand-in `claude` that answers with the arguments and the auth variables it was given.
+  const fake = () => {
+    const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
+    const bin = join(dir, "claude");
+    writeFileSync(bin, `#!/usr/bin/env node
+const env = {};
+for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) env[k] = process.env[k] ?? null;
+process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env }) }));
+`);
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+  it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", () => {
+    const vars = { CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+    const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, vars);
+    try {
+      const out = JSON.parse(callCli([c()]));
+      expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
+      expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
   });
 });
 
