@@ -93,11 +93,12 @@ const LEAKS = [
   [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
 // Bead ids can look like words (yoke-dqq, yoke-app). One with a digit or a child number is held wherever
-// it came from; one of letters only is held when it appears in what the batch's prompt showed the model.
+// it came from; one of letters only is held when the batch's commit subjects or bodies name it, which is
+// where Yoke's commits cite beads (file names like yoke-server.ts would make ordinary words look like ids).
 const BEAD_ID = /\b(?:yoke|bd)-[a-z0-9]{2,8}(?:\.\d+)*\b/gi;
 const SURE_BEAD_ID = /\b(?:yoke|bd)-(?:[a-z0-9]{2,8}\.\d+|(?=[a-z]*\d)(?=[0-9]*[a-z])[a-z0-9]{3,8})\b/i;
-export const beadIds = (batch) => new Set(batch.flatMap((c) => `${c.subject}\n${c.body}\n${c.files.join("\n")}`.match(BEAD_ID) ?? []).map((id) => id.toLowerCase()));
-export function leak(entry, ids) {
+export const beadIds = (batch) => new Set(batch.flatMap((c) => `${c.subject}\n${c.body}`.match(BEAD_ID) ?? []).map((id) => id.toLowerCase()));
+export function leak(entry, ids = new Set()) {
   const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
   const found = LEAKS.find(([re]) => re.test(text))?.[1];
   if (found) return found;
