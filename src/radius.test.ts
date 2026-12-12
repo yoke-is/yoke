@@ -1,11 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // Yoke never uses fully rounded "pill" shapes. Buttons, inputs, chips, badges and switches get a small
 // radius (4-8px); only true circles (equal width and height: dots, avatars, a switch's knob) use 50%.
 
-const SRC = new URL(".", import.meta.url).pathname;
+const SRC = fileURLToPath(new URL(".", import.meta.url));
 const MAX_PX = 14; // the chat bubbles' corner, the largest radius in the app
 const MAX_EM = 0.8;
 // Thinner than this is a line or a meter bar, not a pill: its rounded ends are barely visible.
@@ -22,8 +23,12 @@ function files(dir: string, exts: string[]): string[] {
 const decl = (body: string, prop: string) =>
   body.match(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`))?.[1].trim();
 
-/** Every reason a rule's border-radius reads as a pill; empty when it doesn't. */
-export function pillProblems(body: string): string[] {
+/**
+ * Every reason a rule's border-radius reads as a pill; empty when it doesn't. A heuristic: it reads each
+ * property's first declaration in the rule, takes a circle to be equal width and height strings, and
+ * only sees heights set in px, so a capsule sized by padding alone passes.
+ */
+function pillProblems(body: string): string[] {
   const radius = decl(body, "border-radius");
   if (!radius) return [];
   const width = decl(body, "width");
@@ -35,8 +40,8 @@ export function pillProblems(body: string): string[] {
       if (n >= 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
     } else if (v.endsWith("em") && !v.endsWith("rem")) {
       if (n > MAX_EM) problems.push(`${v} is pill-sized`);
-    } else if (v.endsWith("px") || v.endsWith("rem")) {
-      const px = v.endsWith("rem") ? n * 16 : n;
+    } else if (v.endsWith("px") || v.endsWith("rem") || /^\d+(\.\d+)?$/.test(v)) {
+      const px = v.endsWith("rem") ? n * 16 : n; // unitless (a style object) is px
       if (px > MAX_PX) problems.push(`${v} is pill-sized`);
       const h = height?.endsWith("px") ? parseFloat(height) : null;
       if (h && h >= MIN_PILL_PX && px >= h / 2 && width !== height) problems.push(`${v} is half its ${height} height`);
@@ -51,20 +56,22 @@ describe("no pill radii", () => {
     for (const f of files(SRC, [".css"])) {
       const css = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
       for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        for (const p of pillProblems(body)) bad.push(`${f.slice(SRC.length)}: ${selector.trim()} → ${p}`);
+        for (const p of pillProblems(body)) bad.push(`${relative(SRC, f)}: ${selector.trim()} → ${p}`);
       }
     }
     expect(bad).toEqual([]);
   });
 
   it("no pill radii in inline styles or markup either", () => {
-    const sources = [...files(SRC, [".ts", ".html"]), ...files(join(SRC, "../dev"), [".ts", ".html"])]
+    const exts = [".ts", ".js", ".html"];
+    const sources = [...files(SRC, exts), ...files(join(SRC, "../dev"), exts)]
       .filter((f) => !f.endsWith(".test.ts"));
     const bad: string[] = [];
     for (const f of sources) {
       const text = readFileSync(f, "utf8");
-      for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["']?(\d{3,}px|[2-9]\d(?:\.\d+)?px)|rounded-full/gi)) {
-        bad.push(`${f}: ${m[0]}`);
+      for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["'`]?([^;"'`},]+)|rounded-full/gi)) {
+        const problems = m[1] ? pillProblems(`border-radius: ${m[1].trim()}`) : ["rounded-full"];
+        for (const p of problems) bad.push(`${relative(SRC, f)}: ${m[0]} → ${p}`);
       }
     }
     expect(bad).toEqual([]);
@@ -76,6 +83,7 @@ describe("no pill radii", () => {
     expect(pillProblems("padding: 4px; border-radius: 50%;")).toEqual(["50% on a non-circle"]);
     expect(pillProblems("width: 8px; height: 8px; border-radius: 50%;")).toEqual([]);
     expect(pillProblems("height: 6px; border-radius: 3px;")).toEqual([]);
+    expect(pillProblems("border-radius: 999")).toEqual(["999 is pill-sized"]);
     expect(pillProblems("padding: 3px 7px; border-radius: 4px;")).toEqual([]);
   });
 });
