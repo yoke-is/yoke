@@ -22,12 +22,18 @@ they add value. Comments explain code, never the ticket or spec that requested i
 
 const FILE: &str = "agent-instructions.md";
 
-/// The instructions new agents start with.
+/// The instructions new agents start with: the saved file, or the seed while there is none.
+/// A file emptied or broken by hand also gives the seed, so no agent starts with nothing and
+/// Settings still opens to fix it.
 pub fn default_text(store: &Store) -> Result<String> {
     match fs::read_to_string(store.dir().join(FILE)) {
-        Ok(text) => Ok(text),
+        Ok(text) if !text.trim().is_empty() => Ok(text),
+        Ok(_) => Ok(SEED.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SEED.to_string()),
-        Err(e) => Err(e.into()),
+        Err(e) => {
+            eprintln!("yoke: {FILE} unreadable, using the seed instructions: {e}");
+            Ok(SEED.to_string())
+        }
     }
 }
 
@@ -221,8 +227,10 @@ fn with_text(b: &KitchenBridge, k: &KitchenRef, args: &[&str], text: &str) -> Re
 }
 
 /// The role an older kitchen's cook gets for its own instructions: kitchen role names are
-/// lowercase letters, digits, `_` and `-`.
+/// lowercase letters, digits, `_` and `-`, so a hash of the exact kitchen and agent names keeps
+/// `chef`/`x-y`, `chef-x`/`y` and `Bot`/`bot` apart.
 pub fn role_name(k: &KitchenRef, cook: &str) -> String {
+    use sha2::{Digest, Sha256};
     let slug = |s: &str| {
         s.chars()
             .map(|c| match c.to_ascii_lowercase() {
@@ -231,7 +239,9 @@ pub fn role_name(k: &KitchenRef, cook: &str) -> String {
             })
             .collect::<String>()
     };
-    format!("yoke-{}-{}", slug(&k.name), slug(cook))
+    let hash = Sha256::digest(format!("{}\0{cook}", k.name));
+    let tag: String = hash[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("yoke-{}-{}-{tag}", slug(&k.name), slug(cook))
 }
 
 const ROLES: &str = r#""${KITCHEN_HOME:-$HOME/.kitchen}/roles""#;
@@ -282,12 +292,24 @@ mod tests {
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
 
-    const STATUS: &str = r#"{"kitchen_id":"i1","agents":[
+    const STATUS_TEMPLATE: &str = r#"{"kitchen_id":"i1","agents":[
       {"name":"sous","role":"sous","state":"idle","active":null},
       {"name":"claude-1","role":"_default","state":"idle","active":null,"backend":"claude"},
       {"name":"cx","role":"eng","state":"idle","active":null,"backend":"codex"},
-      {"name":"mine","role":"yoke-chef-mine","state":"idle","active":null,"backend":"claude"}
+      {"name":"mine","role":"MINE_ROLE","state":"idle","active":null,"backend":"claude"}
     ]}"#;
+
+    fn chef() -> KitchenRef {
+        KitchenRef {
+            host: "box".into(),
+            name: "chef".into(),
+        }
+    }
+
+    /// The status, with `mine` hired with its own role, as an older kitchen would have it.
+    fn status() -> String {
+        STATUS_TEMPLATE.replace("MINE_ROLE", &role_name(&chef(), "mine"))
+    }
 
     fn seen(rig: &Rig) -> String {
         fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap()
@@ -315,7 +337,7 @@ mod tests {
 
     #[test]
     fn an_agent_shows_its_own_text_or_the_default_and_when_a_change_applies() {
-        let rig = Rig::with_status(STATUS);
+        let rig = Rig::with_status(&status());
         let p = rig.project(LOCAL, "chef", "/work/chef");
         let got = get(&rig.bridge, &p, "claude-1").unwrap();
         assert_eq!(
@@ -344,7 +366,7 @@ mod tests {
     #[test]
     fn set_and_reset_give_the_kitchen_the_text() {
         for host in [LOCAL, "box"] {
-            let rig = Rig::with_status(STATUS);
+            let rig = Rig::with_status(&status());
             let p = rig.project(host, "chef", "/work/chef");
             set(&rig.bridge, &p, "claude-1", "Prefer small diffs.").unwrap();
             let mut last = rig.calls().last().unwrap().clone();
@@ -365,7 +387,7 @@ mod tests {
             reset(&rig.bridge, &p, "claude-1").unwrap();
             assert_eq!(seen(&rig), "Default now.\n");
         }
-        let rig = Rig::with_status(STATUS);
+        let rig = Rig::with_status(&status());
         let p = rig.project(LOCAL, "chef", "/work/chef");
         let calls = rig.calls().len();
         assert!(set(&rig.bridge, &p, "claude-1", "  ").is_err());
@@ -383,7 +405,7 @@ mod tests {
 
     #[test]
     fn an_older_kitchen_gets_a_role_file_of_the_agents_own() {
-        let rig = Rig::with_status(STATUS);
+        let rig = Rig::with_status(&status());
         fs::write(rig.dir.path().join("old-kitchen"), "").unwrap();
         let p = rig.project("box", "chef", "/work/chef");
         let k = rig.bridge.kitchen_of(&p).unwrap();
@@ -403,14 +425,14 @@ mod tests {
                 "--kitchen",
                 "chef",
                 "--role",
-                "yoke-chef-mine",
+                &role_name(&chef(), "mine"),
                 "--cwd",
                 "/work/chef",
                 "--",
                 "mine"
             ]
         );
-        let file = role_file(&rig, "yoke-chef-mine");
+        let file = role_file(&rig, &role_name(&chef(), "mine"));
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "+++\ndescription = \"Yoke keeps this for agent mine only; not for other cooks.\"\n+++\nHired text.\n"
@@ -434,7 +456,34 @@ mod tests {
                 .to_string(),
             OLD_KITCHEN
         );
-        assert!(!role_file(&rig, "yoke-chef-claude-1").exists());
+        assert!(!role_file(&rig, &role_name(&chef(), "claude-1")).exists());
+    }
+
+    #[test]
+    fn a_blank_or_broken_default_file_gives_the_seed() {
+        let rig = Rig::new();
+        let store = rig.bridge.store();
+        fs::create_dir_all(store.dir()).unwrap();
+        fs::write(store.dir().join(FILE), " \n").unwrap();
+        assert_eq!(default_text(store).unwrap(), SEED);
+        fs::write(store.dir().join(FILE), [0xff, 0xfe]).unwrap();
+        assert_eq!(default_text(store).unwrap(), SEED);
+    }
+
+    #[test]
+    fn an_unreachable_host_says_so() {
+        let rig = Rig::with_status(&status());
+        let p = rig.project("down", "chef", "/work/chef");
+        let k = KitchenRef {
+            host: "down".into(),
+            name: "chef".into(),
+        };
+        let err = hire(&rig.bridge, &k, "mine", "/w", "claude", "x").unwrap_err();
+        assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        assert!(matches!(
+            set(&rig.bridge, &p, "mine", "x").unwrap_err(),
+            BridgeError::Unreachable(_)
+        ));
     }
 
     #[test]
@@ -455,11 +504,21 @@ mod tests {
 
     #[test]
     fn role_names_are_what_kitchen_accepts_and_bodies_drop_the_frontmatter() {
-        let k = KitchenRef {
+        let k = |name: &str| KitchenRef {
             host: LOCAL.into(),
-            name: "Chef Kitchen".into(),
+            name: name.into(),
         };
-        assert_eq!(role_name(&k, "Claude_1"), "yoke-chef-kitchen-claude_1");
+        let name = role_name(&k("Chef Kitchen"), "Claude_1");
+        assert!(name.starts_with("yoke-chef-kitchen-claude_1-"), "{name}");
+        assert!(
+            name.bytes()
+                .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')),
+            "{name}"
+        );
+        assert_eq!(name, role_name(&k("Chef Kitchen"), "Claude_1"));
+        // Names that slug alike still get roles of their own.
+        assert_ne!(role_name(&k("chef"), "x-y"), role_name(&k("chef-x"), "y"));
+        assert_ne!(role_name(&k("chef"), "Bot"), role_name(&k("chef"), "bot"));
         assert_eq!(role_body("+++\ndescription = \"d\"\n+++\nBody\n"), "Body\n");
         assert_eq!(role_body("No frontmatter\n"), "No frontmatter\n");
     }
