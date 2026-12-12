@@ -15,6 +15,7 @@ import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
 import { iconButton } from "./icons";
@@ -45,7 +46,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p));
 }
 
 function scroller(id: string) {

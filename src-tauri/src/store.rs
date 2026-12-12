@@ -96,6 +96,39 @@ pub struct Config {
     pub no_auto_update: bool,
 }
 
+/// What Yoke did to a project on the person's behalf, kept so it can be undone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    /// Added with its own kitchen. Undo forgets the project; its folder, kitchen and
+    /// beads stay.
+    Added,
+    /// Moved off a shared kitchen to its own. Undo points it back at `before`.
+    OwnTeam,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectAction {
+    pub id: String,
+    /// Milliseconds since the epoch.
+    pub at: u64,
+    /// The project's id.
+    pub project: String,
+    pub kind: ActionKind,
+    /// What was done, as the person reads it.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<KitchenRef>,
+    pub after: KitchenRef,
+    #[serde(default)]
+    pub undone: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ActionsFile {
+    actions: Vec<ProjectAction>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
@@ -306,6 +339,42 @@ impl Store {
             return Err(not_found(id));
         }
         self.save_projects(&all)
+    }
+
+    /// Every logged action, oldest first.
+    pub fn actions(&self) -> io::Result<Vec<ProjectAction>> {
+        Ok(
+            read_json::<ActionsFile>(&self.path("project-actions.json"))?
+                .map(|f| f.actions)
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn log_action(&self, a: &ProjectAction) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        actions.push(a.clone());
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
+    /// Mark action `id` undone, once: a second undo is refused.
+    pub fn mark_undone(&self, id: &str) -> io::Result<ProjectAction> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if a.undone {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "that was already undone",
+            ));
+        }
+        a.undone = true;
+        let out = a.clone();
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        Ok(out)
     }
 
     pub fn get_project(&self, id: &str) -> io::Result<Project> {
