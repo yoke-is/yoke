@@ -311,6 +311,23 @@ describe("toolbar", () => {
     }
   });
 
+  it("opens the Grok and Codex desktop apps from their tiles", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    try {
+      withText(d, "GrGrokWith your xAI API key")!.click();
+      withText(d, "Open Grok Bot")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "grok" }));
+      withText(d, "CxCodexWorks in this project")!.click();
+      withText(d, "Open the Codex app")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "codex" }));
+      withText(d, "ClClaudeWorks in this project")!.click();
+      expect(withText(d, "Open the Codex app")).toBeUndefined();
+    } finally {
+      d.remove();
+    }
+  });
+
   it("goes straight to a name when the xAI key is already in 1Password", async () => {
     grokKey = { state: "ready", source: "1password" };
     const { d } = await openAddAgent(false);

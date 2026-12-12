@@ -8,6 +8,7 @@ pub mod bots;
 pub mod bridge;
 pub mod canvas;
 pub mod chat;
+pub mod desktop;
 pub mod devserver;
 pub mod exec;
 pub mod grok;
@@ -129,6 +130,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "open_in_app",
     "get_settings",
     "set_guidelines",
     "set_replacements",
@@ -644,6 +646,20 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
         )
     })
     .await
+}
+
+/// Open the Grok or Codex desktop app, with `text` in its composer when its deep link carries it.
+#[tauri::command]
+async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop::open_in(app, text.as_deref(), desktop::system_open)
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(Into::into)
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -1234,6 +1250,7 @@ pub fn run() {
             canvas_load,
             canvas_save,
             open_url,
+            open_in_app,
             get_settings,
             set_guidelines,
             set_replacements,
