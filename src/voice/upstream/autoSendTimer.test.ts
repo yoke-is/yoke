@@ -372,13 +372,21 @@ describe("the countdown never runs faster than the sweep floor", () => {
   });
 });
 
-describe("a draft the user typed into waits at least the normal rung", () => {
-  it("floors a high-tier draft at normal", () => {
-    const s = noteHandEdit(counting("Ship it.", 0));
-    expect(s.tier).toBe("high");
-    expect(remainingMs(s, 0)).toBe(NORMAL);
-    expect(evaluate(s, HIGH).action).toBe("wait");
-    expect(evaluate(s, NORMAL).action).toBe("fire");
+describe("a draft the user typed into waits at least the normal rung, unless it ends a sentence", () => {
+  it("keeps the 3 s wait for a typed draft ending in . ? or !", () => {
+    for (const text of ["Ship it.", "Ship it?", "Ship it!", "Ship the memo So it lands."]) {
+      const s = noteHandEdit(counting(text, 0));
+      expect(s.tier).toBe("high");
+      expect(remainingMs(s, 0)).toBe(HIGH);
+      expect(evaluate(s, HIGH - 1).action).toBe("wait");
+      expect(evaluate(s, HIGH).action).toBe("fire");
+    }
+  });
+
+  it("waits the 10 s rung for a typed draft still mid-sentence, mark or not", () => {
+    for (const text of ["ship the memo and", "ship the memo, and.", "ship the memo, um."]) {
+      expect(remainingMs(noteHandEdit(counting(text, 0)), 0)).toBe(10_000);
+    }
   });
 
   it("never shortens a longer threshold", () => {
