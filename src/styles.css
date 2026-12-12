@@ -228,7 +228,7 @@ input, select { font: inherit; color: inherit; }
 .code-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: bottom; }
 .code-chip code { min-width: 0; border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
 .code-block { position: relative; display: flex; align-items: flex-start; gap: 4px; max-width: 62ch; margin: 0 0 8px; }
-.code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+.code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
 .code-block pre code { white-space: pre; }
 .code-copy { position: relative; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .code-copy:hover { color: var(--ink); background: var(--code-bg); }
