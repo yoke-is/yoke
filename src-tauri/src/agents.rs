@@ -797,15 +797,19 @@ mod tests {
     /// say either way.
     fn runtimes(rig: &Rig) {
         use std::os::unix::fs::PermissionsExt;
-        // Each says "signed out" its own way: codex in words, claude as compact JSON.
-        for (name, out) in [
-            ("claude", r#"{"loggedIn":false}"#),
-            ("codex", "Not logged in"),
+        // Each says where it stands its own way: codex in words, claude as JSON.
+        for (name, out, signed_in) in [
+            (
+                "claude",
+                r#"{"loggedIn":false}"#,
+                r#"{ "loggedIn": true, "authMethod": "claude.ai" }"#,
+            ),
+            ("codex", "Not logged in", "Logged in using ChatGPT"),
         ] {
             let p = rig.dir.path().join(name);
             std::fs::write(
                 &p,
-                format!("#!/bin/sh\n[ -e \"$(dirname \"$0\")/old-cli\" ] && {{ echo \"error: unknown command\"; exit 1; }}\n[ -e \"$(dirname \"$0\")/signed-out\" ] || exit 0\necho '{out}'\nexit 1\n"),
+                format!("#!/bin/sh\n[ -e \"$(dirname \"$0\")/old-cli\" ] && {{ echo \"error: unknown command\"; exit 1; }}\n[ -e \"$(dirname \"$0\")/signed-out\" ] || {{ echo '{signed_in}'; exit 0; }}\necho '{out}'\nexit 1\n"),
             )
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
