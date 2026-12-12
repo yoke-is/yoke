@@ -54,7 +54,10 @@
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
 .board-view .card .why { margin: 4px 0 0; font-size: 11.5px; color: var(--bad); }
-.board-view .card .s { margin-top: 6px; display: flex; gap: 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); white-space: nowrap; overflow: hidden; }
+/* On a narrow card the pill and size go to a second line rather than being cut at the edge.
+   Each item (id, priority, agent, size) is short, so it stays on one line. */
+.board-view .card .s { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .s > * { white-space: nowrap; }
 
 .board-view .chip, .board-view .drawer .chip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -90,9 +93,9 @@
 .board-view .drawer .comment p { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
-/* Priority pill (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
+/* Priority badge (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 .board-view .prio {
-  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 999px; white-space: nowrap;
+  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 4px; white-space: nowrap;
   font: 600 10.5px/1 system-ui, sans-serif; color: #fff; background: var(--pc); border: 1px solid var(--pc);
 }
 .board-view .prio.outline { background: #fff; color: var(--b-muted); border-color: #cfccc4; }

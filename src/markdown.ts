@@ -1,7 +1,7 @@
-// A small, safe Markdown subset for agent replies: paragraphs, bullet and
+// A small, safe Markdown subset for chat messages: paragraphs, bullet and
 // numbered lists, fenced code, headings (shown bold), bold, italic, inline
 // code and http(s) links. It produces a tree of plain strings, never HTML, so
-// the renderer only ever creates text nodes: markup in a reply shows as text.
+// the renderer only ever creates text nodes: markup in a message shows as text.
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -87,28 +87,6 @@ const MAX_URL = 4096;
 const TRAILING = /[.,;:!?'*_~]/;
 // Typographic quotes, dashes and the ellipsis end a URL: in a real one they'd be percent-encoded.
 const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
-
-/** Just the links in plain text (Markdown links and bare URLs); everything else stays text. */
-export function linksIn(s: string): Inline[] {
-  const out: Inline[] = [];
-  const scan = newScan(s);
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const md = s[i] === "[" ? linkAt(scan, i) : null;
-    const bare = md ? null : bareUrlAt(scan, i);
-    const found = md ? { href: md.href, length: md.length, label: md.label } : bare;
-    if (!found) continue;
-    if (found.href) {
-      if (i > start) out.push({ kind: "text", text: s.slice(start, i) });
-      const label = "label" in found ? found.label : s.slice(i, i + found.length);
-      out.push({ kind: "link", href: found.href, children: [{ kind: "text", text: label }] });
-      start = i + found.length;
-    }
-    i += found.length - 1;
-  }
-  if (start < s.length) out.push({ kind: "text", text: s.slice(start) });
-  return out;
-}
 
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
