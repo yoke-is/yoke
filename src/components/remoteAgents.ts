@@ -1,12 +1,13 @@
 // The agents panel's Remote group: other Macs' agents, shown in every project.
 // Opening one shows its chat, as selecting a project does.
 
-import { call, loadProjects, select, showNotice, state } from "../app";
+import { call, loadProjects, removeProject, select, showNotice, state } from "../app";
 import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, type Project, type UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
+import { trashButton } from "./trash";
 
 /** Remote agents other than `here`, under a Remote heading; null when there are none. */
 export function remoteGroup(here: Project): HTMLElement | null {
@@ -32,13 +33,25 @@ function remoteRow(r: Project): HTMLElement {
     mark,
     h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
-    host ? h("span", { class: "hover-acts" }, withContext(button("Show as a project", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`))) : null,
+    host
+      ? h(
+          "span",
+          { class: "hover-acts" },
+          toProject(r),
+          // The sidebar doesn't list it, so forgetting it is here.
+          trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)),
+        )
+      : null,
   );
 }
 
-/** For a remote project: offer to show it under Remote instead; null otherwise. */
+const toProject = (r: Project) => withContext(button("Show as a project", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
+
+/** For a remote project: offer to show it under Remote instead. For a remote agent, which the
+ *  sidebar doesn't list: offer the way back. Null otherwise. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
-  if (state.role === "guest" || !isRemote(p.kitchen.host) || isRemoteAgent(p)) return null;
+  if (state.role === "guest" || !isRemote(p.kitchen.host)) return null;
+  if (isRemoteAgent(p)) return h("p", { class: "note remote-switch" }, "Listed under Remote, not in Projects. ", toProject(p));
   return h(
     "p",
     { class: "note remote-switch" },
