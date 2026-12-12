@@ -314,13 +314,25 @@ describe("terminal drawer", () => {
       expect(opened()).toHaveLength(1);
     });
 
-    it("says so when the shell couldn't start", async () => {
-      call.mockImplementation(async (cmd: string) => {
+    it("says so when the shell couldn't start, and a later click works", async () => {
+      const ok = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
         if (cmd === "terminal_open") throw { kind: "terminal", message: "no pty" };
-        return null;
+        return ok(cmd, a);
       });
       expect((await (await run("ls"))).ok).toBe(false);
       expect(document.querySelector(".term-note")!.textContent).toBe("Not pasted. The terminal isn't running. Open it and try again.");
+      call.mockImplementation(ok);
+      expect(await (await run("ls"))).toEqual({ ok: true, text: "ls" });
+    });
+
+    it("says so when the tab was closed while it waited for the prompt", async () => {
+      call.mockImplementation(async (cmd: string) => (cmd === "terminal_open" ? 31 : null));
+      const r = td.runInTerminal(here as never, "ls");
+      await flush();
+      document.querySelector<HTMLButtonElement>(".term-tab-x")!.click();
+      expect((await r).ok).toBe(false);
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
     });
 
     it("shows the tab it pastes into when the person moved to another meanwhile", async () => {

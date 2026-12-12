@@ -184,7 +184,8 @@ const QUIET_MS = 300;
 
 /** Until the shell is at its prompt: it has turned on bracketed paste, or printed and gone quiet. */
 async function atPrompt(tab: Tab) {
-  await tab.started;
+  // A tab that never got on screen never starts: don't wait for it forever.
+  await Promise.race([tab.started, new Promise((r) => setTimeout(r, PROMPT_WAIT_MS))]);
   const until = Date.now() + PROMPT_WAIT_MS;
   while (Date.now() < until && !tab.ended && drawer.tabs.includes(tab)) {
     if (tab.term.modes.bracketedPasteMode) return;
