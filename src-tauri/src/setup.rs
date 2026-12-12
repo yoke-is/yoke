@@ -251,13 +251,12 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
         )));
     }
     let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-    let kitchen = b
-        .list_kitchens(LOCAL)?
-        .into_iter()
-        .find(|k| k.cwd.as_deref().is_some_and(|c| canon(c) == canon(folder)))
-        .ok_or_else(|| {
-            crate::bridge::BridgeError::Failed("the kitchen started but isn't listed".into())
-        })?;
+    let kitchen = until_listed(LISTED_TRIES, LISTED_PAUSE, || {
+        Ok(b.list_kitchens(LOCAL)?
+            .into_iter()
+            .find(|k| k.cwd.as_deref().is_some_and(|c| canon(c) == canon(folder))))
+    })?
+    .ok_or_else(|| failed("the kitchen started but isn't listed".into()))?;
     // A kitchen already added (by an earlier try, or found running at launch) isn't added twice.
     let projects = b.store().load_projects()?.unwrap_or_default();
     if let Some(p) = projects
@@ -302,13 +301,52 @@ fn write_private(path: &Path, config: &serde_json::Value) -> std::io::Result<()>
     done
 }
 
+/// A repo's top folder: a `.git` folder with a `HEAD`, or a linked worktree's `gitdir:` file.
+fn repo_root(d: &Path) -> bool {
+    let git = d.join(".git");
+    git.join("HEAD").is_file()
+        || (git.is_file() && std::fs::read_to_string(&git).is_ok_and(|s| s.starts_with("gitdir:")))
+}
+
+/// `kitchen open --no-wait` returns before the new kitchen is registered.
+const LISTED_TRIES: u32 = 20;
+const LISTED_PAUSE: Duration = Duration::from_millis(500);
+
+/// `look` until it finds something, at most `tries` times `pause` apart.
+fn until_listed<T>(
+    tries: u32,
+    pause: Duration,
+    mut look: impl FnMut() -> BResult<Option<T>>,
+) -> BResult<Option<T>> {
+    for i in 0..tries {
+        if i > 0 {
+            std::thread::sleep(pause);
+        }
+        if let Some(x) = look()? {
+            return Ok(Some(x));
+        }
+    }
+    Ok(None)
+}
+
 /// The folders to trust so Claude opens `folder` without asking: its real path, and the root of
 /// the repo it is in. A Claude in a linked worktree of that repo (a kitchen cook's) is trusted
 /// only through the main checkout's root, which this resolves to.
 fn trust_keys(folder: &Path) -> Vec<PathBuf> {
+    trust_keys_in(folder, &store::home())
+}
+
+/// The folder, plus its repo's main checkout: never home, `/` or anything above home, since
+/// trusting a folder trusts all of it (a dotfiles repo in `~` would trust every project).
+fn trust_keys_in(folder: &Path, home: &Path) -> Vec<PathBuf> {
     let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let mut keys = vec![real.clone()];
-    if let Some(top) = real.ancestors().find(|d| d.join(".git").exists()) {
+    let top = real
+        .ancestors()
+        .find(|d| repo_root(d))
+        .filter(|top| !home.starts_with(top));
+    if let Some(top) = top {
         // In a linked worktree `.git` is a file: `gitdir: <main>/.git/worktrees/<name>`, whose
         // commondir leads back to `<main>/.git`.
         let main = std::fs::read_to_string(top.join(".git"))
@@ -320,7 +358,10 @@ fn trust_keys(folder: &Path) -> Vec<PathBuf> {
                     .map(|c| admin.join(c.trim()))
             })
             .and_then(|common| Some(std::fs::canonicalize(common).ok()?.parent()?.to_path_buf()));
-        keys.push(main.unwrap_or_else(|| top.to_path_buf()));
+        let main = main.unwrap_or_else(|| top.to_path_buf());
+        if !home.starts_with(&main) {
+            keys.push(main);
+        }
     }
     keys.dedup();
     keys
@@ -571,10 +612,47 @@ mod tests {
     }
 
     #[test]
+    fn a_kitchen_not_listed_yet_is_looked_for_again() {
+        let mut n = 0;
+        let found = until_listed(5, Duration::ZERO, || {
+            n += 1;
+            Ok((n == 3).then_some("k"))
+        });
+        assert_eq!((found.unwrap(), n), (Some("k"), 3));
+        let mut n = 0;
+        let none = until_listed(4, Duration::ZERO, || {
+            n += 1;
+            Ok(None::<()>)
+        });
+        assert_eq!((none.unwrap(), n), (None, 4));
+    }
+
+    #[test]
+    fn trust_never_widens_to_home_or_above_or_a_stray_git() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap().join("me");
+        let foo = home.join("projects/foo");
+        std::fs::create_dir_all(&foo).unwrap();
+        // A dotfiles repo at ~/.git.
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        std::fs::write(home.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(trust_keys_in(&foo, &home), vec![foo.clone()]);
+        // A repo above home.
+        std::fs::rename(home.join(".git"), d.path().join(".git")).unwrap();
+        assert_eq!(trust_keys_in(&foo, &home), vec![foo.clone()]);
+        // A `.git` that isn't a repo.
+        let bar = home.join("projects/bar");
+        std::fs::create_dir_all(bar.join("x")).unwrap();
+        std::fs::create_dir_all(bar.join(".git")).unwrap();
+        assert_eq!(trust_keys_in(&bar.join("x"), &home), vec![bar.join("x")]);
+    }
+
+    #[test]
     fn a_folder_inside_a_repo_trusts_the_main_checkouts_root_too() {
         let d = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(d.path()).unwrap().join("repo");
         std::fs::create_dir_all(root.join(".git/worktrees/wt")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         // A linked worktree, laid out as `git worktree add` leaves it.
         let wt = root.parent().unwrap().join("wt");
