@@ -80,3 +80,55 @@ describe("Settings text replacements", () => {
     el.remove();
   });
 });
+
+describe("Settings text replacements, edge cases", () => {
+  async function open(call: never) {
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call, () => {});
+    document.body.append(el);
+    await flush();
+    return el;
+  }
+
+  it("says where an unreadable replacements file was set aside", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings")
+        return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: [], replacements_moved: "/x/replacements.json.1.bad" };
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const el = await open(call);
+    expect(el.textContent).toContain("set the file aside: /x/replacements.json.1.bad");
+    el.remove();
+  });
+
+  it("saves one at a time, in the order the edits were made", async () => {
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: [{ heard: "a", write: "b" }] };
+      if (cmd === "set_replacements") {
+        const rows = a?.rows as { heard: string }[];
+        order.push(`start ${rows.length}`);
+        if (rows.length === 1) await new Promise<void>((r) => (release = r));
+        order.push(`end ${rows.length}`);
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const el = await open(call);
+    const input = el.querySelector<HTMLInputElement>("table.replacements input")!;
+    input.value = "aa";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new Event("change"));
+    await flush();
+    el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 1"]')!.click();
+    await flush();
+    expect(order).toEqual(["start 1"]);
+    release();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(order).toEqual(["start 1", "end 1", "start 0", "end 0"]);
+    el.remove();
+  });
+});

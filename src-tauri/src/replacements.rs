@@ -1,6 +1,9 @@
-//! Text replacements: words the speech model keeps getting wrong ("Drodeo" for "DROdio"),
-//! rewritten in every transcription before it reaches the composer. The table is
-//! `replacements.json` in the app's folder, edited in Settings or by hand.
+//! Text replacements: words the speech model keeps getting wrong (a name, a product), rewritten
+//! in every transcription before it reaches the composer. The table is `replacements.json` in
+//! the app's folder, edited in Settings or by hand; it starts empty.
+//!
+//! Matching is per transcription event, and each event is one stretch of speech: a phrase split
+//! across a pause long enough to close the segment is not matched.
 
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -22,21 +25,6 @@ struct ReplacementsFile {
     replacements: Vec<Replacement>,
 }
 
-/// The table before anyone edits it.
-pub fn defaults() -> Vec<Replacement> {
-    [
-        ("Drodeo", "DROdio"),
-        ("Judeo", "DROdio"),
-        ("Drodio", "DROdio"),
-    ]
-    .into_iter()
-    .map(|(heard, write)| Replacement {
-        heard: heard.into(),
-        write: write.into(),
-    })
-    .collect()
-}
-
 /// Trimmed rows, without any whose heard text is blank.
 fn clean(rows: Vec<Replacement>) -> Vec<Replacement> {
     rows.into_iter()
@@ -48,17 +36,35 @@ fn clean(rows: Vec<Replacement>) -> Vec<Replacement> {
         .collect()
 }
 
-/// The saved table, or the defaults when there is no file yet.
+/// The saved table; empty when there is no file yet.
 pub fn load(dir: &Path) -> io::Result<Vec<Replacement>> {
     Ok(
-        match crate::store::read_json::<ReplacementsFile>(&dir.join(FILE))? {
-            Some(f) => clean(f.replacements),
-            None => defaults(),
-        },
+        crate::store::read_json::<ReplacementsFile>(&dir.join(FILE))?
+            .map(|f| clean(f.replacements))
+            .unwrap_or_default(),
     )
 }
 
-/// Save the table; returns it as saved. An empty table stays empty (no defaults come back).
+/// Like `load`, but a file that can't be parsed (a hand edit gone wrong) is moved aside to
+/// `replacements.json.<time>.bad`, kept for the user, so saving from Settings can't overwrite
+/// it. Returns the table and where the bad file went.
+pub fn load_or_move_aside(dir: &Path) -> io::Result<(Vec<Replacement>, Option<PathBuf>)> {
+    match load(dir) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let stamp = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let bad = dir.join(format!("{FILE}.{stamp}.bad"));
+            eprintln!("yoke: {e}; moved aside to {}", bad.display());
+            std::fs::rename(dir.join(FILE), &bad)?;
+            Ok((Vec::new(), Some(bad)))
+        }
+        other => other.map(|rows| (rows, None)),
+    }
+}
+
+/// Save the table; returns it as saved.
 pub fn save(dir: &Path, rows: Vec<Replacement>) -> io::Result<Vec<Replacement>> {
     let replacements = clean(rows);
     crate::store::write_json(
@@ -70,102 +76,132 @@ pub fn save(dir: &Path, rows: Vec<Replacement>) -> io::Result<Vec<Replacement>> 
     Ok(replacements)
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric()
+/// The table compiled for matching: one pattern over every row, so a row's written text is
+/// never matched again by another row.
+pub struct Matcher {
+    re: Option<regex::Regex>,
+    writes: Vec<String>,
 }
 
-/// `text` with each heard phrase, as whole words in any capitalization and any spacing between
-/// its words, written as the table says. Longer phrases go first, so "Drew Dio" wins over "Drew".
-pub fn apply(text: &str, rows: &[Replacement]) -> String {
-    let mut live: Vec<(Vec<&str>, &str)> = rows
-        .iter()
-        .map(|r| {
-            (
-                r.heard.split_whitespace().collect::<Vec<_>>(),
-                r.write.as_str(),
-            )
-        })
-        .filter(|(words, _)| !words.is_empty())
-        .collect();
-    live.sort_by_key(|(words, _)| std::cmp::Reverse(words.join(" ").chars().count()));
-    let mut out = text.to_string();
-    for (words, write) in live {
-        let pattern = words
+impl Matcher {
+    pub fn new(rows: &[Replacement]) -> Self {
+        let mut live: Vec<(Vec<&str>, &str)> = rows
             .iter()
-            .map(|w| regex::escape(w))
+            .map(|r| {
+                (
+                    r.heard.split_whitespace().collect::<Vec<_>>(),
+                    r.write.as_str(),
+                )
+            })
+            .filter(|(words, _)| !words.is_empty())
+            .collect();
+        // Longer phrases first: "Drew Dio" wins over "Drew" where both could match.
+        live.sort_by_key(|(words, _)| std::cmp::Reverse(words.join(" ").chars().count()));
+        let pattern = live
+            .iter()
+            .map(|(words, _)| {
+                let body = words
+                    .iter()
+                    .map(|w| regex::escape(w))
+                    .collect::<Vec<_>>()
+                    .join(r"\s+");
+                format!("({body})")
+            })
             .collect::<Vec<_>>()
-            .join(r"\s+");
-        let Ok(re) = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()
-        else {
-            continue;
+            .join("|");
+        let re = if live.is_empty() {
+            None
+        } else {
+            regex::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .build()
+                .ok()
         };
-        let mut next = String::with_capacity(out.len());
+        Matcher {
+            re,
+            writes: live.iter().map(|(_, w)| w.to_string()).collect(),
+        }
+    }
+
+    /// `text` with each heard phrase, as whole words in any capitalization and any spacing
+    /// between its words, written as the table says.
+    pub fn apply(&self, text: &str) -> String {
+        let Some(re) = &self.re else {
+            return text.to_string();
+        };
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let mut out = String::with_capacity(text.len());
         let mut last = 0;
         let mut from = 0;
-        while let Some(m) = re.find_at(&out, from) {
-            let before = out[..m.start()].chars().next_back();
-            let after = out[m.end()..].chars().next();
-            if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
-                // Inside a longer word: try again one character on.
-                from = m.start() + out[m.start()..].chars().next().map_or(1, char::len_utf8);
-                continue;
-            }
-            next.push_str(&out[last..m.start()]);
-            next.push_str(write);
-            last = m.end();
-            from = if m.end() > m.start() {
-                m.end()
-            } else {
-                m.end() + 1
-            };
-            if from > out.len() {
+        while from <= text.len() {
+            let Some(caps) = re.captures_at(text, from) else {
                 break;
+            };
+            let m = caps.get(0).expect("whole match");
+            let whole = !word(text[..m.start()].chars().next_back())
+                && !word(text[m.end()..].chars().next());
+            if whole && m.end() > m.start() {
+                let row = (1..caps.len())
+                    .find(|&i| caps.get(i).is_some())
+                    .expect("one row matched")
+                    - 1;
+                out.push_str(&text[last..m.start()]);
+                out.push_str(&self.writes[row]);
+                last = m.end();
+                from = m.end();
+            } else {
+                // Inside a longer word: look again one character on.
+                from = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
             }
         }
-        next.push_str(&out[last..]);
-        out = next;
+        out.push_str(&text[last..]);
+        out
     }
-    out
 }
 
-/// The table for the transcriber, read again whenever the file changes.
+/// `text` with `rows` applied; see [`Matcher::apply`].
+pub fn apply(text: &str, rows: &[Replacement]) -> String {
+    Matcher::new(rows).apply(text)
+}
+
+/// The table for the transcriber, compiled again only when the file changes.
 pub struct Live {
-    path: PathBuf,
-    seen: Option<SystemTime>,
-    rows: Vec<Replacement>,
+    dir: PathBuf,
+    /// The file's modification time when last read; `Some(None)` once read with no file there.
+    seen: Option<Option<SystemTime>>,
+    matcher: Matcher,
 }
 
 impl Live {
     pub fn new(dir: &Path) -> Self {
         let mut live = Live {
-            path: dir.to_path_buf(),
+            dir: dir.to_path_buf(),
             seen: None,
-            rows: Vec::new(),
+            matcher: Matcher::new(&[]),
         };
         live.refresh();
         live
     }
 
     fn refresh(&mut self) {
-        let stamp = std::fs::metadata(self.path.join(FILE))
+        let stamp = std::fs::metadata(self.dir.join(FILE))
             .and_then(|m| m.modified())
             .ok();
-        if stamp.is_some() && stamp == self.seen {
+        if self.seen == Some(stamp) {
             return;
         }
-        self.seen = stamp;
-        self.rows = load(&self.path).unwrap_or_else(|e| {
-            eprintln!("yoke voice: {FILE} unreadable, using the defaults: {e}");
-            defaults()
-        });
+        self.seen = Some(stamp);
+        match load(&self.dir) {
+            Ok(rows) => self.matcher = Matcher::new(&rows),
+            // Mid-edit or hand-broken: keep the last good table until the file reads again.
+            Err(e) => eprintln!("yoke voice: {FILE} unreadable, keeping the last table: {e}"),
+        }
     }
 
     /// `text` with the current table applied.
     pub fn apply(&mut self, text: &str) -> String {
         self.refresh();
-        apply(text, &self.rows)
+        self.matcher.apply(text)
     }
 }
 
@@ -181,6 +217,16 @@ mod tests {
                 write: w.to_string(),
             })
             .collect()
+    }
+
+    /// Give the file a modification time the live table hasn't seen, as a later edit would.
+    fn touch(dir: &Path, secs: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join(FILE))
+            .unwrap()
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(secs))
+            .unwrap();
     }
 
     #[test]
@@ -203,6 +249,7 @@ mod tests {
             ("The yolk app", "The Yoke app"),
             ("The yolks are fine", "The yolks are fine"),
             ("Drodeoish and éJudeo", "Drodeoish and éJudeo"),
+            ("ayolk yolk", "ayolk Yoke"),
             ("", ""),
         ] {
             assert_eq!(apply(text, &t), want, "{text:?}");
@@ -212,19 +259,24 @@ mod tests {
     #[test]
     fn longer_phrases_first_and_heard_text_is_literal() {
         let t = rows(&[("Drew", "Andrew"), ("Drew Dio", "DROdio"), ("a.b", "A-B")]);
-        assert_eq!(apply("Drew Dio said a.b", &t), "DROdio said A-B");
+        assert_eq!(
+            apply("Drew Dio said a.b to Drew", &t),
+            "DROdio said A-B to Andrew"
+        );
         assert_eq!(apply("axb", &t), "axb");
         assert_eq!(apply("hello", &rows(&[("  ", "x")])), "hello");
     }
 
     #[test]
-    fn starts_with_drodios_name_and_saves_what_is_edited() {
+    fn written_text_is_not_rewritten_again() {
+        let t = rows(&[("alpha", "beta"), ("beta", "gamma")]);
+        assert_eq!(apply("alpha beta", &t), "beta gamma");
+    }
+
+    #[test]
+    fn starts_empty_and_saves_what_is_edited() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(load(d.path()).unwrap(), defaults());
-        assert_eq!(
-            apply("Hi Drodeo and Judeo", &load(d.path()).unwrap()),
-            "Hi DROdio and DROdio"
-        );
+        assert_eq!(load(d.path()).unwrap(), vec![]);
         let saved = save(d.path(), rows(&[(" Drodeo ", " DROdio "), ("", "x")])).unwrap();
         assert_eq!(saved, rows(&[("Drodeo", "DROdio")]));
         assert_eq!(load(d.path()).unwrap(), saved);
@@ -233,26 +285,30 @@ mod tests {
     }
 
     #[test]
-    fn the_live_table_follows_edits_to_the_file() {
+    fn an_unreadable_file_is_moved_aside_for_settings_not_overwritten() {
         let d = tempfile::tempdir().unwrap();
-        let mut live = Live::new(d.path());
-        assert_eq!(live.apply("Drodeo"), "DROdio");
-        save(d.path(), rows(&[("Yolk", "Yoke")])).unwrap();
-        // A second write in the same clock tick could keep the old stamp; nudge it.
-        let f = std::fs::File::options()
-            .write(true)
-            .open(d.path().join(FILE))
-            .unwrap();
-        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
-            .unwrap();
-        assert_eq!(live.apply("Drodeo's yolk"), "Drodeo's Yoke");
+        std::fs::write(d.path().join(FILE), "{hand edit gone wrong").unwrap();
+        let (table, bad) = load_or_move_aside(d.path()).unwrap();
+        assert_eq!(table, vec![]);
+        let bad = bad.expect("moved aside");
+        assert_eq!(
+            std::fs::read_to_string(bad).unwrap(),
+            "{hand edit gone wrong"
+        );
+        assert!(!d.path().join(FILE).exists());
+        assert_eq!(load_or_move_aside(d.path()).unwrap(), (vec![], None));
     }
 
     #[test]
-    fn an_unreadable_file_falls_back_to_the_defaults() {
+    fn the_live_table_follows_edits_and_keeps_the_last_good_one() {
         let d = tempfile::tempdir().unwrap();
+        let mut live = Live::new(d.path());
+        assert_eq!(live.apply("Drodeo"), "Drodeo");
+        save(d.path(), rows(&[("Drodeo", "DROdio")])).unwrap();
+        touch(d.path(), 5);
+        assert_eq!(live.apply("Drodeo's yolk"), "DROdio's yolk");
         std::fs::write(d.path().join(FILE), "{not json").unwrap();
-        assert!(load(d.path()).is_err());
-        assert_eq!(Live::new(d.path()).apply("Drodeo"), "DROdio");
+        touch(d.path(), 10);
+        assert_eq!(live.apply("Drodeo"), "DROdio");
     }
 }

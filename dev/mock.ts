@@ -19,12 +19,7 @@ const silent = params.has("silent");
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
 const REPLACEMENTS_KEY = "yoke-mock-replacements";
-const replacements = () =>
-  JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "null") ?? [
-    { heard: "Drodeo", write: "DROdio" },
-    { heard: "Judeo", write: "DROdio" },
-    { heard: "Drodio", write: "DROdio" },
-  ];
+const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
 }
