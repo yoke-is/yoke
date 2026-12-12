@@ -1,0 +1,604 @@
+//! The Memory view's source: a project's chat, sent to Sparkle's classifier (sparkle.ai)
+//! only for projects the person opted in from Settings, read back as decisions, memories
+//! and actions. The API key lives in the Keychain; results are kept in plain files under
+//! `memory/` so the view opens without another call until the chat changes.
+
+use crate::chat::Event;
+use crate::store::{read_json, write_json};
+use security_framework::passwords;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const BASE: &str = "https://api.sparkle.ai/public/v1";
+const KEYCHAIN_SERVICE: &str = "is.yoke.app.sparkle";
+const KEYCHAIN_ACCOUNT: &str = "api-key";
+/// errSecItemNotFound.
+const NOT_FOUND: i32 = -25300;
+
+/// Only the latest turns go: Sparkle meters an import by the span of its turn times.
+pub const MAX_TURNS: usize = 300;
+/// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
+/// enough quiet between turns for its timing rules, so each turn gets its own slot.
+const SLOT: f64 = 20.0;
+/// Longest text of one turn, in characters.
+const MAX_TEXT: usize = 8000;
+/// How long to wait for Sparkle to finish reading an import.
+const WAIT: Duration = Duration::from_secs(90);
+
+/// The custom moment a Sparkle organization defines for memories: Sparkle has no built-in kind.
+pub const MOMENT_TYPES: [&str; 5] = [
+    "decision",
+    "request.do",
+    "work_item",
+    "next_steps",
+    "memory",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Turn {
+    pub id: String,
+    #[serde(rename = "final")]
+    pub is_final: bool,
+    pub speaker: String,
+    pub name: String,
+    pub channel: &'static str,
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Speaker {
+    pub key: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// A moment as Sparkle sends it (the fields Yoke reads).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawMoment {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub text: String,
+    pub speaker: Speaker,
+    #[serde(default)]
+    pub turn_ids: Vec<String>,
+}
+
+/// A moment for the view, at the chat time of the turn that set it off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moment {
+    pub id: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub text: String,
+    pub speaker: ViewSpeaker,
+    /// Epoch milliseconds.
+    pub at: u64,
+    pub turn_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewSpeaker {
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MemoryState {
+    /// The project isn't opted in: nothing is sent.
+    Off,
+    /// Opted in, but no API key is saved.
+    NoKey,
+    Error {
+        message: String,
+    },
+    Ready {
+        moments: Vec<Moment>,
+    },
+}
+
+/// One project's last read, kept in `memory/<project>.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Cache {
+    /// The turns it was read from, by id, so a changed chat is read again.
+    turn_ids: Vec<String>,
+    moments: Vec<Moment>,
+}
+
+/// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
+/// turn's real time (epoch ms) by id. `host` names the Mac's own person.
+pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) {
+    let host = if host.trim().is_empty() {
+        "You"
+    } else {
+        host.trim()
+    };
+    let mut cooks: HashMap<&str, &str> = HashMap::new();
+    let mut said: Vec<(String, String, String, u64)> = Vec::new();
+    for e in events {
+        match e {
+            Event::Sent {
+                id,
+                at,
+                text,
+                cook,
+                author,
+                ..
+            } => {
+                if let Some(c) = cook {
+                    cooks.insert(id, c);
+                }
+                // A line recorded without a name is the host's.
+                let who = if author.name.is_empty() {
+                    host
+                } else {
+                    author.name.as_str()
+                };
+                said.push((
+                    format!("sent-{id}"),
+                    format!("person:{who}"),
+                    text.clone(),
+                    *at,
+                ));
+            }
+            Event::Reply {
+                id,
+                at,
+                file,
+                is_final: true,
+                text,
+                ..
+            } => {
+                let who = cooks.get(id.as_str()).copied().unwrap_or("Concierge");
+                said.push((
+                    format!("reply-{id}-{file}"),
+                    format!("agent:{who}"),
+                    text.clone(),
+                    *at,
+                ));
+            }
+            Event::Posted { id, at, text, .. } => {
+                said.push((
+                    format!("posted-{id}"),
+                    "agent:Concierge".into(),
+                    text.clone(),
+                    *at,
+                ));
+            }
+            Event::Bot {
+                id,
+                at,
+                alias,
+                role,
+                from,
+                text,
+                author,
+            } => {
+                let (tid, key) = match role.as_str() {
+                    "me" => (
+                        format!("bot-{id}"),
+                        format!(
+                            "person:{}",
+                            if author.name.is_empty() {
+                                host
+                            } else {
+                                &author.name
+                            }
+                        ),
+                    ),
+                    "bot" => (
+                        format!("bot-{id}-{at}"),
+                        format!("agent:{}", if from.is_empty() { alias } else { from }),
+                    ),
+                    _ => continue,
+                };
+                said.push((tid, key, text.clone(), *at));
+            }
+            _ => {}
+        }
+    }
+    said.retain(|(_, _, t, _)| !t.trim().is_empty());
+    let skip = said.len().saturating_sub(MAX_TURNS);
+    let mut times = HashMap::new();
+    let turns = said
+        .into_iter()
+        .skip(skip)
+        .enumerate()
+        .map(|(i, (id, speaker, text, at))| {
+            times.insert(id.clone(), at);
+            let start = i as f64 * SLOT;
+            Turn {
+                name: speaker
+                    .split_once(':')
+                    .map(|(_, n)| n.to_string())
+                    .unwrap_or_default(),
+                id,
+                is_final: true,
+                speaker,
+                channel: "remote",
+                start,
+                end: start + SLOT / 2.0,
+                text: text.chars().take(MAX_TEXT).collect(),
+            }
+        })
+        .collect();
+    (turns, times)
+}
+
+/// Sparkle's moments at the chat times of their first turn.
+pub fn place(raw: Vec<RawMoment>, times: &HashMap<String, u64>) -> Vec<Moment> {
+    raw.into_iter()
+        .map(|m| {
+            let at = m
+                .turn_ids
+                .iter()
+                .filter_map(|t| times.get(t))
+                .min()
+                .copied()
+                .unwrap_or(0);
+            let name = m.speaker.name.clone().unwrap_or_else(|| {
+                m.speaker
+                    .key
+                    .split_once(':')
+                    .map(|(_, n)| n.to_string())
+                    .unwrap_or_default()
+            });
+            Moment {
+                id: m.id,
+                kind: m.kind,
+                title: m.title,
+                text: m.text,
+                speaker: ViewSpeaker {
+                    key: m.speaker.key,
+                    name,
+                },
+                at,
+                turn_ids: m.turn_ids,
+            }
+        })
+        .collect()
+}
+
+/// Sparkle's API, as the Memory view uses it.
+pub trait Api {
+    /// Import `turns`; the new conversation's id.
+    fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String>;
+    /// Whether the conversation has been read to the end.
+    fn ended(&self, conversation: &str) -> Result<bool, String>;
+    fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String>;
+}
+
+/// The project's moments: from the cache while the chat is unchanged, else read again.
+pub fn read(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+) -> Result<Vec<Moment>, String> {
+    let (turns, times) = turns(events, host);
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
+    if let Ok(Some(c)) = read_json::<Cache>(&path) {
+        if c.turn_ids == ids {
+            return Ok(c.moments);
+        }
+    }
+    if turns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conv = api.import(title, &turns)?;
+    let started = Instant::now();
+    while !api.ended(&conv)? {
+        if started.elapsed() > WAIT {
+            return Err("Sparkle is still reading this chat. Try again in a minute.".into());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let moments = place(api.moments(&conv)?, &times);
+    write_json(
+        &path,
+        &Cache {
+            turn_ids: ids,
+            moments: moments.clone(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(moments)
+}
+
+/// Forget a project's kept moments (when it is opted out).
+pub fn forget(dir: &Path, project: &str) {
+    let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.json")));
+}
+
+pub fn key() -> Result<Option<String>, String> {
+    match passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(b) => String::from_utf8(b)
+            .map(Some)
+            .map_err(|_| "the Keychain item isn't text".into()),
+        Err(e) if e.code() == NOT_FOUND => Ok(None),
+        Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+    }
+}
+
+/// Save the key, or clear it when `key` is empty.
+pub fn set_key(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return match passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+            Err(e) if e.code() != NOT_FOUND => {
+                Err(format!("Keychain delete failed ({})", e.code()))
+            }
+            _ => Ok(()),
+        };
+    }
+    if !(key.starts_with("spk_test_") || key.starts_with("spk_live_")) {
+        return Err("That isn't a Sparkle API key: they start with spk_test_ or spk_live_.".into());
+    }
+    passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())
+        .map_err(|e| format!("Keychain write failed ({})", e.code()))
+}
+
+/// Sparkle over HTTPS with the saved key.
+pub struct Http {
+    key: String,
+    agent: ureq::Agent,
+}
+
+impl Http {
+    pub fn new(key: String) -> Http {
+        Http {
+            key,
+            agent: ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(30))
+                .redirects(0)
+                .build(),
+        }
+    }
+
+    fn get(&self, path: &str) -> Result<serde_json::Value, String> {
+        self.agent
+            .get(&format!("{BASE}{path}"))
+            .set("X-API-Key", &self.key)
+            .call()
+            .map_err(why)?
+            .into_json()
+            .map_err(|e| format!("Sparkle sent something unexpected ({e})"))
+    }
+}
+
+/// A failure in words a person can act on; never the response body, which could echo the request.
+fn why(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(401 | 403, _) => {
+            "Sparkle refused the API key. Check it in Settings.".into()
+        }
+        ureq::Error::Status(429, _) => {
+            "Sparkle is busy for this key. Try again in a minute.".into()
+        }
+        ureq::Error::Status(code, _) => format!("Sparkle answered {code}."),
+        ureq::Error::Transport(t) => format!("Couldn't reach Sparkle ({}).", t.kind()),
+    }
+}
+
+impl Api for Http {
+    fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String> {
+        let body = serde_json::json!({ "title": title, "turns": turns, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        let v: serde_json::Value = self
+            .agent
+            .post(&format!("{BASE}/conversations/import"))
+            .set("X-API-Key", &self.key)
+            .set("Idempotency-Key", &crate::store::new_id())
+            .send_json(body)
+            .map_err(why)?
+            .into_json()
+            .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
+        v.pointer("/conversation/id")
+            .and_then(|i| i.as_str())
+            .map(String::from)
+            .ok_or_else(|| "Sparkle didn't return a conversation.".into())
+    }
+
+    fn ended(&self, conversation: &str) -> Result<bool, String> {
+        let v = self.get(&format!("/conversations/{conversation}"))?;
+        let status = v
+            .pointer("/conversation/status")
+            .or_else(|| v.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        Ok(status == "ended")
+    }
+
+    fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String> {
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let q = cursor
+                .as_ref()
+                .map(|c| format!("&cursor={c}"))
+                .unwrap_or_default();
+            let v = self.get(&format!(
+                "/conversations/{conversation}/moments?limit=100{q}"
+            ))?;
+            let page: Vec<RawMoment> =
+                serde_json::from_value(v.get("items").cloned().unwrap_or_default())
+                    .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
+            all.extend(page);
+            let next = v
+                .pointer("/page_info/has_next_page")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            cursor = v
+                .pointer("/page_info/end_cursor")
+                .and_then(|c| c.as_str())
+                .map(String::from);
+            if !next || cursor.is_none() {
+                return Ok(all);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Author;
+    use std::cell::RefCell;
+
+    fn sent(id: &str, at: u64, text: &str, author: Author, cook: Option<&str>) -> Event {
+        Event::Sent {
+            id: id.into(),
+            at,
+            text: text.into(),
+            to: "p".into(),
+            label: "AD".into(),
+            cook: cook.map(String::from),
+            context: None,
+            author,
+        }
+    }
+    fn reply(id: &str, at: u64, text: &str, is_final: bool) -> Event {
+        Event::Reply {
+            id: id.into(),
+            at,
+            file: format!("{id}-{at}.md"),
+            seq: None,
+            is_final,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn turns_credit_people_and_agents_and_skip_progress_notes() {
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            reply("m1", 2_000, "Working on it", false),
+            reply("m1", 3_000, "Done.", true),
+            sent(
+                "m2",
+                4_000,
+                "Cover the empty query",
+                Author::guest("g1", "Lena Ortiz"),
+                Some("tests"),
+            ),
+            reply("m2", 5_000, "Covered.", true),
+            Event::Posted {
+                id: "o1".into(),
+                at: 6_000,
+                file: "o1.md".into(),
+                text: "Research finished".into(),
+            },
+            Event::Cancelled {
+                id: "m2".into(),
+                at: 7_000,
+            },
+        ];
+        let (t, times) = turns(&events, "Marcus Webb");
+        let got: Vec<(&str, &str, f64)> = t
+            .iter()
+            .map(|t| (t.speaker.as_str(), t.text.as_str(), t.start))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("person:Marcus Webb", "Ship it at 5%", 0.0),
+                ("agent:Concierge", "Done.", 20.0),
+                ("person:Lena Ortiz", "Cover the empty query", 40.0),
+                ("agent:tests", "Covered.", 60.0),
+                ("agent:Concierge", "Research finished", 80.0),
+            ]
+        );
+        assert!(t
+            .iter()
+            .all(|t| t.is_final && t.channel == "remote" && t.end > t.start));
+        assert_eq!(times["sent-m2"], 4_000);
+    }
+
+    #[test]
+    fn only_the_latest_turns_are_sent() {
+        let events: Vec<Event> = (0..MAX_TURNS as u64 + 5)
+            .map(|i| sent(&format!("m{i}"), i, "hi", Author::default(), None))
+            .collect();
+        let (t, _) = turns(&events, "");
+        assert_eq!(t.len(), MAX_TURNS);
+        assert_eq!(t[0].id, "sent-m5");
+        assert_eq!(t[0].speaker, "person:You");
+        assert_eq!(t[0].start, 0.0);
+    }
+
+    struct Fake {
+        imports: RefCell<u32>,
+    }
+    impl Api for Fake {
+        fn import(&self, _: &str, turns: &[Turn]) -> Result<String, String> {
+            *self.imports.borrow_mut() += 1;
+            assert!(turns.iter().all(|t| !t.text.is_empty()));
+            Ok("cnv_1".into())
+        }
+        fn ended(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
+            Ok(vec![RawMoment {
+                id: "mom_1".into(),
+                kind: "decision".into(),
+                title: Some("Marcus Webb · Ship at 5%".into()),
+                text: "Ship it at 5%".into(),
+                speaker: Speaker {
+                    key: "person:Marcus Webb".into(),
+                    name: Some("Marcus Webb".into()),
+                },
+                turn_ids: vec!["sent-m1".into()],
+            }])
+        }
+    }
+
+    #[test]
+    fn moments_land_at_their_turns_chat_time_and_are_read_again_only_when_the_chat_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Fake {
+            imports: RefCell::new(0),
+        };
+        let mut events = vec![sent(
+            "m1",
+            1_700_000_000_000,
+            "Ship it at 5%",
+            Author::default(),
+            None,
+        )];
+        let m = read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        assert_eq!(m[0].at, 1_700_000_000_000);
+        assert_eq!(m[0].speaker.name, "Marcus Webb");
+        read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        assert_eq!(
+            *api.imports.borrow(),
+            1,
+            "an unchanged chat is served from memory/"
+        );
+        events.push(reply("m1", 1_700_000_001_000, "Done.", true));
+        read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        assert_eq!(*api.imports.borrow(), 2);
+        forget(dir.path(), "p1");
+        assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn an_empty_chat_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Fake {
+            imports: RefCell::new(0),
+        };
+        assert!(read(&api, dir.path(), "p1", "Search", &[], "")
+            .unwrap()
+            .is_empty());
+        assert_eq!(*api.imports.borrow(), 0);
+    }
+}

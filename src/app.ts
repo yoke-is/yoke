@@ -54,7 +54,7 @@ export const state = {
   /** False until the first project list (or its error) arrives. */
   loaded: false,
   selected: null as string | null,
-  view: (localStorage.getItem("yoke.view") === "board" ? "board" : "chat") as View,
+  view: (["board", "memory"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,

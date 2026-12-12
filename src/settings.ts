@@ -6,6 +6,7 @@ import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { state } from "./app";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -29,6 +30,7 @@ interface SettingsData {
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
+  sparkle?: { projects: string[]; has_key: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -93,6 +95,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
+  const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
@@ -206,6 +209,22 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     retireBox.addEventListener("change", saveRetire);
     delay.addEventListener("change", saveRetire);
 
+    const sendBoxes = state.projects.map((p) => {
+      const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
+      box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
+      box.addEventListener("change", () => {
+        const on = box.checked;
+        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat will go to Sparkle when you open Memory.` : `${p.name}'s chat no longer goes to Sparkle.`);
+      });
+      return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
+    });
+    sparkleKey.placeholder = d?.sparkle?.has_key ? "Saved in your Keychain" : "spk_live_…";
+    const saveKey = (key: string, done: string) =>
+      save(async () => {
+        await call("set_sparkle_key", { key });
+        sparkleKey.value = "";
+      }, done);
+
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
@@ -229,6 +248,25 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         ),
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Memory"),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
+        ...sendBoxes,
+        h(
+          "label",
+          { class: "field" },
+          "Sparkle API key",
+          h(
+            "span",
+            { class: "row" },
+            sparkleKey,
+            btn("Save", () => saveKey(sparkleKey.value, "Saved the Sparkle key in your Keychain.")),
+            d?.sparkle?.has_key ? btn("Remove", () => saveKey("", "Removed the Sparkle key.")) : null,
+          ),
+        ),
       ),
       h(
         "section",

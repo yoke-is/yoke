@@ -6,6 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
+import { HOOLI_BEADS, hooliMoments } from "./memoryFixture";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -50,12 +51,19 @@ const updated = params.has("updated");
 const updateChecks: string[] = [];
 (window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
+// Memory: the local project is opted in with a key and gets Hooli's moments (add `?hooli=1` for
+// their beads on the board, so the graph links them). `?memory=error` fails the read.
+const SPARKLE_KEY = "yoke-mock-sparkle";
+const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
+const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
+const hooli = params.has("hooli");
+
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return SAMPLE_BEADS;
+  return hooli ? HOOLI_BEADS : SAMPLE_BEADS;
 }
 const SAMPLE_BEADS = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
@@ -385,8 +393,28 @@ mockIPC(async (cmd, args) => {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
       return r?.ok ? r.json() : [];
     }
+    case "set_sparkle": {
+      const v = sparkle();
+      v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
+      saveSparkle(v);
+      return v.projects;
+    }
+    case "set_sparkle_key": {
+      const key = String(a.key).trim();
+      if (key && !/^spk_(test|live)_/.test(key)) throw { kind: "failed", message: "That isn't a Sparkle API key: they start with spk_test_ or spk_live_." };
+      saveSparkle({ ...sparkle(), has_key: !!key });
+      return null;
+    }
+    case "memory_read": {
+      await new Promise((r) => setTimeout(r, 400));
+      const v = sparkle();
+      if (!v.projects.includes(a.id)) return { state: "off" };
+      if (!v.has_key) return { state: "no_key" };
+      if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
+      return { state: "ready", moments: hooliMoments() };
+    }
     case "get_settings":
-      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
