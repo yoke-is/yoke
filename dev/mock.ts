@@ -124,15 +124,19 @@ if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder
 type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean };
 const actions: MockAction[] = [];
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
+/** Whose agents these are: the person signed in to Yoke. */
+const DROdio = { name: "DROdio", this_mac: false };
 
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
-    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude" },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude" },
-    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
-    { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
-    { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" } },
+    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: DROdio },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude", owner: DROdio },
+    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex", owner: DROdio },
+    // Owners of every length, and one named from the Mac's account (nobody signed in).
+    { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
+    { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" }, owner: { name: "Maximiliana Featherstonehaugh-Abernathy", this_mac: false } },
+    // Owner not known yet: no line.
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
   ],
 };
@@ -368,7 +372,7 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend }));
+      const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio }));
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
       return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)) };
