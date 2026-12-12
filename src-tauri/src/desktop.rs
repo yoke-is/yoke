@@ -35,18 +35,24 @@ impl App {
         }
     }
 
-    /// The deep link that opens it with `text` in the composer, or none when the text is too long.
+    /// The deep link that opens it with `text` in the composer, or none when the text is too
+    /// long: by characters, the app's limit; by the encoded link, `MAX_LINK` (wide characters
+    /// encode to up to 12 bytes each).
     pub fn link(self, text: &str) -> Option<String> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > self.max_chars() {
             return None;
         }
-        Some(match self {
+        let link = match self {
             App::Grok => format!("grokbot://app/v1/prompt?text={}", encode(text)),
             App::Codex => format!("codex://new?prompt={}", encode(text)),
-        })
+        };
+        (link.len() <= MAX_LINK).then_some(link)
     }
 }
+
+/// The longest link handed to `open`; past it the text goes by the clipboard.
+const MAX_LINK: usize = 32 * 1024;
 
 /// What happened: the text is in the app's composer, or the app opened without it (the window
 /// then puts the text on the clipboard).
@@ -69,7 +75,9 @@ fn encode(s: &str) -> String {
 }
 
 /// Open `app` with `text` (if any) in its composer. `open` runs `/usr/bin/open` with the given
-/// arguments and says whether it succeeded.
+/// arguments and says whether it succeeded. The link, text included, is briefly in `open`'s
+/// arguments, which other local processes can list: fine for a chat message the user chose to
+/// send to an app, not a channel for secrets.
 pub fn open_in(
     app: App,
     text: Option<&str>,
@@ -77,7 +85,7 @@ pub fn open_in(
 ) -> Result<Opened, BridgeError> {
     let missing = || {
         BridgeError::Invalid(format!(
-            "Yoke can't open {} on this Mac. Install it, sign in once, then try again",
+            "Yoke couldn't open {}. Is it installed on this Mac? Install it and sign in once, then try again",
             app.name()
         ))
     };
@@ -138,6 +146,8 @@ mod tests {
         assert!(App::Grok.link(&"é".repeat(1_000)).is_some());
         assert_eq!(App::Grok.link(&"é".repeat(1_001)), None);
         assert_eq!(App::Codex.link(&"x".repeat(8_001)), None);
+        // 8,000 characters, but 96 KB once encoded: past the link cap.
+        assert_eq!(App::Codex.link(&"😀".repeat(8_000)), None);
     }
 
     #[test]
@@ -169,7 +179,8 @@ mod tests {
         let calls = Calls::default();
         let e = open_in(App::Codex, Some("hi"), opener(&calls, false)).unwrap_err();
         assert!(
-            e.to_string().contains("can't open Codex on this Mac"),
+            e.to_string()
+                .contains("couldn't open Codex. Is it installed on this Mac?"),
             "{e}"
         );
         let e = open_in(App::Grok, None, |_| Err("timed out".into())).unwrap_err();

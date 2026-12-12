@@ -139,10 +139,17 @@ describe("a message's More menu", () => {
         ["open_in_app", { app: "grok", text: "ship it?" }],
         ["open_in_app", { app: "codex", text: "Yes, **today**." }],
       ]);
-      // A click elsewhere closes an open menu.
+      // A click elsewhere closes an open menu; so do Escape and tabbing out.
       menus[1].open = true;
       document.body.click();
       expect(menus[1].open).toBe(false);
+      menus[1].open = true;
+      menus[1].querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(menus[1].open).toBe(false);
+      menus[1].open = true;
+      menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: document.body }));
+      expect(menus[1].open).toBe(false);
+      expect(menus[1].querySelector("button")!.getAttribute("role")).toBe("menuitem");
     } finally {
       view.remove();
       app.call.mockReset();
