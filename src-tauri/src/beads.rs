@@ -1,5 +1,5 @@
 //! Read a project's beads with `bd`, in the project folder, on its kitchen's
-//! host (over ssh for a remote project). Read-only: the board never writes.
+//! host (over ssh for a remote project). The board's one write is a card's priority.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::store::Project;
@@ -75,6 +75,16 @@ pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
     let comments = parse_comments(&bd(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
+}
+
+/// Set a bead's priority, 0 (urgent) to 4 (someday).
+pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
+    check_bead_id(id)?;
+    if priority > 4 {
+        return Err(BridgeError::Invalid(format!("priority {priority} is not 0-4")));
+    }
+    bd(b, project, &["update", id, "--priority", &priority.to_string()])?;
+    Ok(())
 }
 
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {

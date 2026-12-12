@@ -125,11 +125,12 @@ export interface BoardModel {
   filter: string | null;
 }
 
-function byPriorityThenRecent(a: Bead, b: Bead): number {
+/** P0 first; within a priority, the longest waiting (oldest) first. */
+function byPriorityThenAge(a: Bead, b: Bead): number {
   const pa = a.priority ?? 9;
   const pb = b.priority ?? 9;
   if (pa !== pb) return pa - pb;
-  return (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
+  return (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff");
 }
 
 function byRecentlyClosed(a: Bead, b: Bead): number {
@@ -146,7 +147,7 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
     .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
-    .sort(byPriorityThenRecent)
+    .sort(byPriorityThenAge)
     .map((e) => summarizeEpic(e, all, byId));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
   for (const b of all) {
@@ -154,11 +155,37 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
     if (filter && b.parent !== filter) continue;
     columns[columnOf(b, byId)].push(b);
   }
-  columns.backlog.sort(byPriorityThenRecent);
-  columns.blocked.sort(byPriorityThenRecent);
-  columns.in_progress.sort(byPriorityThenRecent);
+  columns.backlog.sort(byPriorityThenAge);
+  columns.blocked.sort(byPriorityThenAge);
+  columns.in_progress.sort(byPriorityThenAge);
   columns.done.sort(byRecentlyClosed);
   return { epics, columns, filter };
+}
+
+/** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
+export const PRIORITIES = [
+  { p: 0, name: "Urgent", color: "var(--bad, #a61b1b)" },
+  { p: 1, name: "High", color: "#7c3aed" },
+  { p: 2, name: "Medium", color: "#2563eb" },
+  { p: 3, name: "Low", color: "#8c8a82" },
+  { p: 4, name: "Someday", color: null },
+] as const;
+
+/** "P1 High"; null for a bead with no (or an out-of-range) priority. */
+export function priorityLabel(p: number | null): string | null {
+  const known = PRIORITIES.find((x) => x.p === p);
+  return known ? `P${known.p} ${known.name}` : null;
+}
+
+const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M: "up to a week", L: "up to a month", XL: "up to a quarter" };
+
+/** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
+export function sizeOf(b: Bead): { code: string; meaning: string } | null {
+  for (const l of b.labels) {
+    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
+    if (code && SIZES[code]) return { code, meaning: SIZES[code] };
+  }
+  return null;
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */

@@ -1440,6 +1440,20 @@ HOME={home} exec /bin/sh -s
     }
 
     #[test]
+    fn a_priority_change_runs_bd_update_and_refuses_out_of_range() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let p = rig.project("box", "chef", folder.to_str().unwrap());
+        crate::beads::set_priority(&rig.bridge, &p, "r-1", 0).unwrap();
+        assert_eq!(rig.calls().last().unwrap(), &vec!["update", "r-1", "--priority", "0"]);
+        let before = rig.calls().len();
+        assert!(matches!(crate::beads::set_priority(&rig.bridge, &p, "r-1", 5), Err(BridgeError::Invalid(_))));
+        assert!(matches!(crate::beads::set_priority(&rig.bridge, &p, "--all", 1), Err(BridgeError::Invalid(_))));
+        assert_eq!(rig.calls().len(), before);
+    }
+
+    #[test]
     fn a_bot_alias_resolves_to_its_chat_and_this_macs_plow() {
         let rig = Rig::new();
         let store = rig.bridge.store();
