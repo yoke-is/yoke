@@ -138,15 +138,29 @@ describe("the rail", () => {
     expect(rail.querySelector(".rail-line i.hot")).toBeNull();
   });
 
-  it("keeps the darkened tick when the rail redraws under the pointer", () => {
+  it("after a redraw under the pointer, darkens the tick now nearest it", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);
     r.layout();
-    pointer(r.el, "pointermove", 200);
+    pointer(r.el, "pointermove", 100);
+    // Only the second half is shown now: its first tick, at 200 px, is nearest 100 px.
+    r.update(prompts.slice(50));
     r.layout();
     const hot = r.el.querySelectorAll<HTMLElement>(".rail-line i.hot");
     expect(hot.length).toBe(1);
     expect(hot[0].style.top).toBe("200px");
+    expect(r.el.querySelector(".rail-card")!.textContent).toContain("prompt 50");
+  });
+
+  it("a redraw after the pointer leaves shows no card and no darkened tick", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    pointer(r.el, "pointermove", 100);
+    r.el.dispatchEvent(new PointerEvent("pointerleave"));
+    r.layout();
+    expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+    expect(r.el.querySelector(".rail-line i.hot")).toBeNull();
   });
 
   it("jumps to the prompt nearest a click", () => {
