@@ -13,7 +13,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
 /// How long a browser tab can sit before sign-in gives up on it.
@@ -181,7 +181,8 @@ pub struct Person {
 
 struct Access {
     token: String,
-    renew_at: Instant,
+    /// Wall-clock, since `Instant` stands still while the Mac sleeps.
+    renew_at: SystemTime,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +198,8 @@ pub struct Auth {
     http: ureq::Agent,
     access: Option<Access>,
     person: Option<Person>,
+    /// The time now; a test moves it.
+    clock: fn() -> SystemTime,
 }
 
 impl Auth {
@@ -211,6 +214,7 @@ impl Auth {
             http,
             access: None,
             person: None,
+            clock: SystemTime::now,
         }
     }
 
@@ -245,7 +249,7 @@ impl Auth {
     /// A current access token, refreshed when it is within five minutes of expiring.
     pub fn access_token(&mut self) -> Result<String, AuthError> {
         if let Some(a) = &self.access {
-            if Instant::now() < a.renew_at {
+            if (self.clock)() < a.renew_at {
                 return Ok(a.token.clone());
             }
         }
@@ -347,7 +351,7 @@ impl Auth {
             self.vault.set(rt).map_err(AuthError::Failed)?;
         }
         let life = t.expires_in.unwrap_or(3600);
-        let renew_at = Instant::now() + Duration::from_secs(life - life.min(300).min(life / 2));
+        let renew_at = (self.clock)() + Duration::from_secs(life - life.min(300).min(life / 2));
         self.access = Some(Access {
             token: t.access_token.clone(),
             renew_at,
@@ -825,6 +829,19 @@ mod tests {
             calls[0].1.contains("grant_type=refresh_token")
                 && calls[0].1.contains("refresh_token=rt-1")
         );
+    }
+
+    #[test]
+    fn a_token_that_expired_while_the_mac_slept_is_renewed() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.access_token().unwrap();
+        // Asleep for a day: the monotonic clock stood still, the wall clock did not.
+        auth.clock = || SystemTime::now() + Duration::from_secs(86400);
+        auth.access_token().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2, "refreshed after waking");
     }
 
     #[test]
