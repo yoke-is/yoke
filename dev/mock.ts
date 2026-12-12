@@ -28,10 +28,11 @@ let botPolls = 0;
 // otherwise a few made-up chats.
 const chatsMode = params.get("chats") ?? "ready";
 const mockChats = [
-  { uid: "cht_mockgrok", name: "Grok", members: ["You", "Grok"] },
-  { uid: "cht_mockcodex", name: "Codex", members: ["You", "Codex"] },
-  { uid: "cht_mockteam", name: "Launch crew", members: ["You", "Ada", "Linus", "Grace"] },
-  { uid: "cht_mockself", name: "Cedar", members: ["You"] },
+  { uid: "cht_mockgrok", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
+  { uid: "cht_mockcodex", name: "Codex", members: ["You", "Codex"], kind: "agent", people: [] },
+  { uid: "cht_mockteam", name: "Launch crew", members: ["You", "Ada", "Linus", "Grace"], kind: "people", people: ["Ada", "Linus", "Grace"] },
+  { uid: "cht_mockpair", name: "Patrick, Sam", members: ["You", "Patrick", "Sam"], kind: "people", people: ["Patrick", "Sam"] },
+  { uid: "cht_mockself", name: "Just you", members: ["You"], kind: "own_line", people: [] },
 ];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.

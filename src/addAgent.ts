@@ -6,6 +6,10 @@ export interface PlowChat {
   uid: string;
   name: string;
   members: string[];
+  /** Whom a message reaches besides you: other agents, other people, or no one. */
+  kind: "agent" | "people" | "own_line";
+  /** The people other than you in it. */
+  people: string[];
 }
 
 export type ChatList =
@@ -47,11 +51,22 @@ export function listCommand(plowHome: string | null): string {
   return `${home}plow chat list --pretty`;
 }
 
+/** "Patrick", "Patrick and Sam", "Ada, Patrick and Sam". */
+export function andList(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** What Add agent asks before adding a chat with people in it. */
+export function reachesPeople(c: PlowChat): string {
+  return `This chat includes ${andList(c.people)}. Messages you @ will reach them.`;
+}
+
 /** One plain sentence for a list with nothing to pick, saying what to do next; null when there are chats. */
 export function listProblem(list: ChatList | { state: "error"; message: string }): string | null {
   switch (list.state) {
     case "ready":
-      return list.chats.length ? null : "Your Plow agent isn't in any chats yet: add it to a chat with the agent you want, such as Grok, then click Try again.";
+      if (!list.chats.length) return "Your Plow agent isn't in any chats yet: add it to a chat with the agent you want, such as Grok, then click Try again.";
+      return list.chats.some((c) => c.kind === "agent") ? null : "None of your Plow chats has another agent in it yet: add one, such as Grok, to a chat with your Plow agent, then click Try again.";
     case "no_plow":
       return "Plow isn't installed on this Mac: install it, run plow setup in Terminal, then click Try again.";
     case "signed_out":

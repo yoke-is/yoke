@@ -194,8 +194,8 @@ describe("toolbar", () => {
     chatList = {
       state: "ready",
       chats: [
-        { uid: "cht_g", name: "Grok", members: ["You", "Grok"] },
-        { uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"] },
+        { uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
+        { uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] },
       ],
     };
     const { d } = await openAddAgent();
@@ -214,9 +214,55 @@ describe("toolbar", () => {
     expect(d.querySelector(".aliases")!.textContent).toBe("@grokGrokRemove@codex-botCodex BotRemove");
   });
 
+  it("keeps chats with people out of the agents, and asks before adding one", async () => {
+    bots = { swarm: "cht_s" };
+    chatList = {
+      state: "ready",
+      chats: [
+        { uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
+        { uid: "cht_p", name: "Patrick, Sam", members: ["You", "Patrick", "Sam"], kind: "people", people: ["Patrick", "Sam"] },
+        { uid: "cht_s", name: "Swarm", members: ["You", "Grok", "Ada"], kind: "people", people: ["Ada"] },
+        { uid: "cht_me", name: "Just you", members: ["You"], kind: "own_line", people: [] },
+      ],
+    };
+    const { d } = await openAddAgent();
+    const agents = byLabel(d, "Agents in your Plow chats");
+    expect([...agents.querySelectorAll(".chat-name")].map((n) => n.textContent)).toEqual(["Grok"]);
+    const others = d.querySelector<HTMLDetailsElement>("details.other-chats")!;
+    expect(others.open).toBe(false);
+    expect(others.querySelector("summary")!.textContent).toBe("Other chats (3)");
+    expect([...others.querySelectorAll(".pick .chat-name")].map((n) => n.textContent)).toEqual(["Patrick, Sam", "Swarm", "Just you"]);
+    // An added chat that reaches people says so.
+    expect(d.querySelector(".aliases")!.textContent).toContain("Reaches Ada");
+
+    const patrick = () => [...others.querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Patrick, Sam"))!;
+    patrick().click();
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
+    const ask = d.querySelector<HTMLElement>(".confirm")!;
+    expect(ask.textContent).toContain("This chat includes Patrick and Sam. Messages you @ will reach them.");
+    withText(ask, "Cancel")!.click();
+    expect(d.querySelector(".confirm")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
+
+    // The section stays open across a redraw.
+    const othersNow = () => d.querySelector<HTMLDetailsElement>("details.other-chats")!;
+    othersNow().open = true;
+    othersNow().dispatchEvent(new Event("toggle"));
+    [...othersNow().querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Patrick, Sam"))!.click();
+    expect(othersNow().open).toBe(true);
+    withText(d.querySelector(".confirm")!, "Add anyway")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "patrick-sam", chat: "cht_p" }));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")!.textContent).toContain("@patrick-samPatrick, SamReaches Patrick and Sam"));
+
+    // Just you and this Mac: no one else to reach, so no question.
+    [...othersNow().querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Just you"))!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "just-you", chat: "cht_me" }));
+  });
+
   it("renames an added agent inline", async () => {
     bots = { "codex-bot": "cht_c" };
-    chatList = { state: "ready", chats: [{ uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"] }] };
+    chatList = { state: "ready", chats: [{ uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] }] };
     const { d } = await openAddAgent();
     withText(d, "@codex-bot")!.click();
     const field = byLabel(d, "New name for @codex-bot") as HTMLInputElement;
@@ -265,7 +311,7 @@ describe("toolbar", () => {
   });
 
   it("ignores a second pick while the first is saving", async () => {
-    chatList = { state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You"] }, { uid: "cht_2", name: "Grok", members: ["You"] }] };
+    chatList = { state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You"], kind: "agent", people: [] }, { uid: "cht_2", name: "Grok", members: ["You"], kind: "agent", people: [] }] };
     const { d } = await openAddAgent();
     const [one, two] = d.querySelectorAll<HTMLElement>(".chat-picks .pick");
     one.click();
@@ -284,7 +330,7 @@ describe("toolbar", () => {
     const { d } = await openAddAgent();
     expect(d.querySelector(".chat-picks")).toBeNull();
     expect(d.querySelector("[role=status]")!.textContent).toContain(words);
-    chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"] }] };
+    chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }] };
     withText(d, "Try again")!.click();
     await vi.waitFor(() => expect(d.querySelectorAll(".chat-picks .pick").length).toBe(1));
   });
