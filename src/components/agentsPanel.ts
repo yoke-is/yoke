@@ -119,12 +119,16 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
 
-/** The name, a button that renames it: the Concierge's name is the project's, any other agent's its own. */
+/**
+ * The name, a button that renames it: a name kept in Yoke (the Concierge's is
+ * the project's, any other agent's its own); kitchen's name stays in the tooltip.
+ */
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
-  if (state.role === "guest") return h("span", { class: "name" }, shown);
+  const kitchen = shown === cook ? "" : `kitchen name: ${cook}`;
+  if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   const b = button(shown, () => startRename(p, cook, shown, sous), "name");
-  b.setAttribute("title", sous || shown === cook ? "Rename" : `Rename (kitchen name: ${cook})`);
+  b.setAttribute("title", kitchen ? `Rename (${kitchen})` : "Rename");
   return b;
 }
 

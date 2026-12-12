@@ -71,6 +71,25 @@ describe("agents panel", () => {
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
+  it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
+    call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
+    const el = await panel();
+    expect(row(el, "app").querySelector("button.name")!.getAttribute("title")).toBe("Rename");
+    click(row(el, "app").querySelector("button.name"));
+    const form = (await panel()).querySelector<HTMLFormElement>("form.agent-rename")!;
+    form.querySelector("input")!.value = "Builder";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_agent_alias", { id: "p", cook: "app", alias: "Builder" }));
+    const after = await panel();
+    expect(row(after, "Builder").querySelector("button.name")!.getAttribute("title")).toBe("Rename (kitchen name: app)");
+    expect(row(after, "Concierge").querySelector("button.name")!.getAttribute("title")).toBe("Rename (kitchen name: sous)");
+    app.state.role = "guest";
+    expect(row(await panel(), "Builder").querySelector("span.name")!.getAttribute("title")).toBe("kitchen name: app");
+    app.state.role = "host";
+    (await import("../agents")).agents.aliases = {};
+    call.mockImplementation(async () => null);
+  });
+
   it("renames the Concierge from its row, as the project's Concierge", async () => {
     app.state.projects = [p];
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_chief" ? { ...p, chief: "AD" } : null));

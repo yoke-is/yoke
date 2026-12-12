@@ -153,7 +153,8 @@ function paint() {
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? agentTone(a) : "idle"}`;
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", {}, agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id])));
+  const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `kitchen name: ${live.cook}` }, shown));
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
