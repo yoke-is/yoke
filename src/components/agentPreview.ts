@@ -21,7 +21,7 @@ let timer = 0;
 /** At most this many peeks at once: each is a process, or an ssh round trip for another Mac. */
 export const MAX_PEEKS = 4;
 /** Failed peeks in a row before the lines go: old lines must not look live. */
-const STALE_AFTER = 2;
+export const STALE_AFTER = 2;
 const FAILING_MS = 30_000;
 
 const keyOf = (project: string, cook: string) => `${project}\u0000${cook}`;
@@ -87,6 +87,7 @@ export async function pollPreviews() {
 
 async function read(project: string, cook: string) {
   const k = keyOf(project, cook);
+  const wasFailing = previewFailing(project, cook);
   peeking.add(k);
   askedAt.set(k, Date.now());
   let lines: string[];
@@ -106,9 +107,12 @@ async function read(project: string, cook: string) {
   const before = previewOf(project, cook);
   const els = [...document.querySelectorAll<HTMLElement>(".preview[data-cook]")].filter((el) => el.dataset.project === project && el.dataset.cook === cook);
   // Forgotten while the peek ran: nothing to keep it for.
-  if (!els.length || lines.join("\n") === before.join("\n")) return;
-  shown.set(k, lines);
-  // The row's ticket line gives way to a preview, and comes back without one.
-  if (!before.length !== !lines.length) return render();
+  if (!els.length) return;
+  const same = lines.join("\n") === before.join("\n");
+  if (!same) shown.set(k, lines);
+  // The row's ticket line gives way to a preview and comes back without one, and its hint
+  // says whether the screen can be read.
+  if (!before.length !== !lines.length || previewFailing(project, cook) !== wasFailing) return render();
+  if (same) return;
   for (const el of els) paint(el, lines);
 }
