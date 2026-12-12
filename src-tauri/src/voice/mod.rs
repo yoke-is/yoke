@@ -11,6 +11,7 @@ pub mod dsp;
 pub mod engine;
 pub mod model;
 pub mod permission;
+pub mod speaker;
 pub mod timeline;
 pub mod transcribe;
 
