@@ -154,6 +154,7 @@ describe("a narrow card", () => {
       const row = getComputedStyle(el.querySelector<HTMLElement>(".card .s")!);
       expect(row.flexWrap).toBe("wrap");
       expect(row.overflow).not.toBe("hidden");
+      expect([...el.querySelectorAll(".card .s > *")].map((c) => getComputedStyle(c).whiteSpace)).toEqual(["nowrap", "nowrap"]);
     } finally {
       style.remove();
       el.remove();
@@ -404,16 +405,16 @@ describe("the host's card panel and moves", () => {
   });
 
   it.each([
-    ["an open blocker", "in_progress", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
-    ["an open blocker", "backlog", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
-    ["a stalled label", "in_progress", { labels: ["stalled"] }, /Stalled/],
-  ])("refuses to move a card held in Blocked by %s to %s, and says why", async (_why, to, over, reason) => {
+    ["an open blocker", "in_progress", "In progress", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["an open blocker", "backlog", "Backlog", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["a stalled label", "in_progress", "In progress", { labels: ["stalled"] }, /Stalled/],
+  ])("refuses to move a card held in Blocked by %s to %s, and says why", async (_why, to, title, over, reason) => {
     const blocker = { ...task, id: "yoke-1", title: "Relay", status: "in_progress" };
     const { el, writes, tell } = setup("open", over, [blocker]);
     await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] [data-bead="yoke-5si.6"]')).not.toBeNull());
     drag(el, to);
     await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toMatch(reason));
-    expect(el.querySelector(".board-toast")!.textContent).toMatch(/Can't move yoke-5si\.6 to (In progress|Backlog)/);
+    expect(el.querySelector(".board-toast")!.textContent).toContain(`Can't move yoke-5si.6 to ${title}:`);
     expect(writes).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
   });
