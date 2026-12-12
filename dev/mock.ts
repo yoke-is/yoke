@@ -170,6 +170,8 @@ const find = (id: unknown) => load().find((p) => p.id === id);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
+// `?voice=notyou`: every judged segment scores as someone else's voice, so Speak holds it.
+const VOICEPRINT_KEY = "yoke-mock-voiceprint";
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
@@ -184,7 +186,12 @@ mockIPC(async (cmd, args) => {
       case "voice_start":
         if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);
-        voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        voiceTimers = replayed
+          ? []
+          : (voiceEvents as { t: number; type: string }[]).map((e) => {
+              const ev = params.get("voice") === "notyou" && e.type === "partial" ? { ...e, voice: { score: 0.12, matched: false } } : e;
+              return window.setTimeout(() => void emit("voice://event", ev), e.t);
+            });
         replayed = true;
         return "MacBook Pro Microphone";
       case "voice_stop":
@@ -192,6 +199,17 @@ mockIPC(async (cmd, args) => {
         voiceTimers = [];
         void emit("voice://event", { type: "final", text: "" });
         return "";
+      case "voice_voiceprint":
+        return JSON.parse(localStorage.getItem(VOICEPRINT_KEY) ?? "null");
+      case "voice_enroll": {
+        await new Promise((r) => setTimeout(r, 3000));
+        const print = { enrolled_at: Math.floor(Date.now() / 1000) };
+        localStorage.setItem(VOICEPRINT_KEY, JSON.stringify(print));
+        return print;
+      }
+      case "voice_forget":
+        localStorage.removeItem(VOICEPRINT_KEY);
+        return null;
       default:
         return null;
     }

@@ -168,8 +168,9 @@ async fn voice_start(app: AppHandle, state: State<'_, Arc<VoiceState>>) -> Resul
 /// The words of a transcription event with the text replacements applied.
 fn rewrite(ev: VoiceEvent, table: &mut crate::replacements::Live) -> VoiceEvent {
     match ev {
-        VoiceEvent::Partial { text } => VoiceEvent::Partial {
+        VoiceEvent::Partial { text, voice } => VoiceEvent::Partial {
             text: table.apply(&text),
+            voice,
         },
         VoiceEvent::Interim { text } => VoiceEvent::Interim {
             text: table.apply(&text),
@@ -207,12 +208,20 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
         &crate::store::Store::default_dir(),
     ));
     let sink: engine::Sink = Arc::new(move |ev| {
-        if sink_live.load(Ordering::SeqCst) {
+        if sink_live.load(Ordering::SeqCst) && !hidden_while_enrolling(&ev) {
             let ev = rewrite(ev, &mut replace.lock().unwrap_or_else(|e| e.into_inner()));
             emit(&sink_app, UiEvent::Voice(ev))
         }
     });
-    let mut pipeline = Pipeline::new(&paths, decoder, sink).map_err(|m| err("model", m))?;
+    let checker: engine::Checker = Arc::new(|segment: &[f32]| {
+        speaker::check(
+            &crate::store::Store::default_dir(),
+            &model::default_root(),
+            segment,
+        )
+    });
+    let mut pipeline = Pipeline::with_checker(&paths, decoder, sink, Some(checker))
+        .map_err(|m| err("model", m))?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
     let capture = capture::Capture::start(frames_tx, move |message| {
@@ -284,6 +293,107 @@ fn stop(state: &VoiceState) -> Result<String, UiError> {
     // Whatever arrives after this belongs to no session the UI is waiting on.
     session.live.store(false, Ordering::SeqCst);
     result
+}
+
+/// Set while Settings records the owner's voice: the passage they read must never reach the
+/// draft of a Speak session that is listening at the same time.
+static ENROLLING: AtomicBool = AtomicBool::new(false);
+/// One recording at a time.
+static ENROLL_LOCK: Mutex<()> = Mutex::new(());
+/// The most an enrollment recording waits for enough speech.
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn hidden_while_enrolling(ev: &VoiceEvent) -> bool {
+    ENROLLING.load(Ordering::SeqCst)
+        && matches!(ev, VoiceEvent::Partial { .. } | VoiceEvent::Interim { .. })
+}
+
+/// Clears [`ENROLLING`] however the recording ends.
+struct Enrolling;
+
+impl Enrolling {
+    fn start() -> Self {
+        ENROLLING.store(true, Ordering::SeqCst);
+        Enrolling
+    }
+}
+
+impl Drop for Enrolling {
+    fn drop(&mut self) {
+        ENROLLING.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceprintInfo {
+    /// Unix seconds.
+    enrolled_at: u64,
+}
+
+/// The saved voiceprint, or null when the owner hasn't recorded one.
+#[tauri::command]
+fn voice_voiceprint() -> Option<VoiceprintInfo> {
+    speaker::current(&crate::store::Store::default_dir()).map(|vp| VoiceprintInfo {
+        enrolled_at: vp.enrolled_at,
+    })
+}
+
+/// Record the owner reading aloud until there is enough speech, then save their voiceprint.
+#[tauri::command]
+async fn voice_enroll() -> Result<VoiceprintInfo, UiError> {
+    tauri::async_runtime::spawn_blocking(enroll)
+        .await
+        .map_err(|e| err("failed", e.to_string()))?
+}
+
+fn enroll() -> Result<VoiceprintInfo, UiError> {
+    let Ok(_one) = ENROLL_LOCK.try_lock() else {
+        return Err(err("busy", "Yoke is already recording your voice."));
+    };
+    mic_gate()?;
+    let models = model::default_root();
+    if !model::is_ready(&models) {
+        return Err(err(
+            "model",
+            "Turn on Speak or Push to talk once first, so Yoke has its speech model.",
+        ));
+    }
+    let paths = model::model_paths(&models);
+    speaker::ensure_model(&models).map_err(|m| err("model", m))?;
+    let extractor = speaker::shared_extractor(&models).map_err(|m| err("model", m))?;
+    let mut vad = transcribe::VadSession::new(&paths).map_err(|m| err("model", m))?;
+    let _enrolling = Enrolling::start();
+    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+    let capture = capture::Capture::start(tx, |m| eprintln!("yoke voice: enrollment: {m}"))
+        .map_err(|m| err("no-mic", m))?;
+    let deadline = Instant::now() + ENROLL_TIMEOUT;
+    let mut segments: Vec<Vec<f32>> = Vec::new();
+    while segments.iter().map(Vec::len).sum::<usize>() < speaker::ENROLL_SPEECH_SAMPLES {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(frame) => segments.extend(vad.accept(&frame)),
+            Err(_) => break,
+        }
+    }
+    capture.stop();
+    segments.extend(vad.finalize());
+    let enrolled_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let vp = speaker::voiceprint_from(&segments, |s| extractor.embed(s), enrolled_at)
+        .map_err(|m| err("enroll", m))?;
+    speaker::save(&crate::store::Store::default_dir(), &vp).map_err(|m| err("failed", m))?;
+    speaker::set_current(Some(vp));
+    Ok(VoiceprintInfo { enrolled_at })
+}
+
+/// Delete the owner's voiceprint: Speak goes back to sending every voice.
+#[tauri::command]
+fn voice_forget() -> Result<(), UiError> {
+    speaker::forget(&crate::store::Store::default_dir()).map_err(|m| err("failed", m))?;
+    speaker::set_current(None);
+    Ok(())
 }
 
 /// Open System Settings at Privacy & Security > Microphone.
@@ -401,7 +511,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_start,
         voice_stop,
         voice_open_settings,
-        voice_log
+        voice_log,
+        voice_voiceprint,
+        voice_enroll,
+        voice_forget
     ]
 }
 
@@ -431,12 +544,14 @@ mod tests {
         assert_eq!(
             rewrite(
                 VoiceEvent::Partial {
-                    text: said("Ask Drodeo.")
+                    text: said("Ask Drodeo."),
+                    voice: Some(speaker::verdict(0.2)),
                 },
                 &mut table
             ),
             VoiceEvent::Partial {
-                text: said("Ask DROdio.")
+                text: said("Ask DROdio."),
+                voice: Some(speaker::verdict(0.2)),
             }
         );
         assert_eq!(
@@ -464,6 +579,43 @@ mod tests {
         assert_eq!(
             rewrite(VoiceEvent::SpeechEnd, &mut table),
             VoiceEvent::SpeechEnd
+        );
+    }
+
+    #[test]
+    fn transcripts_are_hidden_only_while_enrolling() {
+        let partial = VoiceEvent::Partial {
+            text: "The quick brown fox".into(),
+            voice: None,
+        };
+        let interim = VoiceEvent::Interim { text: "The".into() };
+        assert!(!hidden_while_enrolling(&partial));
+        {
+            let _e = Enrolling::start();
+            assert!(hidden_while_enrolling(&partial));
+            assert!(hidden_while_enrolling(&interim));
+            assert!(!hidden_while_enrolling(&VoiceEvent::SpeechEnd));
+        }
+        assert!(!hidden_while_enrolling(&interim));
+    }
+
+    #[test]
+    fn a_partial_carries_its_voice_score_only_when_judged() {
+        let judged = serde_json::to_value(VoiceEvent::Partial {
+            text: "hi there".into(),
+            voice: Some(speaker::verdict(0.2)),
+        })
+        .unwrap();
+        assert_eq!(judged["voice"]["matched"], false);
+        assert!((judged["voice"]["score"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+        let unjudged = serde_json::to_value(VoiceEvent::Partial {
+            text: "hi".into(),
+            voice: None,
+        })
+        .unwrap();
+        assert_eq!(
+            unjudged,
+            serde_json::json!({ "type": "partial", "text": "hi" })
         );
     }
 

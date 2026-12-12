@@ -140,6 +140,9 @@ const GUEST_SAFE: &[&str] = &[
     "voice_stop",
     "voice_open_settings",
     "voice_log",
+    "voice_voiceprint",
+    "voice_enroll",
+    "voice_forget",
 ];
 
 fn guest_may(cmd: &str) -> bool {

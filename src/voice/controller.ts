@@ -74,6 +74,9 @@ export interface VoiceView {
   /** A pause won't send this draft, because a send failed and handed it back or the user was
    *  away a long time; only Send or more speech will. */
   pauseWontSend: boolean;
+  /** Speech Speak held because it wasn't in the owner's voice: the latest segment's words and
+   *  how many segments are held. Never sent; "It was me" moves the latest into the draft. */
+  held: { text: string; count: number } | null;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
 }
@@ -207,9 +210,11 @@ export const LOG_EVENTS = [
   "countdown-stale",
   "ptt-release",
   "ptt-held-short",
+  "held-not-you",
+  "held-claimed",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
-export const LOG_FIELDS = ["words", "ms"] as const;
+export const LOG_FIELDS = ["words", "ms", "score"] as const;
 export type LogData = Partial<Record<(typeof LOG_FIELDS)[number], number>>;
 
 export function joinTranscript(draft: string, text: string): string {
@@ -265,6 +270,7 @@ export class VoiceController {
       muted: false,
       background: false,
       notice: null,
+      held: null,
       starting: false,
       listening: false,
       speaking: false,
@@ -355,6 +361,7 @@ export class VoiceController {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.notice = null;
+    this.s.held = null;
     this.roomReplies = [];
     this.s.mode = mode;
     this.command = null;
@@ -410,6 +417,25 @@ export class VoiceController {
     void this.doSend();
   }
 
+  /** "It was me": the latest held words go into the draft, where they wait for Send. */
+  claimHeld(): void {
+    const held = this.s.held;
+    if (!held) return;
+    this.s.held = null;
+    this.log("held-claimed");
+    this.s.draft = joinTranscript(this.s.draft, held.text);
+    this.utteranceFrom = null;
+    this.s.pauseWontSend = true;
+    this.o.onDraftReplaced?.(this.s.draft);
+    this.changed();
+  }
+
+  dismissHeld(): void {
+    if (!this.s.held) return;
+    this.s.held = null;
+    this.changed();
+  }
+
   /**
    * For a composer switching to another conversation: close the mic, wait for the words
    * still being transcribed, then return the draft and clear it, so nothing said for one
@@ -437,6 +463,8 @@ export class VoiceController {
     }
     const draft = this.s.draft;
     this.s.draft = "";
+    // Held words were heard in the old conversation.
+    this.s.held = null;
     this.utteranceFrom = null;
     this.lastGestureAt = null;
     this.command = null;
@@ -582,8 +610,15 @@ export class VoiceController {
         this.s.interim = e.text.trim();
         break;
       case "partial":
-        this.log("partial", { words: wordCount(e.text) });
+        this.log("partial", { words: wordCount(e.text), ...(e.voice ? { score: Math.round(e.voice.score * 100) } : {}) });
         this.s.interim = "";
+        // Not the owner's voice: Speak keeps it out of the draft. Push to talk takes it, since
+        // holding the key says who is talking.
+        if (this.s.mode === "speak" && e.voice && !e.voice.matched) {
+          this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
+          this.s.held = { text: e.text.trim(), count: (this.s.held?.count ?? 0) + 1 };
+          break;
+        }
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
