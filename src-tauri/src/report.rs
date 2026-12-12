@@ -1,6 +1,6 @@
 //! "Report a problem": a ticket to yoke.is/support, optionally with diagnostics (version, OS and recent log
 //! lines with secrets removed). The app writes no log file, so stderr is teed into an in-memory ring at
-//! startup. The user sees the exact diagnostics text before sending, and the frontend sends back that text.
+//! startup (and written to the log file, see `applog`). The user sees the exact diagnostics text before sending, and the frontend sends back that text.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -41,9 +41,30 @@ impl Ring {
 }
 
 static RING: Ring = Ring::new();
+/// The stderr this process started with, which the tee forwards to.
+static TERMINAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2);
 
+/// A logged line: kept in the ring and written to the log file.
 pub fn record(line: &str) {
     RING.push(line);
+    crate::applog::write(line);
+}
+
+/// A line for the ring only (one the log file already has, or gets another way).
+pub fn keep(line: &str) {
+    RING.push(line);
+}
+
+/// Text for the terminal Yoke was started from, past the tee.
+pub fn to_terminal(text: &str) {
+    // SAFETY: writing a valid buffer to an fd this process holds open.
+    unsafe {
+        libc::write(
+            TERMINAL.load(std::sync::atomic::Ordering::Relaxed),
+            text.as_ptr().cast(),
+            text.len(),
+        )
+    };
 }
 
 fn recent() -> Vec<String> {
@@ -69,6 +90,7 @@ pub fn capture_stderr() {
             return;
         }
         libc::close(fds[1]);
+        TERMINAL.store(original, std::sync::atomic::Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut out = std::fs::File::from_raw_fd(original);
         std::thread::spawn(move || {
