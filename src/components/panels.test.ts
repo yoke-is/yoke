@@ -89,7 +89,7 @@ describe("agents panel", () => {
     autoRetire.idleSince.get("p:rev")!.seen = Date.now();
     el = await panel();
     const arc = row(el, "rev").querySelector(".mark .count .ring .arc")!.getAttribute("stroke-dasharray")!;
-    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(5.5 / 120, 3);
+    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
     // The time shows on hover, in the name line's own grid cell so the row keeps its height.
@@ -122,10 +122,10 @@ describe("agents panel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("draws the ring gray, with no dot, shrinking as time runs out and gone at zero", async () => {
+  it("draws the ring gray, with no dot, shrinking as time runs out to an 8% floor, and gone at zero", async () => {
     const { countdownRing } = await import("./agentsPanel");
     const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
-    expect([len(1), len(0.5), len(0.01)]).toEqual([64.4, 32.2, 0.64]);
+    expect([len(1), len(0.5), len(0.1), len(0.08), len(0.01), len(0.0001)]).toEqual([64.4, 32.2, 6.44, 5.15, 5.15, 5.15]);
     expect(countdownRing(0.5).querySelector(".dot")).toBeNull();
     expect(countdownRing(0).querySelector("svg")).toBeNull();
   });
