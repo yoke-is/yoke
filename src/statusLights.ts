@@ -28,9 +28,9 @@ async function readAll() {
         try {
           publish(await call<KitchenStatus>("kitchen_status", { id: p.id }));
         } catch (e) {
-          // A failed read shows only where nothing better is known.
+          // A failed read shows only where nothing better is known, or where the host is gone.
           const had = state.status.get(p.id);
-          if (!had || had === "loading" || "kind" in had) state.status.set(p.id, e as UiError);
+          if (!had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) state.status.set(p.id, e as UiError);
         } finally {
           reading.delete(p.id);
         }
