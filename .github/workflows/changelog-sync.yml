@@ -81,6 +81,8 @@ jobs:
     name: Send release dates to the changelog
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - name: Send each release's published date
         env:
@@ -92,9 +94,10 @@ jobs:
             echo "::notice::Release dates not sent: repo secret CHANGELOG_TOKEN not set."
             exit 0
           fi
+          # The newest 100, which is also the most yoke.is takes in one post; older ones were sent before.
           body="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '{releases: [.[] | select((.draft or .prerelease) | not) | select(.tag_name | test("^v[0-9]+(\\.[0-9]+)*$")) | {tag: .tag_name, published: .published_at}]}')"
           echo "$body"
-          curl -sS --fail-with-body --retry 3 --max-time 30 -X POST https://yoke.is/api/changelog/releases \
+          curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 -X POST https://yoke.is/api/changelog/releases \
             -H "authorization: Bearer $CHANGELOG_TOKEN" -H "content-type: application/json" \
             -H "user-agent: yoke-changelog-sync" --data-binary "$body"
