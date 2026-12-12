@@ -303,6 +303,9 @@ describe("notFiled", () => {
       expect(check(answered(text, "Done.")), text).toBe(true);
     }
   });
+  it("is satisfied by a bead that cites the message, though no reply names it", () => {
+    expect(notFiled(turns(answered(ask, "Done: the board now pages."))[0], ["yoke-7k2"], ["yoke-7k2"])).toBe(false);
+  });
   it("skips bot exchanges", () => {
     const t = turns([{ type: "bot", id: "b", at: 1, alias: "grok", role: "me", from: "", text: ask }])[0];
     expect(notFiled(t, [])).toBe(false);
