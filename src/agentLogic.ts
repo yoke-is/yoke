@@ -115,7 +115,7 @@ export function workingLine(a: AgentState, tickets: Record<string, string> | und
 
 /** A bead id the board knows, at the very start of a ticket ("yoke-131: …"); null otherwise. */
 export function leadingBead(text: string | undefined, known: ReadonlySet<string>): string | null {
-  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.[0-9])/.exec(text ?? "");
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.\S)/.exec(text ?? "");
   return m && known.has(m[1]) ? m[1] : null;
 }
 
@@ -139,7 +139,8 @@ export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updat
     if (b.status !== "in_progress" || !b.assignee) continue;
     const at = Date.parse(b.updated_at ?? "") || 0;
     const seen = last.get(b.assignee);
-    // Ties go to the lower id, so the pill doesn't depend on list order.
+    // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
+    // a missing or unreadable time counts as oldest.
     if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
   }
   return new Map([...last].map(([who, b]) => [who, b.id]));
