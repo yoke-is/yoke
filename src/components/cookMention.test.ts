@@ -57,8 +57,10 @@ describe("@ a cook", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask @codex-1 how it's going" });
     // Nothing to say: nothing sent.
     const sends = call.mock.calls.filter(([c]) => c === "chat_send").length;
-    expect(await m.sendMessage(p as never, "  @codex-1 ")).toBe(false);
-    expect(m.chat.sendError.get("p")).toBe("Say something after @codex-1.");
+    for (const bare of ["  @codex-1 ", "@Codex-1", "@codex-1.", "@codex-1:\n"]) {
+      expect(await m.sendMessage(p as never, bare)).toBe(false);
+      expect(m.chat.sendError.get("p")).toBe("Say something after @codex-1.");
+    }
     expect(call.mock.calls.filter(([c]) => c === "chat_send").length).toBe(sends);
     // The Concierge is reached by its own name, never as a cook.
     await m.sendMessage(p as never, "@sous hi");

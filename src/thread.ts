@@ -149,8 +149,8 @@ export interface Mentionable {
 /** Where a message goes. */
 export type Target =
   | { kind: "kitchen"; project: string; label: string }
-  /** One of `here`'s cooks, by its kitchen name. */
-  | { kind: "cook"; project: string; cook: string; label: string }
+  /** One of `here`'s cooks, by its kitchen name; `body` is the text after the leading @name. */
+  | { kind: "cook"; project: string; cook: string; label: string; body: string }
   /** A Plow-chat bot; `body` is the text without the leading @alias. */
   | { kind: "bot"; alias: string; body: string }
   /** `@grok…` with no such bot configured. */
@@ -197,11 +197,12 @@ const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
   const known = mentionables(projects, here);
-  const lead = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text)?.[1].toLowerCase();
+  const leadMatch = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text);
+  const lead = leadMatch?.[1].toLowerCase();
   if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
     const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
-    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label };
+    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length).trim() };
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
