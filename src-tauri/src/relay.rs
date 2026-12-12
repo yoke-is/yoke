@@ -33,13 +33,40 @@ pub fn base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
 }
 
-/// Whether the relay answers at all, so room controls show only when they can work: any
-/// HTTP status counts; a name that doesn't resolve, a refused connection or a timeout doesn't.
+/// Room protocol versions this app speaks; the relay names its own in `GET /api/health`.
+const PROTOCOLS: &[u64] = &[1];
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether the relay can serve this app's rooms, so room controls show only when they can work:
+/// `GET {base}/api/health` must answer 200 with `{"service": "yoke-relay", "protocol": N}` for a
+/// protocol in `PROTOCOLS`. Any other status, body or transport failure means unavailable.
 pub fn answers(base: &str) -> bool {
+    healthy(base, HEALTH_TIMEOUT)
+}
+
+fn healthy(base: &str, timeout: Duration) -> bool {
+    // No redirects: the configured relay itself must answer.
     let probe = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(5))
+        .timeout(timeout)
+        .redirects(0)
         .build();
-    matches!(probe.get(base).call(), Ok(_) | Err(ureq::Error::Status(..)))
+    let Ok(r) = probe
+        .get(&format!("{}/api/health", base.trim_end_matches('/')))
+        .call()
+    else {
+        return false;
+    };
+    if r.status() != 200 {
+        return false;
+    }
+    let body = std::io::Read::take(r.into_reader(), 64 * 1024);
+    let Ok(v) = serde_json::from_reader::<_, serde_json::Value>(body) else {
+        return false;
+    };
+    v["service"] == "yoke-relay"
+        && v["protocol"]
+            .as_u64()
+            .is_some_and(|p| PROTOCOLS.contains(&p))
 }
 
 fn agent() -> ureq::Agent {
@@ -450,20 +477,127 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    #[test]
-    fn answers_means_any_http_reply_and_nothing_else() {
+    /// A one-request HTTP stand-in that answers with `reply`; yields the request line it got.
+    fn reply_once(reply: String) -> (String, mpsc::Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let up = format!("http://{}", l.local_addr().unwrap());
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut tcp, _) = l.accept().unwrap();
-            let _ = std::io::Read::read(&mut tcp, &mut [0; 1024]);
-            std::io::Write::write_all(
-                &mut tcp,
-                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n",
-            )
-            .unwrap();
+            let mut buf = [0; 1024];
+            let n = std::io::Read::read(&mut tcp, &mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let _ = tx.send(req.lines().next().unwrap_or_default().to_string());
+            let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
         });
-        assert!(answers(&up), "a 404 is still an answer");
+        (base, rx)
+    }
+
+    fn json_reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn answers_on_a_healthy_relay_of_a_supported_protocol() {
+        let (base, rx) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":1}"#,
+        ));
+        assert!(answers(&base));
+        assert_eq!(rx.recv().unwrap(), "GET /api/health HTTP/1.1");
+    }
+
+    #[test]
+    fn a_trailing_slash_on_the_base_still_finds_the_health_path() {
+        let (base, rx) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":1}"#,
+        ));
+        assert!(answers(&format!("{base}/")));
+        assert_eq!(rx.recv().unwrap(), "GET /api/health HTTP/1.1");
+    }
+
+    #[test]
+    fn error_statuses_are_unavailable() {
+        for status in [
+            "201 Created",
+            "204 No Content",
+            "404 Not Found",
+            "401 Unauthorized",
+            "500 Internal Server Error",
+        ] {
+            let (base, _rx) = reply_once(json_reply(
+                status,
+                r#"{"service":"yoke-relay","protocol":1}"#,
+            ));
+            assert!(!answers(&base), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_body_is_unavailable() {
+        for body in [
+            "",
+            "<html>ok</html>",
+            "{}",
+            r#"{"error":"not_found"}"#,
+            r#"{"service":"yoke-relay"}"#,
+            r#"{"service":"yoke-relay","protocol":"1"}"#,
+            r#"{"service":"something-else","protocol":1}"#,
+            r#"{"protocol":1}"#,
+        ] {
+            let (base, _rx) = reply_once(json_reply("200 OK", body));
+            assert!(!answers(&base), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn an_unsupported_protocol_is_unavailable() {
+        let (base, _rx) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":99}"#,
+        ));
+        assert!(!answers(&base));
+    }
+
+    #[test]
+    fn a_redirect_is_unavailable_even_to_a_healthy_relay() {
+        let (healthy_base, _h) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":1}"#,
+        ));
+        let (base, _rx) = reply_once(format!(
+            "HTTP/1.1 302 Found\r\nlocation: {healthy_base}/api/health\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ));
+        assert!(!answers(&base));
+    }
+
+    #[test]
+    fn a_relay_that_never_replies_is_unavailable() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (release, held) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (_tcp, _) = l.accept().unwrap();
+            let _ = held.recv();
+        });
+        let (done, answered) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(healthy(&base, Duration::from_millis(300)));
+        });
+        assert_eq!(
+            answered.recv_timeout(Duration::from_secs(10)),
+            Ok(false),
+            "the probe gives up on its own timeout"
+        );
+        drop(release);
+    }
+
+    #[test]
+    fn nothing_listening_or_no_such_name_is_unavailable() {
         let closed = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
