@@ -365,3 +365,20 @@ describe("a composer that listens only while on the page (yoke-1x6)", () => {
   });
 });
 
+
+describe("the composer in a narrow window", () => {
+  it("wraps its bottom row inside the box, and tightens the mode buttons when the box is narrow", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/voice.css`, "utf8");
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    const { vc } = await mount("send");
+    expect(getComputedStyle(vc.el.querySelector<HTMLElement>(".vc-row")!).flexWrap).toBe("wrap");
+    // happy-dom doesn't evaluate container queries; check the rule is there.
+    expect(css).toMatch(/\.vc-box \{[^}]*container-type: inline-size/);
+    expect(css).toMatch(/@container \(max-width: 300px\) \{[^@]*\.vc-modes button \{ padding: 4px 6px;/);
+    style.remove();
+    vc.el.remove();
+  });
+});
