@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod agents;
+pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
