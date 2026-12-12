@@ -29,6 +29,8 @@ document.addEventListener(
   "keydown",
   (e) => {
     if (e.key !== "Escape" || !open) return;
+    // Escape in Add agent's rename field cancels the rename, not the dialog.
+    if (e.target instanceof HTMLElement && e.target.matches("input.rename")) return;
     e.preventDefault();
     closeDialog();
   },
@@ -67,6 +69,7 @@ function botsForm(): HTMLElement {
   let listed: Listed = null;
   let showManual = false;
   let renaming = "";
+  let saving = false;
   let note = "";
 
   const chatName = (uid: string) => (listed?.state === "ready" ? listed.chats.find((c) => c.uid === uid)?.name : undefined);
@@ -76,7 +79,7 @@ function botsForm(): HTMLElement {
     return h("li", {}, label, h("span", { class: "chat-name" }, chatName(uid) ?? ""), button("Remove", () => void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`), "danger"));
   };
   const renameField = (alias: string) => {
-    const input = h("input", { value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" });
+    const input = h("input", { class: "rename", value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" });
     let done = false;
     const commit = () => {
       if (done) return;
@@ -86,8 +89,19 @@ function botsForm(): HTMLElement {
       if (!to || to === alias) return draw();
       void save(() => call("rename_bot_alias", { from: alias, to }), `Renamed @${alias} to @${to}.`);
     };
-    input.addEventListener("keydown", (e) => e.key === "Enter" && (e.preventDefault(), commit()));
-    input.addEventListener("blur", commit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        done = true;
+        renaming = "";
+        draw();
+      }
+    });
+    // A field taken away with the dialog saves nothing.
+    input.addEventListener("blur", () => input.isConnected && commit());
     queueMicrotask(() => input.isConnected && (input.focus(), input.select()));
     return input;
   };
@@ -95,7 +109,7 @@ function botsForm(): HTMLElement {
     const row = button(
       [h("span", { class: "chat-name" }, c.name), h("span", { class: "members" }, c.members.join(", ")), h("span", { class: "state" }, addedAs ? `Added as @${addedAs}` : "Add")],
       () => {
-        if (addedAs || !bots) return;
+        if (addedAs || !bots || saving) return;
         const alias = deriveAlias(c.name, Object.keys(bots.aliases));
         void save(() => call("set_bot_alias", { alias, chat: c.uid }), `Added @${alias}. Click its name below to rename it.`);
       },
@@ -155,6 +169,7 @@ function botsForm(): HTMLElement {
     draw();
   };
   const save = async (f: () => Promise<unknown>, done: string) => {
+    saving = true;
     try {
       await f();
       note = done;
@@ -165,6 +180,7 @@ function botsForm(): HTMLElement {
       return false;
     } finally {
       await load();
+      saving = false;
     }
   };
   manual.addEventListener("submit", (e) => {
