@@ -252,25 +252,35 @@ fn tap_installed(dir: &Path) -> bool {
     .unwrap_or(false)
 }
 
-/// Rewrite Yoke's tap when it predates the current `tap_command` (an older one shared one temp
-/// file across every run). Someone's own status line is left alone. Best effort.
+/// The tap as Yoke first installed it: `$$` inside the quotes, so every run shared one
+/// temp file named `.yoke-usage.$$.tmp`.
+fn first_tap_command(dir: &Path) -> String {
+    let q = |p: PathBuf| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+    let (out, tmp) = (q(dir.join(USAGE)), q(dir.join(".yoke-usage.$$.tmp")));
+    format!("t={tmp}; cat > \"$t\"; if grep -q '\"rate_limits\"' \"$t\"; then mv -f \"$t\" {out}; else rm -f \"$t\"; fi")
+}
+
+/// Replace exactly that first tap with the current one, once. Any other status line, and a
+/// `settings.json` that is a symlink, are left alone. Best effort.
 fn refresh_tap(dir: &Path) {
     let path = dir.join("settings.json");
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return;
+    }
     let Ok(Some(mut s)) = read_json::<Value>(&path) else {
         return;
     };
-    let want = tap_command(dir);
-    match s["statusLine"]["command"].as_str() {
-        Some(c) if c.contains(USAGE) && c != want => {
-            s["statusLine"]["command"] = Value::from(want);
-            if let Err(e) = write_json(&path, &s) {
-                eprintln!(
-                    "yoke: can't update the usage tap in {}: {e}",
-                    path.display()
-                );
-            }
+    if s["statusLine"]["command"].as_str() == Some(first_tap_command(dir).as_str()) {
+        s["statusLine"]["command"] = Value::from(tap_command(dir));
+        if let Err(e) = write_json(&path, &s) {
+            eprintln!(
+                "yoke: can't update the usage tap in {}: {e}",
+                path.display()
+            );
         }
-        _ => {}
     }
 }
 
@@ -618,10 +628,10 @@ mod tests {
                 ["statusLine"]["command"]
                 .clone()
         };
-        // The tap before each run got its own temp file: `$$` inside the quotes.
-        let old = format!(
-            "cat > '{d}/.yoke-usage.$$.tmp'; mv -f '{d}/.yoke-usage.$$.tmp' '{d}/yoke-usage.json'",
-            d = dir.display()
+        let old = first_tap_command(dir);
+        assert!(
+            old.contains(".yoke-usage.$$.tmp'"),
+            "the shared temp file this replaces"
         );
         std::fs::write(
             &settings,
@@ -634,6 +644,23 @@ mod tests {
         let kept: Value =
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark", "other settings are kept");
+        let current = std::fs::read(&settings).unwrap();
+        list(&s).unwrap();
+        assert_eq!(
+            std::fs::read(&settings).unwrap(),
+            current,
+            "a current tap is left as is"
+        );
+
+        let custom = format!("my-wrapper {}", dir.join(USAGE).display());
+        let theirs = serde_json::json!({"statusLine": {"command": custom}});
+        std::fs::write(&settings, theirs.to_string()).unwrap();
+        list(&s).unwrap();
+        assert_eq!(
+            command(),
+            Value::from(custom),
+            "a status line that reads the file is kept"
+        );
 
         std::fs::write(
             &settings,
