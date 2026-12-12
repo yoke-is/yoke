@@ -36,7 +36,8 @@ type Bridge = Arc<KitchenBridge>;
 type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
-/// A guest's window never offers them, and here they are refused outright.
+/// A guest's window never offers them, and `guest_may` refuses them: they aren't in GUEST_SAFE.
+#[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "add_project",
     "rename_project",
@@ -73,6 +74,60 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
 ];
+
+/// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
+/// listed is refused, so a new command is host-only until it is classified here.
+const GUEST_SAFE: &[&str] = &[
+    // Signing in, the relay and the room the guest joined.
+    "relay_up",
+    "auth_person",
+    "auth_sign_in",
+    "auth_sign_out",
+    "auth_cancel_sign_in",
+    "auth_manage_team",
+    "app_mode",
+    "choose_host",
+    "guest_join",
+    "guest_view",
+    "guest_leave",
+    "guest_dismiss",
+    // These answer a guest from the joined room, not from the host's tools.
+    "list_projects",
+    "kitchen_status",
+    "has_beads",
+    "beads_list",
+    "chat_history",
+    "chat_send",
+    "chat_poll",
+    "agent_aliases",
+    // This Mac's own window, settings, logs, updates and dictation.
+    "chat_record",
+    "set_badge",
+    "notify",
+    "open_url",
+    "get_settings",
+    "set_guidelines",
+    "set_auto_update",
+    "app_version",
+    "report_preview",
+    "report_send",
+    "log_ui",
+    "update_schedule",
+    "update_check",
+    "update_restart",
+    "whats_new",
+    "whats_new_seen",
+    "voice_status",
+    "voice_prepare",
+    "voice_start",
+    "voice_stop",
+    "voice_open_settings",
+    "voice_log",
+];
+
+fn guest_may(cmd: &str) -> bool {
+    GUEST_SAFE.contains(&cmd)
+}
 
 /// A guest's answers come from the joined room, never from tools.
 fn from_room<T>(r: Result<T, String>) -> R<T> {
@@ -1016,7 +1071,7 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
-            if modes.mode() != guest::Mode::Host && HOST_ONLY.contains(&invoke.message.command()) {
+            if modes.mode() != guest::Mode::Host && !guest_may(invoke.message.command()) {
                 invoke.resolver.reject(UiError {
                     kind: "host_only".into(),
                     message: "Only the host's Mac can do that.".into(),
@@ -1035,7 +1090,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{team_url, HOST_ONLY};
+    use super::{guest_may, team_url, GUEST_SAFE, HOST_ONLY};
 
     #[test]
     fn manage_team_opens_the_account_portal_of_the_same_instance() {
@@ -1059,6 +1114,44 @@ mod tests {
             super::ui_line(&"e".repeat(5000)).len(),
             "yoke ui: ".len() + 2000
         );
+    }
+
+    /// Command names in a `generate_handler![…]` list in `src`, without their module paths.
+    fn handled(src: &str) -> Vec<&str> {
+        let list = &src[src.find("generate_handler![").expect("handler list") + 18..];
+        list[..list.find(']').unwrap()]
+            .split(',')
+            .map(|c| c.trim().rsplit("::").next().unwrap())
+            .filter(|c| !c.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn every_command_is_either_host_only_or_guest_safe() {
+        let mut cmds = handled(include_str!("lib.rs"));
+        cmds.extend(handled(include_str!("voice/mod.rs")));
+        for cmd in &cmds {
+            assert!(
+                HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
+                "{cmd} must be in exactly one of HOST_ONLY and GUEST_SAFE"
+            );
+        }
+        for listed in HOST_ONLY.iter().chain(GUEST_SAFE) {
+            assert!(
+                cmds.contains(listed),
+                "{listed} is listed but not a command"
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_may_only_run_what_is_listed_guest_safe() {
+        for cmd in ["bead_write", "bead_set_priority", "bead_show", "agent_type"] {
+            assert!(!guest_may(cmd), "{cmd}");
+        }
+        assert!(!guest_may("a_command_nobody_classified"));
+        assert!(guest_may("chat_send"));
+        assert!(guest_may("guest_join"));
     }
 
     #[test]
