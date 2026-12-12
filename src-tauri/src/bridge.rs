@@ -141,8 +141,6 @@ pub struct Sent {
     pub ticket: String,
 }
 
-/// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
-/// function so routing (e.g. "most available") can change in one place.
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 fn cancel_notice(id: &str, text: &str) -> String {
@@ -162,6 +160,8 @@ fn cancel_notice(id: &str, text: &str) -> String {
     )
 }
 
+/// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
+/// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
     (&project.kitchen, "sous")
 }
