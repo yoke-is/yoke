@@ -70,6 +70,8 @@ sha2 = "0.10"
 minisign-verify = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Dock banners whose clicks come back (attention.rs).
+mac-notification-sys = "0.6"
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
 objc2-av-foundation = { version = "0.3", optional = true, default-features = false, features = [
