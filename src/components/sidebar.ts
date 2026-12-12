@@ -74,11 +74,13 @@ function subtitle(p: Project): string {
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,
- *  Escape leaves both as they were. */
-function renameForm(p: Project): HTMLElement {
+ *  Escape leaves both as they were. With `withSubtitle` false (a row that shows no subtitle),
+ *  only the name is offered and the subtitle is kept. */
+export function renameForm(p: Project, withSubtitle = true): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
   const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
-  const form = h("form", { class: "proj rename" }, h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)), input, sub, h("button", { type: "submit", hidden: "" }));
+  const mono = withSubtitle ? h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)) : null;
+  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, h("button", { type: "submit", hidden: "" }));
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
