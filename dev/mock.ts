@@ -63,6 +63,7 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+  { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock" },
 ];
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -81,6 +82,9 @@ const seed: Project[] = [
   // ?shared: a project added before each got its own kitchen, still on Yoke's.
   ...(params.has("shared") ? [{ id: "01SEEDSHARED", name: "DROdio", folder: "/Users/me/Projects/drodio-website", kitchen: { host: "local", name: "yoke" } }] : []),
 ];
+// `?shared`: a second project run by the same kitchen as Yoke, with nothing blocked on its board.
+const SHARED = "01SEEDSHARED";
+if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
 type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean };
 const actions: MockAction[] = [];
@@ -286,7 +290,9 @@ mockIPC(async (cmd, args) => {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
       const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend }));
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name)) };
+      // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
+      const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
@@ -325,6 +331,7 @@ mockIPC(async (cmd, args) => {
     }
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+      if (a.id === SHARED) return [];
       return (await beads()).map((b) => {
         const x = b as Record<string, unknown>;
         return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
