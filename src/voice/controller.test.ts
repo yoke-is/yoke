@@ -294,8 +294,8 @@ describe("hands-free sends (yoke-07q)", () => {
       const { fb, sent, advance } = await setup("speak");
       fb.emit({ type: "partial", text });
       fb.emit({ type: "speech-end" });
-      // A trailing "that" reads as unfinished, so it waits longer.
-      advance(60_000);
+      // Each ends on a sentence mark: 3 s, a trailing "that" included.
+      advance(3_100);
       expect(sent).toEqual([text]);
     }
   });

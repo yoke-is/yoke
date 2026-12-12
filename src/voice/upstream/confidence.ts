@@ -67,6 +67,15 @@ const TRAILING_CONJUNCTIONS = new Set([
 ]);
 
 /**
+ * The narrow set that can't end a sentence even with a stop on it: unlike the lists around it,
+ * no "Turn it on.", "Can you do that?" or "Is this right?" ends on one of these.
+ */
+const NEVER_ENDS_A_SENTENCE = new Set([
+  "and", "but", "or", "nor", "because", "although", "though", "whereas", "unless", "if", "than",
+  "whether", "the", "a", "an", "um", "uh", "erm", "er", "ah", "hmm", "hm", "mm", "mmm",
+]);
+
+/**
  * Hesitation noise. Weaker than a dangling conjunction: "add a login button, um" is a complete
  * instruction followed by a noise, so it earns `low` (a longer look) rather than `verylow`.
  */
@@ -191,11 +200,10 @@ export function confidence(transcript: string): Confidence {
   const endsWithQuestionMark = /[?？]$/.test(trimmed);
 
   // A sentence mark at the end outweighs a splice earlier in the text: the last sentence is
-  // finished. Not when a dangling word or a filler sits right before the mark ("…, and.",
+  // finished. Not when a word that can't end a sentence sits right before the mark ("…, and.",
   // "… um."): transcribers put stops at pauses, and that tail is still unfinished. An ellipsis is
   // a trail-off, not a mark.
-  const tailDangles = TRAILING_CONJUNCTIONS.has(last) || TRAILING_FILLERS.has(last);
-  if (hasTerminal && !MID_CLAUSE_PUNCTUATION.test(trimmed) && !tailDangles) return "high";
+  if (hasTerminal && !MID_CLAUSE_PUNCTUATION.test(trimmed) && !NEVER_ENDS_A_SENTENCE.has(last)) return "high";
 
   // verylow: mid-clause (even with a stop on the end, "let's deploy it, and.") or spliced.
   if (endsMidClause(trimmed)) return "verylow";
