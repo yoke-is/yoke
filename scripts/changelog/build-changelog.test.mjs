@@ -109,7 +109,9 @@ describe("leak", () => {
     expect([...ids]).toEqual(["yoke-xlr.34", "yoke-dqq", "bd-a3f8.2"]);
     for (const summary of ["Closes Yoke-DQQ", "Fixes yoke-xlr.34", "See bd-a3f8.2"]) expect(leak(e(summary), ids)).toBe("a bead id");
     expect(leak(e("Works in the yoke-app window"), ids)).toBeNull();
-    expect([...beadIds([c({ subject: "x", body: "", files: ["docs/yoke-abcdef-notes.md"] })])]).toEqual(["yoke-abcdef"]);
+    expect([...beadIds([c({ subject: "x", body: "", files: ["src/yoke-server.ts"] })])]).toEqual([]);
+    expect(leak(e("Fixes bd-2fa"), none)).toBe("a bead id");
+    expect(leak(e("Closes yoke-xyz"), none)).toBeNull();   // a letters-only id no commit named: left to the prompt
   });
 });
 
