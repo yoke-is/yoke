@@ -257,7 +257,10 @@ mockIPC(async (cmd, args) => {
     case "chat_send": {
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: to?.chief || to?.name || "?", ...(context ? { context } : {}) };
+      // A cook answers under its name, like the Concierge.
+      const cook = a.cook as string | undefined;
+      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
       record(a.id, e);
