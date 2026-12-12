@@ -74,8 +74,7 @@ export async function loadBeadIds(projectId: string) {
   }
   loadingBeads.add(projectId);
   try {
-    const first = !chat.blocked.has(projectId);
-    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId })) || first) render();
+    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
     /* no beads (yet): replies show plain ids */
   } finally {
