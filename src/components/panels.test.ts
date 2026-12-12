@@ -93,23 +93,25 @@ describe("agents panel", () => {
     }
   });
 
-  it("reads the bead list once on first view, and again for each new brief after that", async () => {
-    let release = () => {};
-    const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list").length;
-    call.mockImplementation(async (cmd: unknown) => (cmd === "beads_list" ? new Promise((r) => (release = () => r([]))) : null));
+  it("reads the bead list again for each new brief, even after a failed read", async () => {
+    const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list" && (c[1] as { id: string }).id === "fresh").length;
+    call.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "beads_list") throw { kind: "failed", message: "bd: locked" };
+      return null;
+    });
     try {
       const { agents } = await import("../agents");
-      agents.briefs.set("p", { tickets: {}, last_reports: {} });
-      await panel();
-      await panel();
-      expect(lists()).toBe(1);
-      release();
-      await vi.waitFor(async () => expect((await import("../chat")).beadsSettled("p")).toBe(true));
-      await panel();
-      expect(lists()).toBe(1);
-      agents.briefs.set("p", { tickets: { t1: "yoke-1: new" }, last_reports: {} });
-      await panel();
-      expect(lists()).toBe(2);
+      const q = { ...p, id: "fresh" };
+      app.state.status.set("fresh", app.state.status.get("p"));
+      agents.briefs.set("fresh", { tickets: {}, last_reports: {} });
+      (await import("./agentsPanel")).agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBeGreaterThan(0));
+      const before = lists();
+      (await import("./agentsPanel")).agentsPanel(q as never);
+      expect(lists()).toBe(before);
+      agents.briefs.set("fresh", { tickets: { t1: "yoke-1: new" }, last_reports: {} });
+      (await import("./agentsPanel")).agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBe(before + 1));
     } finally {
       call.mockImplementation(async () => null);
     }
