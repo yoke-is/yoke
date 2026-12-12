@@ -87,7 +87,7 @@ export interface Kind {
   mono: string;
 }
 
-const KINDS: Record<KindKey, { label: string; mono: string }> = {
+export const KINDS: Record<KindKey, { label: string; mono: string }> = {
   claude: { label: "Claude Code", mono: "Cl" },
   codex: { label: "Codex", mono: "Cx" },
   gemini: { label: "Gemini", mono: "Ge" },
