@@ -54,7 +54,8 @@ describe("route", () => {
   it("sends a message that starts with a cook's name to that cook, ahead of a bot with the same name", () => {
     const cooks = [{ name: "codex-1", label: "Builder" }, { name: "grok", label: "grok" }];
     const bots = { aliases: { grok: "cht_x" }, plow_home: null };
-    expect(route("@codex-1 fix the test", yoke, all, bots, cooks)).toEqual({ kind: "cook", project: "Y", cook: "codex-1", label: "Builder" });
+    expect(route("@codex-1 fix the test", yoke, all, bots, cooks)).toEqual({ kind: "cook", project: "Y", cook: "codex-1", label: "Builder", body: "fix the test" });
+    expect(route("@codex-1:\n", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", body: ":" });
     expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
     expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
     // Only mentioned along the way: the Concierge gets it.
