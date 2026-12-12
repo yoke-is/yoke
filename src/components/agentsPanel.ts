@@ -57,7 +57,10 @@ function row(p: Project, a: AgentState): HTMLElement {
   const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  const hover = retire?.classList.contains("retire")
+  // The hover actions share the name's cell and are opaque, so a row being renamed shows none:
+  // they would cover the box, and a click on them would end the rename.
+  const renaming = editing?.project === p.id && editing.cook === a.name;
+  const hover = !renaming && retire?.classList.contains("retire")
     ? h(
         "span",
         { class: "hover-acts" },
