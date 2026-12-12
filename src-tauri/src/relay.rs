@@ -512,6 +512,24 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn only_yokes_relays_and_the_configured_one_are_trusted() {
+        let base = "http://127.0.0.1:8787";
+        for (relay, ok) in [
+            ("https://yoke.is", true),
+            ("HTTPS://YOKE.IS/", true),
+            ("https://relay-staging.yoke.is", true),
+            ("http://127.0.0.1:8787/", true),
+            ("https://yoke.is.evil.example", false),
+            ("https://evil.example/yoke.is", false),
+            ("https://evilyoke.is", false),
+            ("http://yoke.is", false),
+            ("http://127.0.0.1:9999", false),
+        ] {
+            assert_eq!(trusted(relay, base), ok, "{relay}");
+        }
+    }
+
+    #[test]
     fn answers_means_any_http_reply_and_nothing_else() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let up = format!("http://{}", l.local_addr().unwrap());

@@ -1610,15 +1610,6 @@ mod tests {
         .unwrap();
         assert!(err.contains("evil.example"), "{err}");
         assert!(!asked.load(Ordering::SeqCst), "no token was fetched");
-        assert!(crate::relay::trusted("https://yoke.is/", "https://x.test"));
-        assert!(crate::relay::trusted(
-            "http://127.0.0.1:8787",
-            "http://127.0.0.1:8787"
-        ));
-        assert!(!crate::relay::trusted(
-            "https://yoke.is.evil.example",
-            "https://x.test"
-        ));
     }
 
     #[test]
@@ -1626,6 +1617,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // `pair` saves a room on https://relay.test, which isn't one of Yoke's relays.
         let _ = pair(d.path());
+        let saved = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        assert!(!crate::relay::trusted(
+            &saved.j.relay,
+            &crate::relay::base()
+        ));
         let g = Guest::new(d.path().join("guest"));
         g.start(Arc::new(|| {}));
         assert!(g.view().is_none(), "no connection, so no token sent");
