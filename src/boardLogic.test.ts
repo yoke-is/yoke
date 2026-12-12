@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, toggleFilter, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, toggleFilter, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -70,11 +70,32 @@ describe("buildBoard", () => {
     const e = m.epics[0];
     expect([e.done, e.total, e.blocked, e.working]).toEqual([1, 4, 1, 1]);
     expect(e.line).toBe("1 of 4 done, 1 blocked");
-    expect(e.segments).toEqual(["done", "working", "blocked", "todo"]);
     expect(m.columns.backlog.map((b) => b.id).sort()).toEqual(["e-1.4", "t-9"]);
     expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-1.3"]);
     expect(m.columns.in_progress.map((b) => b.id)).toEqual(["e-1.2"]);
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
+  });
+
+  it("draws an epic's strip as a mini board: a bar per task, grouped by column in board order", () => {
+    const strip = (kids: Partial<Bead>[]) =>
+      buildBoard([bead("e", { issue_type: "epic" }), ...kids.map((k, i) => bead(`e.${i}`, { parent: "e", ...k }))], null).epics[0].strip;
+    expect(strip([{ status: "closed" }, {}, { status: "in_progress" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
+      { column: "backlog", bars: 1 },
+      { column: "blocked", bars: 1 },
+      { column: "in_progress", bars: 1 },
+      { column: "done", bars: 2 },
+    ]);
+    // A column with no tasks keeps its place, so the board renders a placeholder there.
+    expect(strip([{ status: "closed" }]).map((g) => g.bars)).toEqual([0, 0, 0, 1]);
+  });
+
+  it("colours each status: backlog gray, blocked red, in progress green, done black", () => {
+    expect(STATUS_COLOR).toEqual({
+      backlog: "var(--idle, #a8a69f)",
+      blocked: "var(--bad, #a61b1b)",
+      in_progress: "var(--ok, #2f9e5b)",
+      done: "var(--ink, #15140f)",
+    });
   });
 
   it("filters the columns to one epic's children", () => {

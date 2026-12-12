@@ -132,7 +132,7 @@ describe("toolbar", () => {
     const toggle = bar.querySelector("h1 + .view-toggle")!;
     const [chat, board] = toggle.querySelectorAll("button");
     expect([chat.title, await drawn(chat, "MessageSquare"), chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "true"]);
-    expect([board.title, await drawn(board, "Kanban"), board.textContent]).toEqual(["Board", true, ""]);
+    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, ""]);
     board.click();
     expect(app.setView).toHaveBeenCalledWith("board");
   });
