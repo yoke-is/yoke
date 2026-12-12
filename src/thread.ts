@@ -229,11 +229,6 @@ function eventKey(e: ChatEvent): string {
   return `sent|${e.id}`;
 }
 
-/**
- * The thread after a poll: the backend's snapshot, plus lines shown here that
- * it doesn't have (recorded while it ran, or never saved). `grew`: the result
- * differs in length from what was shown.
- */
 /** A reply that begins with this is the agent saying the message it answers was room
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
@@ -247,6 +242,11 @@ export function newRoomConversations(polled: ChatEvent[], shown: ChatEvent[] | u
   return shown ? polled.filter((e) => e.type === "reply" && e.is_final && !had.has(eventKey(e)) && isRoomConversation(e.text)).length : 0;
 }
 
+/**
+ * The thread after a poll: the backend's snapshot, plus lines shown here that
+ * it doesn't have (recorded while it ran, or never saved). `grew`: the result
+ * differs in length from what was shown.
+ */
 export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: ChatEvent[]; grew: boolean } {
   // Counted, not a set: two bot lines can share a key (same exchange, same ms).
   const have = new Map<string, number>();

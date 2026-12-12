@@ -6,7 +6,7 @@ import { chat } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
-import type { ChatEvent } from "./thread";
+import { newRoomConversations, type ChatEvent } from "./thread";
 
 export interface Member {
   id: string;
@@ -65,7 +65,9 @@ async function load(id: string) {
 export function watchRooms() {
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
-    chat.threads.set(id, await call<ChatEvent[]>("chat_history", { id }));
+    const history = await call<ChatEvent[]>("chat_history", { id });
+    for (let n = newRoomConversations(history, chat.threads.get(id)); n > 0; n--) chat.onRoomConversation?.(id);
+    chat.threads.set(id, history);
     await load(id);
   });
 }
