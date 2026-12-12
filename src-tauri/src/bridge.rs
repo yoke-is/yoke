@@ -1482,7 +1482,10 @@ printf '\036' >> {log}
 case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo {status} ;;
-  hire) case "$*" in *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;; esac ;;
+  hire) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
+      *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   peek) case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;

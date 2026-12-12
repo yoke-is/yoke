@@ -77,8 +77,10 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop_child(&mut self.child);
+        if let Some(t) = self.token.as_mut() {
+            t.clear();
+        }
     }
 }
 
@@ -196,18 +198,27 @@ fn find_url(text: &str, prefix: &str) -> Option<String> {
     (url.len() > prefix.len()).then_some(url)
 }
 
-/// The token `claude setup-token` printed, if it has: the run of token characters after
-/// `sk-ant-`, up to the text that follows it ("Store this token…"), with line wrapping removed.
+/// The token `claude setup-token` printed, once it is whole: the `sk-ant-oat…` run of token
+/// characters, with line wrapping removed, up to the "Store this token" line that follows it.
+/// Without that line the token may still be arriving, so nothing is taken.
 pub fn claude_token(screen: &str) -> Option<String> {
     let flat: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
-    let start = flat.find("sk-ant-")?;
+    let start = flat.find("sk-ant-oat")?;
     let rest = &flat[start..];
-    let end = rest.find("Storethistoken").unwrap_or(rest.len());
-    let tok: String = rest[..end]
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    (tok.len() >= 40).then_some(tok)
+    let tok = &rest[..rest.find("Storethistoken")?];
+    let whole = (40..=400).contains(&tok.len())
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    whole.then(|| tok.to_string())
+}
+
+/// Stop the CLI and anything it started: it leads its own process group (`setsid`).
+fn stop_child(child: &mut Child) {
+    // SAFETY: signalling the process group the child leads; a stale id only fails.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Codex's device sign-in: its link and the one-time code to enter there.
@@ -256,7 +267,10 @@ fn resolve(program: &str, path: &str) -> Option<PathBuf> {
 
 /// The sign-in's environment: Yoke's own minus anything that would pick a login for the CLI,
 /// with `extra` on top.
-fn signin_env(extra: Vec<(String, String)>) -> Vec<(String, String)> {
+fn signin_env(
+    base: impl Iterator<Item = (String, String)>,
+    extra: Vec<(String, String)>,
+) -> Vec<(String, String)> {
     const PICKS_LOGIN: &[&str] = &[
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
@@ -264,7 +278,7 @@ fn signin_env(extra: Vec<(String, String)>) -> Vec<(String, String)> {
         "CODEX_HOME",
         "PATH",
     ];
-    let mut env: Vec<(String, String)> = std::env::vars()
+    let mut env: Vec<(String, String)> = base
         .filter(|(k, _)| {
             !k.starts_with("CLAUDE")
                 && !k.starts_with("KITCHEN_")
@@ -335,7 +349,12 @@ pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
         extra.push(("CODEX_HOME".into(), dir_s));
         &["login", "--device-auth"]
     };
-    let (child, master) = match spawn_pty(&exe.to_string_lossy(), args, &signin_env(extra), &dir) {
+    let (child, master) = match spawn_pty(
+        &exe.to_string_lossy(),
+        args,
+        &signin_env(std::env::vars(), extra),
+        &dir,
+    ) {
         Ok(x) => x,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -345,9 +364,17 @@ pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
             ));
         }
     };
+    let (mut child, master) = (child, master);
+    let mut reader = match master.try_clone() {
+        Ok(r) => r,
+        Err(e) => {
+            stop_child(&mut child);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
     let out = Arc::new(Mutex::new(Vec::new()));
     let sink = out.clone();
-    let mut reader = master.try_clone()?;
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         while let Ok(n) = reader.read(&mut buf) {
@@ -398,7 +425,8 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
     }
     let provider = s.provider.clone();
     let fail = |s: &mut Session, message: &str| {
-        let _ = s.child.kill();
+        stop_child(&mut s.child);
+        s.token = None;
         let end = Signin::Failed {
             provider: s.provider.clone(),
             message: message.into(),
@@ -406,20 +434,20 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
         s.end = Some(end.clone());
         end
     };
-    if s.token.is_some() || s.named {
-        return Ok(Signin::NeedsName { provider });
-    }
     if s.started.elapsed() > LIMIT {
         return Ok(fail(
             s,
             "The sign-in timed out. Start it again when you're ready.",
         ));
     }
+    if s.token.is_some() || s.named {
+        return Ok(Signin::NeedsName { provider });
+    }
     let screen = screen_text(&s.out.lock().unwrap_or_else(|e| e.into_inner()));
     let exited = s.child.try_wait()?;
     if provider == "claude" {
         if let Some(tok) = claude_token(&screen) {
-            let _ = s.child.kill();
+            stop_child(&mut s.child);
             s.out.lock().unwrap_or_else(|e| e.into_inner()).fill(0);
             return Ok(match folder_email(&s.dir) {
                 Some(email) => finish(store, s, &email, Some(&tok), Some(email.clone())),
@@ -478,7 +506,7 @@ fn finish(
         if let Some(tok) = token {
             account_launch::store_token(&s.id, label, tok)?;
         }
-        accounts::add_signed_in(
+        let added = accounts::add_signed_in(
             store,
             &s.id,
             &s.provider,
@@ -486,7 +514,11 @@ fn finish(
             &s.dir.to_string_lossy(),
             email,
             token.is_some(),
-        )
+        );
+        if added.is_err() && token.is_some() {
+            account_launch::delete_token(&s.id);
+        }
+        added
     })();
     let end = match saved {
         Ok(account) => {
@@ -567,6 +599,27 @@ mod tests {
     const DONE: &str = "\u{2713} Long-lived authentication token created successfully!\n\nYour OAuth token (valid for 1 year):\n\nsk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdEfGhIjKlMn\nOpQrSt-uvw\n\nStore this token securely. You won't be able to see it again.\n\nUse this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>\n";
 
     #[test]
+    fn the_cli_gets_no_key_token_or_folder_that_would_pick_its_login() {
+        let base = [
+            ("ANTHROPIC_API_KEY", "k"),
+            ("ANTHROPIC_AUTH_TOKEN", "t"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "o"),
+            ("CLAUDE_CONFIG_DIR", "/c"),
+            ("OPENAI_API_KEY", "k"),
+            ("CODEX_HOME", "/x"),
+            ("KITCHEN_AGENT", "eng"),
+            ("PATH", "/old"),
+            ("HOME", "/Users/me"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = signin_env(base.into_iter(), vec![("PATH".into(), "/new".into())]);
+        assert_eq!(
+            env,
+            [("HOME", "/Users/me"), ("PATH", "/new")].map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+    }
+
+    #[test]
     fn the_token_is_read_whole_even_when_wrapped() {
         assert_eq!(
             claude_token(DONE).as_deref(),
@@ -574,6 +627,14 @@ mod tests {
         );
         assert_eq!(claude_token("Paste code here if prompted >"), None);
         assert_eq!(claude_token("export CLAUDE_CODE_OAUTH_TOKEN=<token>"), None);
+        // Still arriving: no "Store this token" yet.
+        let cut = &DONE[..DONE.find("OpQrSt-uvw").unwrap()];
+        assert_eq!(claude_token(cut), None);
+        // Changed wording after the token: nothing rather than a token with words in it.
+        assert_eq!(
+            claude_token(&DONE.replace("Store this token", "Keep this token")),
+            None
+        );
     }
 
     #[test]
@@ -622,7 +683,6 @@ mod tests {
             "codex",
             "#!/bin/sh\nprintf '1. Open this link\\n   https://auth.openai.com/codex/device\\n2. Enter this one-time code\\n   ABCD-12345\\n'\nread x\n: > \"$CODEX_HOME/auth.json\"\n",
         );
-        std::env::set_var("ANTHROPIC_API_KEY", "sk-api-must-not-reach-the-cli");
         let path = format!("{}:/usr/bin:/bin", bin.display());
 
         start(&store, "claude", &path).unwrap();
@@ -687,7 +747,6 @@ mod tests {
             Path::new(&account.dir).exists(),
             "a saved account's folder stays"
         );
-        std::env::remove_var("ANTHROPIC_API_KEY");
     }
 
     #[test]
