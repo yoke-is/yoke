@@ -78,7 +78,22 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
-.thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 0 8px; }
+.thread-box { flex: 1; min-height: 0; display: flex; }
+/* The prompt rail stands in for the scrollbar. */
+.thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
+.thread::-webkit-scrollbar { display: none; }
+.rail { position: relative; flex: 0 0 16px; margin-right: 4px; touch-action: none; user-select: none; }
+.rail-line { position: absolute; inset: 0 7px; width: 2px; border-radius: 3px; background: var(--rule); transition: inset 0.12s, width 0.12s; }
+.rail:hover .rail-line, .rail.scrub .rail-line { inset: 0 3px; width: 10px; background: var(--side-sel); }
+.rail-line i { position: absolute; left: 50%; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); transform: translate(-50%, -50%); pointer-events: none; }
+.rail-line i.cluster { width: 7px; height: 7px; }
+.rail-line i.cur { width: 8px; height: 8px; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); }
+.rail-labels { position: absolute; right: 18px; top: 0; bottom: 0; pointer-events: none; visibility: hidden; }
+.rail:hover .rail-labels, .rail.scrub .rail-labels { visibility: visible; }
+.rail-labels span { position: absolute; right: 0; transform: translateY(-50%); max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--muted); background: rgba(255, 255, 255, 0.92); padding: 0 4px; border-radius: 3px; }
+.rail-card { position: absolute; right: 22px; width: 260px; z-index: 5; padding: 9px 12px; border-radius: 9px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); pointer-events: none; }
+.rail-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
+.rail-meta { margin-top: 4px; color: var(--faint); font-size: 11px; }
 .col { width: min(680px, 100% - 64px); margin-inline: auto; }
 .facts { display: grid; grid-template-columns: 120px 1fr; gap: 8px 16px; margin: 0; font-size: 13.5px; }
 .facts dt { color: var(--faint); }

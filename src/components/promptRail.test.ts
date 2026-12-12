@@ -1,0 +1,150 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it } from "vitest";
+import { ago, currentPrompt, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+
+describe("dot placement", () => {
+  it("places each prompt by its share of the thread, on a rail the view's height", () => {
+    expect(placeDots([0, 1000, 3000], 4000, 400)).toEqual([
+      { y: 0, first: 0, last: 0 },
+      { y: 100, first: 1, last: 1 },
+      { y: 300, first: 2, last: 2 },
+    ]);
+  });
+
+  it("merges dots nearer than 6 px into one cluster", () => {
+    // 0, 5, 10.5, 12.5 px: the first two merge; 10.5 is 10.5 px from the cluster's dot.
+    expect(placeDots([0, 50, 105, 125], 4000, 400)).toEqual([
+      { y: 0, first: 0, last: 1 },
+      { y: 10.5, first: 2, last: 3 },
+    ]);
+  });
+
+  it("keeps 150 prompts on the rail, every dot at least 6 px from the next", () => {
+    const tops = Array.from({ length: 150 }, (_, i) => i * 300);
+    const dots = placeDots(tops, 150 * 300, 600);
+    expect(dots[0].first).toBe(0);
+    expect(dots[dots.length - 1].last).toBe(149);
+    for (let i = 1; i < dots.length; i++) {
+      expect(dots[i].y - dots[i - 1].y).toBeGreaterThanOrEqual(6);
+      expect(dots[i].first).toBe(dots[i - 1].last + 1);
+    }
+    expect(dots.length).toBeLessThan(150);
+  });
+
+  it("the current prompt is the last above a third of the view, or the last shown at the end", () => {
+    const tops = [0, 500, 900, 1300];
+    expect(currentPrompt(tops, 0, 300, 2000)).toBe(0);
+    expect(currentPrompt(tops, 450, 300, 2000)).toBe(1);
+    expect(currentPrompt(tops, 1700, 300, 2000)).toBe(3);
+  });
+
+  it("says how long ago", () => {
+    expect(ago(10_000)).toBe("just now");
+    expect(ago(5 * 60_000)).toBe("5 min ago");
+    expect(ago(3 * 3_600_000)).toBe("3 h ago");
+    expect(ago(3 * 86_400_000)).toBe("3 d ago");
+  });
+});
+
+describe("the rail", () => {
+  let thread: HTMLElement;
+  let prompts: RailPrompt[];
+
+  // 100 prompts 400 px apart in a 40 000 px thread, seen 400 px at a time.
+  beforeEach(() => {
+    document.body.replaceChildren();
+    thread = document.createElement("div");
+    let top = 0;
+    Object.defineProperty(thread, "scrollHeight", { value: 40_000 });
+    Object.defineProperty(thread, "clientHeight", { value: 400 });
+    Object.defineProperty(thread, "scrollTop", { get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
+    prompts = Array.from({ length: 100 }, (_, i) => {
+      const el = document.createElement("div");
+      Object.defineProperty(el, "offsetTop", { value: i * 400 });
+      thread.append(el);
+      return { el, text: `prompt ${i}\nsecond line`, at: Date.now() - 120_000, who: i % 2 ? "You" : "Ada" };
+    });
+    document.body.append(thread);
+  });
+
+  const mount = () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    return r.el;
+  };
+  const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
+
+  it("draws a dot per prompt (or cluster) and fills the current one", () => {
+    const rail = mount();
+    const dots = rail.querySelectorAll<HTMLElement>(".rail-line i");
+    // 100 prompts 4 px apart on the rail: pairs merge into clusters.
+    expect(dots.length).toBe(50);
+    expect(rail.querySelectorAll(".rail-line i.cluster").length).toBe(50);
+    expect(rail.querySelector(".rail-line i.cur")).toBe(dots[0]);
+    thread.scrollTop = 20_000;
+    thread.dispatchEvent(new Event("scroll"));
+    expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+  });
+
+  it("jumps to the prompt nearest a click", () => {
+    const rail = mount();
+    pointer(rail, "pointerdown", 105);
+    pointer(rail, "pointerup", 105);
+    // The dot at 104 px is prompts 26–27; the jump puts 26 just under the top.
+    expect(thread.scrollTop).toBe(26 * 400 - 16);
+  });
+
+  it("scrubs the thread as the pointer drags, with the card on the nearest prompt", () => {
+    const rail = mount();
+    pointer(rail, "pointerdown", 0);
+    pointer(rail, "pointermove", 200);
+    expect(thread.scrollTop).toBe(20_000 - 16);
+    expect(rail.classList.contains("scrub")).toBe(true);
+    const card = rail.querySelector<HTMLElement>(".rail-card")!;
+    expect(card.hidden).toBe(false);
+    expect(card.textContent).toContain("prompt 50");
+    expect(card.textContent).toContain("Ada · 2 min ago");
+    pointer(rail, "pointermove", 300);
+    expect(thread.scrollTop).toBe(30_000 - 16);
+    pointer(rail, "pointerup", 300);
+    // A drag isn't also a click.
+    expect(thread.scrollTop).toBe(30_000 - 16);
+    expect(rail.classList.contains("scrub")).toBe(false);
+  });
+
+  it("a cancelled drag stops scrubbing", () => {
+    const rail = mount();
+    pointer(rail, "pointerdown", 0);
+    pointer(rail, "pointermove", 200);
+    pointer(rail, "pointercancel", 200);
+    expect(rail.classList.contains("scrub")).toBe(false);
+    pointer(rail, "pointermove", 300);
+    expect(thread.scrollTop).toBe(20_000 - 16);
+  });
+
+  it("Option+Up and Option+Down step through the prompts", () => {
+    mount();
+    const key = (k: string, target: EventTarget = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, altKey: true, bubbles: true }));
+    key("ArrowDown");
+    expect(thread.scrollTop).toBe(400 - 16);
+    key("ArrowDown");
+    expect(thread.scrollTop).toBe(800 - 16);
+    key("ArrowUp");
+    expect(thread.scrollTop).toBe(400 - 16);
+    key("ArrowUp");
+    expect(thread.scrollTop).toBe(0);
+    // Multi-line text in the composer keeps Option+arrow for the caret.
+    const field = document.createElement("textarea");
+    field.value = "one\ntwo";
+    document.body.append(field);
+    key("ArrowDown", field);
+    expect(thread.scrollTop).toBe(0);
+  });
+
+  it("stepTarget finds nothing past either end", () => {
+    const tops = [0, 400, 800];
+    expect(stepTarget(tops, 0, 400, 1200, -1)).toBe(-1);
+    expect(stepTarget(tops, 800, 400, 1200, 1)).toBe(-1);
+  });
+});
