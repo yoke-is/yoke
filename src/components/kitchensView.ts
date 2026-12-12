@@ -10,14 +10,15 @@ const EVERY_MS = 10_000;
 let cards: KitchenCard[] | null = null;
 let problem: string | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
-let reading = false;
+/** The session whose read is on its way, if any; a reopened view doesn't wait on an old one. */
+let reading: number | null = null;
 /** Bumped on leaving the view, so a read still on its way is dropped. */
 let session = 0;
 
 async function read() {
-  if (reading) return;
-  reading = true;
+  if (reading === session) return;
   const mine = session;
+  reading = mine;
   try {
     const next = await call<KitchenCard[]>("kitchens_overview");
     if (mine !== session) return;
@@ -32,7 +33,7 @@ async function read() {
     cards = null;
     problem = (e as UiError).message;
   } finally {
-    reading = false;
+    if (reading === mine) reading = null;
   }
   if (state.mode.kind === "kitchens") render();
   else stopKitchens();
