@@ -1,11 +1,9 @@
-// A copy button that appears on hover: a Lucide icon (ISC, see LICENSES/ISC-lucide.txt)
-// that flips to a check for a moment once the text is on the clipboard.
+// A copy button that appears on hover and flips to a check for a moment once the
+// text is on the clipboard.
+import { Check, Copy } from "lucide";
 import { stripRoomMarker } from "../thread";
+import { icon } from "./icons";
 
-const ICONS = {
-  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>',
-};
 export const COPIED_MS = 1500;
 
 /** A reply's Markdown source without the hidden `<!-- yoke:… -->` markers agents add. */
@@ -25,7 +23,7 @@ export function copyButton(text: () => string, label: string): HTMLButtonElement
     b.classList.toggle("copied", copied);
     b.setAttribute("aria-label", copied ? "Copied" : label);
     b.dataset.tip = copied ? "Copied" : "Copy";
-    b.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[copied ? "check" : "copy"]}</svg>`;
+    b.replaceChildren(icon(copied ? Check : Copy, 14));
   };
   show(false);
   b.addEventListener("click", (e) => {
