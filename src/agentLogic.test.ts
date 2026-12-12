@@ -136,11 +136,11 @@ describe("statusLight", () => {
   });
 
   it("is amber when a task needs the person, unless something is blocked", () => {
-    expect(statusLight([a("busy")], null, { needsYou: 1, inProgress: 2 })).toEqual({ color: "amber", why: "1 task needs you; 1 agent is working" });
-    expect(statusLight([a("idle")], null, { needsYou: 2, inProgress: 0 })?.why).toBe("2 tasks need you; no agent is working");
+    expect(statusLight([a("busy")], null, { needsYou: 1, inProgress: 2 })).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    expect(statusLight([a("idle")], null, { needsYou: 2, inProgress: 0 })?.why).toBe("2 items need you; no agent is working");
     expect(statusLight([a("busy")], null, { blockedTasks: 1, needsYou: 3 })?.color).toBe("red");
     expect(statusLight([a("busy", { reason: "permission prompt" })], null, { needsYou: 1 })?.color).toBe("red");
-    expect(statusLight(null, null, { needsYou: 1 })).toEqual({ color: "amber", why: "1 task needs you" });
+    expect(statusLight(null, null, { needsYou: 1 })).toEqual({ color: "amber", why: "1 item needs you" });
   });
 
   it("is green or gray from the project's own tasks in progress once its beads are read, not its kitchen's agents", () => {
@@ -153,8 +153,9 @@ describe("statusLight", () => {
       color: "green",
       why: "2 tasks are in progress; no agent is working in the yoke kitchen, which this project shares with DROdio",
     });
-    expect(statusLight(null, null, { inProgress: 1 })).toEqual({ color: "green", why: "1 task is in progress" });
-    expect(statusLight(null, null, { inProgress: 0 })).toEqual({ color: "gray", why: "Nothing is in progress" });
+    // Not before the kitchen answers: its status may yet be red.
+    expect(statusLight(null, null, { inProgress: 1 })).toBeNull();
+    expect(statusLight(null, null, { inProgress: 0 })).toBeNull();
     // Beads not read (or none to read): the agents decide, as before.
     expect(statusLight([a("busy")], null, { needsYou: 0 })?.color).toBe("green");
   });
@@ -164,8 +165,8 @@ describe("statusLight", () => {
     const css = readFileSync(new URL("./agents.css", import.meta.url), "utf8");
     const fill = (re: RegExp) => css.match(re)?.[1];
     for (const tone of ["ok", "idle", "blocked", "problem"] as const) {
-      const mark = tone === "idle" ? fill(/\.agent \.kind \{[^}]*color: (var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.${tone} \\.kind[^{]*\\{ color: (var\\(--\\w+\\))`));
-      const square = fill(new RegExp(`\\.proj \\.mono\\.${toneColor(tone)} \\{ background: (var\\(--\\w+\\))`));
+      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.${tone}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
+      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--\\w+\\))`));
       expect([tone, square]).toEqual([tone, mark]);
       expect(mark).toBeTruthy();
     }

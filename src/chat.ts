@@ -80,7 +80,7 @@ export async function loadBeadIds(projectId: string) {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
     // No beads (yet): replies show plain ids. Counts that can't be read again aren't shown.
-    if ([chat.blocked, chat.needsYou, chat.inProgress].map((m) => m.delete(projectId)).some(Boolean)) render();
+    if (forgetLightFacts(projectId)) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
@@ -102,6 +102,13 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
   return !same;
+}
+
+/** Drop the counts the project's status light reads; true if there were any. */
+function forgetLightFacts(projectId: string): boolean {
+  let had = false;
+  for (const m of [chat.blocked, chat.needsYou, chat.inProgress]) had = m.delete(projectId) || had;
+  return had;
 }
 
 /** Whether these counts differ from what the project's status light last read. */
