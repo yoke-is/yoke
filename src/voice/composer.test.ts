@@ -118,7 +118,8 @@ describe("Speak mode composer (yoke-07q)", () => {
       emit({ type: "speech-end" });
       expect(vc.controller.view().countdown).toMatchObject({ paused: true, remainingMs: 3_000 });
       text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-      expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+      vi.setSystemTime(Date.now() + 1_000);
+      expect(vc.controller.view().countdown).toMatchObject({ paused: true, remainingMs: 3_000 });
     } finally {
       vi.useRealTimers();
     }
