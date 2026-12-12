@@ -170,6 +170,22 @@ describe("agents panel", () => {
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
+  it("shows whose agent each one is under its name, and no line while the owner is unknown", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "DROdio", this_mac: false };
+    st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
+    const el = await panel();
+    const owner = (name: string) => row(el, name).querySelector(".owner");
+    expect(owner("Concierge")!.textContent).toBe("DROdio's agent");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("app")!.textContent).toBe("Dan Rodio's agent · this Mac");
+    expect(owner("rev")).toBeNull();
+    // Under the name, above what it's doing.
+    const kids = [...row(el, "app").children].map((c) => c.className);
+    expect(kids.indexOf("owner")).toBeGreaterThan(kids.indexOf("who"));
+    expect(kids.indexOf("owner")).toBeLessThan(kids.indexOf("now"));
+  });
+
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
     const el = await panel();

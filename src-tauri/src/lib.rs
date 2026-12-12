@@ -18,6 +18,7 @@ pub mod grok;
 pub mod guest;
 pub mod kitchens;
 pub mod links;
+pub mod owners;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
@@ -451,6 +452,7 @@ async fn remove_project(
         b.store().remove_project(&id)?;
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        let _ = owners::forget_project(b.store(), &id);
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -482,10 +484,9 @@ async fn kitchen_status(
         );
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(b.status(&b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let mut st = b.status(&b.store().get_project(&id)?)?;
+        owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
+        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
     })
     .await
 }
@@ -1172,14 +1173,20 @@ async fn agent_hire(
     account: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
-        Ok(agents::hire(
+        let hire = agents::hire(
             b,
             &b.store().get_project(&id)?,
             &name,
             &folder,
             &backend,
             account.as_deref(),
-        )?)
+        )?;
+        if hire == agents::Hire::Hired {
+            if let Some(who) = owners::current(b) {
+                owners::hired(b.store(), &id, &name, who)?;
+            }
+        }
+        Ok(hire)
     })
     .await
 }
