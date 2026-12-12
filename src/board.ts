@@ -102,6 +102,9 @@ class Board {
   private rankMenu: { id: string; top: number; left: number } | null = null;
   /** Epic ranks being written: shown over polls until the writes finish. */
   private pendingRanks = new Map<string, number | null>();
+  /** Rank batches run one after another; how many are queued or running. */
+  private rankQueue: Promise<unknown> = Promise.resolve();
+  private rankBatches = 0;
 
   constructor(
     readonly project: Project,
@@ -355,6 +358,8 @@ class Board {
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter);
     this.filter = model.filter;
+    // A closed epic shown as the filter isn't counted: #N is a place among open epics.
+    const open = model.epics.filter((e) => e.epic.status !== "closed").map((e) => e.epic.id);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
@@ -363,7 +368,7 @@ class Board {
         "div",
         { class: "board-main" },
         model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e, i) => this.epicCard(e, i)))
+          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id))))
           : null,
         h(
           "div",
@@ -541,22 +546,34 @@ class Board {
     this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.writeRanks(undoRankWrites(writes, before)));
   }
 
-  /** Show `writes` at once, store them one by one, then read back what bd has. */
-  private async writeRanks(writes: RankWrite[]): Promise<boolean> {
-    const set = () => (this.beads = this.beads?.map((b) => this.withPending(b)));
+  /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
+   *  moves land in order. A batch that fails partway puts back what it wrote. Once none is
+   *  left, the board reads what bd has. */
+  private writeRanks(writes: RankWrite[]): Promise<boolean> {
+    const before = new Map((this.beads ?? []).map((b) => [b.id, b.rank ?? null]));
     for (const w of writes) this.pendingRanks.set(w.id, w.rank);
-    set();
+    this.beads = this.beads?.map((b) => this.withPending(b));
     this.render();
-    let ok = true;
-    for (const w of writes) {
-      if ((await this.write(w.id, { kind: "rank", rank: w.rank })) === null) {
-        ok = false;
-        break;
+    this.rankBatches += 1;
+    const run = async () => {
+      const done: RankWrite[] = [];
+      for (const w of writes) {
+        if ((await this.write(w.id, { kind: "rank", rank: w.rank })) === null) {
+          for (const u of undoRankWrites(done, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
+          return false;
+        }
+        done.push(w);
       }
-    }
-    for (const w of writes) if (this.pendingRanks.get(w.id) === w.rank) this.pendingRanks.delete(w.id);
-    this.reread();
-    return ok;
+      return true;
+    };
+    const result = this.rankQueue.then(run);
+    this.rankQueue = result.finally(() => {
+      this.rankBatches -= 1;
+      if (this.rankBatches > 0) return;
+      this.pendingRanks.clear();
+      this.reread();
+    });
+    return result;
   }
 
   /** Press on an epic: past a few pixels it is lifted and dropped between the others. */
@@ -591,22 +608,28 @@ class Board {
       }).length;
       mark(to);
     };
-    const up = () => {
+    /** Ends the drag either way; only a drop (not a cancelled gesture) moves the epic. */
+    const end = (drop: boolean) => {
       window.removeEventListener("pointermove", moveAt, true);
       window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
       if (!ghost) return;
       ghost.remove();
       card.classList.remove("lifted");
       document.documentElement.classList.remove("yk-card-drag");
       mark(-1);
+      if (!drop) return;
       // The click this drag ends in would toggle the filter.
       const stop = (c: Event) => c.stopPropagation();
       window.addEventListener("click", stop, { capture: true, once: true });
       setTimeout(() => window.removeEventListener("click", stop, true), 0);
       if (to >= 0) void this.rerank(epic.id, to);
     };
+    const up = () => end(true);
+    const cancel = () => end(false);
     window.addEventListener("pointermove", moveAt, true);
     window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
