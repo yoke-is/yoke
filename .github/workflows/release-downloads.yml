@@ -8,7 +8,7 @@ name: Release downloads
 # and stops, green.
 on:
   schedule:
-    - cron: "15 9 * * *"
+    - cron: "0 8 * * *"   # scheduled runs often start late; this leaves two hours
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +38,6 @@ jobs:
           body="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '{releases: [.[] | select(.draft | not) | {tag: .tag_name, assets: [.assets[] | {name, download_count}]}]}')"
           echo "$body"
-          curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 -X POST https://yoke.is/api/changelog/downloads \
+          curl -sS --fail-with-body --retry 3 --max-time 30 -X POST https://yoke.is/api/changelog/downloads \
             -H "authorization: Bearer $CHANGELOG_TOKEN" -H "content-type: application/json" \
             -H "user-agent: yoke-release-downloads" --data-binary "$body"
