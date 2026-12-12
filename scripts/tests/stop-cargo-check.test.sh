@@ -37,10 +37,14 @@ echo '// more' >> "$r/src-tauri/src/main.rs"
 run '{}'; expect "a further Rust edit is checked again" "0 checked" "$? $(called)"
 
 g commit -qam rust
+run '{}'; expect "committing checked work doesn't build again" "0 skipped" "$? $(called)"
+rm -f "$r/.git/stop-cargo-check.ok"
 run '{}'; expect "committed Rust change is still checked" "0 checked" "$? $(called)"
 
 reset; echo 'fn x() {}' > "$r/src-tauri/src/new.rs"
 run '{}'; expect "untracked new .rs file is checked" "0 checked" "$? $(called)"
+echo '// edit' >> "$r/src-tauri/src/new.rs"
+run '{}'; expect "editing that untracked file after a pass is checked again" "0 checked" "$? $(called)"
 
 reset; echo '{"a":1}' > "$r/src-tauri/tauri.conf.json"
 run '{}'; expect "non-Rust change under src-tauri is skipped" "0 skipped" "$? $(called)"
