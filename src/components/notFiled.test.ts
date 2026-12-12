@@ -45,6 +45,12 @@ describe("not filed yet", () => {
         { type: "reply", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 2, file: "m1.md", seq: null, is_final: true, text: "Filed yoke-7k2 and yoke-8aa." },
       ]);
       expect(chatView(p as never).querySelector(".filed")).toBeNull();
+      // An answered ask no bead cites still reads "Not filed yet".
+      chat.threads.set("p", [
+        { type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF47", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
+        { type: "reply", id: "01M9MAJBPEPKKS6V7RJBGMYF47", at: 2, file: "m2.md", seq: null, is_final: true, text: "Done, it pages now." },
+      ]);
+      expect(chatView(p as never).querySelectorAll(".not-filed").length).toBe(1);
       // Nor does one still waiting for its answer.
       chat.threads.set("p", [{ type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now(), text: "Make the board load faster please", to: "p", label: "Concierge" }]);
       expect(chatView(p as never).querySelector(".filed")).toBeNull();
