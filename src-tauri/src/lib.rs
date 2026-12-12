@@ -33,7 +33,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
 /// A guest's window never offers them, and here they are refused outright.
 const HOST_ONLY: &[&str] = &[
-    "add_project", "rename_project", "set_chief", "set_remote_agent", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
+    "add_project", "rename_project", "set_chief", "set_remote_agent", "remove_project", "list_kitchens", "bd_init", "bead_show", "bead_set_priority", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
     "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
     "setup_status", "setup_install", "setup_open",
@@ -315,6 +315,11 @@ async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::B
     blocking(&b, move |b| Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)).await
 }
 
+#[tauri::command]
+async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
+    blocking(&b, move |b| Ok(beads::set_priority(b, &b.store().get_project(&id)?, &bead, priority)?)).await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -547,6 +552,7 @@ pub fn run() {
             chat_record,
             beads_list,
             bead_show,
+            bead_set_priority,
             open_url,
             get_settings,
             set_bot_alias,
