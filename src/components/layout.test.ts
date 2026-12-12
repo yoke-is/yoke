@@ -284,6 +284,10 @@ describe("toolbar", () => {
       expect(text).toContain("Create one in the xAI console");
       expect(text).toContain("this Mac's Keychain");
       expect(text).toContain("xAI API key (Yoke)");
+      const checks = call.mock.calls.filter(([c]) => c === "grok_status").length;
+      withText(d, "Check again")!.click();
+      await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "grok_status").length).toBe(checks + 1));
+      await vi.waitFor(() => expect(byLabel(d, "xAI API key")).toBeTruthy());
       expect(d.querySelector(".key-link .code-chip code")!.textContent).toBe("https://console.x.ai/team/default/api-keys");
       expect(d.querySelector(".key-link .code-chip button.copy")).not.toBeNull();
       withText(d, "Open")!.click();
@@ -294,8 +298,8 @@ describe("toolbar", () => {
       withText(d, "Save key")!.click();
       await vi.waitFor(() => expect(byLabel(d, "Name")).toBeTruthy());
       expect(call).toHaveBeenCalledWith("grok_save_key", { key: "xai-pasted-key-123" });
-      // The pasted key isn't left in the page.
-      expect(d.innerHTML).not.toContain("xai-pasted-key-123");
+      // The pasted key isn't left in the field.
+      expect(key.value).toBe("");
       const name = byLabel(d, "Name") as HTMLInputElement;
       expect(name.value).toBe("grok");
       name.value = "Grokky";

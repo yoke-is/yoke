@@ -25,9 +25,11 @@ export interface GrokMessage {
   content: string;
 }
 
-/** How many earlier turns go along, and how much of the thread at most. */
+/** How many earlier turns go along, and how much of the thread at most, in UTF-8 bytes (what
+ *  the backend's request cap counts). */
 export const CONTEXT_TURNS = 12;
-export const CONTEXT_CHARS = 24_000;
+export const CONTEXT_BYTES = 24_000;
+const bytes = (s: string) => new TextEncoder().encode(s).length;
 const PER_LINE = 4_000;
 
 const clip = (s: string) => (s.length > PER_LINE ? `${s.slice(0, PER_LINE)}…` : s);
@@ -35,7 +37,7 @@ const clip = (s: string) => (s.length > PER_LINE ? `${s.slice(0, PER_LINE)}…` 
 /**
  * The request for `body` sent to Grok as `@alias` in project `project`: a system line, the
  * thread's recent turns (Grok's own answers as its turns, everyone else's quoted with
- * their name), then the question. The oldest turns drop first past `CONTEXT_CHARS`.
+ * their name), then the question. The oldest turns drop first past `CONTEXT_BYTES`.
  */
 export function grokMessages(earlier: Turn[], alias: string, body: string, project: string): GrokMessage[] {
   const system: GrokMessage = {
@@ -56,8 +58,8 @@ export function grokMessages(earlier: Turn[], alias: string, body: string, proje
   let size = 0;
   for (const t of earlier.slice(-CONTEXT_TURNS).reverse()) {
     const lines = turnLines(t);
-    size += lines.reduce((n, m) => n + m.content.length, 0);
-    if (size > CONTEXT_CHARS) break;
+    size += lines.reduce((n, m) => n + bytes(m.content), 0);
+    if (size > CONTEXT_BYTES) break;
     kept.unshift(lines);
   }
   return [system, ...kept.flat(), { role: "user", content: body }];

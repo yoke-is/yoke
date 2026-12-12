@@ -215,7 +215,7 @@ function grokForm(): HTMLElement {
       h("p", { class: "help" }, "Grok needs an xAI API key. Create one in the xAI console (sign in, then API Keys), and paste it here. Yoke keeps it in this Mac's Keychain and never shows it again."),
       h("div", { class: "key-link" }, codeChip(link), button("Open", () => void call("open_url", { url: link }).catch((e) => say(errorOf(e))), "btn")),
       h("label", {}, h("span", {}, "xAI API key"), h("span", { class: "row" }, key, save)),
-      h("p", { class: "help" }, "Or keep it in 1Password: an item named ", h("b", {}, k.vault_item), " in a vault named Yoke. Then choose Grok again."),
+      h("div", { class: "key-link" }, h("p", { class: "help" }, "Or keep it in 1Password: an item named ", h("b", {}, k.vault_item), " in a vault named Yoke, then click Check again."), button("Check again", () => void check(), "btn")),
       out,
     );
     form.addEventListener("submit", async (e) => {

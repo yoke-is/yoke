@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botVia, CONTEXT_CHARS, CONTEXT_TURNS, grokMessages, isGrok, runGrokExchange } from "./grok";
+import { botVia, CONTEXT_BYTES, CONTEXT_TURNS, grokMessages, isGrok, runGrokExchange } from "./grok";
 import { HOST, type Turn } from "./thread";
 import type { BotEvent } from "./bots";
 
@@ -50,8 +50,12 @@ describe("grokMessages", () => {
     const big = Array.from({ length: 10 }, (_, i) => turn({ id: `b${i}`, text: `${i}`.padEnd(3_900, "x") }));
     const sized = grokMessages(big, "grok", "q", "P");
     const ctx = sized.slice(1, -1);
-    expect(ctx.reduce((n, x) => n + x.content.length, 0)).toBeLessThanOrEqual(CONTEXT_CHARS);
+    expect(ctx.reduce((n, x) => n + x.content.length, 0)).toBeLessThanOrEqual(CONTEXT_BYTES);
     expect(ctx[ctx.length - 1].content).toContain("[User to @AP] 9");
+    // Counted in bytes: 2,000 three-byte characters a turn is 6 KB, so only 3 fit.
+    const wide = Array.from({ length: 6 }, (_, i) => turn({ id: `w${i}`, text: "界".repeat(2_000) }));
+    const ctxWide = grokMessages(wide, "grok", "q", "P").slice(1, -1);
+    expect(ctxWide.length).toBe(3);
   });
 });
 
