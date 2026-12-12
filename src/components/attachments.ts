@@ -11,20 +11,23 @@ import { iconButton } from "./icons";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
-const notes = new Map<string, { kind: "error" | "permission"; text: string }>();
+const notes = new Map<string, { kind: "error" | "permission" | "denied"; text: string }>();
+const DENIED =
+  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke.";
 /** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
 export const EXPLAINED_KEY = "yoke.screenshot.explained";
 
 const attached = (id: string) => files.get(id) ?? [];
 
-/** The message to send for `id`: the words, then what's attached. */
-export function messageFor(id: string, text: string): string {
-  return withAttachments(text, attached(id));
+/** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
+export function messageFor(id: string, text: string): { message: string; sent: Attachment[] } {
+  const sent = attached(id);
+  return { message: withAttachments(text, sent), sent };
 }
 
-/** The message went: what was attached to it is no longer pending. */
-export function sentWith(id: string) {
-  files.delete(id);
+/** The message went: what it carried is no longer pending; anything attached since stays. */
+export function sentWith(id: string, sent: Attachment[]) {
+  files.set(id, attached(id).filter((f) => !sent.includes(f)));
   notes.delete(id);
 }
 
@@ -45,6 +48,7 @@ async function add(p: Project, path: string) {
 }
 
 export async function attachFile(p: Project) {
+  notes.delete(p.id);
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
   for (const path of paths) await add(p, path);
@@ -68,7 +72,11 @@ async function capture(p: Project) {
   notes.delete(p.id);
   try {
     const path = await call<string | null>("screenshot_take");
-    if (path) await add(p, path);
+    // Without the permission macOS hands back the wallpaper, not what was on screen.
+    if (path && (await call<string>("screenshot_access").catch(() => "unavailable")) === "not_granted") {
+      notes.set(p.id, { kind: "denied", text: DENIED });
+      render();
+    } else if (path) await add(p, path);
     else render();
   } catch (e) {
     notes.set(p.id, { kind: "error", text: `Couldn't take a screenshot: ${(e as UiError).message}` });
@@ -108,6 +116,19 @@ export function attachmentStrip(p: Project): HTMLElement | null {
   );
   let noteEl: HTMLElement | null = null;
   if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
+  if (note?.kind === "denied") {
+    noteEl = h(
+      "div",
+      { class: "attach-note permission", role: "status" },
+      h("p", {}, note.text),
+      h(
+        "div",
+        { class: "attach-actions" },
+        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
+        button("Not now", () => (notes.delete(p.id), render()), "btn"),
+      ),
+    );
+  }
   if (note?.kind === "permission") {
     const go = () => {
       localStorage.setItem(EXPLAINED_KEY, "1");

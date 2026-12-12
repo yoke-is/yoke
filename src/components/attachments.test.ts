@@ -64,11 +64,25 @@ describe("composer attachments", () => {
       { id: "A", path: "/Users/me/b c.pdf" },
     ]);
     expect(chips()).toEqual(["a.txt", "b c.pdf"]);
-    expect(at.messageFor("A", "Look")).toBe("Look\n\nAttached:\n- /there/Users/me/a.txt\n- /there/Users/me/b c.pdf");
+    expect(at.messageFor("A", "Look").message).toBe("Look\n\nAttached:\n- /there/Users/me/a.txt\n- /there/Users/me/b c.pdf");
     // Another project's message carries none of them.
-    expect(at.messageFor("B", "Look")).toBe("Look");
-    at.sentWith("A");
-    expect(at.messageFor("A", "Again")).toBe("Again");
+    expect(at.messageFor("B", "Look").message).toBe("Look");
+    at.sentWith("A", at.messageFor("A", "Look").sent);
+    expect(at.messageFor("A", "Again").message).toBe("Again");
+  });
+
+  it("keep what was attached while a message was on its way", async () => {
+    open.mockResolvedValue(["/Users/me/a.txt"]);
+    icons()[0].click();
+    await flush();
+    const out = at.messageFor("A", "first");
+    open.mockResolvedValue(["/Users/me/later.txt"]);
+    icons()[0].click();
+    await flush();
+    at.sentWith("A", out.sent);
+    app.render();
+    expect(chips()).toEqual(["later.txt"]);
+    expect(at.messageFor("A", "next").message).toBe("next\n\nAttached:\n- /there/Users/me/later.txt");
   });
 
   it("let the person take one off before sending", async () => {
@@ -77,7 +91,7 @@ describe("composer attachments", () => {
     await flush();
     document.querySelector<HTMLButtonElement>('[aria-label="Remove a.txt"]')!.click();
     expect(chips()).toEqual(["b.txt"]);
-    expect(at.messageFor("A", "x")).toBe("x\n\nAttached:\n- /there/Users/me/b.txt");
+    expect(at.messageFor("A", "x").message).toBe("x\n\nAttached:\n- /there/Users/me/b.txt");
   });
 
   it("do nothing when the picker is cancelled", async () => {
@@ -96,7 +110,7 @@ describe("composer attachments", () => {
     icons()[0].click();
     await flush();
     expect(document.querySelector(".attach-note.error")?.textContent).toBe("Couldn't attach that: big.bin is too big to send to imac: at most 20 MB.");
-    expect(at.messageFor("A", "x")).toBe("x");
+    expect(at.messageFor("A", "x").message).toBe("x");
   });
 
   it("take a region screenshot straight away once Yoke may capture the screen", async () => {
@@ -120,15 +134,41 @@ describe("composer attachments", () => {
     buttons[1].click();
     expect(calls("screenshot_open_settings")).toHaveLength(1);
     expect(calls("screenshot_take")).toEqual([]);
+    // The person says yes when macOS asks.
+    access = "granted";
     buttons[0].click();
     await flush();
     expect(calls("screenshot_take")).toHaveLength(1);
     expect(chips()).toEqual(["Screenshot-1.png"]);
-    // Explained once: the next click goes straight to the capture, even before macOS says yes.
+  });
+
+  it("drop a shot taken without the permission, and point to System Settings", async () => {
+    access = "not_granted";
+    store.set(at.EXPLAINED_KEY, "1");
     icons()[1].click();
     await flush();
-    expect(calls("screenshot_take")).toHaveLength(2);
-    expect(document.querySelector(".attach-note.permission")).toBeNull();
+    // Explained once: it goes straight to the capture, but macOS gave back only the desktop.
+    expect(calls("screenshot_take")).toHaveLength(1);
+    expect(calls("chat_attach")).toEqual([]);
+    const card = document.querySelector(".attach-note.permission")!;
+    expect(card.textContent).toContain("Privacy & Security, Screen Recording");
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "Open System Settings")!.click();
+    expect(calls("screenshot_open_settings")).toHaveLength(1);
+  });
+
+  it("clear an old error when the next file is picked", async () => {
+    open.mockResolvedValue(["/Users/me/big.bin"]);
+    call.mockImplementationOnce(async () => {
+      throw { kind: "invalid", message: "too big" };
+    });
+    icons()[0].click();
+    await flush();
+    expect(document.querySelector(".attach-note.error")).not.toBeNull();
+    open.mockResolvedValue(null);
+    icons()[0].click();
+    await flush();
+    app.render();
+    expect(document.querySelector(".attach-note.error")).toBeNull();
   });
 
   it("let the person put the explanation away without capturing", async () => {
@@ -145,7 +185,7 @@ describe("composer attachments", () => {
     icons()[1].click();
     await flush();
     expect(calls("chat_attach")).toEqual([]);
-    expect(at.messageFor("A", "x")).toBe("x");
+    expect(at.messageFor("A", "x").message).toBe("x");
   });
 
   it("aren't offered in a guest's window", () => {
@@ -160,6 +200,6 @@ describe("composer attachments", () => {
     icons()[0].click();
     await flush();
     at.dropAttachments(new Set(["B"]));
-    expect(at.messageFor("A", "x")).toBe("x");
+    expect(at.messageFor("A", "x").message).toBe("x");
   });
 });

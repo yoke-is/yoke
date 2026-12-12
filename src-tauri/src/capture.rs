@@ -56,6 +56,11 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             "Only a file can be attached, not a folder.".into(),
         ));
     }
+    if file.to_string_lossy().chars().any(char::is_control) {
+        return Err(BridgeError::Invalid(
+            "Can't attach a file whose name has a line break or other control character.".into(),
+        ));
+    }
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -74,7 +79,19 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             MAX_REMOTE >> 20
         )));
     }
-    let bytes = fs::read(file)?;
+    // Bounded by the read itself, so a file that grows after the size check can't get past it.
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(fs::File::open(file)?, MAX_REMOTE + 1),
+        &mut bytes,
+    )?;
+    if bytes.len() as u64 > MAX_REMOTE {
+        return Err(BridgeError::Invalid(format!(
+            "{name} is too big to send to {}: at most {} MB.",
+            project.kitchen.host,
+            MAX_REMOTE >> 20
+        )));
+    }
     let k = b.kitchen_of(project)?;
     let path = b.put_temp_file(
         &k.host,
@@ -296,6 +313,12 @@ mod tests {
             .unwrap();
         assert!(matches!(
             attach(&rig.bridge, &there, &big),
+            Err(BridgeError::Invalid(_))
+        ));
+        let odd = d.path().join("a\nb.txt");
+        fs::write(&odd, "x").unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &here, &odd),
             Err(BridgeError::Invalid(_))
         ));
         // On this Mac the file isn't copied, so its size doesn't matter.
