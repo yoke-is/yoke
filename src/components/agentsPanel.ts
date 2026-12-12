@@ -15,7 +15,7 @@ import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
-import { agentPreview, previewOf } from "./agentPreview";
+import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -67,17 +67,17 @@ function row(p: Project, a: AgentState): HTMLElement {
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   const now = line ? h("span", { class: "now" }, line) : null;
+  // Nothing else to show: a quiet hint keeps the live view one click away.
+  const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   const peek = !preview ? now : withContext(
-    button([now, preview], () => openLive(p, a.name), "peek"),
+    button([now, hint, preview], () => openLive(p, a.name), "peek"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
   if (preview) {
-    peek!.setAttribute("aria-label", `Live view of ${shown}${line ? `: ${line}` : ""}`);
+    peek!.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     peek!.setAttribute("title", "Open the live view");
     if (watching) peek!.setAttribute("aria-pressed", "true");
-    // Nothing to show until the first read: no empty strip under the name.
-    peek!.hidden = !now && !previewing;
   }
   const tone = agentTone(a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
