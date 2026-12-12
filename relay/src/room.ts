@@ -1,0 +1,423 @@
+import { DurableObject } from "cloudflare:workers";
+import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs"] as const;
+export type FrameType = (typeof FRAME_TYPES)[number];
+// Everything else (event, beads, agents, ack) is the host's to say.
+const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
+
+export const AUTH_TIMEOUT_MS = 5_000;
+export const BACKLOG_MAX = 500;
+export const BACKLOG_MS = 24 * 60 * 60 * 1000;
+export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_BODY = 256 * 1024;
+/** How long a Clerk membership lookup is trusted before it is asked again. */
+export const MEMBER_TTL_MS = 5 * 60 * 1000;
+/** When Clerk can't be reached, how soon an open socket's membership is asked again. */
+export const RETRY_MS = 30 * 1000;
+/** Stored `send` frames a member may have waiting before the host admits them. */
+export const HELD_MAX = 20;
+/** The `from` of frames the relay itself writes. No client can send these. */
+export const RELAY = "relay";
+
+export interface Frame {
+  v: 1;
+  seq?: number;
+  from: string;
+  type: FrameType | "member";
+  body: string;
+  // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
+  member?: string;
+  name?: string;
+  email?: string;
+}
+
+type Role = "host" | "guest";
+
+// Kept on each socket so it survives hibernation.
+interface Attachment {
+  deadline: number;
+  member?: string;
+  role?: Role;
+  admitted?: boolean;
+  since?: number;
+  /** When the socket's access token expires (ms). */
+  exp?: number;
+}
+
+interface RoomEnv extends ClerkEnv {
+  AUTH_TIMEOUT_MS?: string;
+}
+
+export function randomToken(bytes = 32): string {
+  const b = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function randomHex(bytes: number): string {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sha256(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+const error = (code: string, status: number) => json({ error: code }, status);
+
+export class Room extends DurableObject<RoomEnv> {
+  private sql: SqlStorage;
+  private seq: number;
+
+  constructor(ctx: DurableObjectState, env: RoomEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.seq = Number(this.meta("seq") ?? 0);
+  }
+
+  // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
+  private exists(): boolean {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length > 0;
+  }
+
+  private meta(k: string): string | undefined {
+    if (!this.exists()) return undefined;
+    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+  }
+
+  private setMeta(k: string, v: string) {
+    this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
+  }
+
+  /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
+  async init(org: string, owner: string, person: Person): Promise<boolean> {
+    if (this.meta("owner")) return false;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
+    `);
+    this.setMeta("org", org);
+    this.setMeta("owner", owner);
+    this.remember(owner, person);
+    return true;
+  }
+
+  private remember(user: string, p: Person | null) {
+    this.sql.exec(
+      `INSERT INTO people (id, role, name, email, checked) VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5`,
+      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(),
+    );
+  }
+
+  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
+  private async person(user: string): Promise<Person | null> {
+    const row = this.sql
+      .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
+      .toArray()[0];
+    if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    const p = await membership(this.env, this.meta("org")!, user);
+    this.remember(user, p);
+    return p;
+  }
+
+  /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
+  private async caller(request: Request): Promise<{ user: string; person: Person } | Response> {
+    const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+    const token = await verifyToken(bearer, this.env);
+    if (!token) return error("unauthorized", 401);
+    try {
+      const person = await this.person(token.user);
+      return person ? { user: token.user, person } : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (!this.meta("owner")) return error("no_room", 404);
+    const { pathname } = new URL(request.url);
+    const method = request.method;
+
+    if (pathname === "/ws") {
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
+      return this.accept();
+    }
+    if (pathname === "/redeem" && method === "POST") return this.redeem(request);
+
+    // Everything below is the host's alone: the room's creator, not any org admin.
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    if (caller.user !== this.meta("owner")) return error("host_only", 403);
+
+    if (pathname === "/invites" && method === "POST") {
+      const id = randomHex(8);
+      const secret = randomToken();
+      const expires = Date.now() + INVITE_MS;
+      this.sql.exec("INSERT INTO invites (id, hash, expires) VALUES (?, ?, ?)", id, await sha256(secret), expires);
+      return json({ id, secret, expires }, 201);
+    }
+    let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
+    if (m && method === "DELETE") {
+      const n = this.sql.exec("DELETE FROM invites WHERE id = ?", m[1]).rowsWritten;
+      return n ? new Response(null, { status: 204 }) : error("no_invite", 404);
+    }
+    if (pathname === "/members" && method === "GET") {
+      const members = this.sql
+        .exec<{ id: string; name: string; email: string; admitted: number; created: number }>(
+          "SELECT m.id, p.name, p.email, m.admitted, m.created FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        )
+        .toArray()
+        .map((r) => ({ ...r, admitted: r.admitted === 1, online: this.sockets(r.id).length > 0 }));
+      return json({ members });
+    }
+    m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
+    if (m && method === "POST") return this.admit(m[1]);
+    m = pathname.match(/^\/members\/(user_\w+)$/);
+    if (m && method === "DELETE") {
+      const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
+      if (!n) return error("no_member", 404);
+      this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
+      this.sql.exec(
+        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
+        m[1],
+      );
+      // Every socket of theirs, including one already closing whose client withholds the close reply.
+      for (const ws of this.ctx.getWebSockets()) {
+        if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
+        ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
+        ws.close(4003, "revoked");
+      }
+      return new Response(null, { status: 204 });
+    }
+    return error("not_found", 404);
+  }
+
+  private async redeem(request: Request): Promise<Response> {
+    const body = await request.json<{ invite?: unknown }>().catch(() => null);
+    if (typeof body?.invite !== "string") return error("bad_invite", 400);
+    const hash = await sha256(body.invite);
+    const invite = this.sql
+      .exec<{ id: string; expires: number; used: number }>("SELECT id, expires, used FROM invites WHERE hash = ?", hash)
+      .toArray()[0];
+    if (!invite || invite.used) return error("invite_used_or_unknown", 403);
+    if (invite.expires <= Date.now()) return error("invite_expired", 410);
+    // The link alone is not enough: the redeemer must be signed in and in the room's org.
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    const member = caller.user;
+    if (member === this.meta("owner")) return error("is_host", 409);
+    // Checked again: another redeem or a delete may have landed while Clerk was being asked.
+    const won = this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
+    if (!won) return error("invite_used_or_unknown", 403);
+    const added = this.sql.exec(
+      "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
+    ).rowsWritten;
+    const { name, email } = caller.person;
+    // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
+    // so a host back after longer than that reads /members once after its hello.
+    if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+    return json({ member, name, email }, 201);
+  }
+
+  private admit(member: string): Response {
+    const n = this.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", member).rowsWritten;
+    if (!n) return error("no_member", 404);
+    for (const ws of this.sockets(member)) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (att.admitted) continue;
+      att.admitted = true;
+      ws.serializeAttachment(att);
+      this.hello(ws, att);
+      this.replay(ws, att);
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  private async accept(): Promise<Response> {
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
+    server.serializeAttachment({ deadline } satisfies Attachment);
+    await this.schedule();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again. */
+  private async schedule() {
+    const now = Date.now();
+    let next = Infinity;
+    for (const ws of this.ctx.getWebSockets()) {
+      // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const att = ws.deserializeAttachment() as Attachment;
+      if (!att.member) next = Math.min(next, att.deadline);
+      else if (att.exp) {
+        const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", att.member).toArray()[0]?.c ?? 0;
+        next = Math.min(next, att.exp, Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS));
+      }
+    }
+    if (next !== Infinity) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const recheck = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (!att.member) {
+        if (att.deadline <= now) ws.close(4001, "auth timeout");
+      } else if (att.exp && att.exp <= now) {
+        ws.close(4002, "token expired");
+      } else if (att.exp) recheck.add(att.member);
+    }
+    for (const user of recheck) {
+      try {
+        if (await this.person(user)) continue;
+      } catch (e) {
+        // Clerk is unreachable: an authenticated socket stays open until Clerk answers again.
+        if (e instanceof ClerkUnavailable) continue;
+        throw e;
+      }
+      for (const ws of this.sockets(user)) ws.close(4004, "not a member");
+    }
+    await this.schedule();
+  }
+
+  private sockets(member: string): WebSocket[] {
+    return this.ctx
+      .getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as Attachment).member === member);
+  }
+
+  private hello(ws: WebSocket, att: Attachment) {
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, seq: this.seq }));
+  }
+
+  private replay(ws: WebSocket, att: Attachment) {
+    const rows = this.sql.exec<{ frame: string }>(
+      "SELECT frame FROM frames WHERE seq > ? AND ts >= ? ORDER BY seq",
+      att.since ?? 0,
+      Date.now() - BACKLOG_MS,
+    );
+    for (const { frame } of rows) if (deliverable(JSON.parse(frame), att)) post(ws, frame);
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const att = ws.deserializeAttachment() as Attachment;
+    let msg: Record<string, unknown>;
+    try {
+      if (typeof message !== "string") throw new Error("binary");
+      msg = JSON.parse(message);
+      if (typeof msg !== "object" || msg === null) throw new Error("not an object");
+    } catch {
+      ws.close(1007, "frames are JSON text");
+      return;
+    }
+
+    if (!att.member) {
+      const token = msg.type === "auth" ? await verifyToken(msg.token, this.env) : null;
+      const owner = token?.user === this.meta("owner");
+      const row = () =>
+        this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token!.user).toArray()[0];
+      if (!token || (!owner && !row())) return ws.close(4001, "unauthorized");
+      try {
+        if (!(await this.person(token.user))) return ws.close(4004, "not a member");
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return ws.close(4013, "identity unavailable");
+        throw e;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      // Read again: a revoke or an admit may have landed while Clerk was being asked.
+      const member = owner ? undefined : row();
+      if (!owner && !member) return ws.close(4001, "unauthorized");
+      const since = Number(msg.since);
+      Object.assign(att, {
+        member: token.user,
+        role: owner ? "host" : "guest",
+        admitted: owner || member!.admitted === 1,
+        exp: token.exp,
+        since: Number.isSafeInteger(since) && since > 0 ? since : 0,
+      } satisfies Partial<Attachment>);
+      ws.serializeAttachment(att);
+      this.hello(ws, att);
+      this.replay(ws, att);
+      await this.schedule();
+      return;
+    }
+
+    const type = msg.type as FrameType;
+    if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
+    if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
+    if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
+    if (att.role === "guest" && !att.admitted) {
+      if (type !== "send") return this.reject(ws, "not_admitted");
+      const held = this.sql
+        .exec<{ n: number }>(
+          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+          att.member,
+          Date.now() - BACKLOG_MS,
+        )
+        .one().n;
+      if (held >= HELD_MAX) return this.reject(ws, "held_full");
+    }
+
+    // `from` comes from the authenticated socket, never from the frame (D14).
+    this.forward({ v: 1, from: att.member!, type, body: msg.body }, ws);
+  }
+
+  /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
+  private forward(frame: Frame, sender?: WebSocket) {
+    if (frame.type !== "presence") frame.seq = this.store(frame);
+    const text = JSON.stringify(frame);
+    for (const other of this.ctx.getWebSockets()) {
+      if (other !== sender && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
+    }
+  }
+
+  private reject(ws: WebSocket, code: string) {
+    post(ws, JSON.stringify({ v: 1, type: "error", error: code }));
+  }
+
+  private store(frame: Frame): number {
+    const seq = ++this.seq;
+    frame.seq = seq;
+    const now = Date.now();
+    this.setMeta("seq", String(seq));
+    this.sql.exec("INSERT INTO frames (seq, ts, frame) VALUES (?, ?, ?)", seq, now, JSON.stringify(frame));
+    this.sql.exec("DELETE FROM frames WHERE seq <= ? OR ts < ?", seq - BACKLOG_MAX, now - BACKLOG_MS);
+    return seq;
+  }
+
+  async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    try {
+      ws.close(code === 1005 ? 1000 : code, "bye");
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+function post(ws: WebSocket, text: string) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(text);
+  } catch {
+    // Closed between the check and the send; it catches up from the backlog when it reconnects.
+  }
+}
+
+/** Whether a socket should receive a frame: never its own, never unauthenticated or un-admitted, and `send` and `member` reach the host only. */
+export function deliverable(frame: Frame, to: Attachment): boolean {
+  if (!to.member || to.member === frame.from) return false;
+  if (to.role === "host") return true;
+  return !!to.admitted && frame.type !== "send" && frame.type !== "member";
+}
