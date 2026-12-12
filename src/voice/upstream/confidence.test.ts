@@ -14,6 +14,7 @@ import {
   endsMidThought,
   endsMidClause,
   hasInteriorSplice,
+  NEVER_ENDS_A_SENTENCE,
 } from "./confidence";
 
 /**
@@ -81,8 +82,18 @@ describe("confidence — precedence between signals", () => {
     expect(confidence("let's deploy it, and...")).toBe("verylow");
   });
 
+  it("a word that can't end a sentence holds every closing mark at the 10 s rung", () => {
+    for (const word of NEVER_ENDS_A_SENTENCE) {
+      for (const mark of [".", "?", "!"]) {
+        const tier = confidence(`let's ship it, ${word}${mark}`);
+        expect(tier, `${word}${mark}`).not.toBe("high");
+        expect(thresholdMs(tier), `${word}${mark}`).toBe(10_000);
+      }
+    }
+  });
+
   it("a finished sentence ending on a word that only sometimes dangles is finished", () => {
-    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet."]) {
+    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet.", "It works, though.", "What if?", "Plan A.", "Hmm."]) {
       expect(confidence(text), text).toBe("high");
     }
   });
