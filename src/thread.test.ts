@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, isMine, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { HOST, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -193,5 +193,28 @@ describe("queuedBehind", () => {
     expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
     expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
     expect(queuedBehind(turns([sent("b", 2)]), { at: 3 }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+  });
+});
+
+describe("answers marked as room conversation", () => {
+  const reply = (file: string, text: string, is_final = true): ChatEvent => ({ type: "reply", id: "m", at: 1, file, seq: null, is_final, text });
+  const marked = `${ROOM_MARKER}\nSounds like a phone call; ignoring it.`;
+
+  it("hides the marker and leaves other text alone", () => {
+    expect(isRoomConversation(marked)).toBe(true);
+    expect(stripRoomMarker(marked)).toBe("Sounds like a phone call; ignoring it.");
+    expect(stripRoomMarker("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
+    expect(isRoomConversation("Done.")).toBe(false);
+  });
+
+  it("finds final answers to the viewer's own messages that begin with the marker, each once", () => {
+    const sent = (id: string, author?: Author): ChatEvent => ({ type: "sent", id, at: 0, text: "x", to: "p", label: "C", ...(author ? { author } : {}) });
+    const ans = (id: string, file: string, text: string, is_final = true): ChatEvent => ({ ...reply(file, text, is_final), id } as ChatEvent);
+    const guest: Author = { name: "Sam", role: "guest", id: "g1" };
+    const b = ans("m", "b.md", marked);
+    const events = [sent("m"), b, b, ans("m", "c.1.md", marked, false), ans("m", "d.md", "Fixed it."), sent("g", guest), ans("g", "g.md", marked)];
+    expect([...roomConversationKeys(events, HOST)]).toEqual(["reply|m|b.md"]);
+    // The guest's own view counts the answer to their message, not the host's.
+    expect([...roomConversationKeys(events, guest)]).toEqual(["reply|g|g.md"]);
   });
 });

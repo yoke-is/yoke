@@ -27,6 +27,8 @@ import {
 import { SEND_FAILED, toVoiceError, type MicAuth, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
 
 export type Mode = "send" | "ptt" | "speak";
+export const ROOM_WINDOW_MS = 10 * 60_000;
+export const ROOM_NOTICE = "Switched to Push to talk: I was hearing room conversation. Click Speak to turn it back on.";
 export const MODES: Mode[] = ["send", "ptt", "speak"];
 export const LEVEL_HISTORY = 48;
 /** How long a push-to-talk release waits for the last words before sending what it has. */
@@ -52,6 +54,8 @@ export interface VoiceView {
   problem: VoiceError | null;
   model: ModelProgress | null;
   muted: boolean;
+  /** Said in the listening bar until the next mode change. */
+  notice: string | null;
   /** Speak is paused: the window lost focus, or the screen locked or the Mac went to sleep. */
   background: boolean;
   starting: boolean;
@@ -211,6 +215,7 @@ export class VoiceController {
       model: null,
       muted: false,
       background: false,
+      notice: null,
       starting: false,
       listening: false,
       speaking: false,
@@ -284,9 +289,24 @@ export class VoiceController {
   private locked = false;
   private awaySince: number | null = null;
 
+  /** An answer the agent marked as room conversation. Two within ten minutes while in Speak
+   *  switch to Push to talk: Speak is sending what the room says, not what's meant for Yoke. */
+  noteRoomConversation(): void {
+    if (this.s.mode !== "speak") return;
+    const now = this.o.now();
+    this.roomReplies = [...this.roomReplies, now].filter((t) => now - t <= ROOM_WINDOW_MS);
+    if (this.roomReplies.length < 2) return;
+    this.setMode("ptt");
+    this.s.notice = ROOM_NOTICE;
+    this.changed();
+  }
+  private roomReplies: number[] = [];
+
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
+    this.s.notice = null;
+    this.roomReplies = [];
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;

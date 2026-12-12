@@ -50,7 +50,10 @@ export interface Turn {
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
 export function isMine(t: Turn, viewer: Author): boolean {
-  const a = t.author;
+  return sameAuthor(t.author, viewer);
+}
+
+function sameAuthor(a: Author, viewer: Author): boolean {
   return a.role === viewer.role && (a.role === "host" || (!!a.id && a.id === viewer.id));
 }
 
@@ -227,6 +230,19 @@ function eventKey(e: ChatEvent): string {
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   return `sent|${e.id}`;
+}
+
+/** A reply that begins with this is the agent saying the message it answers was room
+ *  conversation or stray sound, not meant for it. It never shows. */
+export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
+export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
+export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
+
+/** The final answers in a thread marked as room conversation and given to the viewer's own
+ *  messages (another's mic isn't theirs), each once. */
+export function roomConversationKeys(events: ChatEvent[], viewer: Author): Set<string> {
+  const mine = new Set(events.filter((e) => e.type === "sent" && sameAuthor(e.author ?? HOST, viewer)).map((e) => e.id));
+  return new Set(events.filter((e) => e.type === "reply" && e.is_final && mine.has(e.id) && isRoomConversation(e.text)).map(eventKey));
 }
 
 /**

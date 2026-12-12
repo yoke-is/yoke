@@ -8,7 +8,7 @@ import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, type Turn } from "../thread";
+import { chiefLabel, elapsed, stripRoomMarker, type Turn } from "../thread";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Rect } from "./selection";
@@ -42,6 +42,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   document.body.append(el);
 
   let vc: VoiceComposer | null = null;
+  let restoreRoomHandler: typeof chat.onRoomConversation | undefined;
   const token = {};
   let closed = false;
   let shown = "";
@@ -83,6 +84,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
         throw { kind: "send", message };
       },
     });
+    // While this composer has the mic, the project's marked answers are counted here.
+    restoreRoomHandler = chat.onRoomConversation;
+    chat.onRoomConversation = (id) => {
+      if (id === p.id) vc?.controller.noteRoomConversation();
+    };
     slot.replaceChildren(vc.el);
     vc.focus();
   })();
@@ -90,6 +96,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   async function close() {
     if (closed) return;
     closed = true;
+    if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
     el.remove();
     onClosed();
@@ -115,7 +122,7 @@ function turnEl(t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
-        ...markdown(r.text),
+        ...markdown(stripRoomMarker(r.text)),
       ),
     );
   }
