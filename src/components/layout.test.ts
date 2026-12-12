@@ -7,6 +7,7 @@ let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
+let grokKey: Record<string, string> = { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
@@ -29,6 +30,12 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return started;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "grok_status") return grokKey;
+  if (cmd === "grok_save_key") return (grokKey = { state: "ready", source: "keychain" });
+  if (cmd === "grok_add") {
+    if (a!.alias in bots) throw { kind: "invalid", message: `@${a!.alias} is already taken` };
+    return void (bots[a!.alias] = "xai");
+  }
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -242,9 +249,10 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Hermes", true], ["Muse", true],
     ]);
-    expect(tiles.slice(3).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
+    expect(tiles.slice(4).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
+    expect(tiles[3].textContent).not.toContain("Coming soon");
     // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
     expect(d.querySelector(".agent-types svg, .agent-types img")).toBeNull();
     const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
@@ -263,6 +271,49 @@ describe("toolbar", () => {
     expect(advanced.querySelectorAll(".bots").length).toBe(1);
     expect(call.mock.calls.filter(([c]) => c === "list_plow_chats").length).toBe(1);
     expect(d.querySelector("form.hire")).toBeNull();
+  });
+
+  it("adds Grok: says where to make an xAI key and where it's kept, then takes a name", async () => {
+    grokKey = { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    try {
+      withText(d, "GrGrokWith your xAI API key")!.click();
+      await vi.waitFor(() => expect(byLabel(d, "xAI API key")).toBeTruthy());
+      const text = d.querySelector(".grok-setup")!.textContent!;
+      expect(text).toContain("Create one in the xAI console");
+      expect(text).toContain("this Mac's Keychain");
+      expect(text).toContain("xAI API key (Yoke)");
+      expect(d.querySelector(".key-link .code-chip code")!.textContent).toBe("https://console.x.ai/team/default/api-keys");
+      expect(d.querySelector(".key-link .code-chip button.copy")).not.toBeNull();
+      withText(d, "Open")!.click();
+      expect(call).toHaveBeenCalledWith("open_url", { url: "https://console.x.ai/team/default/api-keys" });
+      const key = byLabel(d, "xAI API key") as HTMLInputElement;
+      expect(key.getAttribute("type")).toBe("password");
+      key.value = "xai-pasted-key-123";
+      withText(d, "Save key")!.click();
+      await vi.waitFor(() => expect(byLabel(d, "Name")).toBeTruthy());
+      expect(call).toHaveBeenCalledWith("grok_save_key", { key: "xai-pasted-key-123" });
+      // The pasted key isn't left in the page.
+      expect(d.innerHTML).not.toContain("xai-pasted-key-123");
+      const name = byLabel(d, "Name") as HTMLInputElement;
+      expect(name.value).toBe("grok");
+      name.value = "Grokky";
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(d.querySelector(".grok-setup .hire-status")!.textContent).toBe("Added @grokky. Type @grokky and your question in the chat."));
+      expect(call).toHaveBeenCalledWith("grok_add", { alias: "grokky" });
+    } finally {
+      d.remove();
+    }
+  });
+
+  it("goes straight to a name when the xAI key is already in 1Password", async () => {
+    grokKey = { state: "ready", source: "1password" };
+    const { d } = await openAddAgent(false);
+    withText(d, "GrGrokWith your xAI API key")!.click();
+    await vi.waitFor(() => expect(byLabel(d, "Name")).toBeTruthy());
+    expect(d.querySelector(".grok-setup")!.textContent).toContain("from 1Password");
+    expect(byLabel(d, "xAI API key")).toBeFalsy();
   });
 
   it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {

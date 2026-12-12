@@ -4,6 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { grokMessages, isGrok, runGrokExchange } from "./grok";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
@@ -136,7 +137,7 @@ export async function sendMessage(p: Project, text: string, context?: string): P
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
   if (t.kind === "cook" && saysSomething(t.body)) return sendTo(p, t.project, text, context, t.cook);
   chat.sendError.delete(p.id);
-  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
+  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add it with Add agent in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
   else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
@@ -179,9 +180,10 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
   return saved;
 }
 
-/** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
+/** Send to a bot (a Plow chat, or Grok over xAI's API) and record the exchange in `p`'s thread as it happens. */
 async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
   const id = `bot${Date.now()}`;
+  const earlier = threadTurns(p.id);
   const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
   if (!(await record(p, line("me", "me", text)))) return false;
   chat.live.add(id);
@@ -198,7 +200,8 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     }
   };
   const deps = { call, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: Date.now };
-  void runBotExchange(alias, body, deps, onEvent).finally(() => {
+  const exchange = isGrok(chat.bots, alias) ? runGrokExchange(alias, grokMessages(earlier, alias, body, p.name), deps, onEvent) : runBotExchange(alias, body, deps, onEvent);
+  void exchange.finally(() => {
     chat.live.delete(id);
     render();
   });
