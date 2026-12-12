@@ -57,7 +57,7 @@ describe("status lights", () => {
     // A board that can no longer be read doesn't keep claiming blocked tasks.
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect([lightOf(p)?.color, chat.blocked.has("p")]).toEqual(["green", false]);
+    expect([lightOf(p)?.color, chat.blocked.has("p"), chat.needsYou.has("p"), chat.inProgress.has("p")]).toEqual(["green", false, false, false]);
   });
 
   it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
