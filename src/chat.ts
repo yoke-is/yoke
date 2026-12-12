@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { columnOf, type Bead, type Column } from "./boardLogic";
+import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -25,6 +25,8 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
+  blocked: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
 };
@@ -72,17 +74,27 @@ export async function loadBeadIds(projectId: string) {
   }
   loadingBeads.add(projectId);
   try {
-    const beads = await call<Bead[]>("beads_list", { id: projectId });
-    chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
-    const byId = new Map(beads.map((b) => [b.id, b]));
-    chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
-    render();
+    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
     /* no beads (yet): replies show plain ids */
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
   }
+}
+
+/** Take a fresh list of the project's beads; true if anything the chat shows of them changed
+ *  (which ids are beads, their columns, the blocked count). */
+export function noteBeads(projectId: string, beads: Bead[]): boolean {
+  const byId = new Map(beads.map((b) => [b.id, b]));
+  const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
+  const blocked = blockedCount(beads);
+  const old = chat.beadColumns.get(projectId);
+  const same = chat.blocked.get(projectId) === blocked && old?.size === columns.size && [...columns].every(([id, c]) => old.get(id) === c);
+  chat.beadIds.set(projectId, new Set(byId.keys()));
+  chat.beadColumns.set(projectId, columns);
+  chat.blocked.set(projectId, blocked);
+  return !same;
 }
 
 export async function loadThreads(projects: Project[]) {
@@ -327,5 +339,7 @@ export function startPolling() {
     const targets = new Set<string>();
     for (const id of chat.threads.keys()) for (const t of open(id)) targets.add(t.to);
     for (const id of targets) if (state.projects.some((p) => p.id === id)) refreshProject(id);
+    // The board keeps its own beads fresh while shown; the chat's chips and the Board badge use these.
+    if (state.selected && state.view === "chat" && !document.hidden) void loadBeadIds(state.selected);
   }, STATUS_MS);
 }

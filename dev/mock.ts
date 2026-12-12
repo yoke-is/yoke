@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock, defaultInstructions, setDefaultInstructions } from "./mockAgents";
+import { terminalMock } from "./mockTerminal";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -18,6 +19,8 @@ const silent = params.has("silent");
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
+const REPLACEMENTS_KEY = "yoke-mock-replacements";
+const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
 }
@@ -195,6 +198,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
@@ -376,7 +380,12 @@ mockIPC(async (cmd, args) => {
       return r?.ok ? r.json() : [];
     }
     case "get_settings":
-      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_replacements": {
+      const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
+      localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
+      return rows;
+    }
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;
@@ -390,6 +399,17 @@ mockIPC(async (cmd, args) => {
       b.aliases[alias] = a.chat;
       saveBots(b);
       return b;
+    }
+    case "start_plow_chat": {
+      // A handle with "person" in it answers as a person; anything else as an agent named for it.
+      await new Promise((r) => setTimeout(r, 400));
+      const handle = String(a.handle).trim();
+      if (!/^\+[1-9][\d ().-]{7,}$|^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(handle)) throw { kind: "invalid", message: "a number needs its country code, like +1 415 555 0100" };
+      const person = handle.includes("person");
+      const name = person ? "Dana" : handle.includes("@") ? handle.split("@")[0].replace(/^./, (c) => c.toUpperCase()) : "Atlas";
+      const chat = { uid: `cht_mock${mockChats.length}`, name, members: ["You", name], kind: person ? "people" : "agent", people: person ? [name] : [] };
+      mockChats.push(chat);
+      return { chat, created: true };
     }
     case "list_plow_chats":
       await new Promise((r) => setTimeout(r, 400));
