@@ -141,6 +141,25 @@ pub struct Sent {
     pub ticket: String,
 }
 
+/// What the chief of staff is told when the human cancels message `id`: the
+/// message quoted (its start, if long) so it can tell which ticket that was.
+fn cancel_notice(id: &str, text: &str) -> String {
+    const QUOTE: usize = 300;
+    let mut quoted: String = text.trim().chars().take(QUOTE).collect();
+    if text.trim().chars().count() > QUOTE {
+        quoted.push('…');
+    }
+    let quoted = quoted
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
+         Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+    )
+}
+
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
 /// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
@@ -505,6 +524,22 @@ impl KitchenBridge {
         parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
     }
 
+    /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
+    /// Claude Code's status-line windows, which kitchen shows per cook, and the kitchen.json
+    /// account the cook was hired under (none for this Mac's own login). A kitchen that can't be
+    /// read is skipped.
+    pub fn cook_usage(&self) -> Vec<(Option<String>, serde_json::Value)> {
+        let Ok(kitchens) = self.list_kitchens(LOCAL) else {
+            return Vec::new();
+        };
+        kitchens
+            .iter()
+            .filter(|k| k.running)
+            .filter_map(|k| self.kitchen_call(LOCAL, &k.id, &["status"]).ok())
+            .flat_map(|out| parse_usage(&out))
+            .collect()
+    }
+
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
         let k = self.kitchen_of(project)?;
         parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)
@@ -567,6 +602,21 @@ impl KitchenBridge {
             message_id: id,
             ticket: out.trim().to_string(),
         })
+    }
+
+    /// Tell the project's chief of staff that message `message_id` (whose text was
+    /// `text`) is cancelled: a notice, so no reply is asked for.
+    pub fn cancel_to_sous(&self, project: &Project, message_id: &str, text: &str) -> Result<()> {
+        check_id(message_id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = cancel_notice(message_id, text);
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
     }
 
     /// What the preamble tells the sous about the project it answers for.
@@ -1141,6 +1191,20 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
         .map_err(|e| BridgeError::Parse(format!("kitchen ls: {e}")))
 }
 
+fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
+    let status: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
+    status["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["rate_limits"].is_object())
+        .map(|a| {
+            let account = a["account"].as_str().map(str::to_string);
+            (account, a["rate_limits"].clone())
+        })
+        .collect()
+}
+
 fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
@@ -1422,6 +1486,29 @@ pub(crate) mod tests {
         assert_eq!(t.bd, None);
         assert_eq!(t.plow, None);
         assert_eq!(t.ssh.as_deref(), Some("/usr/bin/ssh"));
+    }
+
+    #[test]
+    fn cook_usage_comes_from_status_rows_that_report_rate_limits() {
+        let out = r#"{"agents":[
+            {"name":"sous","ctx_percent":3.0},
+            {"name":"a","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":5}}},
+            {"name":"b","account":"work","rate_limits":{"seven_day":{"used_percentage":20,"resets_at":9}}},
+            {"name":"c","account":"work","rate_limits":null}]}"#;
+        assert_eq!(
+            parse_usage(out),
+            vec![
+                (
+                    None,
+                    serde_json::json!({"five_hour":{"used_percentage":10,"resets_at":5}})
+                ),
+                (
+                    Some("work".into()),
+                    serde_json::json!({"seven_day":{"used_percentage":20,"resets_at":9}})
+                ),
+            ]
+        );
+        assert!(parse_usage("not json").is_empty());
     }
 
     #[test]
