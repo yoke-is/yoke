@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -290,7 +290,7 @@ describe("hands-free sends (yoke-07q)", () => {
   });
 
   it("still auto-sends a short real request that starts with filler", async () => {
-    for (const text of ["Yes, ship it.", "Okay go.", "Yeah do that.", "Yes, 42."]) {
+    for (const text of ["Yes, ship it.", "Okay go.", "Yeah do that."]) {
       const { fb, sent, advance } = await setup("speak");
       fb.emit({ type: "partial", text });
       fb.emit({ type: "speech-end" });
@@ -298,6 +298,82 @@ describe("hands-free sends (yoke-07q)", () => {
       advance(3_100);
       expect(sent).toEqual([text]);
     }
+  });
+
+  // Room conversation Speak sent on 2026-12-11, kept as heard. Under four words, none asks or
+  // tells Yoke anything.
+  const ROOM = ["Bye, five.", "too personal.", "So so good.", "So I'm tired.", "real wood.", "Yeah. I mark.", "That one.", "Yeah, much more than Yeah.", "Take me.", "Hit command.", "Yes, 42."];
+  it.each(ROOM)("keeps short talk that isn't a request in the box: %j", async (text) => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    expect(fb.logged).toContain("arm-skipped-not-request");
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe(text);
+  });
+
+  const ASKS = ["Are you there?", "tell me more", "What's this?", "Okay. Why?", "ignore both", "Merge it.", "Can you check", "Let's ship it.", "Yoke, status."];
+  it.each(ASKS)("auto-sends a short question or request: %j", async (text) => {
+    const { fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text });
+    fb.emit({ type: "speech-end" });
+    advance(31_000);
+    expect(sent).toEqual([text]);
+  });
+
+  it.each([
+    ["Stop.", true],
+    ["Wait, hold on.", true],
+    ["Hey Yoke, status.", true],
+    ["So, can you", true],
+    ["Now ship it", true],
+    ["what’s up", true],
+    ["Let’s go.", true],
+    ["Status, Yoke.", true],
+    ["Done？", true],
+    ['He said "why?"', true],
+    ["Mm-hmm. Okay.", false],
+    ["", false],
+    ["- 'cool' -", false],
+    ["Bye. Stop.", false],
+    ["So I'm tired.", false],
+    ["Uh-huh, the header looks wrong", true],
+    ["No.", false],
+    ["Never again.", false],
+    ["Don't merge.", true],
+    ["So.", false],
+    ["Hey, hi", false],
+    ["So, um, stop", true],
+    ["Then wait.", true],
+    ["And approved", true],
+    ["Yoke's stuck.", true],
+    ["Really?”", true],
+    ["(why?)", true],
+    ["Uh, I'm", false],
+    ["Mm-hmm, 'kay", false],
+  ] as const)("readsAsRequest(%j) is %s", (text, want) => {
+    expect(readsAsRequest(text)).toBe(want);
+  });
+
+  it("auto-sends four words or more without needing a request word", async () => {
+    const { fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Yeah, the header looks wrong." });
+    fb.emit({ type: "speech-end" });
+    advance(3_100);
+    expect(sent).toEqual(["Yeah, the header looks wrong."]);
+  });
+
+  it("a held short remark arms once more words make it a request", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "That one." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "partial", text: "Why?" });
+    fb.emit({ type: "speech-end" });
+    advance(3_100);
+    expect(sent).toEqual(["That one. Why?"]);
   });
 
   it("arms once the draft grows past one word", async () => {
