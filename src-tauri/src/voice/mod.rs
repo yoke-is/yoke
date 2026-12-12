@@ -227,17 +227,21 @@ fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiEr
         Pipeline::with_checker(&paths, decoder, sink, checker).map_err(|m| err("model", m))?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
-    let capture = capture::Capture::start(frames_tx, move |message| {
-        eprintln!("yoke voice: {message}");
-        emit(&err_app, UiEvent::Other(OtherEvent::Error { message }));
-    })
+    let capture = capture::Capture::start_shaped(
+        frames_tx,
+        move |message| {
+            eprintln!("yoke voice: {message}");
+            emit(&err_app, UiEvent::Other(OtherEvent::Error { message }));
+        },
+        heard_while_listening,
+    )
     .map_err(|m| err("no-mic", m))?;
     let (done_tx, done_rx) = mpsc::channel::<String>();
     std::thread::Builder::new()
         .name("yoke-voice-pipeline".into())
         .spawn(move || {
             for frame in frames_rx {
-                pipeline.push(&heard_while_listening(frame));
+                pipeline.push(&frame);
             }
             let _ = done_tx.send(pipeline.finish());
         })
@@ -309,24 +313,11 @@ static ENROLL_LOCK: Mutex<()> = Mutex::new(());
 /// The most an enrollment recording waits for enough speech.
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long after a recording ends a listening session still hears quiet: frames captured during
-/// the recording may still be queued for its pipeline thread.
-const AFTER_ENROLLING: Duration = Duration::from_millis(500);
-static QUIET_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
-
-fn quiet_at(now: Instant) -> bool {
-    ENROLLING.load(Ordering::SeqCst)
-        || QUIET_UNTIL
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|until| now < until)
-}
-
 /// A mic frame as a listening session (Speak, or a Push to talk hold) gets it: quiet while Settings
-/// records a voice, so listening pauses. Replacing the audio itself keeps the passage out of every
-/// segment, including any still being decoded when the recording ends.
+/// records a voice, so listening pauses. Applied in the audio callback, as the frame is captured,
+/// so the passage stays out of every segment however far behind the pipeline is.
 fn heard_while_listening(mut frame: Vec<f32>) -> Vec<f32> {
-    if quiet_at(Instant::now()) {
+    if ENROLLING.load(Ordering::SeqCst) {
         frame.fill(ENROLLING_QUIET);
     }
     frame
@@ -344,21 +335,28 @@ impl Enrolling {
 
 impl Drop for Enrolling {
     fn drop(&mut self) {
-        *QUIET_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Instant::now() + AFTER_ENROLLING);
         ENROLLING.store(false, Ordering::SeqCst);
     }
 }
 
+/// How a recording ended.
+#[derive(Debug, PartialEq)]
+enum Recorded {
+    Enough,
+    /// The time ran out; the segments may still be short of what is needed.
+    TimedOut,
+    MicStopped,
+}
+
 /// Collect speech segments from mic frames until `need` samples of judgeable speech have closed
-/// or `deadline` passes. Err when the mic stops sending.
+/// or `deadline` passes, or the mic stops sending.
 fn record_speech(
     frames: &mpsc::Receiver<Vec<f32>>,
     deadline: Instant,
     need: usize,
     mut accept: impl FnMut(&[f32]) -> Vec<Vec<f32>>,
     segments: &mut Vec<Vec<f32>>,
-) -> Result<(), ()> {
+) -> Recorded {
     let mut judged = 0;
     while judged < need {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -371,11 +369,11 @@ fn record_speech(
                     .sum::<usize>();
                 segments.extend(closed);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(()),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Recorded::TimedOut,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Recorded::MicStopped,
         }
     }
-    Ok(())
+    Recorded::Enough
 }
 
 #[derive(Debug, Serialize)]
@@ -434,7 +432,7 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
         &mut segments,
     );
     capture.stop();
-    if heard.is_err() {
+    if heard == Recorded::MicStopped {
         let why = failure.lock().unwrap_or_else(|e| e.into_inner()).take();
         return Err(err(
             "no-mic",
@@ -648,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listening_session_hears_quiet_while_enrolling_and_a_moment_after() {
+    fn a_listening_session_hears_quiet_only_while_enrolling() {
         let said = vec![0.3, -0.2, 0.1];
         assert_eq!(heard_while_listening(said.clone()), said);
         {
@@ -658,32 +656,33 @@ mod tests {
             // Not exact zeros: the meter would call the mic dead.
             assert!(heard.iter().all(|s| *s != 0.0));
         }
-        // Frames captured during the recording may still be queued: quiet a moment longer.
-        assert!(quiet_at(Instant::now()));
-        assert!(!quiet_at(Instant::now() + AFTER_ENROLLING));
+        assert_eq!(heard_while_listening(said.clone()), said);
     }
 
     #[test]
     fn recording_stops_on_enough_speech_on_the_deadline_or_when_the_mic_dies() {
         let second = transcribe::SAMPLE_RATE as usize;
         let speech_each_frame = |_: &[f32]| vec![vec![0.1; second]];
+        let far = Instant::now() + Duration::from_secs(5);
         // Enough: stops after the frame that brings the total to `need`.
         let (tx, rx) = mpsc::channel();
         for _ in 0..5 {
             tx.send(vec![0.0; 10]).unwrap();
         }
         let mut segs = Vec::new();
-        let far = Instant::now() + Duration::from_secs(5);
-        assert!(record_speech(&rx, far, 3 * second, speech_each_frame, &mut segs).is_ok());
-        assert_eq!(segs.len(), 3);
-        // Deadline: Ok with what was heard (the caller says why it isn't enough).
+        let got = record_speech(&rx, far, 3 * second, speech_each_frame, &mut segs);
+        assert_eq!((got, segs.len()), (Recorded::Enough, 3));
+        // Deadline: nothing arrives in time.
+        let (_tx, rx) = mpsc::channel();
         let mut segs = Vec::new();
-        let soon = Instant::now() + Duration::from_millis(20);
-        assert!(record_speech(&rx, soon, 10 * second, speech_each_frame, &mut segs).is_ok());
-        assert_eq!(segs.len(), 2);
-        // The mic stops sending: Err.
+        let soon = Instant::now() + Duration::from_millis(10);
+        let got = record_speech(&rx, soon, second, speech_each_frame, &mut segs);
+        assert_eq!((got, segs.len()), (Recorded::TimedOut, 0));
+        // The mic stops sending.
+        let (tx, rx) = mpsc::channel::<Vec<f32>>();
         drop(tx);
-        assert!(record_speech(&rx, far, second, speech_each_frame, &mut Vec::new()).is_err());
+        let got = record_speech(&rx, far, second, speech_each_frame, &mut Vec::new());
+        assert_eq!(got, Recorded::MicStopped);
     }
 
     #[test]
