@@ -452,7 +452,9 @@ async fn remove_project(
         b.store().remove_project(&id)?;
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
-        let _ = owners::forget_project(b.store(), &id);
+        if let Err(e) = owners::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
+        }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.

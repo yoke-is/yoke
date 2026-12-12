@@ -45,6 +45,7 @@ pub struct Owner {
 
 /// Project id → cook name → owner, for the cooks there now; and each
 /// project's earlier owners, kept as the audit trail of whose agent did what.
+/// Nothing in the app reads `past` yet: it is for a person reading the file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Owners {
     #[serde(default)]
