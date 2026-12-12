@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import { HOST, mergePolled, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, newRoomConversations, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -14,6 +14,8 @@ export const chat = {
   bots: NO_BOTS as BotSettings,
   /** Bot exchanges still listening for replies, by message id. */
   live: new Set<string>(),
+  /** Told of each new answer marked as room conversation, with its project's id. */
+  onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
@@ -188,6 +190,7 @@ async function poll(id: string) {
     const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
     for (const m of ids) chat.pollError.delete(m);
     for (const [m, why] of errors) chat.pollError.set(m, why);
+    for (let n = newRoomConversations(events, chat.threads.get(id)); n > 0; n--) chat.onRoomConversation?.(id);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
     const changed = grew || before !== JSON.stringify(errors);

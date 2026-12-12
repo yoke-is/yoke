@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, LOG_FIELDS, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -1230,5 +1230,35 @@ describe("Speak in the background", () => {
     c.pttDown();
     await flush();
     expect(fb.calls).toContain("start");
+  });
+});
+
+describe("answers marked as room conversation", () => {
+  it("two within ten minutes while in Speak switch to Push to talk, with a notice until the next mode change", async () => {
+    const { c, fb, jump } = await setup("speak");
+    c.noteRoomConversation();
+    jump(11 * 60_000);
+    c.noteRoomConversation();
+    expect(c.view().mode).toBe("speak");
+    jump(9 * 60_000);
+    c.noteRoomConversation();
+    await flush();
+    expect(c.view().mode).toBe("ptt");
+    expect(c.view().listening).toBe(false);
+    expect(fb.calls.at(-1)).toBe("stop");
+    expect(barState(c.view()).caption).toBe(ROOM_NOTICE);
+    c.setMode("speak");
+    expect(c.view().notice).toBeNull();
+    // Counting starts over after a mode change.
+    c.noteRoomConversation();
+    expect(c.view().mode).toBe("speak");
+  });
+
+  it("are ignored outside Speak", async () => {
+    const { c } = await setup("send");
+    c.noteRoomConversation();
+    c.noteRoomConversation();
+    expect(c.view().mode).toBe("send");
+    expect(c.view().notice).toBeNull();
   });
 });
