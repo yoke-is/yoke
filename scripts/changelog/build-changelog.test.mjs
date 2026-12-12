@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CATEGORIES, choreReason, chunks, partition, prompt, readCommits, SYSTEM } from "./build-changelog.mjs";
+import { CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -12,6 +12,11 @@ describe("choreReason", () => {
   });
   it("skips commits that touch no product file", () => {
     expect(choreReason(c({ files: [".github/workflows/ci.yml", "README.md", "src/x.test.ts", "scripts/tests/a.sh"] }))).toBe("no product files");
+  });
+  it("counts markdown inside the app as product, and leaves style or build subjects to the model", () => {
+    expect(choreReason(c({ files: ["src-tauri/preamble/v1.md"] }))).toBeNull();
+    expect(choreReason(c({ subject: "Style: tighter rail spacing" }))).toBeNull();
+    expect(choreReason(c({ subject: "Build: ship the voice model" }))).toBeNull();
   });
   it("keeps product changes, whatever the subject says", () => {
     expect(choreReason(c())).toBeNull();
@@ -55,8 +60,77 @@ describe("partition", () => {
     expect(entries.map((e) => e.sha)).toEqual(["a".repeat(40)]);
     expect(skipped).toEqual([]);
   });
+  it("ignores a commit id under 7 characters rather than guess", () => {
+    const { entries, skipped } = partition('[{"commit":"a","title":"x","summary":"y"},{"commit":"bbbbbb","skip":true}]', batch);
+    expect([entries, skipped]).toEqual([[], []]);
+  });
+  it("holds back an entry that names a person, a key, a path, a PR or a bead", () => {
+    const r = partition('[{"commit":"aaaaaaaaaa","title":"Fix","summary":"Thanks to dana@example.com"},{"commit":"bbbbbbbbbb","title":"Ok","summary":"Cards drag."}]', batch);
+    expect(r.held).toEqual([{ sha: "a".repeat(40), why: "an email address" }]);
+    expect(r.entries.map((e) => e.sha)).toEqual(["b".repeat(40)]);
+  });
+});
+
+describe("leak", () => {
+  const e = (summary) => ({ title: "Title", summary, bullets: [] });
+  it.each([
+    ["Uses sk-ant-abcdefgh12345", "a key"],
+    ["Commit 4329116aa0bb12cd changed it", "a long hex string"],
+    ["Fixed in src/board.ts today", "a file path"],
+    ["Shipped in #85", "a PR number"],
+    ["Closes yoke-xlr.34", "a bead id"],
+  ])("%s → %s", (summary, why) => expect(leak(e(summary))).toBe(why));
+  it("passes plain language, including numbers and slashes in prose", () => {
+    expect(leak(e("Voice sends after 3 s, and on/off toggles work. Up to 40 agents."))).toBeNull();
+    expect(leak({ title: "Drag cards", summary: "Move cards between columns.", bullets: ["Works with 2 or more boards"] })).toBeNull();
+  });
+});
+
+describe("sync", () => {
+  const NOW = Date.parse("2026-12-12T20:00:00Z");
+  const reply = (batch) => JSON.stringify(batch.map((b) => ({ commit: b.sha.slice(0, 10), title: `T ${b.sha[0]}`, summary: "S", changeType: "feature", categories: ["board"] })));
+  const run = async (fresh, opts = {}) => {
+    const posts = [];
+    const r = await sync({ fresh, llm: async (b) => reply(b), post: async (p) => { posts.push(p); return p.entries.length; }, limit: 40, now: NOW, log: () => {}, ...opts });
+    return { r, posts };
+  };
+  it("emails only recent entries; older ones and chores are stored as history", async () => {
+    const { r, posts } = await run([
+      c({ sha: "a".repeat(40), date: "2026-12-12T10:00:00Z" }),
+      c({ sha: "b".repeat(40), date: "2026-12-01T10:00:00Z" }),
+      c({ sha: "d".repeat(40), subject: "CI: faster", files: [".github/workflows/ci.yml"] }),
+    ]);
+    expect(posts.map((p) => [p.backfill, p.entries.map((e) => e.sha[0]), p.skipped.map((s) => s.sha[0])]))
+      .toEqual([[true, ["b"], ["d"]], [false, ["a"], []]]);
+    expect(r).toMatchObject({ inserted: 2, news: 1, skipped: 1, allFailed: false });
+  });
+  it("on a backfill, nothing is emailed", async () => {
+    const { posts } = await run([c({ date: "2026-12-12T10:00:00Z" })], { backfill: true });
+    expect(posts.every((p) => p.backfill)).toBe(true);
+  });
+  it("still stores chores when every model batch fails, and says so", async () => {
+    const { r, posts } = await run([c(), c({ sha: "d".repeat(40), subject: "chore: x" })], { llm: async () => { throw new Error("529"); } });
+    expect(r.allFailed).toBe(true);
+    expect(posts[0].skipped.map((s) => s.sha[0])).toEqual(["d"]);
+  });
+  it("sends at most `limit` commits to the model", async () => {
+    const seen = [];
+    await run(Array.from({ length: 12 }, (_, i) => c({ sha: i.toString(16).repeat(40) })), { limit: 9, llm: async (b) => { seen.push(b.length); return reply(b); } });
+    expect(seen).toEqual([8, 1]);
+  });
+});
+
+describe("lateCommits", () => {
+  it("flags commits older than 2 hours only", () => {
+    const now = Date.parse("2026-12-12T20:00:00Z");
+    const fresh = [c({ sha: "1".repeat(40), date: "2026-12-12T17:59:00Z" }), c({ sha: "2".repeat(40), date: "2026-12-12T18:01:00Z" })];
+    expect(lateCommits(fresh, now).map((x) => x.sha[0])).toEqual(["1"]);
+  });
+});
+
+describe("errors", () => {
   it("throws on a reply with no JSON array, so the batch is retried", () => {
-    expect(() => partition("sorry", batch)).toThrow();
+    expect(() => partition("sorry", [c()])).toThrow(SyntaxError);
   });
 });
 

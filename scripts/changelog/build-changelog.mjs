@@ -9,7 +9,8 @@
 //
 // Env: ANTHROPIC_API_KEY (the model), CHANGELOG_TOKEN (yoke.is's /api/changelog), CHANGELOG_URL (default
 // https://yoke.is). CHANGELOG_LLM=claude-cli uses the logged-in `claude` CLI instead of the API key, for a
-// local backfill. --backfill stores entries as already emailed, so history never reaches subscribers.
+// local backfill. Entries for commits more than 3 days old are stored as already emailed, so history
+// never reaches subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -23,6 +24,8 @@ const BATCH = 8;
 const POST_MAX = 100;
 const SCAN = 600;
 const CHECK_GRACE_MS = 2 * 60 * 60 * 1000;
+// A commit older than this when first written up is history, not news: stored as already emailed.
+const NEWS_MS = 3 * 24 * 60 * 60 * 1000;
 
 // The areas yoke.is knows (src/changelog-taxonomy.js there); it drops any other slug.
 export const CATEGORIES = ["chat", "voice", "board", "agents", "help", "accounts", "setup", "updates", "teams", "design", "performance", "security"];
@@ -49,8 +52,9 @@ HARD RULES (never violate):
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
-const CHORE_SUBJECT = /^(chore|ci|docs?|test|tests|build|style|deps?)(\(.*\))?!?:|^release \d+\.\d+\.\d+|^bump /i;
-const NON_PRODUCT = [/^\.github\//, /^docs\//, /^PRD\//, /^evidence\//, /^\.beads\//, /^\.claude\//, /^scripts\/(ci|tests)\//, /\.md$/i, /(^|\/)[^/]*\.test\.[cm]?[jt]sx?$/, /^src-tauri\/tests\//, /^LICENSE/];
+// Markdown counts as non-product only at the top level: src-tauri/preamble/*.md ships in the app.
+const CHORE_SUBJECT = /^(chore|ci|docs?|tests?)(\(.*\))?!?:|^release \d+\.\d+\.\d+|^bump /i;
+const NON_PRODUCT = [/^\.github\//, /^docs\//, /^PRD\//, /^evidence\//, /^\.beads\//, /^\.claude\//, /^scripts\/(ci|tests|changelog)\//, /^[^/]+\.md$/i, /(^|\/)[^/]*\.test\.[cm]?[jt]sx?$/, /^src-tauri\/tests\//, /^LICENSE/];
 export function choreReason(c) {
   if (CHORE_SUBJECT.test(c.subject)) return /^release /i.test(c.subject) ? "version bump" : "chore";
   if (c.files.length && c.files.every((f) => NON_PRODUCT.some((re) => re.test(f)))) return "no product files";
@@ -74,33 +78,57 @@ export function prompt(batch) {
     `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${c.body.slice(0, 1500).replace(/\n+/g, " ")}\nfiles: ${c.files.slice(0, 25).join(", ")}`).join("\n\n");
 }
 
+// What the model wrote is published and emailed, so anything that looks like personal or internal
+// detail keeps an entry out, whatever the prompt said. The commit is tried again on the next run.
+const LEAKS = [
+  [/[\w.+-]+@[\w-]+\.[\w.]+/, "an email address"],
+  [/\b(sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][\w-]{8,}/i, "a key"],
+  [/\b[0-9a-f]{16,}\b/i, "a long hex string"],
+  [/[A-Za-z0-9+/]{32,}={0,2}/, "a long token"],
+  [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
+  [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
+  [/\b(yoke|bd)-[a-z0-9]{2,4}(\.\d+)*\b/i, "a bead id"],
+];
+export function leak(entry) {
+  const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
+  return LEAKS.find(([re]) => re.test(text))?.[1] ?? null;
+}
+
 // The model's reply as entries for yoke.is and commits it judged not user-facing. A reply item that
 // matches no commit in the batch is dropped, so that commit is tried again on the next run.
 export function partition(text, batch) {
   const arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-  const entries = [], skipped = [];
+  const entries = [], skipped = [], held = [];
   for (const e of Array.isArray(arr) ? arr : []) {
     if (!e || typeof e.commit !== "string" || !e.commit) continue;
-    const c = batch.find((b) => b.sha.startsWith(e.commit) || e.commit.startsWith(b.sha.slice(0, 10)));
+    const id = e.commit.trim().toLowerCase();
+    const c = id.length >= 7 && batch.find((b) => b.sha.startsWith(id) || id.startsWith(b.sha.slice(0, 10)));
     if (!c || entries.some((x) => x.sha === c.sha) || skipped.some((x) => x.sha === c.sha)) continue;
     if (e.skip || typeof e.title !== "string" || !e.title.trim()) { skipped.push({ sha: c.sha, reason: "not user-facing" }); continue; }
-    entries.push({
+    const entry = {
       sha: c.sha, pr: c.pr, shippedAt: c.date, title: e.title.trim(), summary: String(e.summary ?? "").trim(),
       bullets: (Array.isArray(e.bullets) ? e.bullets : []).filter((b) => typeof b === "string").slice(0, 4),
       changeType: ["feature", "enhancement", "bug_fix"].includes(e.changeType) ? e.changeType : "enhancement",
       categories: (Array.isArray(e.categories) ? e.categories : []).filter((s) => CATEGORIES.includes(s)).slice(0, 3),
-    });
+    };
+    const why = leak(entry);
+    if (why) { held.push({ sha: c.sha, why }); continue; }
+    entries.push(entry);
   }
-  return { entries, skipped };
+  return { entries, skipped, held };
 }
 
-async function callApi(batch) {
+async function callApi(batch, attempt = 1) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] }),
     signal: AbortSignal.timeout(120_000),
   });
+  if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+    await new Promise((r) => setTimeout(r, 15_000 * attempt));
+    return callApi(batch, attempt + 1);
+  }
   if (!res.ok) throw new Error(`Anthropic API: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   const body = await res.json();
   return body.content.filter((b) => b.type === "text").map((b) => b.text).join("");
@@ -112,7 +140,7 @@ let cliDir;
 function callCli(batch) {
   cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
   const env = { ...process.env };
-  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN"]) delete env[k];
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
   const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
   { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
@@ -128,7 +156,9 @@ const auth = () => ({ authorization: `Bearer ${process.env.CHANGELOG_TOKEN}`, "u
 async function knownShas() {
   const res = await fetch(`${site()}/api/changelog/known`, { headers: auth() });
   if (!res.ok) throw new Error(`yoke.is known: HTTP ${res.status}`);
-  return new Set((await res.json()).shas);
+  const { shas } = await res.json();
+  if (!Array.isArray(shas)) throw new Error("yoke.is known: no shas in the reply");
+  return new Set(shas);
 }
 
 // Posts in chunks yoke.is accepts. Refused items are reported and fail the run.
@@ -143,33 +173,67 @@ export function chunks(entries, skipped, size = POST_MAX) {
   return out;
 }
 
-async function store(entries, skipped, backfill) {
-  let inserted = 0;
-  for (const part of chunks(entries, skipped)) {
-    const res = await fetch(`${site()}/api/changelog/entries`, {
-      method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify({ ...part, backfill }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`yoke.is entries: HTTP ${res.status} ${JSON.stringify(body).slice(0, 300)}`);
-    inserted += body.inserted;
+async function post(part) {
+  const res = await fetch(`${site()}/api/changelog/entries`, {
+    method: "POST", headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify(part),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`yoke.is entries: HTTP ${res.status} ${JSON.stringify(body).slice(0, 300)}`);
+  return body.inserted ?? 0;
+}
+
+// Commits older than the health check's grace that are in neither list.
+export const lateCommits = (fresh, now = Date.now()) => fresh.filter((c) => now - Date.parse(c.date) > CHECK_GRACE_MS);
+
+// One sync run over the commits yoke.is doesn't have. Chores are skipped without a model call; the rest
+// go to `llm` in batches. An entry for a commit older than NEWS_MS (or any, on a backfill) is stored as
+// already emailed. Returns what was stored, and whether every model batch failed.
+export async function sync({ fresh, llm, post, limit, backfill = false, now = Date.now(), log = console.log }) {
+  const chores = fresh.map((c) => [c, choreReason(c)]).filter(([, r]) => r);
+  const todo = fresh.filter((c) => !choreReason(c)).slice(0, limit);
+  log(`${fresh.length} new commits: ${chores.length} chores, ${todo.length} to curate (limit ${limit}).`);
+  const entries = [], skipped = chores.map(([c, reason]) => ({ sha: c.sha, reason }));
+  let failed = 0, batches = 0;
+  for (let i = 0; i < todo.length; i += BATCH) {
+    const batch = todo.slice(i, i + BATCH);
+    batches++;
+    try {
+      const r = partition(await llm(batch), batch);
+      entries.push(...r.entries);
+      skipped.push(...r.skipped);
+      const unnamed = batch.length - r.entries.length - r.skipped.length - r.held.length;
+      log(`  batch ${batches}: ${r.entries.length} entries, ${r.skipped.length} not user-facing` +
+        (r.held.length ? `, ${r.held.length} held back (${r.held.map((h) => `${h.sha.slice(0, 10)}: ${h.why}`).join("; ")})` : "") +
+        (unnamed ? `, ${unnamed} not in the reply` : ""));
+    } catch (err) {
+      failed++;
+      log(`  batch ${batches} failed, tried again next run: ${err.message}`);
+    }
   }
-  return inserted;
+  const history = (e) => backfill || now - Date.parse(e.shippedAt) > NEWS_MS;
+  const news = entries.filter((e) => !history(e)), old = entries.filter(history);
+  let inserted = 0;
+  for (const part of chunks(old, skipped)) inserted += await post({ ...part, backfill: true });
+  for (const part of chunks(news, [])) inserted += await post({ ...part, backfill: false });
+  log(`Done. Stored ${inserted} entries (${news.length} new, emailed) and ${skipped.length} skips.`);
+  return { inserted, news: news.length, skipped: skipped.length, allFailed: batches > 0 && failed === batches };
 }
 
 async function main() {
-  const arg = (name, def) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : def; };
-  const limit = Number(arg("--limit", 40));
-  const backfill = process.argv.includes("--backfill");
+  const arg = (name, def) => { const i = process.argv.indexOf(name); return i > 0 && i + 1 < process.argv.length ? process.argv[i + 1] : def; };
+  const limit = Number(arg("--limit", "40"));
+  if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit must be a whole number above 0, not ${arg("--limit")}`);
   const viaCli = process.env.CHANGELOG_LLM === "claude-cli";
+  const check = process.argv.includes("--check");
   if (!process.env.CHANGELOG_TOKEN) throw new Error("CHANGELOG_TOKEN is not set");
-  if (!viaCli && !process.argv.includes("--check") && !process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set");
+  if (!viaCli && !check && !process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set");
   const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 });
   const known = await knownShas();
   const all = readCommits(git);
   const fresh = all.filter((c) => !known.has(c.sha));
 
-  if (process.argv.includes("--check")) {
-    const late = fresh.filter((c) => Date.now() - Date.parse(c.date) > CHECK_GRACE_MS);
+  if (check) {
+    const late = lateCommits(fresh);
     if (late.length) {
       console.error(`::error::${late.length} commit(s) on main are older than 2 hours and not in the changelog:`);
       for (const c of late) console.error(`  ${c.sha.slice(0, 10)} ${c.subject}`);
@@ -179,28 +243,9 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-
-  const chores = fresh.map((c) => [c, choreReason(c)]).filter(([, r]) => r);
-  const todo = fresh.filter((c) => !choreReason(c)).slice(0, limit);
-  console.log(`${fresh.length} new commits: ${chores.length} chores, ${todo.length} to curate (limit ${limit}).`);
-  const entries = [], skipped = chores.map(([c, reason]) => ({ sha: c.sha, reason }));
-  let failed = 0, batches = 0;
-  for (let i = 0; i < todo.length; i += BATCH) {
-    const batch = todo.slice(i, i + BATCH);
-    batches++;
-    try {
-      const r = partition(viaCli ? callCli(batch) : await callApi(batch), batch);
-      entries.push(...r.entries);
-      skipped.push(...r.skipped);
-      console.log(`  batch ${batches}: ${r.entries.length} entries, ${r.skipped.length} not user-facing`);
-    } catch (err) {
-      failed++;
-      console.warn(`  batch ${batches} failed, tried again next run: ${err.message}`);
-    }
-  }
-  const inserted = await store(entries, skipped, backfill);
-  console.log(`Done. Stored ${inserted} entries and ${skipped.length} skips${backfill ? " (backfill: not emailed)" : ""}.`);
-  if (batches > 0 && failed === batches) { console.error("::error::every batch failed"); process.exit(1); }
+  const llm = viaCli ? async (batch) => callCli(batch) : callApi;
+  const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
+  if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
