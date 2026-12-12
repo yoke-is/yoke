@@ -60,6 +60,11 @@ describe("partition", () => {
     expect(entries.map((e) => e.sha)).toEqual(["a".repeat(40)]);
     expect(skipped).toEqual([]);
   });
+  it("holds an entry that repeats a bead id its commit named", () => {
+    const named = [c({ subject: "Board: drag (yoke-dqq)" })];
+    const r = partition('[{"commit":"aaaaaaaaaa","title":"Drag","summary":"Closes yoke-dqq."}]', named);
+    expect(r.held).toEqual([{ sha: "a".repeat(40), why: "a bead id" }]);
+  });
   it("ignores a commit id under 7 characters rather than guess", () => {
     const { entries, skipped } = partition('[{"commit":"a","title":"x","summary":"y"},{"commit":"bbbbbb","skip":true}]', batch);
     expect([entries, skipped]).toEqual([[], []]);
@@ -73,33 +78,38 @@ describe("partition", () => {
 
 describe("leak", () => {
   const e = (summary) => ({ title: "Title", summary, bullets: [] });
+  const none = new Set();
   it.each([
     ["Uses sk-ant-abcdefgh12345", "a key"],
     ["Commit 4329116aa0bb12cd changed it", "a long hex string"],
     ["Fixed in src/board.ts today", "a file path"],
     ["Shipped in #85", "a PR number"],
-  ])("%s → %s", (summary, why) => expect(leak(e(summary))).toBe(why));
+  ])("%s → %s", (summary, why) => expect(leak(e(summary), none)).toBe(why));
   it("passes plain language, including numbers and slashes in prose", () => {
-    expect(leak(e("Voice sends after 3 s, and on/off toggles work. Up to 40 agents."))).toBeNull();
-    expect(leak({ title: "Drag cards", summary: "Move cards between columns.", bullets: ["Works with 2 or more boards"] })).toBeNull();
-    expect(leak(e("A Yoke-like flow, Yoke-wide settings, and yoke-wide defaults."))).toBeNull();
-    expect(leak(e("Agents can read/write/edit/delete/rename/move files and folders."))).toBeNull();
-    expect(leak(e("Undo/redo works everywhere, including drag-and-drop-between-columns-and-boards."))).toBeNull();
-    expect(leak(e("Adds one-click-setup-for-2-or-more-agents and 3-column-drag-and-drop-between-boards."))).toBeNull();
-    expect(leak(e("Runs in the yoke-app window, Yoke-v2 and Yoke-2025 style words pass."))).toBeNull();
+    expect(leak(e("Voice sends after 3 s, and on/off toggles work. Up to 40 agents."), none)).toBeNull();
+    expect(leak({ title: "Drag cards", summary: "Move cards between columns.", bullets: ["Works with 2 or more boards"] }, none)).toBeNull();
+    expect(leak(e("A Yoke-like flow, Yoke-wide settings, and yoke-wide defaults."), none)).toBeNull();
+    expect(leak(e("Agents can read/write/edit/delete/rename/move files and folders."), none)).toBeNull();
+    expect(leak(e("Undo/redo works everywhere, including drag-and-drop-between-columns-and-boards."), none)).toBeNull();
+    expect(leak(e("Adds one-click-setup-for-2-or-more-agents and 3-column-drag-and-drop-between-boards."), none)).toBeNull();
+    expect(leak(e("Served from cdn-images-2-for-every-mac-and-every-team-member.example"), none)).toBeNull();
+    expect(leak(e("Runs in the yoke-app window, Yoke-v2 and Yoke-2025 style words pass."), none)).toBeNull();
   });
   it.each([
     ["Token aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z", "a long token"],
     ["Base64 QWxhZGRpbjpvcGVuIHNlc2FtZQ+/aBcD1234xyZ", "a long token"],
     ["Token 3f9k2m8q1z7x4c6v0b5n8m2l4k6j9h1g3f5d7s9a", "a long token"],
+    ["Fixes yoke-9m2", "a bead id"],
+    ["Closes yoke-xlr.34", "a bead id"],
   ])("still catches %s", (summary, why) => {
-    expect(leak(e(summary))).toBe(why);
+    expect(leak(e(summary), none)).toBe(why);
   });
   it("holds an entry that names a bead id from its own commits, whatever its shape", () => {
     const ids = beadIds([c({ subject: "Remote agents: rename (yoke-xlr.34) (#85)", body: "Also yoke-dqq and bd-a3f8.2" })]);
     expect([...ids]).toEqual(["yoke-xlr.34", "yoke-dqq", "bd-a3f8.2"]);
     for (const summary of ["Closes Yoke-DQQ", "Fixes yoke-xlr.34", "See bd-a3f8.2"]) expect(leak(e(summary), ids)).toBe("a bead id");
     expect(leak(e("Works in the yoke-app window"), ids)).toBeNull();
+    expect([...beadIds([c({ subject: "x", body: "", files: ["docs/yoke-abcdef-notes.md"] })])]).toEqual(["yoke-abcdef"]);
   });
 });
 
