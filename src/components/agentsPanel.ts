@@ -16,8 +16,9 @@ import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 
-/** The brief tickets each project's bead ids were last read for. */
-const beadsReadFor = new Map<string, string>();
+/** The brief tickets each project's bead ids were last read for, and when. */
+const beadsReadFor = new Map<string, { key: string; at: number }>();
+const BEADS_MS = 60_000;
 
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
@@ -29,16 +30,14 @@ export function agentsPanel(p: Project): HTMLElement {
     if (state.role !== "guest") {
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
-      // New tickets may start with a bead filed since the ids were read (or since a read now
-      // running began: loadBeadIds reads once more after it). The same tickets read nothing.
+      // New tickets may name a bead filed since the ids were read, and claims change: read
+      // again when the tickets change or the last read is a minute old (a failed one too).
       const tickets = agents.briefs.get(p.id)?.tickets;
-      const key = tickets && JSON.stringify(tickets);
-      if (key && beadsReadFor.get(p.id) !== key) {
-        beadsReadFor.set(p.id, key);
-        // A failed read is tried again on a later render.
-        void loadBeadIds(p.id).then((ok) => {
-          if (!ok && beadsReadFor.get(p.id) === key) beadsReadFor.delete(p.id);
-        });
+      const key = tickets ? JSON.stringify(tickets) : "";
+      const last = beadsReadFor.get(p.id);
+      if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
+        beadsReadFor.set(p.id, { key, at: Date.now() });
+        void loadBeadIds(p.id);
       }
     }
     const ul = h("ul", { class: "agents" });
