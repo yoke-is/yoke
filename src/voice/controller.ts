@@ -316,6 +316,7 @@ export class VoiceController {
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;
+    this.hold = null;
     this.s.muted = false;
     this.s.micFailed = false;
     this.o.prefs?.set(MODE_KEY, mode);
@@ -542,7 +543,7 @@ export class VoiceController {
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
-        if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
+        if (this.hold && (this.s.pttHeld || this.pttSendPending)) this.hold.heard = joinTranscript(this.hold.heard, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
