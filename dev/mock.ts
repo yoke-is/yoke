@@ -417,7 +417,7 @@ mockIPC(async (cmd, args) => {
       const label = a.backend === "codex" ? "Codex" : "Claude Code";
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
       if (hireMode === "signedout") return { state: "problem", message: `${label} isn't signed in on this Mac. Sign in in Terminal, then click Add again.`, command: a.backend === "codex" ? "codex login" : "claude auth login" };
-      if (hireMode === "missing") return { state: "problem", message: `${label} isn't installed on this Mac. Install it in Terminal, sign in, then click Add again.`, command: a.backend === "codex" ? "npm install -g @openai/codex" : "curl -fsSL https://claude.ai/install.sh | bash" };
+      if (hireMode === "missing") return { state: "problem", message: `Yoke can't find ${label} on this Mac. If it isn't installed, install it in Terminal and sign in, then click Add again.`, command: a.backend === "codex" ? "npm install -g @openai/codex" : "curl -fsSL https://claude.ai/install.sh | bash" };
       hiredCooks.push({ name: a.name, backend: a.backend });
       return { state: "hired" };
     }

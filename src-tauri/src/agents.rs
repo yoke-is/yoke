@@ -239,7 +239,7 @@ case "$1" in
   codex) s=$("$p" login status 2>&1 </dev/null) ;;
   *) s=$("$p" auth status 2>&1 </dev/null) ;;
 esac
-case "$s" in *"Not logged in"*|*'"loggedIn": false'*) exit 12 ;; esac
+printf '%s\n' "$s" | grep -Eiq 'not logged in|"loggedIn"[[:space:]]*:[[:space:]]*false' && exit 12
 exit 0
 "#;
 
@@ -315,7 +315,7 @@ fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) ->
         Some(0) => return None,
         Some(NO_FOLDER) => (format!("There's no folder {folder} on {place}: choose another."), None),
         Some(NO_RUNTIME) => (
-            format!("{label} isn't installed on {place}. Install it in Terminal, sign in, then click Add again."),
+            format!("Yoke can't find {label} on {place}. If it isn't installed, install it in Terminal and sign in, then click Add again."),
             Some(install),
         ),
         Some(SIGNED_OUT) => (
@@ -797,11 +797,15 @@ mod tests {
     /// say either way.
     fn runtimes(rig: &Rig) {
         use std::os::unix::fs::PermissionsExt;
-        for name in ["claude", "codex"] {
+        // Each says "signed out" its own way: codex in words, claude as compact JSON.
+        for (name, out) in [
+            ("claude", r#"{"loggedIn":false}"#),
+            ("codex", "Not logged in"),
+        ] {
             let p = rig.dir.path().join(name);
             std::fs::write(
                 &p,
-                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/old-cli\" ] && { echo \"error: unknown command\"; exit 1; }\n[ -e \"$(dirname \"$0\")/signed-out\" ] || exit 0\necho 'Not logged in'\necho '{ \"loggedIn\": false }'\nexit 1\n",
+                format!("#!/bin/sh\n[ -e \"$(dirname \"$0\")/old-cli\" ] && {{ echo \"error: unknown command\"; exit 1; }}\n[ -e \"$(dirname \"$0\")/signed-out\" ] || exit 0\necho '{out}'\nexit 1\n"),
             )
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -923,7 +927,7 @@ mod tests {
         };
         assert_eq!(
             m,
-            "Codex isn't installed on box. Install it in Terminal, sign in, then click Add again."
+            "Yoke can't find Codex on box. If it isn't installed, install it in Terminal and sign in, then click Add again."
         );
         assert_eq!(c.as_deref(), Some("npm install -g @openai/codex"));
         assert_eq!(check_problem(Some(0), "codex", "/w", "box"), None);

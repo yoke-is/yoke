@@ -213,10 +213,15 @@ describe("toolbar", () => {
     expect(advanced.textContent).toContain("Connect an existing chat");
     expect(advanced.querySelector(".bots")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("list_plow_chats");
-    tiles[2].click();
-    expect(advanced.open).toBe(true);
+    // Opened by hand: the summary's toggle builds the picker, once.
+    advanced.open = true;
+    advanced.dispatchEvent(new Event("toggle"));
     expect(advanced.querySelector(".bots")).not.toBeNull();
-    expect(call).toHaveBeenCalledWith("list_plow_chats");
+    tiles[2].click();
+    advanced.dispatchEvent(new Event("toggle"));
+    expect(advanced.open).toBe(true);
+    expect(advanced.querySelectorAll(".bots").length).toBe(1);
+    expect(call.mock.calls.filter(([c]) => c === "list_plow_chats").length).toBe(1);
     expect(d.querySelector("form.hire")).toBeNull();
   });
 
