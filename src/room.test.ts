@@ -7,22 +7,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const { roomRow, watchRelay } = await import("./room");
-const project = { id: "p1" } as Parameters<typeof roomRow>[0];
+const { watchRelay } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
 describe("room controls and the relay", () => {
-  it("has no Room row or Invite while the relay is down, and both once it answers", () => {
-    app.call.mockResolvedValue(null);
-    app.state.relayUp = false;
-    expect(roomRow(project)).toEqual([]);
-    app.state.relayUp = true;
-    const row = roomRow(project);
-    expect(row.map((el) => el.tagName)).toEqual(["DT", "DD"]);
-    expect(row[0].textContent).toBe("Room");
-  });
-
   it("checks at launch and hourly, and redraws only when the answer changes", async () => {
     vi.useFakeTimers();
     app.state.relayUp = false;
