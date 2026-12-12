@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -51,6 +51,28 @@ describe("route", () => {
     expect(to("@grok-lab hi", yoke, [...all, lab])).toBe("G");
     expect(to("@AD hi", yoke, all, { aliases: { ad: "cht_x" }, plow_home: null })).toBe("Y");
   });
+  it("sends a message that starts with a cook's name to that cook, ahead of a bot with the same name", () => {
+    const cooks = [{ name: "codex-1", label: "Builder" }, { name: "grok", label: "grok" }];
+    const bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    expect(route("@codex-1 fix the test", yoke, all, bots, cooks)).toEqual({ kind: "cook", project: "Y", cook: "codex-1", label: "Builder", body: "fix the test" });
+    expect(route("@codex-1:\n", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", body: ":" });
+    expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
+    expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
+    // Only mentioned along the way: the Concierge gets it.
+    expect(route("ask @codex-1 to fix it", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    // A Concierge's handle still wins.
+    expect(to("@AP hi", yoke, all, bots, [{ name: "ap", label: "ap" }])).toBe("I");
+    expect(splitMentions("@codex-1 hi", cookMentionables("Y", cooks))[0]).toEqual({ text: "@codex-1", mention: true });
+  });
+  it("tells something to say from blank, punctuation and invisible text, in any script", () => {
+    for (const yes of ["fix it", "привет", "日本語", "👍", "+1", "e\u0301", "٣"]) expect(saysSomething(yes), yes).toBe(true);
+    for (const no of ["", " \n", "…?!", "\u200b\u2060", "\u3164\u0000", "\u2800", "\u0301\uFE0F", "\u115F\u1160\uFFA0", "\uE000"]) expect(saysSomething(no), JSON.stringify(no)).toBe(false);
+  });
+  it("keeps the cook a message went to on its turn", () => {
+    const [t] = turns([{ type: "sent", id: "m", at: 1, text: "@codex-1 hi", to: "Y", label: "Builder", cook: "codex-1" }]);
+    expect([t.cook, t.label, t.to]).toEqual(["codex-1", "Builder", "Y"]);
+    expect(turns([{ type: "sent", id: "m", at: 1, text: "hi", to: "Y", label: "AD" }])[0].cook).toBeUndefined();
+  });
   it("ignores unknown mentions and e-mail addresses", () => {
     expect(to("@nobody hi", yoke, all)).toBe("Y");
     expect(to("mail me@AP.com", yoke, all)).toBe("Y");
@@ -76,6 +98,18 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+  it("marks a cancelled message, which no longer waits for an answer", () => {
+    const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "hi", to: "P", label: "AD" };
+    const [t] = turns([sent, { type: "cancelled", id: "A", at: 5 }]);
+    expect([t.cancelled, t.answered, waitState(t, 1), waitState(t, SLOW_MS)]).toEqual([true, false, "cancelled", "cancelled"]);
+    // An answer that came anyway still shows as the answer.
+    const [late] = turns([sent, { type: "cancelled", id: "A", at: 5 }, { type: "reply", id: "A", at: 6, file: "A.md", seq: null, is_final: true, text: "ok" }]);
+    expect(waitState(late, 7)).toBe("answered");
+    // A poll that predates the cancel keeps it.
+    const cancel: ChatEvent = { type: "cancelled", id: "A", at: 5 };
+    expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
+  });
+
   it("makes a posted message its own answered turn that isn't the viewer's", () => {
     const events: ChatEvent[] = [
       { type: "sent", id: "A", at: 1, text: "hi", to: "P", label: "AD" },

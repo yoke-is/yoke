@@ -2,12 +2,15 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { columnOf, type Bead, type Column } from "./boardLogic";
+import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
+import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
-import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { agents } from "./agents";
+import { cooksOf } from "./agentLogic";
+import { HOST, mergePolled, saysSomething, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -23,6 +26,10 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's in-progress beads by assignee, for an agent's task pill. */
+  beadClaims: new Map<string, Map<string, string>>(),
+  /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
+  blocked: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
 };
@@ -60,6 +67,7 @@ export function ensureBeadIds(projectId: string) {
 }
 
 const loadingBeads = new Set<string>();
+
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
@@ -70,17 +78,36 @@ export async function loadBeadIds(projectId: string) {
   }
   loadingBeads.add(projectId);
   try {
-    const beads = await call<Bead[]>("beads_list", { id: projectId });
-    chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
-    const byId = new Map(beads.map((b) => [b.id, b]));
-    chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
-    render();
+    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    /* no beads (yet): replies show plain ids */
+    // No beads (yet): replies show plain ids. A blocked count that can't be read again isn't shown.
+    if (chat.blocked.delete(projectId)) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
   }
+}
+
+/** Take a fresh list of the project's beads; true if anything the chat shows of them changed
+ *  (which ids are beads, their columns, the blocked count, who has which in progress). */
+export function noteBeads(projectId: string, beads: Bead[]): boolean {
+  const byId = new Map(beads.map((b) => [b.id, b]));
+  const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
+  const blocked = blockedCount(beads);
+  const old = chat.beadColumns.get(projectId);
+  const claims = claimsOf(beads);
+  const oldClaims = chat.beadClaims.get(projectId);
+  const same =
+    chat.blocked.get(projectId) === blocked &&
+    old?.size === columns.size &&
+    [...columns].every(([id, c]) => old.get(id) === c) &&
+    oldClaims?.size === claims.size &&
+    [...claims].every(([who, id]) => oldClaims.get(who) === id);
+  chat.beadIds.set(projectId, new Set(byId.keys()));
+  chat.beadColumns.set(projectId, columns);
+  chat.beadClaims.set(projectId, claims);
+  chat.blocked.set(projectId, blocked);
+  return !same;
 }
 
 export async function loadThreads(projects: Project[]) {
@@ -112,15 +139,18 @@ export async function sendMessage(p: Project, text: string, context?: string): P
   text = continueHelp(text, threadTurns(p.id));
   // A guest's message goes to the room's own sous, whatever it @-mentions.
   if (state.role === "guest") return sendTo(p, p.id, text, context);
-  let t = route(text, p, state.projects, chat.bots);
+  const cooks = projectCooks(p);
+  let t = route(text, p, state.projects, chat.bots, cooks);
   if (t.kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
-    t = route(text, p, state.projects, chat.bots);
+    t = route(text, p, state.projects, chat.bots, cooks);
   }
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
+  if (t.kind === "cook" && saysSomething(t.body)) return sendTo(p, t.project, text, context, t.cook);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
+  else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
   else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
   else return sendBot(p, t.alias, t.body, text);
@@ -193,15 +223,41 @@ export function tellConcierge(p: Project, text: string): Promise<boolean> {
   return sendTo(p, p.id, text);
 }
 
-/** Send the same text again to the same chief of staff. */
-export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text, t.context);
-}
+const cancelling = new Set<string>();
 
-async function sendTo(p: Project, to: string, text: string, context?: string): Promise<boolean> {
+/** Whether message `id` is being cancelled right now. */
+export const isCancelling = (id: string) => cancelling.has(id);
+
+/** Cancel the human's unanswered message `t`: its Concierge is told to drop it. */
+export async function cancelMessage(p: Project, t: Turn) {
+  if (cancelling.has(t.id)) return;
+  cancelling.add(t.id);
+  render();
   chat.sendError.delete(p.id);
   try {
-    const e = await call<ChatEvent | null>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
+    replaceThread(p.id, await call<ChatEvent[]>("chat_cancel", { id: p.id, message: t.id }));
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't cancel: ${(e as UiError).message}`);
+  } finally {
+    cancelling.delete(t.id);
+  }
+  render();
+}
+
+/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
+export function askAgain(p: Project, t: Turn) {
+  void sendTo(p, t.to, t.text, t.context, t.cook);
+}
+
+/** `p`'s cooks as its agents panel lists them (not the Concierge), for @-mentions. */
+export function projectCooks(p: Project) {
+  return cooksOf(state.status.get(p.id), agents.aliases[p.id]);
+}
+
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
+  chat.sendError.delete(p.id);
+  try {
+    const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
     else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
@@ -276,7 +332,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
 }
 
 function open(id: string): Turn[] {
-  return threadTurns(id).filter((t) => !t.answered && inWindow(t) && state.projects.some((p) => p.id === t.to));
+  return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
 export function inWindow(t: Turn): boolean {
@@ -296,5 +352,7 @@ export function startPolling() {
     const targets = new Set<string>();
     for (const id of chat.threads.keys()) for (const t of open(id)) targets.add(t.to);
     for (const id of targets) if (state.projects.some((p) => p.id === id)) refreshProject(id);
+    // The board keeps its own beads fresh while shown; the chat's chips and the Board badge use these.
+    if (state.selected && state.view === "chat" && !document.hidden) void loadBeadIds(state.selected);
   }, STATUS_MS);
 }

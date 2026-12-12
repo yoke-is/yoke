@@ -60,6 +60,105 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
+  it("puts the agent's task pill on its name row; a click opens that card on the Board", async () => {
+    const openBead = vi.fn();
+    vi.doMock("../board", () => ({ openBead }));
+    try {
+      const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+      st.agents.push({ name: "claimer", role: "eng", state: "busy", active: "t2" });
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel", t2: "Answers: (1) yes" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
+      chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
+      chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
+      const el = await panel();
+      const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
+      expect(pill.textContent).toBe("yoke-131");
+      expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
+      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · open on the board");
+      // The pill replaces "Working on"; the ticket's words stay.
+      expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
+      click(pill);
+      expect(app.setView).toHaveBeenCalledWith("board");
+      expect(openBead).toHaveBeenCalledWith("yoke-131");
+      // A ticket that names no bead: the bead claimed under the agent's name.
+      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("yoke-9rp");
+      expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
+      // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
+      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
+      expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
+    } finally {
+      vi.doUnmock("../board");
+    }
+  });
+
+  it("reads the bead list for new tickets, and for the same ones once the last read is a minute old", async () => {
+    const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list" && (c[1] as { id: string }).id === "fresh").length;
+    call.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "beads_list") throw { kind: "failed", message: "bd: locked" };
+      return null;
+    });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { agents } = await import("../agents");
+    const { chat } = await import("../chat");
+    const { agentsPanel } = await import("./agentsPanel");
+    const q = { ...p, id: "fresh" };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    // Ids already asked for: only the brief's reads count here.
+    chat.beadIds.set("fresh", new Set());
+    app.state.status.set("fresh", app.state.status.get("p"));
+    try {
+      const brief = (t: Record<string, string>) => agents.briefs.set("fresh", { tickets: t, last_reports: {} });
+      brief({ t1: "yoke-1: one" });
+      agentsPanel(q as never);
+      await settle();
+      expect(lists()).toBe(1);
+      // The same tickets, refreshed, within the minute: no read, though that one failed.
+      brief({ t1: "yoke-1: one" });
+      now.mockReturnValue(1_059_000);
+      agentsPanel(q as never);
+      await settle();
+      expect(lists()).toBe(1);
+      // New tickets read at once; the same ones a minute after the last read.
+      brief({ t1: "yoke-1: one", t2: "yoke-2: two" });
+      agentsPanel(q as never);
+      await settle();
+      expect(lists()).toBe(2);
+      now.mockReturnValue(1_119_000);
+      agentsPanel(q as never);
+      await settle();
+      expect(lists()).toBe(3);
+    } finally {
+      now.mockRestore();
+      call.mockImplementation(async () => null);
+      agents.briefs.delete("fresh");
+      chat.beadIds.delete("fresh");
+      app.state.status.delete("fresh");
+    }
+  });
+
+  it("counts a change in who has which bead in progress as news, and the same claims as none", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const b = (id: string, assignee: string | null) => ({ id, title: id, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    noteBeads("q", [b("x-1", "app"), b("x-2", null)]);
+    expect(noteBeads("q", [b("x-1", "app"), b("x-2", null)])).toBe(false);
+    // Same ids and columns; only the claim moved.
+    expect(noteBeads("q", [b("x-1", null), b("x-2", "app")])).toBe(true);
+    expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
+  });
+
+  it("keeps a ticket's words after its bead id, whatever separates them", async () => {
+    const { ticketWords } = await import("./agentsPanel");
+    expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131 — Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131. Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131 - Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131.2. Build it", "yoke-131.2")).toBe("Build it");
+    // A ticket that is only the id keeps it.
+    expect(ticketWords("yoke-131:", "yoke-131")).toBe("yoke-131:");
+  });
+
   it("says why kitchen holds an agent, and doesn't call a stalled one blocked", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents.push({ name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } });
@@ -209,7 +308,7 @@ describe("agents panel", () => {
     let mark = toolbar().querySelector(".concierge-mark")!;
     expect(toolbar().querySelector("img")).toBeNull();
     expect(mark.classList.contains("idle")).toBe(true);
-    expect(mark.querySelector(".kind svg")).not.toBeNull();
+    expect(mark.querySelector(".kind .mono")!.textContent).toBe("Cl");
     expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
     status.agents[0].state = "busy";
     mark = toolbar().querySelector(".concierge-mark")!;

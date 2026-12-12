@@ -164,6 +164,22 @@ async fn voice_start(app: AppHandle, state: State<'_, Arc<VoiceState>>) -> Resul
         .map_err(|e| err("failed", e.to_string()))?
 }
 
+/// The words of a transcription event with the text replacements applied.
+fn rewrite(ev: VoiceEvent, table: &mut crate::replacements::Live) -> VoiceEvent {
+    match ev {
+        VoiceEvent::Partial { text } => VoiceEvent::Partial {
+            text: table.apply(&text),
+        },
+        VoiceEvent::Interim { text } => VoiceEvent::Interim {
+            text: table.apply(&text),
+        },
+        VoiceEvent::Final { text } => VoiceEvent::Final {
+            text: table.apply(&text),
+        },
+        other => other,
+    }
+}
+
 fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     let gen = state.generation.load(Ordering::SeqCst);
     let _starting = state.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -186,8 +202,12 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     let sink_app = app.clone();
     let live = Arc::new(AtomicBool::new(true));
     let sink_live = Arc::clone(&live);
+    let replace = Mutex::new(crate::replacements::Live::new(
+        &crate::store::Store::default_dir(),
+    ));
     let sink: engine::Sink = Arc::new(move |ev| {
         if sink_live.load(Ordering::SeqCst) {
+            let ev = rewrite(ev, &mut replace.lock().unwrap_or_else(|e| e.into_inner()));
             emit(&sink_app, UiEvent::Voice(ev))
         }
     });
@@ -387,6 +407,64 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcriptions_reach_the_ui_with_the_replacements_applied() {
+        let d = tempfile::tempdir().unwrap();
+        crate::replacements::save(
+            d.path(),
+            vec![
+                crate::replacements::Replacement {
+                    heard: "Drodeo".into(),
+                    write: "DROdio".into(),
+                },
+                crate::replacements::Replacement {
+                    heard: "Judeo".into(),
+                    write: "DROdio".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let mut table = crate::replacements::Live::new(d.path());
+        let said = |t: &str| t.to_string();
+        assert_eq!(
+            rewrite(
+                VoiceEvent::Partial {
+                    text: said("Ask Drodeo.")
+                },
+                &mut table
+            ),
+            VoiceEvent::Partial {
+                text: said("Ask DROdio.")
+            }
+        );
+        assert_eq!(
+            rewrite(
+                VoiceEvent::Interim {
+                    text: said("judeo is")
+                },
+                &mut table
+            ),
+            VoiceEvent::Interim {
+                text: said("DROdio is")
+            }
+        );
+        assert_eq!(
+            rewrite(
+                VoiceEvent::Final {
+                    text: said("Drodeo")
+                },
+                &mut table
+            ),
+            VoiceEvent::Final {
+                text: said("DROdio")
+            }
+        );
+        assert_eq!(
+            rewrite(VoiceEvent::SpeechEnd, &mut table),
+            VoiceEvent::SpeechEnd
+        );
+    }
 
     #[test]
     fn a_pause_reaches_the_ui_as_the_type_it_listens_for() {
