@@ -93,7 +93,7 @@ describe("agents panel", () => {
     }
   });
 
-  it("reads the bead list again for new tickets, even after a failed read, and not for the same ones", async () => {
+  it("reads the bead list for new tickets, again after a failed read, and not again for the same ones", async () => {
     const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list" && (c[1] as { id: string }).id === "fresh").length;
     call.mockImplementation(async (cmd: unknown) => {
       if (cmd === "beads_list") throw { kind: "failed", message: "bd: locked" };
@@ -111,17 +111,26 @@ describe("agents panel", () => {
       brief({ t1: "yoke-1: one" });
       agentsPanel(q as never);
       await vi.waitFor(() => expect(lists()).toBe(1));
-      // A refreshed brief with the same tickets.
-      brief({ t1: "yoke-1: one" });
-      agentsPanel(q as never);
       await new Promise((r) => setTimeout(r, 0));
-      expect(lists()).toBe(1);
-      // The first read failed; new tickets read again.
-      brief({ t1: "yoke-1: one", t2: "yoke-2: two" });
+      // The read failed: a later render with the same tickets tries again.
+      brief({ t1: "yoke-1: one" });
       agentsPanel(q as never);
       await vi.waitFor(() => expect(lists()).toBe(2));
       await new Promise((r) => setTimeout(r, 0));
-      expect(lists()).toBe(2);
+      // Once read, the same tickets read nothing more.
+      call.mockImplementation(async () => []);
+      agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBe(3));
+      await new Promise((r) => setTimeout(r, 0));
+      agentsPanel(q as never);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lists()).toBe(3);
+      // New tickets read again.
+      brief({ t1: "yoke-1: one", t2: "yoke-2: two" });
+      agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBe(4));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lists()).toBe(4);
     } finally {
       call.mockImplementation(async () => null);
       agents.briefs.delete("fresh");

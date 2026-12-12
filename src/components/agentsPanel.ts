@@ -35,7 +35,10 @@ export function agentsPanel(p: Project): HTMLElement {
       const key = tickets && JSON.stringify(tickets);
       if (key && beadsReadFor.get(p.id) !== key) {
         beadsReadFor.set(p.id, key);
-        void loadBeadIds(p.id);
+        // A failed read is tried again on a later render.
+        void loadBeadIds(p.id).then((ok) => {
+          if (!ok && beadsReadFor.get(p.id) === key) beadsReadFor.delete(p.id);
+        });
       }
     }
     const ul = h("ul", { class: "agents" });
