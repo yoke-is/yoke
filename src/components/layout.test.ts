@@ -1,0 +1,190 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
+let bots: Record<string, string> = {};
+const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
+  if (cmd === "get_settings") return { bots: { aliases: { ...bots } } };
+  if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
+  if (cmd === "room_view") return null;
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  setMode: vi.fn(),
+  setView: vi.fn(),
+  select: vi.fn(),
+  loadProjects: vi.fn(),
+  renameProject: vi.fn(),
+  removeProject: vi.fn(),
+  refreshProject: vi.fn(async () => {}),
+  selectedProject: () => p,
+  state: { role: "host", relayUp: true, projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
+};
+vi.mock("../app", () => app);
+vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
+vi.mock("./versionLabel", () => ({ versionLabel: () => null }));
+
+const drawn = async (el: Element | null | undefined, name: string) => {
+  const lucide = await import("lucide");
+  const node = (lucide as unknown as Record<string, import("lucide").IconNode>)[name];
+  return !!el?.querySelector("svg") && el.querySelector("svg")!.innerHTML === lucide.createElement(node).innerHTML;
+};
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const esc = (t: EventTarget = document.body) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.clearAllMocks();
+  Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
+  bots = {};
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
+  document.body.replaceChildren();
+});
+
+describe("resizable panes", () => {
+  it("keeps widths within bounds", async () => {
+    const { clampWidth } = await import("./panes");
+    expect([clampWidth("side", 50), clampWidth("side", 300.4), clampWidth("panel", 9999)]).toEqual([180, 300, 520]);
+  });
+
+  it("drags the sidebar's edge right and the panel's edge left, and saves the widths for this window", async () => {
+    const { loadPanes, paneHandle } = await import("./panes");
+    loadPanes();
+    const root = document.documentElement.style;
+    expect([root.getPropertyValue("--side-w"), root.getPropertyValue("--panel-w")]).toEqual(["232px", "264px"]);
+    const drag = (h: HTMLElement, from: number, to: number) => {
+      h.dispatchEvent(new PointerEvent("pointerdown", { clientX: from, cancelable: true }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: to }));
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: to }));
+    };
+    drag(paneHandle("side"), 232, 300);
+    drag(paneHandle("panel"), 1000, 940);
+    expect([root.getPropertyValue("--side-w"), root.getPropertyValue("--panel-w")]).toEqual(["300px", "324px"]);
+    expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 300, panel: 324 });
+    paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(root.getPropertyValue("--side-w")).toBe("284px");
+    root.removeProperty("--side-w");
+    vi.resetModules();
+    (await import("./panes")).loadPanes();
+    expect(root.getPropertyValue("--side-w")).toBe("284px");
+  });
+});
+
+describe("resizing and drag-to-chat", () => {
+  it("dragging a pane's edge doesn't start a drag-to-chat selection", async () => {
+    (await import("../drag/gesture")).installDragToChat();
+    const { paneHandle } = await import("./panes");
+    const handle = paneHandle("side");
+    document.body.append(handle);
+    handle.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 230, clientY: 300, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new PointerEvent("pointermove", { clientX: 330, clientY: 420, bubbles: true }));
+    expect(document.querySelector(".yk-box")).toBeNull();
+    window.dispatchEvent(new PointerEvent("pointerup", { clientX: 330, clientY: 420, bubbles: true }));
+  });
+});
+
+describe("sidebar", () => {
+  it("has a boxed + beside Projects instead of Add project at the bottom, and Lucide icons", async () => {
+    const el = (await import("./sidebar")).sidebar();
+    expect(withText(el, "Add project")).toBeUndefined();
+    const plus = el.querySelector<HTMLElement>(".side-head h2 + button.add-proj")!;
+    expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
+    plus.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+    expect(await drawn(withText(el, "Settings")!, "Settings")).toBe(true);
+    expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
+    app.state.role = "guest";
+    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
+  });
+
+  it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
+    app.state.mode = { kind: "rename", id: "p" };
+    const { sidebar } = await import("./sidebar");
+    let form = sidebar().querySelector<HTMLFormElement>("form.proj.rename")!;
+    document.body.append(form);
+    await flush();
+    const [name, sub] = form.querySelectorAll("input");
+    expect([form.querySelector(".mono")!.textContent, document.activeElement === name, sub.placeholder]).toEqual(["Y", true, "yoke on this Mac"]);
+    name.value = "Yoke app";
+    sub.focus();
+    await flush();
+    expect(app.renameProject).not.toHaveBeenCalled();
+    sub.blur();
+    await flush();
+    expect(app.renameProject).toHaveBeenCalledWith("p", "Yoke app", "the app");
+    vi.resetModules();
+    form = (await import("./sidebar")).sidebar().querySelector<HTMLFormElement>("form.rename")!;
+    document.body.replaceChildren(form);
+    esc(form.querySelector("input")!);
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  });
+});
+
+describe("toolbar", () => {
+  it("puts the Chat and Board icons right after the project name, with tooltips", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    const toggle = bar.querySelector("h1 + .view-toggle")!;
+    const [chat, board] = toggle.querySelectorAll("button");
+    expect([chat.title, await drawn(chat, "MessageSquare"), chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "true"]);
+    expect([board.title, await drawn(board, "Kanban"), board.textContent]).toEqual(["Board", true, ""]);
+    board.click();
+    expect(app.setView).toHaveBeenCalledWith("board");
+  });
+
+  it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    const invite = withText(bar, "Invite people")!;
+    expect(await drawn(invite, "UserPlus")).toBe(true);
+    invite.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Invite people");
+    await flush();
+    expect(call).toHaveBeenCalledWith("room_view", { id: "p" });
+    const { chatView } = await import("./chatView");
+    expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
+  });
+
+  it("adds a Plow-chat bot from Add agent; Escape or a click outside closes it", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
+    withText(bar, "Add agent")!.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    expect(dialogOverlay()).toBe(d);
+    await flush();
+    expect(d.textContent).toContain("No bots yet");
+    byLabel(d, "Alias").setAttribute("value", "");
+    (byLabel(d, "Alias") as HTMLInputElement).value = "grok";
+    (byLabel(d, "Plow chat uid") as HTMLInputElement).value = "cht_1";
+    d.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokcht_1Remove"));
+    expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
+    esc();
+    expect(dialogOverlay()).toBeNull();
+    withText(bar, "Add agent")!.click();
+    const again = dialogOverlay()!;
+    again.dispatchEvent(new MouseEvent("click"));
+    expect(dialogOverlay()).toBeNull();
+  });
+
+  it("offers Invite people only once the room relay answers", async () => {
+    app.state.relayUp = false;
+    const { toolbar } = await import("./toolbar");
+    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agent") !== undefined]).toEqual([undefined, true]);
+    app.state.relayUp = true;
+    expect(withText(toolbar(), "Invite people")).toBeDefined();
+  });
+
+  it("gives a guest neither Invite people nor Add agent (D9)", async () => {
+    app.state.role = "guest";
+    const bar = (await import("./toolbar")).toolbar();
+    expect([withText(bar, "Invite people"), withText(bar, "Add agent")]).toEqual([undefined, undefined]);
+  });
+});
