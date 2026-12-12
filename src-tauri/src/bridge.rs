@@ -141,6 +141,25 @@ pub struct Sent {
     pub ticket: String,
 }
 
+/// What the chief of staff is told when the human cancels message `id`: the
+/// message quoted (its start, if long) so it can tell which ticket that was.
+fn cancel_notice(id: &str, text: &str) -> String {
+    const QUOTE: usize = 300;
+    let mut quoted: String = text.trim().chars().take(QUOTE).collect();
+    if text.trim().chars().count() > QUOTE {
+        quoted.push('…');
+    }
+    let quoted = quoted
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
+         Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+    )
+}
+
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
 /// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
@@ -566,6 +585,21 @@ impl KitchenBridge {
             message_id: id,
             ticket: out.trim().to_string(),
         })
+    }
+
+    /// Tell the project's chief of staff that message `message_id` (whose text was
+    /// `text`) is cancelled: a notice, so no reply is asked for.
+    pub fn cancel_to_sous(&self, project: &Project, message_id: &str, text: &str) -> Result<()> {
+        check_id(message_id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = cancel_notice(message_id, text);
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
