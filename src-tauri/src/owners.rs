@@ -43,11 +43,25 @@ pub struct Owner {
     pub since: u64,
 }
 
-/// Project id → cook name → owner.
+/// Project id → cook name → owner, for the cooks there now; and each
+/// project's earlier owners, kept as the audit trail of whose agent did what.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Owners {
     #[serde(default)]
     pub projects: BTreeMap<String, BTreeMap<String, Owner>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub past: BTreeMap<String, Vec<Past>>,
+}
+
+/// An owner record that no longer names a current cook: the cook was
+/// retired, its name was hired again, or its project was removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    pub cook: String,
+    #[serde(flatten)]
+    pub owner: Owner,
+    /// Unix seconds when it stopped being current.
+    pub until: u64,
 }
 
 /// What the window shows for an agent's owner.
@@ -125,12 +139,13 @@ pub fn stamp(
 }
 
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A
-/// name hired again is a new agent, so this replaces any earlier owner; with
-/// the person unknown (`None`) the cook has no owner until it is next seen.
+/// name hired again is a new agent: any earlier owner moves to the past, and
+/// with the person unknown (`None`) the cook has no owner until it is next seen.
 pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Result<()> {
-    edit(store, project, |names| match who {
-        Some(who) => {
-            names.insert(
+    edit(store, |all| {
+        archive(all, project, cook);
+        if let Some(who) = who {
+            all.projects.entry(project.to_string()).or_default().insert(
                 cook.to_string(),
                 Owner {
                     who,
@@ -139,32 +154,50 @@ pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Resu
                 },
             );
         }
-        None => {
-            names.remove(cook);
+    })
+}
+
+/// Move a retired cook's owner to the past, so a later cook given its name
+/// doesn't inherit it and what the retired one did still traces to a person.
+pub fn retired(store: &Store, project: &str, cook: &str) -> Result<()> {
+    edit(store, |all| archive(all, project, cook))
+}
+
+/// A removed project's owners move to the past.
+pub fn forget_project(store: &Store, project: &str) -> Result<()> {
+    edit(store, |all| {
+        let cooks: Vec<String> = all
+            .projects
+            .get(project)
+            .map(|n| n.keys().cloned().collect())
+            .unwrap_or_default();
+        for cook in cooks {
+            archive(all, project, &cook);
         }
     })
 }
 
-/// Forget a retired cook's owner, so a later cook given its name doesn't
-/// inherit it.
-pub fn retired(store: &Store, project: &str, cook: &str) -> Result<()> {
-    edit(store, project, |names| {
-        names.remove(cook);
-    })
+fn archive(all: &mut Owners, project: &str, cook: &str) {
+    let Some(names) = all.projects.get_mut(project) else {
+        return;
+    };
+    if let Some(owner) = names.remove(cook) {
+        all.past.entry(project.to_string()).or_default().push(Past {
+            cook: cook.to_string(),
+            owner,
+            until: now(),
+        });
+    }
+    if names.is_empty() {
+        all.projects.remove(project);
+    }
 }
 
-fn edit(
-    store: &Store,
-    project: &str,
-    change: impl FnOnce(&mut BTreeMap<String, Owner>),
-) -> Result<()> {
+fn edit(store: &Store, change: impl FnOnce(&mut Owners)) -> Result<()> {
     let _g = store.lock();
     let mut all = load(store)?;
     let before = all.clone();
-    change(all.projects.entry(project.to_string()).or_default());
-    if all.projects.get(project).is_some_and(BTreeMap::is_empty) {
-        all.projects.remove(project);
-    }
+    change(&mut all);
     if all != before {
         write_json(&store.dir().join(FILE), &all)?;
     }
@@ -202,16 +235,6 @@ fn from_sign_in(
         }
         Err(_) => None,
     }
-}
-
-/// Forget a removed project's owners.
-pub fn forget_project(store: &Store, project: &str) -> Result<()> {
-    let _g = store.lock();
-    let mut all = load(store)?;
-    if all.projects.remove(project).is_some() {
-        write_json(&store.dir().join(FILE), &all)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -326,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_keep_separate_owners_and_a_removed_project_forgets_its_own() {
+    fn projects_keep_separate_owners_and_a_removed_projects_go_to_the_past() {
         let (_d, s) = store();
         stamp(&s, "a", &mut status(&["eng1"]), || {
             Some(signed_in("DROdio"))
@@ -337,6 +360,9 @@ mod tests {
         let all = load(&s).unwrap();
         assert!(!all.projects.contains_key("a"));
         assert_eq!(all.projects["b"]["eng1"].who.name, "Pat");
+        // Removed, the project's agents still trace to their person.
+        assert_eq!(all.past["a"][0].cook, "eng1");
+        assert_eq!(all.past["a"][0].owner.who.name, "DROdio");
     }
 
     #[test]
@@ -372,6 +398,34 @@ mod tests {
         retired(&s, "p", "eng1").unwrap();
         retired(&s, "p", "eng2").unwrap();
         assert!(load(&s).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn a_retired_or_replaced_cook_keeps_its_owner_in_the_past() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1", "eng2"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        retired(&s, "p", "eng1").unwrap();
+        hired(&s, "p", "eng2", Some(signed_in("Pat"))).unwrap();
+        hired(&s, "p", "eng2", None).unwrap();
+        // Retiring a name with no owner now adds nothing.
+        retired(&s, "p", "eng1").unwrap();
+        let all = Store::new(s.dir().to_path_buf());
+        let past: Vec<_> = load(&all).unwrap().past["p"]
+            .iter()
+            .map(|p| (p.cook.clone(), p.owner.who.name.clone(), p.owner.how))
+            .collect();
+        assert_eq!(
+            past,
+            [
+                ("eng1".to_string(), "DROdio".to_string(), How::FirstSeen),
+                ("eng2".to_string(), "DROdio".to_string(), How::FirstSeen),
+                ("eng2".to_string(), "Pat".to_string(), How::Hired),
+            ]
+        );
+        assert!(load(&all).unwrap().projects.is_empty());
     }
 
     #[test]
