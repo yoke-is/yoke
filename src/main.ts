@@ -18,7 +18,7 @@ import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
-import { startUpdates, updatePrompt } from "./components/versionLabel";
+import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -66,7 +66,7 @@ function render() {
   dropComposers(ids);
   dropScrollers(ids);
   const focused = document.activeElement;
-  root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, liveOverlay(), updatePrompt()));
+  root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, liveOverlay(), updatePrompt(), whatsNewModal()));
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
 }
 

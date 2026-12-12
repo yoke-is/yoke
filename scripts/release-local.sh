@@ -2,7 +2,7 @@
 # Build Yoke (with voice), sign it with your Developer ID, notarize and staple it, on this Mac.
 #
 #   APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]
-#     [--test-config JSON] [--update-url URL_BASE]
+#     [--notes FILE] [--test-config JSON] [--update-url URL_BASE]
 #
 # Needs:
 #   - that identity in your keychain (`security find-identity -v -p codesigning` lists it);
@@ -22,6 +22,9 @@
 # the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
+# --notes FILE puts the release notes (Markdown, as in the GitHub Release) into latest.json, so
+# the app can show "What's new" after the update restarts it.
+#
 # Test builds only: --test-config merges JSON (or a file) into tauri.conf.json, and
 # --update-url replaces the release URL in latest.json. A run with either says so and lists
 # nothing to upload.
@@ -29,13 +32,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PROFILE="${NOTARY_PROFILE:-yoke-notary}"
-install=0 test_config="" update_url=""
-usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
+install=0 test_config="" update_url="" notes=""
+usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--notes FILE] [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --install) install=1 ;;
     --test-config) [ $# -ge 2 ] || usage; test_config="$2"; shift ;;
     --update-url) [ $# -ge 2 ] || usage; update_url="$2"; shift ;;
+    --notes) [ $# -ge 2 ] || usage; notes="$2"; shift ;;
     *) usage ;;
   esac
   shift
@@ -44,6 +48,8 @@ test_build=""
 [ -n "$test_config$update_url" ] && test_build=1 && echo "release-local: TEST BUILD (--test-config / --update-url): not for release" >&2
 
 die() { echo "release-local: $*" >&2; exit 1; }
+[ -z "$notes" ] || [ -s "$notes" ] || die "no release notes in $notes"
+[ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
@@ -144,7 +150,7 @@ scripts/verify-bundle.sh --team "$team" "$app" "$dmg" --notarized
 
 echo "==> Making the auto-update files…"
 env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH="$updater_key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$updater_pw" \
-  scripts/updater-artifacts.sh "$app" "$bundle/updater" ${update_url:+"$update_url"}
+  NOTES_FILE="$notes" scripts/updater-artifacts.sh "$app" "$bundle/updater" ${update_url:+"$update_url"}
 unset updater_pw
 
 if [ "$install" = 1 ]; then

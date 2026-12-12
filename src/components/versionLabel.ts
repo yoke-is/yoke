@@ -1,13 +1,15 @@
-// The version in the sidebar's corner. Clicking it checks for an update; a ready
+// The version in the sidebar's corner. Clicking it shows this version's notes and checks for an update; a ready
 // update offers "Restart to update", there and in a prompt in the window. Unless Settings
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
+import { markdown } from "./markdownView";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
-const updates = { version: "", state: { phase: "idle" } as UpdateState, dismissed: null as string | null };
+type WhatsNew = { version: string; notes: string };
+const updates = { version: "", state: { phase: "idle" } as UpdateState, dismissed: null as string | null, whatsNew: null as WhatsNew | null };
 
 /** Test builds restart from the prompt by themselves, this long after it appears. */
 let schedule: { e2e_restart_ms: number | null } = { e2e_restart_ms: null };
@@ -50,10 +52,51 @@ export async function startUpdates() {
     return;
   }
   render();
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && updates.whatsNew) closeWhatsNew();
+  });
+  void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
     updates.state = afterCheck(updates.state, false, e.payload);
     render();
   });
+}
+
+/** This version's release notes: at launch only after an update, from the label always. */
+async function showWhatsNew(again: boolean) {
+  try {
+    updates.whatsNew = (await call<WhatsNew | null>("whats_new", { again })) ?? updates.whatsNew;
+  } catch {
+    return;
+  }
+  render();
+}
+
+function closeWhatsNew() {
+  const shown = updates.whatsNew;
+  if (!shown) return;
+  updates.whatsNew = null;
+  render();
+  void call("whats_new_seen", { version: shown.version }).catch(() => {});
+}
+
+/** "What's new in Yoke vX", closed by "Got it", Escape or a click outside. */
+export function whatsNewModal(): HTMLElement | null {
+  const w = updates.whatsNew;
+  if (!w) return null;
+  const scrim = h(
+    "div",
+    { class: "whats-new-scrim" },
+    h(
+      "div",
+      { class: "whats-new", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
+      h("h2", {}, `What's new in Yoke v${w.version}`),
+      h("div", { class: "notes" }, ...markdown(w.notes)),
+      h("div", { class: "actions" }, button("Got it", closeWhatsNew, "btn primary")),
+    ),
+  );
+  scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());
+  return scrim;
 }
 
 /** A ready update asks, in the window, to restart into it; "Later" hides it for that version. */
@@ -82,7 +125,7 @@ export function versionLabel(): HTMLElement | null {
   return h(
     "div",
     { class: "version-row" },
-    withContext(button(`v${updates.version}`, () => void checkForUpdate(), "version"), controlContext("Check for a newer version of Yoke")),
+    withContext(button(`v${updates.version}`, () => (void showWhatsNew(true), void checkForUpdate()), "version"), controlContext("What's new, and check for a newer version of Yoke")),
     note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null,
     note.restart ? button("Restart to update", () => void restartToUpdate(), "restart") : null,
   );
