@@ -13,6 +13,8 @@ use std::time::UNIX_EPOCH;
 
 const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
+/// A login still pending after this long was abandoned (or finished where Yoke can't see it).
+const PENDING_SECS: i64 = 15 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Account {
@@ -32,6 +34,31 @@ struct Accounts {
     /// The account whose login is running in Terminal; only one at a time, since a second
     /// login can receive the first one's browser callback and land in the wrong folder.
     pending: Option<String>,
+    /// Unix seconds the pending login started.
+    pending_at: Option<i64>,
+}
+
+impl Accounts {
+    fn clear_pending(&mut self) {
+        self.pending = None;
+        self.pending_at = None;
+    }
+
+    /// Drop a pending login that has outlived `PENDING_SECS`.
+    fn expire_pending(&mut self) {
+        if self
+            .pending_at
+            .is_none_or(|t| now_secs() - t > PENDING_SECS)
+        {
+            self.clear_pending();
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -210,8 +237,9 @@ fn codex_meter_in(file: &Path) -> Option<Meter> {
 /// carries `rate_limits` (a session reports them after its first reply), and prints nothing.
 pub fn tap_command(dir: &Path) -> String {
     let q = |p: PathBuf| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
-    let (out, tmp) = (q(dir.join(USAGE)), q(dir.join(".yoke-usage.$$.tmp")));
-    format!("t={tmp}; cat > \"$t\"; if grep -q '\"rate_limits\"' \"$t\"; then mv -f \"$t\" {out}; else rm -f \"$t\"; fi")
+    // `$$` stays outside the quotes so each run gets its own temp file.
+    let (out, dir) = (q(dir.join(USAGE)), q(dir.to_path_buf()));
+    format!("t={dir}/.yoke-usage.$$.tmp; cat > \"$t\"; if grep -q '\"rate_limits\"' \"$t\"; then mv -f \"$t\" {out}; else rm -f \"$t\"; fi")
 }
 
 fn tap_installed(dir: &Path) -> bool {
@@ -252,6 +280,7 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
 pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
     let _g = store.lock();
     let mut a = load(store)?;
+    a.expire_pending();
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
@@ -281,7 +310,7 @@ pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
             _ => None,
         };
         if logged_in && a.pending.as_deref() == Some(acc.id.as_str()) {
-            a.pending = None;
+            (a.pending, a.pending_at) = (None, None);
         }
         views.push(AccountView {
             account: acc.clone(),
@@ -301,7 +330,40 @@ pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
 }
 
 /// Make a folder for a new account and return the login command to run in Terminal.
+#[cfg(test)]
 pub fn add(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
+    let mut cmd = String::new();
+    let acc = add_with(store, provider, label, |c| {
+        cmd = c.to_string();
+        Ok(())
+    })?;
+    Ok((acc, cmd))
+}
+
+/// Add an account and hand its login command to `open`; if that or the meter fails, the account
+/// is forgotten again so it doesn't block the next add.
+pub fn add_with(
+    store: &Store,
+    provider: &str,
+    label: &str,
+    open: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<Account> {
+    let (acc, cmd) = register(store, provider, label)?;
+    let started = if provider == "claude" {
+        meter_on(store, &acc.id)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| open(&cmd));
+    if let Err(e) = started {
+        let _ = remove(store, &acc.id);
+        let _ = std::fs::remove_dir_all(&acc.dir);
+        return Err(e);
+    }
+    Ok(acc)
+}
+
+fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
     if provider != "claude" && provider != "codex" {
         return Err(bad(format!("unknown provider {provider}")));
@@ -312,6 +374,7 @@ pub fn add(store: &Store, provider: &str, label: &str) -> io::Result<(Account, S
     }
     let _g = store.lock();
     let mut a = load(store)?;
+    a.expire_pending();
     if let Some(p) = a
         .pending
         .as_ref()
@@ -344,12 +407,26 @@ pub fn add(store: &Store, provider: &str, label: &str) -> io::Result<(Account, S
     };
     a.accounts.push(acc.clone());
     a.pending = Some(id);
+    a.pending_at = Some(now_secs());
     write_json(&store.dir().join(FILE), &a)?;
-    if provider == "claude" {
-        drop(_g);
-        meter_on(store, &acc.id)?;
-    }
     Ok((acc, cmd))
+}
+
+/// Take the email the account is logged in as now as the one it should be.
+pub fn accept(store: &Store, id: &str) -> io::Result<()> {
+    let _g = store.lock();
+    let mut a = load(store)?;
+    let acc = a
+        .accounts
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?;
+    acc.expected_email = if acc.provider == "claude" {
+        claude_email(acc)
+    } else {
+        None
+    };
+    write_json(&store.dir().join(FILE), &a)
 }
 
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone.
@@ -364,7 +441,7 @@ pub fn remove(store: &Store, id: &str) -> io::Result<()> {
     }
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
-        a.pending = None;
+        a.clear_pending();
     }
     write_json(&store.dir().join(FILE), &a)
 }
@@ -544,6 +621,78 @@ mod tests {
             v.warning.as_deref(),
             Some("This folder now logs in as someone@else.com, not me@example.com.")
         );
+    }
+
+    #[test]
+    fn each_tap_run_gets_its_own_temp_file() {
+        let d = tempfile::tempdir().unwrap();
+        let cmd = tap_command(d.path());
+        let set = cmd.split("; ").next().unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{set}; printf %s \"$t\""))
+            .output()
+            .unwrap();
+        let t = String::from_utf8(out.stdout).unwrap();
+        assert!(!t.contains("$$"), "the shell's pid is in the name: {t}");
+        assert!(t.starts_with(&d.path().join(".yoke-usage.").display().to_string()));
+    }
+
+    #[test]
+    fn a_failed_add_is_rolled_back() {
+        let (_d, s) = store();
+        let err = add_with(&s, "claude", "Work", |_| {
+            Err(io::Error::other("no Terminal"))
+        });
+        assert_eq!(err.unwrap_err().to_string(), "no Terminal");
+        assert!(list(&s)
+            .unwrap()
+            .iter()
+            .all(|v| v.account.label != "Work" && !v.pending));
+        assert_eq!(
+            std::fs::read_dir(s.dir().join("accounts")).unwrap().count(),
+            0
+        );
+        add_with(&s, "codex", "Other", |_| Ok(())).expect("nothing left pending");
+    }
+
+    #[test]
+    fn an_abandoned_login_stops_blocking_adds() {
+        let (_d, s) = store();
+        add(&s, "codex", "Keyring").unwrap();
+        assert!(add(&s, "codex", "Other").is_err());
+        let mut a = load(&s).unwrap();
+        a.pending_at = Some(now_secs() - PENDING_SECS - 1);
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        assert!(list(&s).unwrap().iter().all(|v| !v.pending));
+        add(&s, "codex", "Other").expect("the old login expired");
+    }
+
+    #[test]
+    fn a_new_identity_can_be_accepted() {
+        let (_d, s) = store();
+        let (a, _) = add(&s, "claude", "Work").unwrap();
+        let cfg = |email: &str| {
+            std::fs::write(
+                Path::new(&a.dir).join(".claude.json"),
+                format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+            )
+            .unwrap()
+        };
+        cfg("me@example.com");
+        list(&s).unwrap();
+        cfg("someone@else.com");
+        let warned = |s: &Store| {
+            list(s)
+                .unwrap()
+                .into_iter()
+                .find(|v| v.account.id == a.id)
+                .unwrap()
+                .warning
+        };
+        assert!(warned(&s).is_some());
+        accept(&s, &a.id).unwrap();
+        assert_eq!(warned(&s), None);
     }
 
     #[test]
