@@ -158,13 +158,28 @@ pub fn chat_list(b: &KitchenBridge) -> Result<ChatList> {
     }
 }
 
-/// One chat Add agent offers: its name, the people in it, and its uid to save.
+/// One chat Add agent offers: its name, who is in it, and its uid to save.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlowChat {
     pub uid: String,
     pub name: String,
     /// Everyone in the chat but this Mac's agent line; its owner is "You".
     pub members: Vec<String>,
+    pub kind: ChatKind,
+    /// The people other than you that a message to this chat reaches.
+    pub people: Vec<String>,
+}
+
+/// Whom a message to a chat reaches besides you.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatKind {
+    /// Other agents only.
+    Agent,
+    /// Other people: never offered as an agent.
+    People,
+    /// No one: just you and this Mac's own agent line.
+    OwnLine,
 }
 
 /// What Add agent can show: the chats, or why there are none to show.
@@ -182,9 +197,14 @@ pub enum ChatList {
     },
 }
 
-/// `plow chat list`'s chats, named for a person: the chat's own name when it has
-/// one with words in it (Plow names some chats by their phone numbers), else the
-/// other people in it, else the agent line's own name (a chat with just its owner).
+/// `plow chat list`'s chats, sorted by whom they reach and named for a person:
+/// the chat's own name when it has words in it (Plow names some chats by their
+/// phone numbers), else the others in it, else "Just you".
+///
+/// Plow marks agent lines as participants of type `agent`; this Mac's own line is
+/// the one whose relationship is `self`, and the chat's owner is you. Anyone else
+/// counts as a person, so a participant Plow doesn't mark as an agent is never
+/// offered as one.
 fn plow_chats(v: &Value) -> Vec<PlowChat> {
     let text = |v: Option<&Value>| {
         v.and_then(Value::as_str)
@@ -201,38 +221,70 @@ fn plow_chats(v: &Value) -> Vec<PlowChat> {
         .filter_map(|c| {
             let uid = text(c.get("uid"));
             check_chat(&uid).ok()?;
-            let mut line = String::new();
             let mut members = Vec::new();
-            let mut others = Vec::new();
+            let mut agents = Vec::new();
+            let mut people = Vec::new();
+            let (mut own_line, mut owner) = (false, false);
             for p in c
                 .get("participants")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                if p.get("relationship").and_then(Value::as_str) == Some("self") {
-                    line = text(p.pointer("/line/display_name"));
-                } else if p.get("role").and_then(Value::as_str) == Some("owner") {
+                let is = |k: &str, v: &str| p.get(k).and_then(Value::as_str) == Some(v);
+                if is("relationship", "self") {
+                    own_line = true;
+                    continue;
+                }
+                if is("role", "owner") {
+                    owner = true;
                     members.insert(0, "You".to_string());
+                    continue;
+                }
+                let mut n = text(p.get("display_name"));
+                if n.is_empty() {
+                    n = text(p.pointer("/line/display_name"));
+                }
+                let n = if n.is_empty() {
+                    "someone".to_string()
                 } else {
-                    let n = text(p.get("display_name"));
-                    if !n.is_empty() {
-                        members.push(n.clone());
-                        others.push(n);
-                    }
+                    n
+                };
+                members.push(n.clone());
+                if is("type", "agent") {
+                    agents.push(n);
+                } else {
+                    people.push(n);
                 }
             }
+            // Only a chat seen to hold just you and this Mac's line counts as yours
+            // alone; one whose participants Plow didn't give is treated as people.
+            let kind = if !people.is_empty() {
+                ChatKind::People
+            } else if !agents.is_empty() {
+                ChatKind::Agent
+            } else if own_line && owner {
+                ChatKind::OwnLine
+            } else {
+                ChatKind::People
+            };
             let own = text(c.get("display_name"));
             let name = if own.chars().any(char::is_alphabetic) {
                 own
-            } else if !others.is_empty() {
-                others.join(", ")
-            } else if !line.is_empty() {
-                line
-            } else {
+            } else if kind == ChatKind::OwnLine {
+                "Just you".to_string()
+            } else if agents.is_empty() && people.is_empty() {
                 "Plow chat".to_string()
+            } else {
+                [agents.as_slice(), people.as_slice()].concat().join(", ")
             };
-            Some(PlowChat { uid, name, members })
+            Some(PlowChat {
+                uid,
+                name,
+                members,
+                kind,
+                people,
+            })
         })
         .collect()
 }
@@ -686,30 +738,86 @@ esac
     fn list_page() -> Value {
         let line = |name: &str| json!({"line": {"display_name": name, "object": "line", "uid": "lin_1"}, "relationship": "self", "type": "agent"});
         let member = |name: &str, role: &str| json!({"display_name": name, "role": role, "type": "member", "uid": "cpt_x"});
+        let agent = |name: &str| json!({"line": {"display_name": name, "object": "line", "uid": "lin_2"}, "type": "agent"});
         json!({"chats": [
             {"uid": "cht_solo", "display_name": null, "trusted": false, "participants": [line("Cedar"), member("Ada", "owner")]},
             {"uid": "cht_group", "display_name": "+1 555 010 0001, +1 555 010 0002", "trusted": true,
              "participants": [line("Cedar"), member("Ada", "owner"), member("Patrick", "member"), member("Sam", "member")]},
-            {"uid": "cht_grok", "display_name": "Grok", "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), member("Grok", "member")]},
+            {"uid": "cht_grok", "display_name": null, "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), agent("Grok")]},
+            {"uid": "cht_mixed", "display_name": "Swarm", "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), agent("Grok"), member("+1 555 010 0003", "member")]},
+            {"uid": "cht_bare", "display_name": null, "trusted": true},
+            {"uid": "cht_odd", "display_name": "42", "participants": [line("Cedar"), {"role": "member"}, agent("Codex"), "junk"]},
             {"uid": "not a chat", "display_name": "Bad", "participants": []}
         ]})
     }
 
     #[test]
-    fn chat_list_names_each_chat_for_a_person() {
+    fn chat_list_names_each_chat_and_sorts_it_by_whom_it_reaches() {
         let chats = plow_chats(&list_page());
         let shown: Vec<_> = chats
             .iter()
-            .map(|c| (c.uid.as_str(), c.name.as_str(), c.members.join("|")))
+            .map(|c| {
+                (
+                    c.uid.as_str(),
+                    c.name.as_str(),
+                    c.members.join("|"),
+                    c.kind,
+                    c.people.join("|"),
+                )
+            })
             .collect();
         assert_eq!(
             shown,
             vec![
-                // No name and no one else: the agent line's own name.
-                ("cht_solo", "Cedar", "You".to_string()),
-                // Named only by phone numbers: the people in it instead.
-                ("cht_group", "Patrick, Sam", "You|Patrick|Sam".to_string()),
-                ("cht_grok", "Grok", "You|Grok".to_string()),
+                // Just you and this Mac's own line: not an agent named after the line.
+                (
+                    "cht_solo",
+                    "Just you",
+                    "You".into(),
+                    ChatKind::OwnLine,
+                    "".into()
+                ),
+                // Named only by phone numbers: the people in it instead; people, not an agent.
+                (
+                    "cht_group",
+                    "Patrick, Sam",
+                    "You|Patrick|Sam".into(),
+                    ChatKind::People,
+                    "Patrick|Sam".into()
+                ),
+                // Only another agent line besides you: an agent, named after it.
+                (
+                    "cht_grok",
+                    "Grok",
+                    "You|Grok".into(),
+                    ChatKind::Agent,
+                    "".into()
+                ),
+                // An agent and a person: it still reaches the person.
+                (
+                    "cht_mixed",
+                    "Swarm",
+                    "You|Grok|+1 555 010 0003".into(),
+                    ChatKind::People,
+                    "+1 555 010 0003".into()
+                ),
+                // Participants Plow didn't give: not known to be just you, so people.
+                (
+                    "cht_bare",
+                    "Plow chat",
+                    "".into(),
+                    ChatKind::People,
+                    "".into()
+                ),
+                // A nameless entry with no type, and one that isn't an object, are people;
+                // a name of only digits falls back to who's in it.
+                (
+                    "cht_odd",
+                    "Codex, someone, someone",
+                    "someone|Codex|someone".into(),
+                    ChatKind::People,
+                    "someone|someone".into()
+                ),
             ]
         );
     }
@@ -738,7 +846,7 @@ esac
         let page = list_page().to_string();
         let ready = list_stub(dir.path(), &page, 0).chats().unwrap();
         assert!(
-            matches!(&ready, ChatList::Ready { chats } if chats.len() == 3),
+            matches!(&ready, ChatList::Ready { chats } if chats.len() == 6),
             "{ready:?}"
         );
         assert_eq!(

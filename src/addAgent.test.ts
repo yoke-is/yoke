@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveAlias, listCommand, listProblem, slugAlias } from "./addAgent";
+import { aliasFor, andList, deriveAlias, listCommand, listProblem, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -31,12 +31,14 @@ describe("the alias Add agent suggests", () => {
 
 describe("the words for the chat list's states", () => {
   it("has nothing to say about a list with chats in it", () => {
-    expect(listProblem({ state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You", "Grok"] }] })).toBeNull();
+    expect(listProblem({ state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }] })).toBeNull();
   });
 
   it("says, in one sentence, what's wrong and what to do next", () => {
+    const people: PlowChat = { uid: "cht_p", name: "Patrick, Sam", members: ["You", "Patrick", "Sam"], kind: "people", people: ["Patrick", "Sam"] };
     const said = [
       listProblem({ state: "ready", chats: [] }),
+      listProblem({ state: "ready", chats: [people] }),
       listProblem({ state: "no_plow" }),
       listProblem({ state: "signed_out", detail: "no credential" }),
       listProblem({ state: "error", message: "timed out" }),
@@ -47,14 +49,34 @@ describe("the words for the chat list's states", () => {
       expect(s).not.toMatch(/uid|chat list/i);
     }
     expect(said[0]).toContain("isn't in any chats yet");
-    expect(said[1]).toContain("isn't installed");
-    expect(said[2]).toContain("isn't signed in");
-    expect(said[3]).toContain("timed out");
+    expect(said[1]).toContain("None of your Plow chats has another agent in it yet");
+    expect(said[2]).toContain("isn't installed");
+    expect(said[3]).toContain("isn't signed in");
+    expect(said[4]).toContain("timed out");
   });
 
   it("gives the exact command that lists chat IDs, with the configured Plow home", () => {
     expect(listCommand(null)).toBe("plow chat list --pretty");
     expect(listCommand("/Users/me/agents/yoke/.plow")).toBe("PLOW_HOME=/Users/me/agents/yoke/.plow plow chat list --pretty");
     expect(listCommand("/Users/me/My Agent/.plow")).toBe("PLOW_HOME='/Users/me/My Agent/.plow' plow chat list --pretty");
+  });
+});
+
+describe("chats with people in them", () => {
+  it("names the people the way a person would", () => {
+    expect(andList(["Patrick"])).toBe("Patrick");
+    expect(andList(["Patrick", "Sam"])).toBe("Patrick and Sam");
+    expect(andList(["Ada", "Patrick", "Sam"])).toBe("Ada, Patrick and Sam");
+  });
+
+  it("says who a message will reach before one is added", () => {
+    expect(reachesPeople({ uid: "cht_p", name: "x", members: [], kind: "people", people: ["Patrick", "Sam"] })).toBe("This chat includes Patrick and Sam. Messages you @ will reach them.");
+    // Plow didn't say who is in it: still a warning, never a blank name.
+    expect(reachesPeople({ uid: "cht_p", name: "Plow chat", members: [], kind: "people", people: [] })).toBe("Yoke can't tell who is in this chat. Messages you @ will reach everyone in it.");
+  });
+
+  it("calls the chat with just you @me, not after this Mac's agent line", () => {
+    expect(aliasFor({ uid: "cht_me", name: "Just you", members: ["You"], kind: "own_line", people: [] }, [])).toBe("me");
+    expect(aliasFor({ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }, ["grok"])).toBe("grok-2");
   });
 });
