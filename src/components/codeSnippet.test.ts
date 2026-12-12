@@ -1,0 +1,57 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../app", () => ({ call: vi.fn(async () => null) }));
+const writeText = vi.fn(async (_t: string) => {});
+Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+const { codeBlock, codeChip, withCode } = await import("./codeSnippet");
+const { markdown } = await import("./markdownView");
+const { COPIED_MS } = await import("./copyButton");
+
+beforeEach(() => writeText.mockClear());
+afterEach(() => vi.useRealTimers());
+
+describe("code and commands", () => {
+  it("an inline command is a code span with a copy button right after it", () => {
+    const chip = codeChip("plow chat list --pretty");
+    expect([...chip.children].map((c) => c.tagName)).toEqual(["CODE", "BUTTON"]);
+    expect(chip.querySelector("code")!.textContent).toBe("plow chat list --pretty");
+    expect(chip.querySelector("button")!.getAttribute("aria-label")).toBe("Copy");
+  });
+
+  it("copies exactly the text shown, then shows a check for a moment", async () => {
+    vi.useFakeTimers();
+    const text = "PLOW_HOME='/a b/.plow' plow chat list --pretty";
+    const btn = codeChip(text).querySelector("button")!;
+    btn.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(text));
+    expect(btn.classList.contains("copied")).toBe(true);
+    expect(btn.getAttribute("aria-label")).toBe("Copied");
+    vi.advanceTimersByTime(COPIED_MS);
+    expect(btn.classList.contains("copied")).toBe(false);
+  });
+
+  it("a code block keeps its copy button outside the scrolling <pre>, and copies the block's text", async () => {
+    const block = codeBlock("npm ci\nnpm test");
+    expect(block.className).toBe("code-block");
+    expect(block.querySelector("pre code")!.textContent).toBe("npm ci\nnpm test");
+    expect(block.querySelector("pre button")).toBeNull();
+    block.querySelector<HTMLElement>(":scope > button")!.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("npm ci\nnpm test"));
+  });
+
+  it("chat Markdown shows inline code and code blocks the same way", () => {
+    const [p, block] = markdown("Run `bd ready` first.\n\n```sh\nbd close x\n```");
+    expect(p.querySelector(".code-chip code")!.textContent).toBe("bd ready");
+    expect(p.textContent).toBe("Run bd ready first.");
+    expect(block.className).toBe("code-block");
+    expect(block.querySelector("pre code")!.textContent).toBe("bd close x");
+  });
+
+  it("backquoted text in a plain sentence becomes code, and nothing else does", () => {
+    const parts = withCode("Run `plow setup` in Terminal, then `x`.");
+    expect(parts.map((p) => (typeof p === "string" ? p : (p as HTMLElement).querySelector("code")!.textContent))).toEqual(["Run ", "plow setup", " in Terminal, then ", "x", "."]);
+    expect(withCode("no code here")).toEqual(["no code here"]);
+  });
+});

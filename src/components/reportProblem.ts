@@ -2,6 +2,7 @@
 // sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
 import { call, render } from "../app";
 import { button, h } from "../dom";
+import { closeX } from "./closeX";
 
 type Preview = { version: string; os: string; diagnostics: string };
 type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; url: string | null; error: string };
@@ -56,6 +57,7 @@ function build(): HTMLElement {
     h(
       "form",
       { class: "whats-new report", role: "dialog", "aria-modal": "true", "aria-label": "Report a problem" },
+      closeX(close),
       h("h2", {}, "Report a problem"),
       h("p", { class: "help" }, "A person at Yoke reads every report and replies by email."),
       field("Your email", email),
