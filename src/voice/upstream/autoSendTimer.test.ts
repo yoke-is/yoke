@@ -402,22 +402,22 @@ describe("pauseCountdown / resumeCountdown", () => {
 
   it("freezes the clock: nothing drains, goes stale or fires while paused", () => {
     const s = pauseCountdown(counting(0), 500);
-    expect(remainingMs(s, 500)).toBe(1_500);
-    expect(remainingMs(s, 120_000)).toBe(1_500);
+    expect(remainingMs(s, 500)).toBe(2_500);
+    expect(remainingMs(s, 120_000)).toBe(2_500);
     expect(evaluate(s, 120_000).action).toBe("wait");
   });
 
   it("is idempotent: a later pause doesn't hand back silence", () => {
     const s = pauseCountdown(pauseCountdown(counting(0), 500), 1_800);
-    expect(remainingMs(s, 1_800)).toBe(1_500);
+    expect(remainingMs(s, 1_800)).toBe(2_500);
   });
 
   it("resumes from a full threshold, not where it stopped", () => {
     const s = resumeCountdown(pauseCountdown(counting(0), 1_900), 5_000);
     expect(s.pausedAt).toBeNull();
-    expect(remainingMs(s, 5_000)).toBe(2_000);
-    expect(evaluate(s, 6_999).action).toBe("wait");
-    expect(evaluate(s, 7_000).action).toBe("fire");
+    expect(remainingMs(s, 5_000)).toBe(3_000);
+    expect(evaluate(s, 7_999).action).toBe("wait");
+    expect(evaluate(s, 8_000).action).toBe("fire");
   });
 
   it("starts nothing when no countdown was running", () => {

@@ -14,7 +14,7 @@
 .vc-level { flex: 1; display: flex; align-items: center; gap: 2px; height: 14px; }
 .vc-level i { flex: 1; border-radius: 1px; background: var(--vc-rule); min-height: 2px; height: 2px; transition: height 60ms linear; }
 .vc-level i.on { background: var(--vc-amber); }
-.vc-state { font-size: 12px; font-weight: 500; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
+.vc-state { font-size: 12px; font-weight: 400; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
 /* A notice is a sentence: it wraps rather than being clipped in a narrow window. */
 .vc-listen[data-notice] { height: auto; min-height: 22px; }
 .vc-listen[data-notice] .vc-state { white-space: normal; }
@@ -42,7 +42,7 @@
   background: linear-gradient(to right, rgb(255 178 0 / 0.45) var(--vc-progress, 0%), transparent var(--vc-progress, 0%));
 }
 .vc-listen[data-tone="counting"] .vc-level i { opacity: 0.35; }
-.vc-listen[data-tone="counting"] .vc-state { color: var(--vc-ink); font-weight: 600; }
+.vc-listen[data-tone="counting"] .vc-state { color: var(--vc-ink); }
 .vc-listen[data-tone="counting"] .vc-dot { background: var(--vc-amber); box-shadow: none; animation: vc-pulse 1s ease-in-out infinite; }
 
 .vc-banner { display: flex; align-items: center; gap: 12px; margin: -2px 4px 8px; font-size: 12.5px; color: var(--vc-ink); }
@@ -68,9 +68,6 @@
 .vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3); transition: left 120ms; }
 .vc-toggle[aria-checked="true"] .vc-sw { background: var(--vc-ink); }
 .vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; }
-
-.vc-countdown { white-space: nowrap; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--vc-muted); }
-.vc-ring { width: 18px; height: 18px; border-radius: 50%; background: #ecebe4; }
 
 .vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: 7px; border: 0; }
 .vc-send:disabled { opacity: 0.4; }

@@ -12,7 +12,7 @@ export interface BarState {
   tone: Tone;
   /** Draw the level bars (only while the mic is open). */
   levels: boolean;
-  /** What a pause will do in Speak with Auto-send on; empty otherwise. */
+  /** Why a pause won't send in Speak with Auto-send on; empty otherwise. */
   hint?: string;
   /** How much of the send countdown has run, 0..1, while one runs. */
   progress?: number;
@@ -49,7 +49,7 @@ export function barState(v: VoiceView): BarState {
     if (v.countdown) {
       const progress = 1 - v.countdown.fraction;
       if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
-      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, hint: "talk or type to wait", progress };
+      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress };
     }
     // Quiet, with words not yet committed: the pause is being transcribed.
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
@@ -78,7 +78,7 @@ function speakHint(v: VoiceView): string {
   if (v.mode !== "speak" || !v.autoSend) return "";
   if (v.draft.trim() && v.pauseWontSend) return "press Send";
   if (v.draft.trim() && tooShortToAutoSend(v.draft) && !v.speaking) return "too short to auto-send: press Send";
-  return "pause to send";
+  return "";
 }
 
 export function countdownLabel(remainingMs: number): string {
