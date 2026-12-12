@@ -127,7 +127,7 @@ function botsForm(): HTMLElement {
           confirming = c.uid;
           draw();
           // The question takes focus once, on its safe answer.
-          return box.querySelector<HTMLElement>(".confirm .btn:not(.primary)")?.focus();
+          return box.querySelector<HTMLElement>(".confirm .cancel")?.focus();
         }
         add(c);
       },
@@ -140,7 +140,7 @@ function botsForm(): HTMLElement {
             "div",
             { class: "confirm", role: "alert" },
             h("p", {}, reachesPeople(c)),
-            h("div", { class: "row" }, button("Cancel", () => ((confirming = ""), draw()), "btn"), button("Add anyway", () => add(c), "btn primary")),
+            h("div", { class: "row" }, button("Cancel", () => ((confirming = ""), draw()), "btn cancel"), button("Add anyway", () => add(c), "btn primary")),
           )
         : "";
     return h("li", {}, row, ask);
