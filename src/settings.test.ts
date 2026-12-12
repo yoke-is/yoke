@@ -100,6 +100,10 @@ describe("Settings text replacements, edge cases", () => {
     }) as never;
     const el = await open(call);
     expect(el.textContent).toContain("set the file aside: /x/replacements.json.1.bad");
+    // Nothing to show yet: no empty column headings, just the Add button.
+    expect(el.querySelector<HTMLTableElement>("table.replacements")!.hidden).toBe(true);
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Add replacement")!.click();
+    expect(el.querySelector<HTMLTableElement>("table.replacements")!.hidden).toBe(false);
     el.remove();
   });
 
