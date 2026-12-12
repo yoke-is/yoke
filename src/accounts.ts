@@ -1,0 +1,137 @@
+// Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
+// the CLI last reported it. Yoke keeps folder paths only; the CLIs own every login.
+import type { Call } from "./settings";
+
+export interface Window {
+  name: string;
+  used_percent: number;
+  resets_at: number;
+}
+
+export interface AccountView {
+  id: string;
+  provider: "claude" | "codex";
+  label: string;
+  dir: string;
+  expected_email: string | null;
+  logged_in: boolean;
+  email: string | null;
+  warning: string | null;
+  meter: { windows: Window[]; plan: string | null; as_of: number } | null;
+  tap: boolean;
+  pending: boolean;
+}
+
+/** "2h 5m", "3d 4h", "12m": a duration in seconds, two units at most. */
+export function span(sec: number): string {
+  const m = Math.max(0, Math.round(sec / 60));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ""}`;
+  return `${Math.floor(h / 24)}d${h % 24 ? ` ${h % 24}h` : ""}`;
+}
+
+/** A window's caption; once its reset time passes the reading no longer holds. */
+export function windowLine(w: Window, nowSec: number): string {
+  if (w.resets_at <= nowSec) return `${w.name}: reset since the last report`;
+  return `${w.name}: ${Math.round(w.used_percent)}% used, resets in ${span(w.resets_at - nowSec)}`;
+}
+
+/** What to show in place of a meter. */
+export function meterHint(a: AccountView): string {
+  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
+  if (a.provider === "claude" && !a.tap) return "Turn on the meter to see this account's usage.";
+  return a.provider === "claude" ? "Usage shows after an agent on this account gets its first reply." : "Usage shows after a Codex session on this account.";
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of kids) if (c) el.append(c);
+  return el;
+}
+
+function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = h("button", { type: "button", class: cls }, label);
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number): HTMLElement {
+  const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
+  const meters = a.meter
+    ? h(
+        "div",
+        { class: "meters" },
+        ...a.meter.windows.map((w) => {
+          const pct = w.resets_at <= nowSec ? 0 : Math.min(100, Math.max(0, w.used_percent));
+          return h("div", { class: "meter" }, h("div", { class: "bar", role: "meter", "aria-valuenow": String(pct), "aria-label": `${a.label} ${w.name}` }, h("span", { style: `width:${pct}%` })), windowLine(w, nowSec));
+        }),
+        h("p", { class: "muted" }, `As of ${span(nowSec - a.meter.as_of)} ago${a.meter.plan ? ` · plan ${a.meter.plan}` : ""}`),
+      )
+    : h("p", { class: "muted" }, meterHint(a));
+  return h(
+    "li",
+    { class: "account" },
+    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    a.warning ? h("p", { class: "warn" }, a.warning) : null,
+    meters,
+    h(
+      "div",
+      { class: "row" },
+      a.provider === "claude" && a.logged_in && !a.tap ? btn("Turn on meter", () => act("account_meter_on", { id: a.id }, `Meter on for ${a.label}.`), "primary") : null,
+      a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, `Removed ${a.label}. Its login stays in ${a.dir}.`), "danger") : null,
+    ),
+  );
+}
+
+/** The Accounts section; refreshes every 30 s while on screen. */
+export function accountsSection(call: Call, now = () => Date.now()): HTMLElement {
+  const el = h("section", { class: "accounts" });
+  const name = h("input", { placeholder: "Name, e.g. Work Max", "aria-label": "Account name", autocomplete: "off" });
+  const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
+  let list: AccountView[] = [];
+  let status = "";
+
+  const load = async () => {
+    try {
+      list = await call<AccountView[]>("accounts_list");
+    } catch (e) {
+      status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
+    }
+    draw();
+  };
+  const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
+    try {
+      await call(cmd, args);
+      status = done;
+    } catch (e) {
+      status = (e as { message?: string })?.message ?? String(e);
+    }
+    await load();
+  };
+  const add = h("form", { class: "row" }, provider, name, h("button", { type: "submit" }, "Add account"));
+  add.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    act("account_add", { provider: provider.value, label: name.value }, "Sign in in the Terminal window that opened, then come back here.").then(() => {
+      if (status.startsWith("Sign in")) name.value = "";
+    });
+  });
+
+  function draw() {
+    const nowSec = Math.floor(now() / 1000);
+    const kids: (HTMLElement | null)[] = [
+      h("h2", {}, "Accounts"),
+      h("p", { class: "help" }, "Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
+      status ? h("p", { class: "notice" }, status) : null,
+      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
+      add,
+    ];
+    el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+  }
+
+  draw();
+  load();
+  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
+  return el;
+}

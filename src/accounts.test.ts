@@ -1,0 +1,53 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+import { accountsSection, meterHint, span, windowLine, type AccountView } from "./accounts";
+
+const base: AccountView = {
+  id: "claude-default",
+  provider: "claude",
+  label: "This Mac's Claude login",
+  dir: "",
+  expected_email: "me@example.com",
+  logged_in: true,
+  email: "me@example.com",
+  warning: null,
+  meter: null,
+  tap: true,
+  pending: false,
+};
+
+describe("meter captions", () => {
+  it("shows used percent and time to reset, and drops a reading once its window resets", () => {
+    expect(span(125 * 60)).toBe("2h 5m");
+    expect(span(3 * 86400 + 4 * 3600)).toBe("3d 4h");
+    expect(windowLine({ name: "5h", used_percent: 23.4, resets_at: 1000 + 7500 }, 1000)).toBe("5h: 23% used, resets in 2h 5m");
+    expect(windowLine({ name: "7d", used_percent: 90, resets_at: 999 }, 1000)).toBe("7d: reset since the last report");
+  });
+
+  it("says why there is no meter", () => {
+    expect(meterHint({ ...base, logged_in: false, pending: true })).toMatch(/Terminal/);
+    expect(meterHint({ ...base, tap: false })).toMatch(/Turn on the meter/);
+    expect(meterHint(base)).toMatch(/first reply/);
+  });
+});
+
+describe("accountsSection", () => {
+  it("renders each account's meter, warning and actions from accounts_list", async () => {
+    const list: AccountView[] = [
+      { ...base, meter: { windows: [{ name: "5h", used_percent: 40, resets_at: 2_000 }], plan: null, as_of: 900 } },
+      { ...base, id: "w", label: "Work", dir: "/a/w", tap: false, warning: "This folder now logs in as x@y.z, not me@example.com." },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const [mine, work] = [...el.querySelectorAll(".account")];
+    expect(mine.querySelector("[role=meter]")?.getAttribute("aria-valuenow")).toBe("40");
+    expect(mine.textContent).toContain("5h: 40% used, resets in 17m");
+    expect(mine.textContent).toContain("As of 2m ago");
+    expect(mine.textContent).not.toContain("Remove");
+    expect(work.querySelector(".warn")?.textContent).toContain("x@y.z");
+    const turnOn = [...work.querySelectorAll("button")].find((b) => b.textContent === "Turn on meter")!;
+    turnOn.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_meter_on", { id: "w" }]));
+  });
+});
