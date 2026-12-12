@@ -139,7 +139,11 @@ describe("Speak paused while Yoke is in the background", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await flush();
     expect(speak(vc).dataset.mic).toBe("");
+    // Shown again with focus kept (no focus event): live again.
     delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(speak(vc).dataset.mic).toBe("live");
     vc.destroy();
   });
 
