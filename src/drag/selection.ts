@@ -36,9 +36,34 @@ const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contentedi
 /** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
 const DRAGGABLE = ".pane-handle, [data-drag]";
 
-/** Whether a press on `target` starts drag-to-ask rather than its own gesture. */
-export function startsAsk(target: Element, altKey: boolean): boolean {
-  return !target.closest(OWN_GESTURES) && (altKey || !target.closest(DRAGGABLE));
+/** Controls show an arrow or a hand over their labels, never the I-beam. */
+const CONTROLS = "button, a, label, [role='button'], .pane-handle, [data-drag]";
+
+/**
+ * Whether a press on `target` starts drag-to-ask rather than its own gesture:
+ * dragging a draggable element, or selecting the text under the I-beam (`onText`).
+ */
+export function startsAsk(target: Element, altKey: boolean, onText = false): boolean {
+  return !target.closest(OWN_GESTURES) && (altKey || (!target.closest(DRAGGABLE) && !onText));
+}
+
+type CaretDoc = Document & {
+  caretPositionFromPoint?(x: number, y: number): { offsetNode: Node } | null;
+  caretRangeFromPoint?(x: number, y: number): Range | null;
+};
+
+/** Whether (x, y) lies on selectable text in `target`, where the cursor is the I-beam. */
+export function pressOnText(target: Element, x: number, y: number): boolean {
+  if (target.closest(CONTROLS)) return false;
+  const s = getComputedStyle(target);
+  if (s.userSelect === "none" || (s.cursor !== "auto" && s.cursor !== "text" && s.cursor !== "")) return false;
+  const d = document as CaretDoc;
+  const node = d.caretPositionFromPoint?.(x, y)?.offsetNode ?? d.caretRangeFromPoint?.(x, y)?.startContainer ?? null;
+  // The caret snaps to the nearest text even from empty space: the point must be on a line of it.
+  if (!node || node.nodeType !== Node.TEXT_NODE || !target.contains(node) || !node.textContent?.trim()) return false;
+  const r = document.createRange();
+  r.selectNodeContents(node);
+  return [...r.getClientRects()].some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom);
 }
 
 export function rectOf(a: Point, b: Point): Rect {

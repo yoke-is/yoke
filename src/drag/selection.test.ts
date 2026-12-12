@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { describe as group, expect, it } from "vitest";
+import { describe as group, expect, it, vi } from "vitest";
 import type { YokeContext } from "../context";
-import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, rectOf, selectionTag, startsAsk } from "./selection";
+import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, pressOnText, rectOf, selectionTag, startsAsk } from "./selection";
 
 const bead: YokeContext = { kind: "bead", id: "yoke-7k2.6", title: "Scale the countdown", status: "open", column: "backlog", epic: "Voice composer", assignee: null };
 const add: YokeContext = { kind: "control", purpose: "Add a project to Yoke" };
@@ -112,5 +112,34 @@ group("startsAsk: the cursor decides", () => {
     expect(startsAsk(at(".pane-handle"), true)).toBe(true);
     expect(startsAsk(at("textarea"), true)).toBe(false);
     expect(startsAsk(at(".yk-pop button"), true)).toBe(false);
+  });
+});
+
+group("text keeps its own selection", () => {
+  it("leaves a press on text (the I-beam) to the browser, unless ⌥ is held", () => {
+    document.body.innerHTML = `<div class="msg"><p>Reply text</p></div>`;
+    const p = document.querySelector("p")!;
+    expect(startsAsk(p, false, true)).toBe(false);
+    expect(startsAsk(p, true, true)).toBe(true);
+    expect(startsAsk(p, false, false)).toBe(true);
+  });
+
+  it("finds text only where a line of it is under the pointer, and never on a control's label", () => {
+    document.body.innerHTML = `<div class="msg"><p>Reply text</p><button>Send</button></div>`;
+    const p = document.querySelector("p")!;
+    const label = document.querySelector("button")!;
+    // No layout here: the caret lands on whichever text node is asked about, and each
+    // text node's one line covers x 0-100, y 0-20.
+    let node: Node = p.firstChild!;
+    const caret = vi.fn(() => ({ startContainer: node }) as unknown as Range);
+    Object.assign(document, { caretRangeFromPoint: caret });
+    const rects = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([{ left: 0, top: 0, right: 100, bottom: 20 }] as unknown as DOMRectList);
+    expect(pressOnText(p, 40, 10)).toBe(true);
+    // The caret snaps to the nearest text from empty space below it: still not text.
+    expect(pressOnText(p, 40, 60)).toBe(false);
+    node = label.firstChild!;
+    expect(pressOnText(label, 10, 10)).toBe(false);
+    rects.mockRestore();
+    delete (document as { caretRangeFromPoint?: unknown }).caretRangeFromPoint;
   });
 });
