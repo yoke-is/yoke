@@ -43,9 +43,9 @@ describe("openInApp", () => {
   });
 
   it("says why when the app won't open or the copy fails", async () => {
-    const missing = deps(new Error("Yoke can't open Codex on this Mac. Install it, sign in once, then try again"));
+    const missing = deps(new Error("Yoke couldn't open Codex. Is it installed on this Mac? Install it and sign in once, then try again"));
     await openInApp("codex", "hi", missing.d);
-    expect(missing.toasts).toEqual(["Yoke can't open Codex on this Mac. Install it, sign in once, then try again"]);
+    expect(missing.toasts).toEqual(["Yoke couldn't open Codex. Is it installed on this Mac? Install it and sign in once, then try again"]);
     const noCopy = deps({ prefilled: false }, true);
     await openInApp("codex", "hi", noCopy.d);
     expect(noCopy.toasts).toEqual(["Opened Codex, but Yoke couldn't copy the message. Copy it from the chat."]);

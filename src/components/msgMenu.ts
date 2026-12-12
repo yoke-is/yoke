@@ -13,7 +13,11 @@ const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toas
 export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, text, deps);
 
 export function msgMenu(text: () => string): HTMLElement {
-  const item = (app: DesktopApp) => button(`Open in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
+  const item = (app: DesktopApp) => {
+    const b = button(`Open in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
+    b.setAttribute("role", "menuitem");
+    return b;
+  };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"))) as HTMLDetailsElement;
   const close = () => (menu.open = false);
@@ -23,6 +27,10 @@ export function msgMenu(text: () => string): HTMLElement {
       close();
       summary.focus();
     }
+  });
+  // Tabbing out of an open menu closes it.
+  menu.addEventListener("focusout", (e) => {
+    if (!(e.relatedTarget instanceof Node && menu.contains(e.relatedTarget))) close();
   });
   return menu;
 }

@@ -327,7 +327,7 @@ mockIPC(async (cmd, args) => {
     }
     case "open_in_app": {
       // `?apps=missing`: neither desktop app is installed.
-      if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke can't open ${a.app === "codex" ? "Codex" : "Grok Bot"} on this Mac. Install it, sign in once, then try again` };
+      if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };
       ((window as unknown as { __openedApps?: unknown[] }).__openedApps ??= []).push({ app: a.app, text: a.text ?? null });
       const max = a.app === "grok" ? 1000 : 8000;
       return { prefilled: !!a.text && [...a.text].length <= max };
