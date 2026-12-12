@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -10,10 +11,12 @@ export const BACKLOG_MAX = 500;
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
-export const NAME_MAX = 40;
+/** How long a Clerk membership lookup is trusted before it is asked again. */
+export const MEMBER_TTL_MS = 5 * 60 * 1000;
+/** When Clerk can't be reached, how soon an open socket's membership is asked again. */
+export const RETRY_MS = 30 * 1000;
 /** Stored `send` frames a member may have waiting before the host admits them. */
 export const HELD_MAX = 20;
-export const HOST = "host";
 /** The `from` of frames the relay itself writes. No client can send these. */
 export const RELAY = "relay";
 
@@ -26,6 +29,7 @@ export interface Frame {
   // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
   member?: string;
   name?: string;
+  email?: string;
 }
 
 type Role = "host" | "guest";
@@ -37,9 +41,11 @@ interface Attachment {
   role?: Role;
   admitted?: boolean;
   since?: number;
+  /** When the socket's access token expires (ms). */
+  exp?: number;
 }
 
-interface RoomEnv {
+interface RoomEnv extends ClerkEnv {
   AUTH_TIMEOUT_MS?: string;
 }
 
@@ -55,15 +61,6 @@ export function randomHex(bytes: number): string {
 export async function sha256(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
-}
-
-/** A display name as D14 allows it: trimmed, 1–40 characters, no line breaks, brackets or control characters. */
-export function cleanName(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const name = raw.trim();
-  if (!name || [...name].length > NAME_MAX) return null;
-  if (/[\p{Cc}\p{Zl}\p{Zp}[\]{}<>()]/u.test(name)) return null;
-  return name;
 }
 
 const json = (data: unknown, status = 200) =>
@@ -94,31 +91,57 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
   }
 
-  /** Called once by the Worker when it creates the room. False if the room already exists. */
-  async init(hostHash: string): Promise<boolean> {
-    if (this.meta("host")) return false;
+  /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
+  async init(org: string, owner: string, person: Person): Promise<boolean> {
+    if (this.meta("owner")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
     `);
-    this.setMeta("host", hostHash);
+    this.setMeta("org", org);
+    this.setMeta("owner", owner);
+    this.remember(owner, person);
     return true;
   }
 
-  private async who(token: unknown): Promise<{ member: string; role: Role; admitted: boolean } | null> {
-    if (typeof token !== "string" || !token) return null;
-    const hash = await sha256(token);
-    if (hash === this.meta("host")) return { member: HOST, role: "host", admitted: true };
+  private remember(user: string, p: Person | null) {
+    this.sql.exec(
+      `INSERT INTO people (id, role, name, email, checked) VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5`,
+      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(),
+    );
+  }
+
+  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
+  private async person(user: string): Promise<Person | null> {
     const row = this.sql
-      .exec<{ id: string; admitted: number }>("SELECT id, admitted FROM members WHERE token_hash = ?", hash)
+      .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
       .toArray()[0];
-    return row ? { member: row.id, role: "guest", admitted: row.admitted === 1 } : null;
+    if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    const p = await membership(this.env, this.meta("org")!, user);
+    this.remember(user, p);
+    return p;
+  }
+
+  /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
+  private async caller(request: Request): Promise<{ user: string; person: Person } | Response> {
+    const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+    const token = await verifyToken(bearer, this.env);
+    if (!token) return error("unauthorized", 401);
+    try {
+      const person = await this.person(token.user);
+      return person ? { user: token.user, person } : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("host")) return error("no_room", 404);
+    if (!this.meta("owner")) return error("no_room", 404);
     const { pathname } = new URL(request.url);
     const method = request.method;
 
@@ -128,11 +151,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
 
-    // Everything below is the host's alone.
-    const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
-    const caller = await this.who(bearer);
-    if (!caller) return error("unauthorized", 401);
-    if (caller.role !== "host") return error("host_only", 403);
+    // Everything below is the host's alone: the room's creator, not any org admin.
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
     if (pathname === "/invites" && method === "POST") {
       const id = randomHex(8);
@@ -148,19 +170,20 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; admitted: number; created: number }>(
-          "SELECT id, name, admitted, created FROM members ORDER BY created",
+        .exec<{ id: string; name: string; email: string; admitted: number; created: number }>(
+          "SELECT m.id, p.name, p.email, m.admitted, m.created FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
         .map((r) => ({ ...r, admitted: r.admitted === 1, online: this.sockets(r.id).length > 0 }));
       return json({ members });
     }
-    m = pathname.match(/^\/members\/(m_[0-9a-f]{16})\/admit$/);
+    m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
     if (m && method === "POST") return this.admit(m[1]);
-    m = pathname.match(/^\/members\/(m_[0-9a-f]{16})$/);
+    m = pathname.match(/^\/members\/(user_\w+)$/);
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
+      this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
         m[1],
@@ -177,9 +200,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private async redeem(request: Request): Promise<Response> {
-    const body = await request.json<{ invite?: unknown; name?: unknown }>().catch(() => null);
-    const name = cleanName(body?.name);
-    if (!name) return error("bad_name", 400);
+    const body = await request.json<{ invite?: unknown }>().catch(() => null);
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
     const hash = await sha256(body.invite);
     const invite = this.sql
@@ -187,17 +208,20 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite || invite.used) return error("invite_used_or_unknown", 403);
     if (invite.expires <= Date.now()) return error("invite_expired", 410);
+    // The link alone is not enough: the redeemer must be signed in and in the room's org.
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    const member = caller.user;
+    if (member === this.meta("owner")) return error("is_host", 409);
     this.sql.exec("UPDATE invites SET used = 1 WHERE id = ?", invite.id);
-    const member = "m_" + randomHex(8);
-    const token = randomToken();
-    this.sql.exec(
-      "INSERT INTO members (id, name, token_hash, created) VALUES (?, ?, ?, ?)",
-      member, name, await sha256(token), Date.now(),
-    );
+    const added = this.sql.exec(
+      "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
+    ).rowsWritten;
+    const { name, email } = caller.person;
     // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
     // so a host back after longer than that reads /members once after its hello.
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name });
-    return json({ member, token, name }, 201);
+    if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+    return json({ member, name, email }, 201);
   }
 
   private admit(member: string): Response {
@@ -219,22 +243,48 @@ export class Room extends DurableObject<RoomEnv> {
     this.ctx.acceptWebSocket(server);
     const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
     server.serializeAttachment({ deadline } satisfies Attachment);
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > deadline) await this.ctx.storage.setAlarm(deadline);
+    await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Closes sockets that never authenticated. */
-  async alarm(): Promise<void> {
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again. */
+  private async schedule() {
     const now = Date.now();
     let next = Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
-      if (att.member) continue;
-      if (att.deadline <= now) ws.close(4001, "auth timeout");
-      else next = Math.min(next, att.deadline);
+      if (!att.member) next = Math.min(next, att.deadline);
+      else if (att.exp) {
+        const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", att.member).toArray()[0]?.c ?? 0;
+        next = Math.min(next, att.exp, Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS));
+      }
     }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const recheck = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (!att.member) {
+        if (att.deadline <= now) ws.close(4001, "auth timeout");
+      } else if (att.exp && att.exp <= now) {
+        ws.close(4002, "token expired");
+      } else if (att.exp) recheck.add(att.member);
+    }
+    for (const user of recheck) {
+      try {
+        if (await this.person(user)) continue;
+      } catch (e) {
+        // Clerk is unreachable: an authenticated socket stays open until Clerk answers again.
+        if (e instanceof ClerkUnavailable) continue;
+        throw e;
+      }
+      for (const ws of this.sockets(user)) ws.close(4004, "not a member");
+    }
+    await this.schedule();
   }
 
   private sockets(member: string): WebSocket[] {
@@ -270,16 +320,31 @@ export class Room extends DurableObject<RoomEnv> {
     }
 
     if (!att.member) {
-      const who = msg.type === "auth" ? await this.who(msg.token) : null;
-      if (!who) {
-        ws.close(4001, "unauthorized");
-        return;
+      const token = msg.type === "auth" ? await verifyToken(msg.token, this.env) : null;
+      const owner = token?.user === this.meta("owner");
+      const row = token && !owner
+        ? this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token.user).toArray()[0]
+        : undefined;
+      if (!token || (!owner && !row)) return ws.close(4001, "unauthorized");
+      try {
+        if (!(await this.person(token.user))) return ws.close(4004, "not a member");
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return ws.close(4013, "identity unavailable");
+        throw e;
       }
+      if (ws.readyState !== WebSocket.OPEN) return;
       const since = Number(msg.since);
-      Object.assign(att, who, { since: Number.isSafeInteger(since) && since > 0 ? since : 0 });
+      Object.assign(att, {
+        member: token.user,
+        role: owner ? "host" : "guest",
+        admitted: owner || row!.admitted === 1,
+        exp: token.exp,
+        since: Number.isSafeInteger(since) && since > 0 ? since : 0,
+      } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);
       this.hello(ws, att);
       this.replay(ws, att);
+      await this.schedule();
       return;
     }
 

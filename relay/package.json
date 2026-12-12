@@ -20,5 +20,8 @@
     "workerd@1.20261208.1": true,
     "esbuild@0.28.1": true,
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
   }
 }

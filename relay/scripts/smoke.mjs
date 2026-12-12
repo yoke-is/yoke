@@ -1,8 +1,13 @@
 // End-to-end check against a deployed relay: node scripts/smoke.mjs https://relay-staging.yoke.is
-// Creates a room, invites and admits a guest, passes a frame each way, and checks the join page.
+// Needs two people signed in to the relay's Clerk instance, both members of one org:
+//   YOKE_ORG=org_… YOKE_HOST_TOKEN=<access token> YOKE_GUEST_TOKEN=<access token>
+// Creates a room, invites and admits the guest, passes a frame each way, and checks the join page.
 // Prints no tokens or secrets.
 const base = (process.argv[2] ?? "").replace(/\/$/, "");
-if (!base) throw new Error("usage: node scripts/smoke.mjs <relay base URL>");
+const { YOKE_ORG: org, YOKE_HOST_TOKEN: hostToken, YOKE_GUEST_TOKEN: guestToken } = process.env;
+if (!base || !org || !hostToken || !guestToken) {
+  throw new Error("usage: YOKE_ORG=… YOKE_HOST_TOKEN=… YOKE_GUEST_TOKEN=… node scripts/smoke.mjs <relay base URL>");
+}
 
 const ok = (cond, what) => {
   if (!cond) throw new Error(`FAIL: ${what}`);
@@ -36,25 +41,26 @@ function socket(room, token) {
   } };
 }
 
-const created = await call("/api/rooms");
+ok((await call("/api/rooms", { body: { org } })).status === 401, "POST /api/rooms without a token is refused");
+const created = await call("/api/rooms", { token: hostToken, body: { org } });
 ok(created.status === 201 && /^[0-9a-f]{32}$/.test(created.data.room), "POST /api/rooms creates a room");
-const { room, hostToken } = created.data;
+const { room } = created.data;
 
 const inv = await call(`/api/rooms/${room}/invites`, { token: hostToken });
 ok(inv.status === 201, "host creates an invite");
-const red = await call(`/api/rooms/${room}/redeem`, { body: { invite: inv.data.secret, name: "Smoke" } });
-ok(red.status === 201, "guest redeems the invite");
-ok((await call(`/api/rooms/${room}/redeem`, { body: { invite: inv.data.secret, name: "Again" } })).status === 403, "second redeem fails");
-ok((await call(`/api/rooms/${room}/invites`, { token: red.data.token })).status === 403, "guest token can't invite");
+const red = await call(`/api/rooms/${room}/redeem`, { token: guestToken, body: { invite: inv.data.secret, name: "Ignored" } });
+ok(red.status === 201 && red.data.member.startsWith("user_") && red.data.name !== "Ignored", "guest redeems the invite; name comes from Clerk");
+ok((await call(`/api/rooms/${room}/redeem`, { token: guestToken, body: { invite: inv.data.secret } })).status === 403, "second redeem fails");
+ok((await call(`/api/rooms/${room}/invites`, { token: guestToken })).status === 403, "guest can't invite");
 ok((await call(`/api/rooms/${room}/members/${red.data.member}/admit`, { token: hostToken })).status === 204, "host admits the guest");
 
 const host = socket(room, hostToken);
-const guest = socket(room, red.data.token);
+const guest = socket(room, guestToken);
 ok((await host.auth()).role === "host", "host socket authenticates");
 ok((await guest.auth()).admitted === true, "guest socket authenticates, admitted");
 
 const announced = await host.next();
-ok(announced.type === "member" && announced.from === "relay" && announced.member === red.data.member && announced.name === "Smoke", "host gets the relay's member frame from the backlog");
+ok(announced.type === "member" && announced.from === "relay" && announced.member === red.data.member && announced.name === red.data.name && "email" in announced, "host gets the relay's member frame from the backlog");
 guest.send({ type: "send", from: "host", body: "Y2lwaGVydGV4dA==" });
 const got = await host.next();
 ok(got.type === "send" && got.from === red.data.member && got.seq === 2, "guest send reaches host with relay-stamped from");

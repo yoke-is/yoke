@@ -1,5 +1,6 @@
 import { joinResponse } from "./join";
-import { Room, randomHex, randomToken, sha256 } from "./room";
+import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
+import { Room, randomHex } from "./room";
 
 export { Room };
 
@@ -7,7 +8,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env {
+export interface Env extends ClerkEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -21,11 +22,24 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
     const key = request.headers.get("cf-connecting-ip") ?? "unknown";
     if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
   }
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  const org = (await request.json<{ org?: unknown }>().catch(() => null))?.org;
+  if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
+  // Any member of the org may create a room in it, and becomes its host.
+  let person;
+  try {
+    person = await membership(env, org, token.user);
+  } catch (e) {
+    if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
+    throw e;
+  }
+  if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const hostToken = randomToken();
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(await sha256(hostToken));
+  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person);
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, hostToken }, 201);
+  return json({ room, org }, 201);
 }
 
 export default {

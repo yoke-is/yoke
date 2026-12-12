@@ -8,6 +8,11 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
+# Clerk (D16). Public config, set per environment once DROdio's Clerk app exists:
+#   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
+#   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS).
+# CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
+# Until they are set, every sign-in is refused.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 
