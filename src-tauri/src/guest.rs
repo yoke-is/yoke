@@ -1087,6 +1087,7 @@ mod tests {
                 label: "Yoke".into(),
                 context: None,
                 author: crate::chat::Author::guest("m1", "Sam"),
+                cook: None,
             },
         );
         assert_eq!(
