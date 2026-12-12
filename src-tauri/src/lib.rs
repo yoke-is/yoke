@@ -32,7 +32,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     "add_project", "rename_project", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
-    "agent_press", "room_view", "room_create", "room_invite", "room_act",
+    "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
 ];
 
 /// A guest's answers come from the joined room, never from tools.
@@ -144,8 +144,8 @@ async fn add_project(b: State<'_, Bridge>, name: String, folder: String, host: S
 }
 
 #[tauri::command]
-async fn rename_project(b: State<'_, Bridge>, id: String, name: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().rename_project(&id, &name)?)).await
+async fn rename_project(b: State<'_, Bridge>, id: String, name: String, subtitle: Option<String>) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)).await
 }
 
 #[tauri::command]
@@ -421,13 +421,26 @@ async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<Str
     .await
 }
 
-/// Take control: type one line into a cook and press Enter.
+/// The live view's box: type one line into a cook and press Enter.
 #[tauri::command]
 async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<agents::Typed> {
     blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
 }
 
-/// Press Enter in a cook: finishes a Take control line whose Enter failed.
+/// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
+/// loses. The sous is never retired.
+#[tauri::command]
+async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
+    blocking(&b, move |b| Ok(agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?)).await
+}
+
+/// Save a pasted image where `cook` runs; returns its path, to type into the agent.
+#[tauri::command]
+async fn agent_paste_image(b: State<'_, Bridge>, id: String, cook: String, base64: String, ext: String) -> R<String> {
+    blocking(&b, move |b| Ok(agents::save_image(b, &b.store().get_project(&id)?, &cook, &base64, &ext)?)).await
+}
+
+/// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
     blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook, &text)?)).await
@@ -509,6 +522,8 @@ pub fn run() {
             agent_brief,
             agent_type,
             agent_press,
+            agent_retire,
+            agent_paste_image,
             room_view,
             room_create,
             room_invite,
@@ -535,4 +550,22 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Yoke");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HOST_ONLY;
+
+    #[test]
+    fn every_command_that_acts_on_the_hosts_agents_is_host_only() {
+        let src = include_str!("lib.rs");
+        let handler = &src[src.find("generate_handler![").expect("handler list")..];
+        let handler = &handler[..handler.find(']').unwrap()];
+        for cmd in handler.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|c| c.starts_with("agent_")) {
+            // Display names are Yoke's own, read by guest and host alike.
+            if cmd != "agent_aliases" {
+                assert!(HOST_ONLY.contains(&cmd), "{cmd} acts on the host's agents but isn't in HOST_ONLY");
+            }
+        }
+    }
 }

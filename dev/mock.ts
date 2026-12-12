@@ -59,11 +59,14 @@ const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
     { name: "sous", role: "sous", state: "idle", active: null, backend: "claude" },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, backend: "claude" },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude" },
     { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex" },
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude" },
+    { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" } },
   ],
 };
+/** Cooks `agent_retire` clocked out; they leave the mock's status. */
+const retired = new Set<string>();
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
@@ -102,6 +105,7 @@ const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
+// `?voice=denied`: the mic fails to start, as when access was refused.
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
@@ -114,6 +118,7 @@ mockIPC(async (cmd, args) => {
       case "voice_status":
         return { available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false };
       case "voice_start":
+        if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);
         voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
         replayed = true;
@@ -127,8 +132,15 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd === "agent_retire") {
+    if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
+    retired.add(a.cook);
+    return null;
+  }
   if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
+    case "app_mode":
+      return { mode: "host", room: null };
     case "list_projects": {
       const p = load();
       save(p);
@@ -140,7 +152,7 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "rename_project": {
-      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name } : p)));
+      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
       return find(a.id);
     }
     case "remove_project":
@@ -154,7 +166,7 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      return status;
+      return { ...status, agents: status.agents.filter((x) => !retired.has(x.name)) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";

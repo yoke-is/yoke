@@ -13,7 +13,7 @@ import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { liveOverlay } from "./components/liveView";
-import { loadAliases } from "./agents";
+import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
@@ -28,7 +28,7 @@ function render() {
     keepingFocus(() => root.replaceChildren(welcome(start)));
     return;
   }
-  if (state.mode.kind === "view" || state.mode.kind === "confirm-remove") dropForms();
+  if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
@@ -62,12 +62,14 @@ onRender(render);
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
 function start() {
-  loadProjects();
+  const loaded = loadProjects();
   startLights();
   startPolling();
   if (state.role === "guest") watchGuest();
   else {
     void loadAliases();
+    // Its first sweep needs the project list.
+    void loaded.then(startAutoRetire);
     watchRooms();
   }
   installDragToChat();

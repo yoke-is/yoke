@@ -4,11 +4,13 @@ import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
+import { conciergeName } from "../agentLogic";
+import { shortTime } from "../autoRetire";
 import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { roomFacts } from "../room";
-import { markdown } from "./markdownView";
+import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
@@ -71,16 +73,18 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     { class: mine ? "msg me" : "msg them" },
     mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
     t.context ? selectionTagLine(t.context) : null,
-    h("div", { class: "bubble" }, ...splitMentions(t.text, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+    h("div", { class: "bubble" }, ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text)))),
   );
   f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
+  // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
+  const name = t.bot || !target ? t.label : conciergeName(target);
   for (const r of t.replies) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
     }
-    const who = r.from || t.label;
-    const where = t.bot ? `via Plow, ${time(r.at)}` : `${elsewhere ? (target?.name ?? "another project") : "chief of staff"}, ${time(r.at)}`;
+    const who = r.from || name;
+    const where = `${t.bot ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
@@ -90,28 +94,28 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: r.text }));
   }
   if (t.bot) {
-    if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${t.label}`, t.at, null));
+    if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;
   }
   const wait = waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
-  } else if (wait === "working") f.append(working(t, target, mine));
+  } else if (wait === "working") f.append(working(t, target, mine, name));
   else if (wait === "slow") {
     f.append(
       h(
         "div",
         { class: "working slow" },
-        `No answer from ${t.label} after 10 minutes.`,
+        `No answer from ${name} after 10 minutes.`,
         // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${t.label} again`, p)) : null,
+        mine ? withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
       ),
     );
   }
   return f;
 }
 
-function working(t: Turn, target: Project | undefined, mine: boolean): HTMLElement {
+function working(t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const sous = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents.find((a) => a.role === "sous") : undefined;
   // A guest sees what their message waits behind, when the thread shows it.
@@ -119,10 +123,10 @@ function working(t: Turn, target: Project | undefined, mine: boolean): HTMLEleme
   const lead = ahead
     ? `Queued behind ${authorName(ahead.author)}'s message`
     : sous?.state === "busy"
-      ? `${t.label} is working on it`
+      ? `${name} is working on it`
       : sous
-        ? `Waiting for ${t.label} to pick it up`
-        : `Waiting for ${t.label}`;
+        ? `Waiting for ${name} to pick it up`
+        : `Waiting for ${name}`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
 }
@@ -157,10 +161,13 @@ function sendProblem(p: Project): HTMLElement | null {
   return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
 }
 
-/** Keep every "working…" clock current without a full render. */
+/** Keep every "working…" clock and auto-retire countdown current without a full render. */
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
+    el.textContent = `Retires in ${shortTime(Math.max(0, Number(el.dataset.retiresAt) - Date.now()))}`;
   }
 }
 
@@ -172,8 +179,8 @@ function facts(p: Project): HTMLElement {
     h(
       "dl",
       { class: "facts" },
-      h("dt", {}, "Chief of staff"),
-      h("dd", {}, `${p.chief ? `${p.chief}, ` : ""}sous of ${kitchenLabel(p)}`),
+      h("dt", {}, "Concierge"),
+      h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
       h("dt", {}, "Beads"),

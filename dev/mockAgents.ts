@@ -18,7 +18,7 @@ async function realScreen(): Promise<unknown | null> {
 
 function fakeScreen(cook: string) {
   tick += 1;
-  const work = Array.from({ length: 30 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`);
+  const work = Array.from({ length: 80 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`);
   return {
     agent: cook,
     state: "busy",
@@ -53,6 +53,8 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
         tickets: { "424d9c61": "Make the board load faster on big projects", a0ec9e61: "Write the mock data for the board" },
         last_reports: { app: "Fixed the login page and added a test", reviewer: "Chunk 1 has no Critical or Important findings" },
       };
+    case "agent_paste_image":
+      return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
       return (await realScreen()) ?? fakeScreen(a.cook);
     case "agent_type":

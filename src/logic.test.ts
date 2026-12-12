@@ -46,7 +46,7 @@ describe("agents", () => {
     expect(order.map((x) => x.name)).toEqual(["sous", "bee", "amy", "zed"]);
   });
   it("says what a working agent is doing and nothing for an idle one", () => {
-    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "chief of staff", busy: false, line: "" });
+    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "", busy: false, line: "" });
     expect(agentRow(a("app", "eng", "busy", "424d9c61"))).toEqual({ name: "app", role: "eng", busy: true, line: "Working on 424d9c61" });
     expect(agentRow(a("app", "eng", "busy")).line).toBe("Working");
   });

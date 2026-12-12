@@ -1,5 +1,6 @@
 // The chat composer with voice: listening bar, text box, Send / Push to talk / Speak, Auto-send,
-// countdown, mic and Send buttons. Self-contained: give it a `send` callback and mount `el`.
+// countdown and Send button. Amber on a mode button means the mic is live: Speak whenever it's
+// the mode, Push to talk while held (⌘ or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
 //
 //   const composer = createVoiceComposer({ send: (text) => postToThread(text) });
 //   container.append(composer.el);
@@ -28,17 +29,15 @@ export interface VoiceComposer {
   destroy(): void;
 }
 
-const MIC_SVG =
-  '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="1" width="5" height="8" rx="2.5"/><path d="M2.5 7a4.5 4.5 0 0 0 9 0M7 11.5V13"/></svg>';
-const MIC_OFF_SVG =
-  '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="1" width="5" height="8" rx="2.5"/><path d="M2.5 7a4.5 4.5 0 0 0 9 0M7 11.5V13M1.5 1.5l11 11"/></svg>';
-
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
   return e;
 }
+
+/** A press on the Push to talk button shorter than this is a click, not talk. */
+const MIN_HOLD_MS = 300;
 
 /** Keys that move the caret or selection without typing: they pause the countdown like typing. */
 const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -88,7 +87,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const modeBtns = MODES.map((m) => {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
-    b.addEventListener("click", () => controller.setMode(m));
+    // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
+    b.addEventListener("click", () => (m === "speak" && b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
@@ -97,10 +97,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const countdown = el("span", "vc-countdown");
   const ring = countdown.appendChild(el("span", "vc-ring"));
   const countdownText = countdown.appendChild(el("span"));
-  const mic = el("button", "vc-mic", { type: "button" });
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
-  row.append(modes, toggle, spacer, countdown, mic, sendBtn);
+  row.append(modes, toggle, spacer, countdown, sendBtn);
   const liveEl = el("div", "vc-live");
   box.append(text, liveEl, row);
   root.append(listen, bannerEl, box);
@@ -153,7 +152,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       btn.setAttribute("aria-pressed", String(v.mode === m));
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
-      btn.title = why ?? "";
+      // The selected voice mode carries the mic's state: amber live, red failed.
+      const live = m === "speak" || (m === "ptt" && v.pttHeld);
+      btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
+      const failed = btn.dataset.mic === "error";
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -166,22 +169,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       countdownText.textContent = countdownLabel(v.countdown.remainingMs);
     }
 
-    mic.hidden = !v.available;
-    const live = v.listening && !v.muted;
-    mic.innerHTML = v.muted || bar.tone === "blocked" ? MIC_OFF_SVG : MIC_SVG;
-    mic.dataset.state = bar.tone === "blocked" ? "blocked" : live ? "live" : v.muted ? "muted" : "idle";
-    mic.setAttribute(
-      "aria-label",
-      v.mode === "send"
-        ? "Switch to Speak"
-        : v.mode === "ptt"
-          ? "Hold to talk"
-          : v.muted
-            ? "Microphone off: click to listen"
-            : "Microphone on: click to mute",
-    );
-    mic.title = mic.getAttribute("aria-label") ?? "";
-    mic.disabled = disabled;
     sendBtn.disabled = disabled || !v.draft.trim();
     text.disabled = disabled;
   }
@@ -201,19 +188,19 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
   settingsBtn.addEventListener("click", () => controller.openSettings());
   retryBtn.addEventListener("click", () => controller.retry());
-  mic.addEventListener("click", () => {
-    if (controller.view().mode !== "ptt") controller.micButton();
-  });
-  // Hold the mic button to talk, for when a hand isn't on the keyboard.
-  mic.addEventListener("pointerdown", (e) => {
-    if (controller.view().mode !== "ptt") return;
+  // Once Push to talk is the mode, hold its button to talk, for when a hand isn't on the keyboard.
+  // A click (shorter than a hold) talks to no one, so it never sends the draft.
+  const pttBtn = modeBtns[MODES.indexOf("ptt")];
+  let pressedAt = 0;
+  pttBtn.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || controller.view().mode !== "ptt" || disabled) return;
     e.preventDefault();
-    mic.setPointerCapture?.(e.pointerId);
+    pttBtn.setPointerCapture?.(e.pointerId);
+    pressedAt = Date.now();
     controller.pttDown();
   });
-  const micRelease = () => controller.pttUp();
-  mic.addEventListener("pointerup", micRelease);
-  mic.addEventListener("pointercancel", () => controller.pttAbandon());
+  pttBtn.addEventListener("pointerup", () => (Date.now() - pressedAt < MIN_HOLD_MS ? controller.pttAbandon() : controller.pttUp()));
+  pttBtn.addEventListener("pointercancel", () => controller.pttAbandon());
 
   const keyTarget = opts.keyTarget ?? window;
   const unbindPtt = bindPushToTalk(keyTarget, {

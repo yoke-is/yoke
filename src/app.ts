@@ -17,7 +17,6 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "confirm-remove"; id: string }
   | { kind: "settings" };
 
 /** A guest's joined room, as the backend reports it. */
@@ -113,6 +112,14 @@ export async function loadProjects() {
 // Latest refresh per project; an older one that finishes late is dropped.
 const refreshSeq = new Map<string, number>();
 
+/** Store a status read begun now unless a refresh started since has the newer one. */
+export function statusWriter(id: string) {
+  const seq = refreshSeq.get(id) ?? 0;
+  return (st: KitchenStatus) => {
+    if ((refreshSeq.get(id) ?? 0) === seq) state.status.set(id, st);
+  };
+}
+
 export async function refreshProject(id: string) {
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
@@ -143,9 +150,9 @@ export function select(id: string) {
   ensureBeadIds(id);
 }
 
-export async function renameProject(id: string, name: string) {
+export async function renameProject(id: string, name: string, subtitle: string) {
   try {
-    await call("rename_project", { id, name });
+    await call("rename_project", { id, name, subtitle });
   } catch (e) {
     state.notice = (e as UiError).message;
   }

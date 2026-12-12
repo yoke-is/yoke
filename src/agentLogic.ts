@@ -2,7 +2,53 @@
 // No DOM, no Tauri.
 
 import { buildBoard, columnOf, isEpic, type Bead } from "./boardLogic";
-import type { AgentState } from "./logic";
+import type { AgentState, Project } from "./logic";
+
+/** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
+export function conciergeName(p: Pick<Project, "chief">): string {
+  return p.chief?.trim() || "Concierge";
+}
+
+/** An agent's shown name: the Concierge for the sous, else its Yoke name or kitchen name. */
+export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: string }, aliases: Record<string, string> | undefined): string {
+  return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
+}
+
+/** One word for an agent's state: "working", "idle", "blocked", else kitchen's own word. */
+export function stateWord(a: AgentState): string {
+  const tone = agentTone(a);
+  return tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state;
+}
+
+/** A ticket in progress or queued: retiring it now loses work. */
+export function hasWork(a: Pick<AgentState, "state" | "active" | "queued">): boolean {
+  return a.state === "busy" || !!a.active || (a.queued ?? 0) > 0;
+}
+
+/**
+ * What Retire asks. An idle agent gets a plain question; one with work (a
+ * ticket in progress or queued) is told what retiring it now loses.
+ */
+export function retireQuestion(name: string, a: Pick<AgentState, "state" | "active" | "queued">, tickets: Record<string, string> | undefined): string {
+  if (!hasWork(a)) return `Retire ${name}? Kitchen clocks it out.`;
+  const queued = a.queued ?? 0;
+  const lost: string[] = [];
+  if (a.active) lost.push(`its ticket in progress, “${tickets?.[a.active] || a.active}”, stops unfinished`);
+  else if (a.state === "busy") lost.push("the work in progress stops unfinished");
+  if (queued) lost.push(`${queued} queued ticket${queued === 1 ? "" : "s"} won't run`);
+  lost.push("its working context ends");
+  const list = lost.length > 2 ? `${lost.slice(0, -1).join("; ")}; and ${lost[lost.length - 1]}` : lost.join(" and ");
+  return `Retire ${name} before it's done? ${list[0].toUpperCase()}${list.slice(1)}.`;
+}
+
+export type Tone = "ok" | "idle" | "problem";
+
+/** Green working, gray idle, orange for anything else kitchen reports (blocked, paused, gone). */
+export function agentTone(a: Pick<AgentState, "state" | "blocked">): Tone {
+  if (a.blocked) return "problem";
+  if (a.state === "busy") return "ok";
+  return a.state === "idle" ? "idle" : "problem";
+}
 
 export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
 
@@ -130,7 +176,7 @@ export function enterFailed(kind: string | null, detail: string): EnterOutcome {
   return { text: `Enter didn't go through (${detail}).`, retry: false };
 }
 
-/** After Take control typed a line: nothing when sent, else `enterFailed`'s rule. */
+/** After the live view typed a line: nothing when sent, else `enterFailed`'s rule. */
 export function typedOutcome(cook: string, t: Typed): EnterOutcome {
   if (t.sent) return { text: "", retry: false };
   const o = enterFailed(t.kind, t.detail ?? "no detail");
@@ -142,7 +188,7 @@ export function shouldFollow(scrollTop: number, clientHeight: number, scrollHeig
   return scrollHeight - (scrollTop + clientHeight) < 24;
 }
 
-export type LightColor = "green" | "yellow" | "red";
+export type LightColor = "green" | "gray" | "orange" | "red";
 
 export interface Light {
   color: LightColor;
@@ -150,21 +196,22 @@ export interface Light {
   why: string;
 }
 
-const OVERRIDE = /^status:(red|yellow|green)$/;
+const OVERRIDE = /^status:(red|orange|yellow|green|gray)$/;
 
 /**
  * A project's light. Red: its kitchen can't be reached, or every in-progress
- * bead is blocked. Yellow: an open bead of the top epic (any bead, when there
- * are no epics) is blocked. Else green. A `status:<color>` label on the top
- * epic overrides what the beads say. Null when there is nothing to judge by.
+ * bead is blocked. Orange: an open bead of the top epic (any bead, when there
+ * are no epics) is blocked. Green: work in progress; gray: none. A
+ * `status:<color>` label on the top epic overrides what the beads say (yellow
+ * reads as orange). Null when there is nothing to judge by.
  */
 export function statusLight(beads: Bead[] | null, unreachable: string | null): Light | null {
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
   if (!beads) return null;
   const byId = new Map(beads.map((b) => [b.id, b]));
   const top = buildBoard(beads, null).epics[0]?.epic ?? null;
-  const label = top?.labels.map((l) => OVERRIDE.exec(l)?.[1]).find(Boolean) as LightColor | undefined;
-  if (label) return { color: label, why: `Set by the chief of staff on “${top!.title}”` };
+  const set = top?.labels.map((l) => OVERRIDE.exec(l)?.[1]).find(Boolean);
+  if (set) return { color: set === "yellow" ? "orange" : (set as LightColor), why: `Set by the Concierge on “${top!.title}”` };
   const blocked = (b: Bead) => columnOf(b, byId) === "blocked";
   const started = beads.filter((b) => !isEpic(b) && b.status === "in_progress");
   if (started.length && started.every(blocked)) {
@@ -174,7 +221,7 @@ export function statusLight(beads: Bead[] | null, unreachable: string | null): L
   const stuck = watched.filter(blocked);
   if (stuck.length) {
     const where = top ? ` in “${top.title}”` : "";
-    return { color: "yellow", why: stuck.length === 1 ? `“${stuck[0].title}” is blocked${where}` : `${stuck.length} tasks are blocked${where}` };
+    return { color: "orange", why: stuck.length === 1 ? `“${stuck[0].title}” is blocked${where}` : `${stuck.length} tasks are blocked${where}` };
   }
-  return { color: "green", why: "All going" };
+  return started.length ? { color: "green", why: "All going" } : { color: "gray", why: "Nothing in progress" };
 }

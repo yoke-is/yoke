@@ -1,0 +1,218 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn(async (..._a: unknown[]) => null as unknown);
+const app = {
+  call,
+  render: vi.fn(),
+  showNotice: vi.fn(),
+  refreshProject: vi.fn(async () => {}),
+  select: vi.fn(),
+  setMode: vi.fn(),
+  loadProjects: vi.fn(),
+  renameProject: vi.fn(),
+  removeProject: vi.fn(),
+  selectedProject: () => app.state.projects[0],
+  setView: vi.fn(),
+  state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
+};
+vi.mock("../app", () => app);
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
+const click = (el: Element | null) => (el as HTMLElement).click();
+
+describe("agents panel", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    app.state.status = new Map([
+      ["p", { kitchen_id: "k", agents: [
+        { name: "sous", role: "sous", state: "idle", active: null },
+        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2 },
+        { name: "rev", role: "reviewer", state: "idle", active: null },
+        { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
+      ] }],
+    ]);
+  });
+
+  async function panel() {
+    const { agentsPanel } = await import("./agentsPanel");
+    return agentsPanel(p as never);
+  }
+  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+
+  it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
+    const el = await panel();
+    const concierge = row(el, "Concierge");
+    expect(concierge.querySelector(".role")).toBeNull();
+    expect(el.textContent).not.toMatch(/chief of staff|sous/i);
+    expect(concierge.classList.contains("idle")).toBe(true);
+    expect(row(el, "app").classList.contains("ok")).toBe(true);
+    expect(row(el, "ops").classList.contains("problem")).toBe(true);
+  });
+
+  it("offers Retire on every agent but the Concierge, asking first", async () => {
+    let el = await panel();
+    expect(row(el, "Concierge").querySelector(".retire")).toBeNull();
+    expect(el.querySelectorAll(".agent .trash")).toHaveLength(0);
+    expect(row(el, "app").querySelector(".retire")!.textContent).toBe("Retire");
+    click(row(el, "rev").querySelector(".retire"));
+    expect(call).not.toHaveBeenCalledWith("agent_retire", expect.anything());
+    el = await panel();
+    expect(row(el, "rev").querySelector(".ask-del")!.textContent).toContain("Retire rev?");
+    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
+  });
+
+  it("warns before retiring a working agent what it loses", async () => {
+    let el = await panel();
+    click(row(el, "app").querySelector(".retire"));
+    el = await panel();
+    expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
+      "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
+    );
+    click([...row(el, "app").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
+  });
+
+  it("shows the auto-retire ring, the time left only on hover, and Keep that pins the agent", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const { autoRetire } = await import("../agents");
+    // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() - 3 * 3600_000 });
+    let el = await panel();
+    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(autoRetire.idleSince.get("p:rev")!.seen).toBeLessThan(Date.now() - 3600_000);
+    autoRetire.idleSince.get("p:rev")!.seen = Date.now();
+    el = await panel();
+    const arc = row(el, "rev").querySelector(".mark .ring .arc")!.getAttribute("stroke-dasharray")!;
+    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(5 / 120, 3);
+    expect(row(el, "rev").querySelector(".mark .ring .dot")).not.toBeNull();
+    // No always-visible time: it shows on hover, kept current each second between renders.
+    expect(row(el, "rev").querySelector(".now")).toBeNull();
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
+    const { tickClocks } = await import("./chatView");
+    const time = row(el, "rev").querySelector<HTMLElement>("[data-retires-at]")!;
+    document.body.append(el);
+    time.dataset.retiresAt = String(Date.now() + 35_200);
+    tickClocks();
+    expect(time.textContent).toBe("Retires in 36s");
+    el.remove();
+    expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
+    // A row showing work shows no countdown, whatever the clock says.
+    autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
+    el = await panel();
+    expect(row(el, "app").querySelector(".ring")).toBeNull();
+    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
+    el = await panel();
+    expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRetire");
+    expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("draws the ring from the top clockwise, with its dot at the end of what's left", async () => {
+    const { countdownRing } = await import("./agentsPanel");
+    const at = (share: number) => {
+      const d = countdownRing(share).querySelector(".dot")!;
+      return [Number(d.getAttribute("cx")), Number(d.getAttribute("cy"))];
+    };
+    expect(at(1)).toEqual([11, 0.75]);
+    expect(at(0.5)).toEqual([11, 21.25]);
+    expect(at(0.25)).toEqual([21.25, 11]);
+    const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
+    expect([len(1), len(0.5), len(0)]).toEqual([64.4, 32.2, 0]);
+  });
+
+  it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.projects = [p];
+    const status = app.state.status.get("p") as { agents: { role: string; state: string; backend?: string }[] };
+    status.agents[0].backend = "claude";
+    let mark = toolbar().querySelector(".concierge-mark")!;
+    expect(toolbar().querySelector("img")).toBeNull();
+    expect(mark.classList.contains("idle")).toBe(true);
+    expect(mark.querySelector(".kind svg")).not.toBeNull();
+    expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
+    status.agents[0].state = "busy";
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect(mark.classList.contains("ok")).toBe(true);
+    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
+    // Before its status is known, or when it can't be read: a plain gray dot.
+    for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
+      if (st === undefined) app.state.status.delete("p");
+      else app.state.status.set("p", st as never);
+      mark = toolbar().querySelector(".concierge-mark")!;
+      expect(mark.classList.contains("idle")).toBe(true);
+      expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
+      expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
+    }
+  });
+
+  it("keeps an open question to its own project when another has a cook of the same name", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.status.set("q", app.state.status.get("p"));
+    click(row(agentsPanel(p as never), "rev").querySelector(".retire"));
+    expect(row(agentsPanel({ ...p, id: "q" } as never), "rev").querySelector(".ask-del")).toBeNull();
+    expect(row(agentsPanel(p as never), "rev").querySelector(".ask-del")).not.toBeNull();
+  });
+});
+
+describe("sidebar", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.state.projects = [p];
+    app.state.mode = { kind: "view" };
+    app.state.role = "host";
+    vi.clearAllMocks();
+  });
+
+  async function side() {
+    const { sidebar } = await import("./sidebar");
+    return sidebar();
+  }
+
+  it("has no Rename/Remove menu; a double-click edits name and subtitle in place", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.projects = [p];
+    expect(toolbar().textContent).not.toMatch(/Rename|Remove/);
+    const el = await side();
+    expect(el.querySelector(".proj .sub")!.textContent).toBe("the app");
+    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    app.setMode.mockClear();
+    el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    app.state.mode = { kind: "rename", id: "p" };
+    const form = (await side()).querySelector<HTMLFormElement>("form.rename")!;
+    const [name, sub] = form.querySelectorAll("input");
+    name.value = "Yoke app";
+    sub.value = "Mac client";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(app.renameProject).toHaveBeenCalledWith("p", "Yoke app", "Mac client");
+  });
+
+  it("gives a guest no trash cans, rename or live view (D9)", async () => {
+    app.state.role = "guest";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "rev", role: "reviewer", state: "idle", active: null }] }]]);
+    const el = await side();
+    expect(el.querySelector(".trash")).toBeNull();
+    el.querySelector(".proj")!.dispatchEvent(new MouseEvent("dblclick"));
+    el.querySelector(".proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
+    expect(app.setMode).not.toHaveBeenCalled();
+    const { agentsPanel } = await import("./agentsPanel");
+    const panel = agentsPanel(p as never);
+    expect(panel.querySelectorAll(".agent")).toHaveLength(2);
+    expect(panel.querySelectorAll(".trash, .retire, .live-btn, button.name")).toHaveLength(0);
+  });
+
+  it("removes a project from the trash can only after a confirmation", async () => {
+    click((await side()).querySelector(".trash"));
+    expect(app.removeProject).not.toHaveBeenCalled();
+    const el = await side();
+    expect(el.querySelector(".ask-del")!.textContent).toContain("Forget Yoke?");
+    click([...el.querySelectorAll(".ask-del button")].find((b) => b.textContent === "Forget")!);
+    expect(app.removeProject).toHaveBeenCalledWith(p);
+  });
+});

@@ -27,6 +27,89 @@ export function safeHref(href: string): string | null {
   }
 }
 
+type Bare = { href: string | null; length: number } | null;
+
+/**
+ * A bare http(s) URL starting at `at`: a link to itself (`href`); or, for a run too long to
+ * open, `href: null` and how far to pass over it as text in one step; or null for anything
+ * else. A URL must start a word, and sentence punctuation after it (".", ",", a closing ")"
+ * with no "(" inside, quotes, dashes, an ellipsis) is left out.
+ */
+function bareUrlAt(scan: Scan, at: number): Bare {
+  let r = scan.urls.get(at);
+  if (r === undefined) {
+    r = findUrl(scan, at);
+    scan.urls.set(at, r);
+  }
+  return r;
+}
+
+function findUrl(scan: Scan, at: number): Bare {
+  const s = scan.s;
+  if (isWord(s[at - 1]) || !/^https?:\/\//i.test(s.slice(at, at + 8))) return null;
+  const end = scan.urlEnd[at] ?? at;
+  // One URL per run: a later "https://" inside it belongs to the first, usable or not.
+  const first = scan.runStart.get(end);
+  if (first !== undefined && first < at) return null;
+  scan.runStart.set(end, at);
+  if (end - at > MAX_URL) {
+    // Stop short of a "[" that may start a Markdown link, and of trailing punctuation such as
+    // the "**" closing a bold run.
+    const bracket = s.indexOf("[", at + 8);
+    return { href: null, length: Math.min(bracket === -1 ? end : bracket, Math.max(at + 8, trimEnd(scan, end))) - at };
+  }
+  let url = s.slice(at, end);
+  const n = { "(": 0, ")": 0, "[": 0, "]": 0 } as Record<string, number>;
+  for (const c of url) if (c in n) n[c]++;
+  for (;;) {
+    const last = url.at(-1) ?? "";
+    const unbalanced = (last === ")" && n["("] < n[")"]) || (last === "]" && n["["] < n["]"]);
+    if (!(TRAILING.test(last) || unbalanced)) break;
+    if (last in n) n[last]--;
+    url = url.slice(0, -1);
+  }
+  const href = /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null;
+  return href ? { href, length: url.length } : null;
+}
+
+/** Where a run ending at `end` ends once trailing sentence punctuation is left off. */
+function trimEnd(scan: Scan, end: number): number {
+  let e = scan.trims.get(end);
+  if (e === undefined) {
+    e = end;
+    while (e > 0 && TRAILING.test(scan.s[e - 1] ?? "")) e--;
+    scan.trims.set(end, e);
+  }
+  return e;
+}
+
+const MAX_URL = 4096;
+const TRAILING = /[.,;:!?'*_~]/;
+// Typographic quotes, dashes and the ellipsis end a URL: in a real one they'd be percent-encoded.
+const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
+
+/** Just the links in plain text (Markdown links and bare URLs); everything else stays text. */
+export function linksIn(s: string): Inline[] {
+  const out: Inline[] = [];
+  const scan = newScan(s);
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const md = s[i] === "[" ? linkAt(scan, i) : null;
+    const bare = md ? null : bareUrlAt(scan, i);
+    const found = md ? { href: md.href, length: md.length, label: md.label } : bare;
+    if (!found) continue;
+    if (found.href) {
+      if (i > start) out.push({ kind: "text", text: s.slice(start, i) });
+      const label = "label" in found ? found.label : s.slice(i, i + found.length);
+      out.push({ kind: "link", href: found.href, children: [{ kind: "text", text: label }] });
+      start = i + found.length;
+    }
+    i += found.length - 1;
+  }
+  if (start < s.length) out.push({ kind: "text", text: s.slice(start) });
+  return out;
+}
+
 const FENCE = /^\s*(```|~~~)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
@@ -143,6 +226,12 @@ interface Scan {
   codes: Map<number, number>;
   /** For each position, the index of the next `]` that comes before the next newline, or -1. */
   bracket: Int32Array;
+  /** For each position, where the run of characters a URL may hold ends. */
+  urlEnd: Int32Array;
+  urls: Map<number, Bare>;
+  trims: Map<number, number>;
+  /** The first URL start looked at in each run, by the run's end. */
+  runStart: Map<number, number>;
 }
 
 function newScan(s: string): Scan {
@@ -151,7 +240,9 @@ function newScan(s: string): Scan {
     const c = s[i];
     bracket[i] = c === "]" ? i : c === "\n" ? -1 : (bracket[i + 1] ?? -1);
   }
-  return { s, dests: new Map(), links: new Map(), codes: new Map(), bracket };
+  const urlEnd = new Int32Array(s.length + 1).fill(s.length);
+  for (let i = s.length - 1; i >= 0; i--) urlEnd[i] = URL_STOP.test(s[i] ?? "") ? i : (urlEnd[i + 1] ?? s.length);
+  return { s, dests: new Map(), links: new Map(), codes: new Map(), bracket, urlEnd, urls: new Map(), trims: new Map(), runStart: new Map() };
 }
 
 /**
@@ -216,6 +307,11 @@ function closer(scan: Scan, start: number, delim: string): number {
       if (link) j += link.length - 1;
       continue;
     }
+    const bare = c === "h" || c === "H" ? bareUrlAt(scan, j) : null;
+    if (bare) {
+      j += bare.length - 1;
+      continue;
+    }
     if (c !== ch) continue;
     const closes =
       j > start &&
@@ -235,7 +331,7 @@ function closer(scan: Scan, start: number, delim: string): number {
 const MAX_FAILED_OPENERS = 200;
 
 /** `failed` is shared with nested calls, so nesting can't multiply the budget. */
-export function parseInline(s: string, failed = new Map<string, number>()): Inline[] {
+export function parseInline(s: string, failed = new Map<string, number>(), autolink = true): Inline[] {
   const out: Inline[] = [];
   const scan = newScan(s);
   let buf = "";
@@ -272,10 +368,21 @@ export function parseInline(s: string, failed = new Map<string, number>()): Inli
       const link = linkAt(scan, i);
       if (link) {
         flush();
-        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed) });
+        // A link's label never holds another link.
+        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed, false) });
         i += link.length;
         continue;
       }
+    }
+    const bare = autolink && (c === "h" || c === "H") ? bareUrlAt(scan, i) : null;
+    if (bare) {
+      const run = s.slice(i, i + bare.length);
+      if (bare.href) {
+        flush();
+        out.push({ kind: "link", href: bare.href, children: [{ kind: "text", text: run }] });
+      } else buf += run;
+      i += bare.length;
+      continue;
     }
     if (c === "*" || c === "_") {
       const delim = s[i + 1] === c ? c + c : c;
@@ -285,7 +392,7 @@ export function parseInline(s: string, failed = new Map<string, number>()): Inli
       if (opens && j === -1) failed.set(delim, (failed.get(delim) ?? 0) + 1);
       if (j > i + delim.length) {
         flush();
-        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed) });
+        out.push({ kind: delim.length === 2 ? "strong" : "em", children: parseInline(s.slice(i + delim.length, j), failed, autolink) });
         i = j + delim.length;
       } else {
         buf += delim;

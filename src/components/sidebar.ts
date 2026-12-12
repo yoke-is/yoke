@@ -1,10 +1,11 @@
 import logoUrl from "../assets/yoke-logo.svg";
-import { loadProjects, renameProject, select, setMode, state } from "../app";
+import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { cachedForm } from "./forms";
+import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
 
 export function sidebar(): HTMLElement {
@@ -17,18 +18,24 @@ export function sidebar(): HTMLElement {
       li.append(cachedForm(`rename:${p.id}`, () => renameForm(p)));
     } else {
       const light = lightOf(p);
-      const row = button(
-        [
-          h("span", { class: "mono" }, initial(p.name)),
-          h("span", { class: "name" }, p.name),
-          h("span", { class: "sub" }, kitchenLabel(p)),
-          light ? h("span", { class: `light ${light.color}`, title: light.why, role: "img", "aria-label": `Status ${light.color}: ${light.why}` }) : null,
-        ],
-        () => select(p.id),
-        "proj",
-      );
+      // The initial's square carries the status colour.
+      const mono = h("span", { class: `mono ${light?.color ?? ""}` }, initial(p.name));
+      if (light) {
+        mono.setAttribute("title", light.why);
+        mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
+      }
+      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
+      // A guest's project is the host's: renaming and forgetting it are the host's (D9).
+      if (state.role !== "guest") {
+        row.setAttribute("title", "Double-click (or F2) to rename");
+        row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
+        row.addEventListener("keydown", (ev) => {
+          if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
+        });
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
+      }
     }
     list.append(li);
   }
@@ -55,15 +62,21 @@ function initial(name: string): string {
   return (name.trim()[0] ?? "?").toUpperCase();
 }
 
+function subtitle(p: Project): string {
+  return p.subtitle?.trim() || kitchenLabel(p);
+}
+
+/** Name and subtitle in place; Enter saves, Escape leaves both as they were. */
 function renameForm(p: Project): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name" });
-  const form = h("form", { class: "rename" }, input);
+  const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle" });
+  const form = h("form", { class: "rename" }, input, sub, h("button", { type: "submit", hidden: "" }));
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const name = input.value.trim();
-    if (name) renameProject(p.id, name);
+    if (name) renameProject(p.id, name, sub.value.trim());
   });
-  input.addEventListener("keydown", (ev) => {
+  form.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       setMode({ kind: "view" });
       loadProjects();
