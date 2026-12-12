@@ -198,14 +198,33 @@ async function atPrompt(tab: Tab) {
  * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't.
  */
 export async function runInTerminal(p: Project, block: string): Promise<Paste> {
+  // A second click while the first waits for the prompt would paste the command twice.
+  if (running.has(p.id)) return { ok: false, why: "Already pasting." };
+  running.add(p.id);
+  try {
+    return await paste(p, block);
+  } finally {
+    running.delete(p.id);
+  }
+}
+const running = new Set<string>();
+
+async function paste(p: Project, block: string): Promise<Paste> {
   const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended;
   const shown = drawer.tabs[drawer.active];
   const tab = live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
   await atPrompt(target);
-  if (target.id === null || target.ended || !drawer.tabs.includes(target)) return { ok: false, why: "The terminal didn't start." };
+  const i = drawer.tabs.indexOf(target);
+  if (target.id === null || target.ended || i < 0) {
+    const why = "The terminal isn't running. Open it and try again.";
+    setNote(`Not pasted. ${why}`);
+    return { ok: false, why };
+  }
   const plan = pasteFor(block, target.term.modes.bracketedPasteMode);
+  // The person may have picked another tab meanwhile: the command goes where they can see it.
+  if (plan.ok && (drawer.active !== i || !drawer.open)) show(i);
   if (plan.ok) {
     target.term.paste(plan.text);
     target.term.focus();
