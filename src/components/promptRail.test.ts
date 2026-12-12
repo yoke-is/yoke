@@ -49,6 +49,7 @@ describe("dot placement", () => {
 describe("the rail", () => {
   let thread: HTMLElement;
   let prompts: RailPrompt[];
+  let reads = 0;
 
   // 100 prompts 400 px apart in a 40 000 px thread, seen 400 px at a time.
   beforeEach(() => {
@@ -60,7 +61,7 @@ describe("the rail", () => {
     Object.defineProperty(thread, "scrollTop", { get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
     prompts = Array.from({ length: 100 }, (_, i) => {
       const el = document.createElement("div");
-      Object.defineProperty(el, "offsetTop", { value: i * 400 });
+      Object.defineProperty(el, "offsetTop", { get: () => (reads++, i * 400) });
       thread.append(el);
       return { el, text: `prompt ${i}\nsecond line`, at: Date.now() - 120_000, who: i % 2 ? "You" : "Ada" };
     });
@@ -140,6 +141,52 @@ describe("the rail", () => {
     document.body.append(field);
     key("ArrowDown", field);
     expect(thread.scrollTop).toBe(0);
+  });
+
+  it("leaves Option+arrow to any field with text in it, rich text, a select, and an IME", () => {
+    mount();
+    const key = (target: EventTarget, isComposing = false) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, isComposing }));
+    const input = document.createElement("input");
+    input.value = "one line";
+    const rich = document.createElement("div");
+    rich.contentEditable = "true";
+    const select = document.createElement("select");
+    document.body.append(input, rich, select);
+    for (const t of [input, rich, select]) key(t);
+    key(document.body, true);
+    expect(thread.scrollTop).toBe(0);
+    // An empty composer has no caret to move: the key steps.
+    const empty = document.createElement("textarea");
+    document.body.append(empty);
+    key(empty);
+    expect(thread.scrollTop).toBe(400 - 16);
+  });
+
+  it("scrolling moves the current mark without re-measuring the prompts or redrawing the dots", () => {
+    const rail = mount();
+    const first = rail.querySelector(".rail-line i");
+    reads = 0;
+    thread.scrollTop = 20_000;
+    thread.dispatchEvent(new Event("scroll"));
+    expect(reads).toBe(0);
+    expect(rail.querySelector(".rail-line i")).toBe(first);
+    expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+    expect(rail.querySelectorAll(".rail-line i.cur").length).toBe(1);
+  });
+
+  it("keeps a scrub going when the thread is redrawn under it", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    pointer(r.el, "pointerdown", 0);
+    pointer(r.el, "pointermove", 200);
+    // A render moves the rail into a new box, which can drop its pointer capture.
+    r.update(prompts.slice());
+    document.body.append(r.el);
+    r.el.dispatchEvent(new PointerEvent("lostpointercapture"));
+    pointer(r.el, "pointermove", 300);
+    expect(thread.scrollTop).toBe(30_000 - 16);
+    expect(r.el.classList.contains("scrub")).toBe(true);
   });
 
   it("stepTarget finds nothing past either end", () => {
