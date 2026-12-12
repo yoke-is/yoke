@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Claude Code Stop hook (.claude/settings.json): when the session changed Rust files,
-# run `cargo check` before the agent stops, and send it back to work if that fails.
-# Exits 0 (stop) when nothing under src-tauri/ changed, or when this hook already
-# sent the agent back once (stop_hook_active), so a failure it can't fix doesn't loop.
+# Claude Code Stop hook (.claude/settings.json): when this branch changed Rust code
+# (committed or not, compared with where it left origin/main), run `cargo check` before
+# the agent stops, and send it back to work if that fails. A cheap first check with CI's
+# default features, not CI itself: clippy, tests and the voice build still run there.
+# A second stop right after a failure (stop_hook_active) is let through, so a failure
+# the agent can't fix doesn't loop.
 set -uo pipefail
 input="$(cat)"
-if command -v jq >/dev/null && [ "$(printf '%s' "$input" | jq -r '.stop_hook_active // false' 2>/dev/null)" = true ]; then
-  exit 0
-fi
+printf '%s' "$input" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-[ -n "$(git status --porcelain -- src-tauri 2>/dev/null)" ] || exit 0
+[ -d src-tauri ] || exit 0
+base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null)" || exit 0
+changed="$( { git diff --name-only "$base" -- src-tauri; git ls-files --others --exclude-standard -- src-tauri; } 2>/dev/null)"
+printf '%s\n' "$changed" | grep -Eq '(\.rs|/Cargo\.(toml|lock))$' || exit 0
 cd src-tauri || exit 0
-if ! out="$(cargo check --quiet --features dev-tools 2>&1)"; then
+if ! out="$(cargo check --quiet --features dev-tools,update-e2e 2>&1)"; then
   printf '%s\n' "$out" | tail -n 40 >&2
-  echo "cargo check failed for the Rust changes in this session; fix it before stopping." >&2
+  echo "cargo check failed for this branch's Rust changes; fix it before stopping." >&2
   exit 2
 fi
 exit 0

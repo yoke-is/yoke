@@ -1,35 +1,54 @@
 #!/usr/bin/env bash
 # Tests for scripts/stop-cargo-check.sh, the Claude Code Stop hook that runs cargo check
-# when Rust files changed. A stub cargo on PATH stands in for the real one.
+# when the branch changed Rust code. A stub cargo on PATH stands in for the real one, and
+# a throwaway repo with an origin/main ref stands in for a worktree.
 # Run: bash scripts/tests/stop-cargo-check.test.sh
 set -uo pipefail
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/repo/src-tauri"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
 printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
 chmod +x "$tmp/bin/cargo"
-git -C "$tmp/repo" init -q
-echo 'fn main() {}' > "$tmp/repo/src-tauri/main.rs"
-git -C "$tmp/repo" add -A && git -C "$tmp/repo" -c user.name=t -c user.email=t@t commit -qm init
+# A PATH with git but no jq, to show the hook doesn't need it.
+mkdir -p "$tmp/nojq"; for t in git grep cat bash tail; do ln -s "$(command -v $t)" "$tmp/nojq/$t"; done
+r="$tmp/repo"; g() { git -C "$r" -c user.name=t -c user.email=t@t "$@"; }
+g init -q; echo 'fn main() {}' > "$r/src-tauri/src/main.rs"; echo '{}' > "$r/src-tauri/tauri.conf.json"
+g add -A; g commit -qm init; g update-ref refs/remotes/origin/main HEAD
 
 failures=0
-run() { # stdin-json -> exit status
-  printf '%s' "$1" | PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$tmp/repo" bash "$hook" >/dev/null 2>"$tmp/err"
+run() { # json [PATH] -> hook exit status
+  rm -f "$tmp/calls"
+  printf '%s' "$1" | PATH="${2:-$tmp/bin:$PATH}" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
 }
+called() { [ -e "$tmp/calls" ] && echo checked || echo skipped; }
 expect() { # name want got
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; failures=$((failures + 1)); fi
 }
+reset() { g checkout -q main 2>/dev/null || g checkout -q master; g reset -q --hard "$(git -C "$r" rev-parse origin/main)"; g clean -qfd; rm -f "$tmp/fail"; }
 
-rm -f "$tmp/calls"; run '{}'; expect "clean tree stops without checking" "0 no-call" "$? $([ -e "$tmp/calls" ] && echo call || echo no-call)"
-echo '// edit' >> "$tmp/repo/src-tauri/main.rs"
-run '{}'; expect "Rust change that checks clean stops" 0 $?
-expect "check runs in src-tauri with dev-tools" "$tmp/repo/src-tauri check --quiet --features dev-tools" "$(tail -n1 "$tmp/calls" | sed "s#^$(cd "$tmp" && pwd -P)#$tmp#")"
-touch "$tmp/fail"
+run '{}'; expect "nothing changed: stops without checking" "0 skipped" "$? $(called)"
+
+echo '// edit' >> "$r/src-tauri/src/main.rs"
+run '{}'; expect "uncommitted Rust change that checks clean stops" "0 checked" "$? $(called)"
+expect "check runs in src-tauri with CI's default features" "$r/src-tauri check --quiet --features dev-tools,update-e2e" "$(cat "$tmp/calls")"
+
+g commit -qam rust
+run '{}'; expect "committed Rust change is still checked" "0 checked" "$? $(called)"
+
+reset; echo 'fn x() {}' > "$r/src-tauri/src/new.rs"
+run '{}'; expect "untracked new .rs file is checked" "0 checked" "$? $(called)"
+
+reset; echo '{"a":1}' > "$r/src-tauri/tauri.conf.json"
+run '{}'; expect "non-Rust change under src-tauri is skipped" "0 skipped" "$? $(called)"
+
+reset; echo x > "$r/README.md"
+run '{}'; expect "change outside src-tauri is skipped" "0 skipped" "$? $(called)"
+
+reset; echo '// edit' >> "$r/src-tauri/src/main.rs"; touch "$tmp/fail"
 run '{"stop_hook_active":false}'; expect "failed check sends the agent back" 2 $?
 grep -q E0425 "$tmp/err"; expect "failure output reaches the agent" 0 $?
-run '{"stop_hook_active":true}'; expect "second stop after a failure is let through" 0 $?
-git -C "$tmp/repo" checkout -q -- src-tauri; echo x > "$tmp/repo/README.md"
-run '{}'; expect "change outside src-tauri stops" 0 $?
+run '{"stop_hook_active": true}'; expect "second stop after a failure is let through" 0 $?
+run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works without jq" 0 $?
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
