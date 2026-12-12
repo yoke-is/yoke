@@ -1,7 +1,8 @@
-/* Drag to chat: the dotted box, and the popover anchored to it. */
+/* Drag to chat: the dotted box that spotlights the selection, and the popover anchored to it. */
 .yk-dragging, .yk-dragging * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
-.yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--ink); border-radius: 4px; background: rgba(21, 20, 15, 0.03); }
-.yk-box.held { border-color: var(--muted); }
+/* The box is a spotlight: clear inside, and its spread shadow dims the rest of the window
+   (100vmax reaches every edge from anywhere). The popover's z-index puts it above the dim. */
+.yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--white); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgba(21, 20, 15, 0.5); }
 
 .yk-pop {
   position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 10px;

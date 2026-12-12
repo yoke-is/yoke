@@ -133,7 +133,6 @@ export function installDragToChat(): void {
         kept.remove();
         return;
       }
-      kept.classList.add("held");
       document.body.append(kept);
       const pop = openPopover(p, sel, contextBlock(collect(sel), where()), () => {
         kept.remove();
