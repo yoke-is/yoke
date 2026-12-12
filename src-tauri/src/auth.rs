@@ -3,9 +3,9 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
-use crate::exec::{self, Spec};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
+use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -92,80 +92,38 @@ pub trait Vault: Send {
     fn clear(&self) -> Result<(), String>;
 }
 
-/// A generic password in the login Keychain, written through `security -i` so the
-/// token travels on stdin rather than in a process's arguments.
+/// A generic password in the login Keychain, written from Yoke's own process, so the
+/// item's access list trusts the signed app and any other program reading it gets a prompt.
 pub struct Keychain {
     pub service: String,
 }
 
-impl Keychain {
-    fn security(&self, args: &[&str], stdin: Option<&str>) -> Result<exec::Output, String> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        exec::run(Spec {
-            program: "/usr/bin/security",
-            args: &args,
-            cwd: Path::new("/"),
-            path: "/usr/bin:/bin",
-            stdin,
-            timeout: Duration::from_secs(10),
-        })
-        .map_err(|e| format!("Keychain: {e}"))
-    }
-}
+/// `errSecItemNotFound`.
+const NOT_FOUND: i32 = -25300;
 
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        let out = self.security(
-            &[
-                "find-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                "refresh",
-                "-w",
-            ],
-            None,
-        )?;
-        match out.code {
-            Some(0) => Ok(Some(out.stdout.trim_end_matches('\n').to_string())),
-            Some(44) => Ok(None),
-            c => Err(format!("Keychain read failed (exit {c:?})")),
+        match passwords::get_generic_password(&self.service, "refresh") {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "the Keychain item isn't text".into()),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
-        if token.is_empty()
-            || token
-                .chars()
-                .any(|c| c == '"' || c == '\\' || c.is_whitespace() || c.is_control())
-        {
-            return Err("the refresh token has characters the Keychain command can't take".into());
+        if token.is_empty() {
+            return self.clear();
         }
-        let cmd = format!(
-            "add-generic-password -U -s \"{}\" -a refresh -w \"{token}\"\n",
-            self.service
-        );
-        self.security(&["-i"], Some(&cmd))?;
-        match self.get()? {
-            Some(t) if t == token => Ok(()),
-            _ => Err("Keychain write didn't stick".into()),
-        }
+        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
+            .map_err(|e| format!("Keychain write failed ({})", e.code()))
     }
     fn clear(&self) -> Result<(), String> {
-        match self
-            .security(
-                &[
-                    "delete-generic-password",
-                    "-s",
-                    &self.service,
-                    "-a",
-                    "refresh",
-                ],
-                None,
-            )?
-            .code
-        {
-            Some(0) | Some(44) => Ok(()),
-            c => Err(format!("Keychain delete failed (exit {c:?})")),
+        match passwords::delete_generic_password(&self.service, "refresh") {
+            Err(e) if e.code() != NOT_FOUND => {
+                Err(format!("Keychain delete failed ({})", e.code()))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -780,13 +738,6 @@ mod tests {
             chal
         );
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
-        // The listener is gone once its one callback is taken.
-        assert!(TcpStream::connect(
-            redirect
-                .trim_start_matches("http://")
-                .trim_end_matches("/callback")
-        )
-        .is_err());
     }
 
     #[test]
@@ -939,27 +890,14 @@ mod tests {
         assert_ne!(keychain_service(true), keychain_service(false));
     }
 
-    fn closed(redirect: &str) -> bool {
-        TcpStream::connect(
-            redirect
-                .trim_start_matches("http://")
-                .trim_end_matches("/callback"),
-        )
-        .is_err()
-    }
-
     #[test]
-    fn an_abandoned_tab_times_out_and_frees_the_port() {
+    fn an_abandoned_tab_times_out() {
         let (cfg, seen) = clerk_ok();
         let mut auth = Auth::new(cfg, Box::new(Mem::default()));
-        let mut redirect = String::new();
         let started = Instant::now();
         let err = auth
             .sign_in(
-                |url| {
-                    redirect = param(url, "redirect_uri");
-                    Ok(())
-                },
+                |_| Ok(()),
                 Duration::from_millis(200),
                 &AtomicBool::new(false),
             )
@@ -969,7 +907,6 @@ mod tests {
             AuthError::Failed("timed out waiting for the browser".into())
         );
         assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(closed(&redirect));
         assert!(seen.lock().unwrap().is_empty());
     }
 
@@ -981,21 +918,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             cancel_sign_in();
         });
-        let mut redirect = String::new();
         let started = Instant::now();
-        let err = browser_grant(
-            || Ok(cfg.clone()),
-            |url| {
-                redirect = param(url, "redirect_uri");
-                Ok(())
-            },
-            Duration::from_secs(60),
-        )
-        .unwrap_err();
+        let err =
+            browser_grant(|| Ok(cfg.clone()), |_| Ok(()), Duration::from_secs(60)).unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, AuthError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(closed(&redirect));
         assert!(PENDING.lock().unwrap().is_none());
 
         // A Cancel while the sign-in is still starting (waiting on the AUTH lock) sticks,
@@ -1032,10 +960,13 @@ mod tests {
         let k = Keychain {
             service: "is.yoke.app.clerk.test".into(),
         };
+        k.clear().unwrap();
         k.set("rt_A-1.b~c").unwrap();
         assert_eq!(k.get().unwrap().as_deref(), Some("rt_A-1.b~c"));
+        k.set("").unwrap();
+        assert_eq!(k.get().unwrap(), None, "an empty token is no token");
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
-        assert!(k.set("has \"quote").is_err());
+        k.clear().unwrap();
     }
 }

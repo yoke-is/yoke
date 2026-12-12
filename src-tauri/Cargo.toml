@@ -70,6 +70,8 @@ sha2 = "0.10"
 minisign-verify = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Sign-in: the refresh token in the Keychain, under an access list that trusts Yoke.
+security-framework = "3.7"
 # Dock banners whose clicks come back (attention.rs).
 mac-notification-sys = "0.6"
 objc2 = { version = "0.6", optional = true }
