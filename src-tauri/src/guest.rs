@@ -133,21 +133,24 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     })
 }
 
-/// Redeeming an invite on the relay: the member id, its token and the name kept.
+/// Redeeming an invite on the relay as the signed-in person (`token`, a Clerk
+/// access token): their member id and the name the host sees, both from Clerk.
 pub trait Redeem {
-    fn redeem(&self, i: &Invite, name: &str) -> Result<(String, String, String), String>;
+    fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
 pub struct RelayRedeem;
 
 impl Redeem for RelayRedeem {
-    fn redeem(&self, i: &Invite, name: &str) -> Result<(String, String, String), String> {
+    fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .build();
+        // The relay takes the name from Clerk; `name` is only what older relays wanted.
         let r = agent
             .post(&url)
+            .set("Authorization", &format!("Bearer {token}"))
             .send_json(serde_json::json!({"invite": i.secret, "name": name}));
         let v: serde_json::Value = match r {
             Ok(r) => r.into_json().map_err(|e| e.to_string())?,
@@ -159,6 +162,10 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
+                    (401, _) => "The room's relay didn't accept your sign-in. Sign out and sign in again.".into(),
+                    (403, "not_member") => "You aren't in the host's organization yet. Ask the host to add you to their team, then open the link again.".into(),
+                    (409, _) => "This is your own room: open it from the project instead.".into(),
+                    (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
                     (404, "no_room") => "This room no longer exists. Ask the host for a new link.".into(),
@@ -167,12 +174,8 @@ impl Redeem for RelayRedeem {
             }
             Err(e) => return Err(format!("couldn't reach the room's relay ({e})")),
         };
-        match (
-            v["member"].as_str(),
-            v["token"].as_str(),
-            v["name"].as_str(),
-        ) {
-            (Some(m), Some(t), Some(n)) => Ok((m.into(), t.into(), n.into())),
+        match (v["member"].as_str(), v["name"].as_str()) {
+            (Some(m), Some(n)) => Ok((m.into(), n.into())),
             _ => Err("the relay didn't let us in".into()),
         }
     }
@@ -192,20 +195,19 @@ pub struct Pending {
 }
 
 /// The joined room as kept in app support (`guest.json`, mode 0600). Holds the
-/// guest token and room key: never logged, never sent anywhere but the relay.
+/// room key: never logged, never sent anywhere but the relay.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Joined {
     pub relay: String,
     pub room: String,
     key: String,
     pub member: String,
-    token: String,
     pub name: String,
     #[serde(default)]
     last_seq: u64,
     #[serde(default)]
     admitted: bool,
-    /// The host removed this guest (or the token stopped working).
+    /// The host removed this guest, or the guest left the host's organization.
     #[serde(default)]
     removed: bool,
     /// The host's thread events by their number (`e<n>`).
@@ -217,6 +219,9 @@ pub struct Joined {
     agents: Option<serde_json::Value>,
     #[serde(default)]
     outbox: Vec<Pending>,
+    /// The host's id, as the relay stamps the `from` of its frames (from `hello`).
+    #[serde(default)]
+    host: Option<String>,
 }
 
 /// What the window shows about the room.
@@ -272,19 +277,19 @@ impl GuestRoom {
         name: &str,
         default_relay: &str,
         relay: &dyn Redeem,
+        token: &crate::relay::Token,
     ) -> Result<GuestRoom, String> {
         let i = parse_link(link, default_relay)?;
         let clean = crate::chat::display_name(name);
         if clean.is_empty() {
             return Err("Pick a name the host will see.".into());
         }
-        let (member, token, name) = relay.redeem(&i, &clean)?;
+        let (member, name) = relay.redeem(&i, &clean, &token()?)?;
         let j = Joined {
             relay: i.relay,
             room: i.room,
             key: i.key,
             member,
-            token,
             name,
             last_seq: 0,
             admitted: false,
@@ -293,6 +298,7 @@ impl GuestRoom {
             beads: None,
             agents: None,
             outbox: Vec::new(),
+            host: None,
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -353,9 +359,9 @@ impl GuestRoom {
         }
     }
 
-    pub fn auth(&self) -> String {
-        serde_json::json!({"type": "auth", "token": self.j.token, "since": self.j.last_seq})
-            .to_string()
+    /// The first frame on a new socket: the guest's Clerk access token and the last `seq` handled.
+    pub fn auth(&self, token: &str) -> String {
+        serde_json::json!({"type": "auth", "token": token, "since": self.j.last_seq}).to_string()
     }
 
     /// Put a message in the outbox; the socket sends it when it can.
@@ -425,14 +431,22 @@ impl GuestRoom {
 
     /// The relay's `hello`: connected, and whether the host has admitted us.
     /// True when this admits us now, so what the relay refused before goes again.
-    pub fn hello(&mut self, admitted: bool) -> bool {
+    pub fn hello(&mut self, admitted: bool, host: Option<&str>) -> bool {
         self.connected = true;
         let now_in = admitted && !self.j.admitted;
-        if self.j.admitted != admitted {
+        let host = host.map(str::to_string).or_else(|| self.j.host.clone());
+        if self.j.admitted != admitted || self.j.host != host {
             self.j.admitted = admitted;
+            self.j.host = host;
             self.persist();
         }
         now_in
+    }
+
+    /// Whether a frame came from the host: the id the relay named in `hello`, or,
+    /// from a relay that names none, the plain `host` it used to stamp.
+    fn is_host(&self, from: Option<&str>) -> bool {
+        from.is_some() && from == Some(self.j.host.as_deref().unwrap_or(HOST))
     }
 
     /// Leave: forget the room on disk and never write it back.
@@ -479,7 +493,7 @@ impl GuestRoom {
     /// Take in one frame from the relay.
     pub fn on_frame(&mut self, f: Frame, now: Instant) {
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
-        if f.from.as_deref() != Some(HOST) {
+        if !self.is_host(f.from.as_deref()) {
             if f.kind == "error" {
                 eprintln!(
                     "yoke: the relay refused a frame: {}",
@@ -653,11 +667,19 @@ impl GuestRoom {
 
 /// Keep the room connected until `stop`, reconnecting with backoff, sending
 /// unacked messages, and calling `changed` when what the window shows changed.
-pub fn run(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn Fn()) {
+/// Each connection signs in with a fresh `token`, so one closed for an expired
+/// token (4002) comes back.
+pub fn run(
+    room: &Mutex<GuestRoom>,
+    token: &crate::relay::Token,
+    url: &str,
+    stop: &AtomicBool,
+    changed: &dyn Fn(),
+) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) && !lock().j.removed {
-        let greeted = session(room, url, stop, changed);
+        let greeted = session(room, token, url, stop, changed);
         lock().disconnected();
         changed();
         backoff = if greeted {
@@ -673,8 +695,21 @@ pub fn run(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
 }
 
 /// One connection; whether the relay said hello.
-fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn Fn()) -> bool {
+fn session(
+    room: &Mutex<GuestRoom>,
+    token: &crate::relay::Token,
+    url: &str,
+    stop: &AtomicBool,
+    changed: &dyn Fn(),
+) -> bool {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let token = match token() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("yoke: joined room: not signed in: {e}");
+            return false;
+        }
+    };
     let mut ws = match crate::relay::connect(url) {
         Ok(ws) => ws,
         Err(e) => {
@@ -682,7 +717,7 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
             return false;
         }
     };
-    let auth = lock().auth();
+    let auth = lock().auth(&token);
     if ws.send(Message::text(auth)).is_err() {
         return false;
     }
@@ -714,12 +749,11 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                             continue;
                         };
                         if f.kind == "hello" {
-                            let admitted = serde_json::from_str::<serde_json::Value>(&t)
-                                .ok()
-                                .and_then(|v| v["admitted"].as_bool())
-                                .unwrap_or(false);
+                            let v =
+                                serde_json::from_str::<serde_json::Value>(&t).unwrap_or_default();
+                            let admitted = v["admitted"].as_bool().unwrap_or(false);
                             greeted = true;
-                            if lock().hello(admitted) {
+                            if lock().hello(admitted, v["host"].as_str()) {
                                 sent.clear();
                             }
                             changed();
@@ -732,10 +766,11 @@ fn session(room: &Mutex<GuestRoom>, url: &str, stop: &AtomicBool, changed: &dyn 
                         }
                     }
                     Message::Close(c) => {
-                        // 4003: the host removed us; 4001 "unauthorized": our token no longer works.
-                        // (4001 "auth timeout" is a slow connection: try again.)
+                        // 4003: the host removed us; 4001 "unauthorized": we're no longer in the
+                        // room; 4004: we left the host's organization. (4001 "auth timeout" is a
+                        // slow connection, 4002 an expired token and 4013 Clerk unreachable: try again.)
                         if c.as_ref().is_some_and(|c| {
-                            u16::from(c.code) == 4003
+                            matches!(u16::from(c.code), 4003 | 4004)
                                 || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")
                         }) {
                             lock().removed();
@@ -841,8 +876,9 @@ impl Guest {
         let stop = Arc::new(AtomicBool::new(false));
         let notify = self.notify.lock().unwrap().clone();
         let (r2, s2) = (Arc::clone(&room), Arc::clone(&stop));
+        let token = crate::relay::clerk_token();
         std::thread::spawn(move || {
-            run(&r2, &url, &s2, &|| {
+            run(&r2, &token, &url, &s2, &|| {
                 if let Some(n) = &notify {
                     n();
                 }
@@ -859,13 +895,20 @@ impl Guest {
         if self.live.lock().unwrap().is_some() {
             return Err("Leave this room before joining another.".into());
         }
-        let r = GuestRoom::join(&self.dir, link, name, &crate::relay::base(), &RelayRedeem)?;
+        let r = GuestRoom::join(
+            &self.dir,
+            link,
+            name,
+            &crate::relay::base(),
+            &RelayRedeem,
+            &crate::relay::clerk_token(),
+        )?;
         self.connect(r);
         self.view()
             .ok_or_else(|| "joined, but the room isn't open".into())
     }
 
-    /// Leave: stop the connection and forget the room (its key and token).
+    /// Leave: stop the connection and forget the room (its key).
     pub fn leave(&self) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
@@ -920,10 +963,16 @@ mod tests {
 
     struct FakeRelay;
     impl Redeem for FakeRelay {
-        fn redeem(&self, i: &Invite, name: &str) -> Result<(String, String, String), String> {
-            assert_eq!(i.secret, "inv-secret");
-            Ok(("m1".into(), "guest-token".into(), name.into()))
+        fn redeem(&self, i: &Invite, _name: &str, token: &str) -> Result<(String, String), String> {
+            assert_eq!((i.secret.as_str(), token), ("inv-secret", "guest-1"));
+            Ok(("m1".into(), "Sam".into()))
         }
+    }
+
+    /// A token source that hands out `guest-1`, `guest-2`, ... one per call.
+    fn tokens() -> crate::relay::Token {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        Arc::new(move || Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
     /// A host room and a guest joined to it by the host's own invite link.
@@ -938,6 +987,7 @@ mod tests {
             "Sam",
             "https://unused.test",
             &FakeRelay,
+            &tokens(),
         )
         .unwrap();
         (h, g)
@@ -1214,18 +1264,28 @@ mod tests {
         }
     }
 
-    /// The real host and guest connections through a running relay, e.g.
-    /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 cargo test -- --ignored through_a_live_relay`
-    /// with `npx wrangler dev` in the relay's folder.
+    /// The real host and guest connections through a running relay, signed in
+    /// as two members of one Clerk organization, e.g.
+    /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 YOKE_TEST_ORG=org_… YOKE_TEST_HOST_TOKEN=… \
+    ///  YOKE_TEST_GUEST_TOKEN=… cargo test -- --ignored through_a_live_relay`
+    /// with `npx wrangler dev` in the relay's folder (`relay/scripts/fake-clerk.mjs`
+    /// stands in for Clerk there).
     #[test]
     #[ignore]
     fn through_a_live_relay() {
-        use crate::relay::{self, Api};
-        let base = std::env::var("YOKE_TEST_RELAY").expect("YOKE_TEST_RELAY");
+        use crate::relay::{self, Api, Token};
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        let base = var("YOKE_TEST_RELAY");
+        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let (host_token, guest_token) = (
+            fixed(var("YOKE_TEST_HOST_TOKEN")),
+            fixed(var("YOKE_TEST_GUEST_TOKEN")),
+        );
+        let org = var("YOKE_TEST_ORG");
         let d = tempfile::tempdir().unwrap();
-        let (room_id, token) = relay::create(&base).unwrap();
-        let room = crate::room::new_room("P", &base, &room_id, &token, 0);
-        let api = Api::new(&room);
+        let room_id = relay::create(&base, &host_token, &org).unwrap();
+        let room = crate::room::new_room("P", &base, &room_id, &org, 0);
+        let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite().unwrap();
         let link = invite_link(&room, &secret);
         let host = Arc::new(Mutex::new(
@@ -1233,29 +1293,47 @@ mod tests {
         ));
         let sous = Arc::new(EchoSous::default());
         let start_host = |stop: Arc<AtomicBool>| {
-            let (h, s, url) = (
+            let (h, s, url, token) = (
                 Arc::clone(&host),
                 Arc::clone(&sous),
                 relay::socket_url(&host.lock().unwrap().room),
+                host_token.clone(),
             );
             let online = Arc::new(AtomicBool::new(false));
             let (tx, rx) = std::sync::mpsc::channel();
             let t = std::thread::spawn(move || {
-                let api = Api::new(&h.lock().unwrap().room);
-                relay::run(&h, s.as_ref(), &api, &url, &rx, &stop, &online, &|| {});
+                let api = Api::with_token(&h.lock().unwrap().room, token.clone());
+                relay::run(
+                    &h,
+                    s.as_ref(),
+                    &api,
+                    &token,
+                    &url,
+                    &rx,
+                    &stop,
+                    &online,
+                    &|| {},
+                );
             });
             (t, tx)
         };
         // The guest joins and types before anyone is connected.
-        let mut g =
-            GuestRoom::join(&d.path().join("guest"), &link, "Sam", &base, &RelayRedeem).unwrap();
+        let mut g = GuestRoom::join(
+            &d.path().join("guest"),
+            &link,
+            "Sam",
+            &base,
+            &RelayRedeem,
+            &guest_token,
+        )
+        .unwrap();
         g.queue("first, typed before connecting", None).unwrap();
         let member = g.j.member.clone();
         let guest = Arc::new(Mutex::new(g));
         let gstop = Arc::new(AtomicBool::new(false));
         let url = format!("{}/api/rooms/{room_id}/ws", base.replace("http", "ws"));
         let (gr, gs) = (Arc::clone(&guest), Arc::clone(&gstop));
-        let gt = std::thread::spawn(move || run(&gr, &url, &gs, &|| {}));
+        let gt = std::thread::spawn(move || run(&gr, &guest_token, &url, &gs, &|| {}));
         let hstop = Arc::new(AtomicBool::new(false));
         let (ht, tx) = start_host(Arc::clone(&hstop));
         let ack = |n: usize| {
@@ -1403,11 +1481,12 @@ mod tests {
         );
     }
 
-    /// A relay stand-in: takes one socket, checks its auth frame, says hello, then runs `then`.
+    /// A relay stand-in: takes one socket, checks its auth frame, then runs `then`.
+    /// Returns the token the guest signed in with.
     fn stand_in(
         l: &std::net::TcpListener,
         then: impl FnOnce(&mut tungstenite::WebSocket<std::net::TcpStream>),
-    ) {
+    ) -> String {
         // A guest that gave up instead of reconnecting fails here rather than hanging.
         l.set_nonblocking(true).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
@@ -1424,12 +1503,17 @@ mod tests {
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(auth["type"], "auth");
         then(&mut ws);
+        auth["token"].as_str().unwrap_or_default().to_string()
     }
 
     fn close(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, reason: &str) {
+        close_with(ws, 4001, reason)
+    }
+
+    fn close_with(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, code: u16, reason: &str) {
         use tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
         ws.close(Some(CloseFrame {
-            code: CloseCode::from(4001),
+            code: CloseCode::from(code),
             reason: reason.into(),
         }))
         .unwrap();
@@ -1450,9 +1534,9 @@ mod tests {
         };
         let sends = std::thread::scope(|s| {
             let relay = s.spawn(|| {
-                stand_in(&l, |ws| close(ws, "auth timeout"));
+                let _ = stand_in(&l, |ws| close(ws, "auth timeout"));
                 let mut ids = Vec::new();
-                stand_in(&l, |ws| {
+                let _ = stand_in(&l, |ws| {
                     let id = |m: Message| m.to_text().unwrap().contains("\"send\"");
                     ws.send(hello(false)).unwrap();
                     ids.push(id(ws.read().unwrap()));
@@ -1463,7 +1547,7 @@ mod tests {
                 });
                 ids
             });
-            run(&room, &url, &stop, &|| {});
+            run(&room, &tokens(), &url, &stop, &|| {});
             relay.join().unwrap()
         });
         assert_eq!(sends, [true, true]);
@@ -1472,6 +1556,141 @@ mod tests {
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
+    }
+
+    #[test]
+    fn the_host_is_whoever_hello_names_not_a_frame_that_says_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        let mut seq = 0;
+        let now = Instant::now();
+        g.hello(true, Some("user_host"));
+        for from in [HOST, "user_other"] {
+            g.on_frame(relayed(vec![h.presence()], from, &mut seq)[0].clone(), now);
+            assert!(g.host_seen.is_none(), "{from} isn't the host");
+        }
+        g.on_frame(
+            relayed(vec![h.presence()], "user_host", &mut seq)[0].clone(),
+            now,
+        );
+        assert!(g.host_seen.is_some());
+        // A later hello that names no host keeps the one already known.
+        g.hello(true, None);
+        assert_eq!(g.j.host.as_deref(), Some("user_host"));
+    }
+
+    #[test]
+    fn an_expired_token_reconnects_with_a_fresh_one_and_leaving_the_org_means_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        let signed = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let a = stand_in(&l, |ws| close_with(ws, 4002, "token expired"));
+                let b = stand_in(&l, |ws| close_with(ws, 4013, "identity unavailable"));
+                assert!(!room.lock().unwrap().j.removed, "4002 and 4013 retry");
+                let c = stand_in(&l, |ws| close_with(ws, 4004, "not a member"));
+                // Stops a guest that wrongly reconnects, so the assert below says why.
+                stop.store(true, Ordering::Relaxed);
+                [a, b, c]
+            });
+            // `pair` used guest-1 to redeem; each connection gets a fresh token.
+            let t = tokens();
+            let _ = t();
+            run(&room, &t, &url, &stop, &|| {});
+            relay.join().unwrap()
+        });
+        assert_eq!(signed, ["guest-2", "guest-3", "guest-4"]);
+        assert!(room.lock().unwrap().j.removed, "4004 ends the room");
+    }
+
+    /// A one-request HTTP stand-in: answers `status` and `body`, and returns the request it read.
+    fn http_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            use std::io::{BufRead, Read, Write};
+            let (tcp, _) = l.accept().unwrap();
+            let mut r = std::io::BufReader::new(tcp);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                head.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let len = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            let mut b = vec![0; len];
+            r.read_exact(&mut b).unwrap();
+            write!(
+                r.get_mut(),
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            head + &String::from_utf8(b).unwrap()
+        });
+        (base, t)
+    }
+
+    #[test]
+    fn redeeming_signs_in_with_clerk_and_explains_a_non_member() {
+        let invite = |relay: &str| Invite {
+            relay: relay.into(),
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let (base, t) = http_once(
+            201,
+            r#"{"member":"user_ann","name":"Ann Lee","email":"a@x"}"#,
+        );
+        let got = RelayRedeem.redeem(&invite(&base), "typed", "tok-1");
+        let req = t.join().unwrap();
+        assert_eq!(got, Ok(("user_ann".into(), "Ann Lee".into())));
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/redeem ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer tok-1\r\n"), "{req}");
+        assert!(req.contains(r#""invite":"inv""#), "{req}");
+        let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
+        let err = RelayRedeem
+            .redeem(&invite(&base), "typed", "tok-1")
+            .unwrap_err();
+        t.join().unwrap();
+        assert!(err.contains("organization"), "{err}");
+    }
+
+    #[test]
+    fn a_room_is_created_for_the_signed_in_org() {
+        let (base, t) = http_once(
+            201,
+            r#"{"room":"0123456789abcdef0123456789abcdef","org":"org_1"}"#,
+        );
+        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let got = crate::relay::create(&base, &tok, "org_1");
+        let req = t.join().unwrap();
+        assert_eq!(got, Ok("0123456789abcdef0123456789abcdef".into()));
+        assert!(req.starts_with("POST /api/rooms "), "{req}");
+        assert!(req.contains("Authorization: Bearer host-tok\r\n"), "{req}");
+        assert!(req.contains(r#""org":"org_1""#), "{req}");
+        let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
+        let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
+        t.join().unwrap();
+        assert!(err.contains("organization"), "{err}");
     }
 
     #[test]

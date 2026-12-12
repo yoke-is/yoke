@@ -118,6 +118,7 @@ impl Rooms {
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let api = Api::new(&h.room);
+        let token = relay::clerk_token();
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
@@ -146,7 +147,9 @@ impl Rooms {
                     n(&project)
                 }
             };
-            relay::run(&room, &sous, &api, &url, &rx, &stop, &online, &changed);
+            relay::run(
+                &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
+            );
         });
         if let Some(old) = self.live.lock().unwrap().insert(key, live) {
             old.stop.store(true, Ordering::Relaxed);
@@ -176,12 +179,10 @@ impl Rooms {
         }
         let base = relay::base();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
-        let (id, token) = relay::create(&base)?;
-        let h = HostRoom::new(
-            &self.dir,
-            room::new_room(project, &base, &id, &token, shown),
-        )
-        .map_err(|e| e.to_string())?;
+        let org = signed_in_org()?;
+        let id = relay::create(&base, &relay::clerk_token(), &org)?;
+        let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
+            .map_err(|e| e.to_string())?;
         self.start(h);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
@@ -293,6 +294,16 @@ impl Rooms {
             }
         }
         told
+    }
+}
+
+/// The organization the signed-in person picked at sign-in: a room belongs to one.
+fn signed_in_org() -> Result<String, String> {
+    match crate::auth::person().map_err(|e| e.to_string())? {
+        None => Err("Sign in first to open a room.".into()),
+        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
+            "Your sign-in has no organization. Sign out, sign in again and pick your team's organization.".into()
+        }),
     }
 }
 
