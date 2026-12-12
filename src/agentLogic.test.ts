@@ -238,6 +238,7 @@ describe("an agent's task bead", () => {
     // A file name or dotted word isn't an id.
     expect(leadingBead("yoke-131.md has the plan", known)).toBeNull();
     expect(leadingBead("yoke-131.foo", known)).toBeNull();
+    for (const t of ["yoke-131)", "yoke-131.)", "yoke-131...", 'yoke-131."']) expect(leadingBead(t, known)).toBe("yoke-131");
   });
 
   it("takes the ticket's bead first, else the in-progress bead claimed under the agent's name", () => {

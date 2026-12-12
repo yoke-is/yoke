@@ -3,7 +3,7 @@ import { render, showNotice, state } from "../app";
 import { agents, autoRetire, type Brief, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadsLoading, beadsSettled, chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./chatView";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -29,12 +29,12 @@ export function agentsPanel(p: Project): HTMLElement {
     if (state.role !== "guest") {
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
-      // A new brief may start a ticket with a bead filed since the ids were read. A read
-      // still running counts as fresh; a read that never finished leaves it to the next render.
+      // A new brief may start a ticket with a bead filed since the ids were read (or since a
+      // read now running began: loadBeadIds reads once more after it).
       const brief = agents.briefs.get(p.id);
-      if (brief && beadsReadFor.get(p.id) !== brief && (beadsSettled(p.id) || beadsLoading(p.id))) {
+      if (brief && beadsReadFor.get(p.id) !== brief) {
         beadsReadFor.set(p.id, brief);
-        if (beadsSettled(p.id)) void loadBeadIds(p.id);
+        void loadBeadIds(p.id);
       }
     }
     const ul = h("ul", { class: "agents" });

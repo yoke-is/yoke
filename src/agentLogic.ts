@@ -115,7 +115,7 @@ export function workingLine(a: AgentState, tickets: Record<string, string> | und
 
 /** A bead id the board knows, at the very start of a ticket ("yoke-131: …"); null otherwise. */
 export function leadingBead(text: string | undefined, known: ReadonlySet<string>): string | null {
-  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.\S)/.exec(text ?? "");
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])/.exec(text ?? "");
   return m && known.has(m[1]) ? m[1] : null;
 }
 
@@ -137,7 +137,8 @@ export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updat
   const last = new Map<string, { id: string; at: number }>();
   for (const b of beads) {
     if (b.status !== "in_progress" || !b.assignee) continue;
-    const at = Date.parse(b.updated_at ?? "") || 0;
+    const parsed = Date.parse(b.updated_at ?? "");
+    const at = Number.isNaN(parsed) ? -Infinity : parsed;
     const seen = last.get(b.assignee);
     // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
     // a missing or unreadable time counts as oldest.
