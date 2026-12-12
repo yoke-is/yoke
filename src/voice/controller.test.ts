@@ -707,6 +707,123 @@ describe("Push to talk", () => {
     await flush();
     expect(sent).toEqual(["typed by hand"]);
   });
+
+  /** One hold that hears `words`, released; returns once the release has settled. */
+  async function holdSaying(c: VoiceController, fb: ReturnType<typeof fakeBackend>, words: string, advance: (ms: number) => void, ms = 1_500) {
+    c.pttDown();
+    await flush();
+    if (words) fb.emit({ type: "partial", text: words });
+    advance(ms);
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: words });
+    await flush();
+    await flush();
+  }
+
+  it.each(["Mm-hmm.", "Yeah.", "Mm.", "Okay. Yeah.", "Hello."])("a hold that hears only %j keeps it in the box, unsent", async (words) => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, words, advance);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe(words);
+    expect(fb.logged).toContain("ptt-held-short");
+  });
+
+  it("stray filler heard over a typed draft holds the draft too, and Send still sends it", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("typed by hand");
+    await holdSaying(c, fb, "Mm-hmm.", advance);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("typed by hand Mm-hmm.");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["typed by hand Mm-hmm."]);
+  });
+
+  it("a short real request after a typed draft still sends", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("The memo is ready.");
+    await holdSaying(c, fb, "Ship it.", advance);
+    expect(sent).toEqual(["The memo is ready. Ship it."]);
+  });
+
+  it("judges each hold by its own words: a real request after a held one sends both", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Mm-hmm.", advance);
+    expect(sent).toEqual([]);
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    expect(sent).toEqual(["Mm-hmm. Ship the memo to Bob."]);
+  });
+
+  it("text typed in the box during a hold doesn't count as heard", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    c.typed("Ship the memo to Bob");
+    fb.emit({ type: "partial", text: "Yeah." });
+    advance(1_000);
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "Yeah." });
+    await flush();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob Yeah.");
+  });
+
+  it("an abandoned hold's words don't count toward the next hold", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Mm-hmm." });
+    c.pttAbandon();
+    await flush();
+    fb.emit({ type: "final", text: "Mm-hmm." });
+    await flush();
+    await holdSaying(c, fb, "Yeah.", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("words that arrive after the release, before the last of them, are judged with the hold", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship" });
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "partial", text: "the memo." });
+    fb.emit({ type: "final", text: "Ship the memo." });
+    await flush();
+    await flush();
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
+  it("leaving Push to talk while a release waits for its last words sends nothing", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Mm-hmm." });
+    c.pttUp();
+    await flush();
+    c.setMode("send");
+    fb.emit({ type: "final", text: "Mm-hmm." });
+    await flush();
+    await flush();
+    expect(sent).toEqual([]);
+    c.setMode("ptt");
+    await flush();
+    await holdSaying(c, fb, "Yeah.", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("logs each release with how long it was held and how many words it heard, never the words", async () => {
+    const { c, fb, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Is the build green?", advance, 1_200);
+    expect(fb.logged).toContain('ptt-release {"words":4,"ms":1200}');
+    expect(fb.logged.join(" ")).not.toMatch(/build/);
+  });
 });
 
 describe("microphone permission", () => {
