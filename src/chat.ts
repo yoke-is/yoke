@@ -3,6 +3,7 @@
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
+import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -25,6 +26,8 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's in-progress beads by assignee, for an agent's task pill. */
+  beadClaims: new Map<string, Map<string, string>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
@@ -64,6 +67,7 @@ export function ensureBeadIds(projectId: string) {
 }
 
 const loadingBeads = new Set<string>();
+
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
@@ -76,7 +80,8 @@ export async function loadBeadIds(projectId: string) {
   try {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    /* no beads (yet): replies show plain ids */
+    // No beads (yet): replies show plain ids. A blocked count that can't be read again isn't shown.
+    if (chat.blocked.delete(projectId)) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
@@ -84,15 +89,23 @@ export async function loadBeadIds(projectId: string) {
 }
 
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
- *  (which ids are beads, their columns, the blocked count). */
+ *  (which ids are beads, their columns, the blocked count, who has which in progress). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const blocked = blockedCount(beads);
   const old = chat.beadColumns.get(projectId);
-  const same = chat.blocked.get(projectId) === blocked && old?.size === columns.size && [...columns].every(([id, c]) => old.get(id) === c);
+  const claims = claimsOf(beads);
+  const oldClaims = chat.beadClaims.get(projectId);
+  const same =
+    chat.blocked.get(projectId) === blocked &&
+    old?.size === columns.size &&
+    [...columns].every(([id, c]) => old.get(id) === c) &&
+    oldClaims?.size === claims.size &&
+    [...claims].every(([who, id]) => oldClaims.get(who) === id);
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
+  chat.beadClaims.set(projectId, claims);
   chat.blocked.set(projectId, blocked);
   return !same;
 }

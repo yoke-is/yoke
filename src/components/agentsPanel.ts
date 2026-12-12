@@ -2,10 +2,13 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, hasWork, heldLine, kindOf, retireQuestion, stateWord, workingLine } from "../agentLogic";
+import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { beadChip } from "./chatView";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import type { Column } from "../boardLogic";
 import { Ellipsis, Monitor, Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -14,6 +17,10 @@ import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { openInstructions } from "./dialogs";
 
+/** The brief tickets each project's bead ids were last read for, and when. */
+const beadsReadFor = new Map<string, { key: string; at: number }>();
+const BEADS_MS = 60_000;
+
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
@@ -21,7 +28,19 @@ export function agentsPanel(p: Project): HTMLElement {
   if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role !== "guest") ensureBrief(p.id, st.agents);
+    if (state.role !== "guest") {
+      ensureBrief(p.id, st.agents);
+      ensureBeadIds(p.id);
+      // New tickets may name a bead filed since the ids were read, and claims change: read
+      // again when the tickets change or the last read is a minute old (a failed one too).
+      const tickets = agents.briefs.get(p.id)?.tickets;
+      const key = tickets ? JSON.stringify(tickets) : "";
+      const last = beadsReadFor.get(p.id);
+      if (tickets && (last?.key !== key || Date.now() - last.at >= BEADS_MS)) {
+        beadsReadFor.set(p.id, { key, at: Date.now() });
+        void loadBeadIds(p.id);
+      }
+    }
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = ul;
@@ -34,7 +53,13 @@ function row(p: Project, a: AgentState): HTMLElement {
   const kind = kindOf(a.backend);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const line = heldLine(a) || workingLine(a, agents.briefs.get(p.id)?.tickets);
+  const tickets = agents.briefs.get(p.id)?.tickets;
+  const bead = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const first = a.active ? tickets?.[a.active] : undefined;
+  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
+  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const pill = bead ? taskPill(bead, chat.beadColumns.get(p.id)?.get(bead), named ? first : undefined) : null;
+  const line = heldLine(a) || (named ? ticketWords(first!, bead!) : workingLine(a, tickets));
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   // Live view and Take control act with the host's own sign-ins (D9).
@@ -81,7 +106,7 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, live, more?.button),
+    h("span", { class: "acts" }, pill, live, more?.button),
     more?.menu,
     line ? h("span", { class: "now" }, line) : null,
     hover,
@@ -141,6 +166,20 @@ function moreMenu(p: Project, cook: string, shown: string): { button: HTMLElemen
     ? h("div", { class: "agent-menu", role: "menu", "aria-label": `${shown}'s instructions` }, item("Edit instructions", false), item("Reset to default", true))
     : null;
   return { button: b, menu };
+}
+
+/** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
+function taskPill(bead: string, column: Column | undefined, ticket: string | undefined): HTMLElement {
+  const pill = beadChip(bead, column);
+  pill.classList.add("task-pill");
+  if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
+  return pill;
+}
+
+/** A ticket's first line without the bead id it starts with: "yoke-131: Build it" → "Build it". */
+export function ticketWords(line: string, bead: string): string {
+  const rest = line.trim().slice(bead.length).replace(/^[\s:.·—–-]+/, "");
+  return rest || line;
 }
 
 const RING_R = 10.25;
