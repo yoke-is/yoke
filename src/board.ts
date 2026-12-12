@@ -1,14 +1,22 @@
 // The board view: epics down the left, Backlog · Blocked · In progress · Done
-// to their right, read-only card detail. Owns its polling; main.ts mounts it.
+// to their right, and a card panel. Cards drag between columns; a move, a
+// rename or a comment is written to the bead and every move or comment is also
+// sent to the project's Concierge, which tells the agent that holds it. Owns
+// its polling; main.ts mounts it.
 import "./board.css";
-import { Layers } from "lucide";
+import { Layers, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
+  DROP_STATUS,
   STATUS_COLOR,
   blockedWhy,
   buildBoard,
   columnOf,
+  columnTitle,
+  commentTicket,
+  moveComment,
+  moveTicket,
   isNoBeads,
   priorityLabel,
   sameBeads,
@@ -16,13 +24,19 @@ import {
   toggleFilter,
   type Bead,
   type BeadDetail,
+  type Column,
   type EpicSummary,
 } from "./boardLogic";
 import { icon } from "./components/icons";
+import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+/** Sends a ticket to the project's Concierge. */
+export type Tell = (text: string) => Promise<boolean>;
+/** How long a move's toast (and its Undo) stays. */
+export const TOAST_MS = 8000;
 
 export const POLL_MS = 4000;
 /** Done can grow without end; show the most recent and count the rest. */
@@ -67,12 +81,20 @@ class Board {
   private menu: { id: string; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
+  /** The panel's half-typed comment, kept across re-renders. */
+  private draft = "";
+  private note: { text: string; undo?: () => void; timer?: number } | null = null;
+  /** A card dropped on Blocked, waiting for its optional reason. */
+  private blocking: Bead | null = null;
+  /** A write to a bead is in flight; the panel's controls wait for it. */
+  private busy = false;
 
   constructor(
     readonly project: Project,
     private readonly call: Call,
     /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
     private readonly room = false,
+    private readonly tell: Tell = async () => false,
   ) {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
@@ -107,6 +129,8 @@ class Board {
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
+      // The open card's thread: an agent answers there with `bd comment`.
+      if (this.detail && !this.room && !this.busy) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -133,6 +157,86 @@ class Board {
     this.render();
   }
 
+  /** Fetch an open card again, drawing it only if it changed. */
+  private async reload(id: string) {
+    try {
+      const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
+      if (this.detail?.id !== id || JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
+      this.detail.data = d;
+      this.render();
+    } catch {
+      /* the last good copy stays; the next poll tries again */
+    }
+  }
+
+  /** Write to a bead; returns the name it was recorded under, or null after showing why not. */
+  private async write(bead: string, write: Record<string, string>): Promise<string | null> {
+    try {
+      return await this.call<string>("bead_write", { id: this.project.id, bead, write });
+    } catch (e) {
+      this.toast(`Couldn't change ${bead}: ${asUiError(e).message}`);
+      return null;
+    }
+  }
+
+  /** Move a card to `to`: status, a comment saying so, and a ticket to the Concierge. */
+  async move(b: Bead, to: Column, reason = "") {
+    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
+    const from = columnOf(b, byId);
+    if (from === to) return;
+    const before = b.status;
+    const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
+    if (actor === null) return;
+    await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
+    const told = await this.tell(moveTicket(b, to, reason));
+    const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
+    this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.reread();
+  }
+
+  /** Poll now, dropping a poll that started before the write. */
+  private reread() {
+    this.generation += 1;
+    this.inflight = null;
+    void this.refresh();
+  }
+
+  private toast(text: string, undo?: () => void) {
+    window.clearTimeout(this.note?.timer);
+    const timer = window.setTimeout(() => {
+      if (this.note?.timer !== timer) return;
+      this.note = null;
+      this.render();
+    }, TOAST_MS);
+    this.note = { text, undo, timer };
+    this.render();
+  }
+
+  async rename(b: Bead, title: string) {
+    if (!title.trim() || title.trim() === b.title || this.busy) return;
+    this.busy = true;
+    const ok = (await this.write(b.id, { kind: "title", title })) !== null;
+    this.busy = false;
+    if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
+    this.reread();
+    this.render();
+  }
+
+  /** Post a comment on the bead and send it to the Concierge for the agent that holds it. */
+  async comment(b: Bead, text: string) {
+    if (!text.trim() || this.busy) return;
+    this.busy = true;
+    this.render();
+    const actor = await this.write(b.id, { kind: "comment", text });
+    this.busy = false;
+    if (actor !== null) {
+      this.draft = "";
+      if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
+      await this.reload(b.id);
+    }
+    this.render();
+  }
+
   /** A card from the host's snapshot: loading until it arrives. */
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
@@ -142,7 +246,51 @@ class Board {
 
   private close() {
     this.detail = null;
+    this.draft = "";
     this.render();
+  }
+
+  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
+  private press(down: PointerEvent, b: Bead, card: HTMLElement) {
+    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey || this.room) return;
+    const start = { x: down.clientX, y: down.clientY };
+    let ghost: HTMLElement | null = null;
+    const laneAt = (e: PointerEvent) => (e.target instanceof Element ? e.target.closest<HTMLElement>(".board-view .lane") : null);
+    const mark = (lane: HTMLElement | null) => this.el.querySelectorAll(".lane").forEach((l) => l.classList.toggle("drop", l === lane));
+    const moveTo = (e: PointerEvent) => {
+      if (!ghost) {
+        if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
+        ghost = card.cloneNode(true) as HTMLElement;
+        ghost.className = "card card-ghost";
+        ghost.style.width = `${card.offsetWidth}px`;
+        document.body.append(ghost);
+        card.classList.add("lifted");
+        document.documentElement.classList.add("yk-card-drag");
+      }
+      ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
+      mark(laneAt(e));
+    };
+    const up = (e: PointerEvent) => {
+      window.removeEventListener("pointermove", moveTo, true);
+      window.removeEventListener("pointerup", up, true);
+      if (!ghost) return;
+      ghost.remove();
+      card.classList.remove("lifted");
+      document.documentElement.classList.remove("yk-card-drag");
+      mark(null);
+      // The click this drag ends in would open the card.
+      const stop = (c: Event) => c.stopPropagation();
+      window.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", stop, true), 0);
+      const to = laneAt(e)?.dataset.column as Column | undefined;
+      if (!to) return;
+      if (to === "blocked") {
+        this.blocking = b;
+        this.render();
+      } else void this.move(b, to);
+    };
+    window.addEventListener("pointermove", moveTo, true);
+    window.addEventListener("pointerup", up, true);
   }
 
   render() {
@@ -151,13 +299,22 @@ class Board {
     const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
     const active = document.activeElement;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
+    // A field being typed in is drawn anew: put the caret back where it was.
+    const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
+    const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
     this.el.replaceChildren(...this.body());
     scrollers().forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
+    const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
+    if (again && keep) {
+      again.value = keep.value;
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(keep.at, keep.at);
+    }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer) {
       drawer.scrollTop = drawerScroll;
       const close = drawer.querySelector<HTMLElement>("button.close");
-      if (this.focusDrawer || focusedClose) close?.focus({ preventScroll: true });
+      if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
@@ -186,7 +343,7 @@ class Board {
             const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
             return h(
               "section",
-              { class: `lane lane-${key}`, "aria-label": title },
+              { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, String(all.length))),
               h(
                 "div",
@@ -205,7 +362,38 @@ class Board {
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
+    if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
+    if (this.note) {
+      const n = this.note;
+      const undo = n.undo ? h("button", { type: "button" }, icon(Undo2, 14), "Undo") : null;
+      undo?.addEventListener("click", () => {
+        this.note = null;
+        n.undo!();
+      });
+      nodes.push(h("div", { class: "board-toast", role: "status" }, n.text, undo));
+    }
     return nodes;
+  }
+
+  /** Why a card dropped on Blocked is blocked; the reason is optional. */
+  private reasonPrompt(b: Bead): HTMLElement {
+    const reason = h("input", { name: "reason", placeholder: "Why is it blocked? (optional)", "aria-label": "Reason" });
+    const go = (block: boolean) => {
+      this.blocking = null;
+      if (block) void this.move(b, "blocked", reason.value);
+      else this.render();
+    };
+    const form = h("form", { class: "board-prompt" }, h("p", {}, `Move ${b.id} to Blocked`), reason, h("button", { type: "submit" }, "Block"));
+    const cancel = h("button", { type: "button" }, "Cancel");
+    cancel.addEventListener("click", () => go(false));
+    form.append(cancel);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      go(true);
+    });
+    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
+    return form;
   }
 
   private epicCard(s: EpicSummary): HTMLElement {
@@ -236,7 +424,10 @@ class Board {
     );
     b.addEventListener("click", () => {
       this.filter = toggleFilter(this.filter, s.epic.id);
-      this.render();
+      // Filtering to an epic opens its panel too; clearing the filter closes it.
+      if (this.filter) void this.open(s.epic.id);
+      else if (this.detail?.id === s.epic.id) this.close();
+      else this.render();
     });
     return b;
   }
@@ -254,6 +445,7 @@ class Board {
         "data-bead": b.id,
         "data-bead-id": b.id,
         "data-status": column,
+        "data-drag": "",
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("p", { class: "t" }, b.title || b.id),
@@ -268,6 +460,7 @@ class Board {
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
+    el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
   }
 
@@ -337,7 +530,7 @@ class Board {
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    const close = h("button", { type: "button", class: "close", "aria-label": "Close" }, "×");
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
     let body: Node[];
     if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
@@ -349,7 +542,7 @@ class Board {
       const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
       body = [
-        h("h2", {}, b.title),
+        this.room ? h("h2", {}, b.title) : this.titleField(b),
         h(
           "dl",
           {},
@@ -370,13 +563,52 @@ class Board {
         ...data.comments.map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
         ),
-      ];
+        this.room ? null : this.commentBox(b),
+      ].filter((n): n is HTMLElement => n !== null);
     }
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), close), ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
+  private titleField(b: Bead): HTMLElement {
+    const t = h("textarea", { name: "title", class: "title-edit", "aria-label": "Title", rows: "1" });
+    t.value = b.title;
+    t.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        t.blur();
+      }
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        t.value = b.title;
+        t.blur();
+      }
+    });
+    t.addEventListener("blur", () => void this.rename(b, t.value));
+    return t;
+  }
+
+  /** Details and comments alike are bead comments; each is also sent to the Concierge. */
+  private commentBox(b: Bead): HTMLElement {
+    const text = h("textarea", { name: "comment", rows: "3", placeholder: "Add details or a comment…", "aria-label": "Comment" });
+    text.value = this.draft;
+    text.addEventListener("input", () => (this.draft = text.value));
+    const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.busy ? "Posting…" : "Post");
+    post.disabled = this.busy;
+    const form = h("form", { class: "comment-box" }, text, h("div", {}, h("span", { class: "muted" }, "Sent to the Concierge too"), post));
+    const submit = () => void this.comment(b, text.value);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submit();
+    });
+    text.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+    });
+    return form;
   }
 
   private state(title: string, sub?: string, action?: HTMLElement): HTMLElement {
@@ -428,10 +660,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false): HTMLElement {
+export function boardView(project: Project, call: Call, room = false, tell?: Tell): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room);
+    current = new Board(project, call, room, tell);
     current.start();
   }
   return current.el;

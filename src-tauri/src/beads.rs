@@ -1,5 +1,6 @@
 //! Read a project's beads with `bd`, in the project folder, on its kitchen's
-//! host (over ssh for a remote project). The board's one write is a card's priority.
+//! host (over ssh for a remote project). The board writes a card's priority, and
+//! through `write` a rename, a comment or a move; a bead's description is never edited.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::store::Project;
@@ -91,6 +92,40 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
         &["update", id, "--priority", &priority.to_string()],
     )?;
     Ok(())
+}
+
+/// A change made from the board, recorded under the host's name.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Write {
+    Title { title: String },
+    Comment { text: String },
+    Status { status: String },
+}
+
+/// Apply `w` to bead `id` as `actor`.
+pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
+    let args = write_args(id, w, actor)?;
+    bd(b, project, &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
+}
+
+const STATUSES: &[&str] = &["open", "blocked", "in_progress", "closed"];
+
+fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
+    check_bead_id(id)?;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut args = match w {
+        Write::Title { title } if !title.trim().is_empty() => s(&["update", id, "--title", title.trim()]),
+        Write::Comment { text } if !text.trim().is_empty() => s(&["comment", id, "--", text.trim()]),
+        Write::Status { status } if status == "closed" => s(&["close", id]),
+        Write::Status { status } if STATUSES.contains(&status.as_str()) => s(&["update", id, "--status", status]),
+        Write::Status { status } => return Err(BridgeError::Invalid(format!("unknown status: {status:?}"))),
+        _ => return Err(BridgeError::Invalid("nothing to write".into())),
+    };
+    // Flags go before `--`, which ends them for a comment's text.
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args.splice(at..at, s(&["--actor", actor]));
+    Ok(args)
 }
 
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
@@ -321,6 +356,20 @@ mod tests {
         assert!(!beads.is_empty());
         let d = show(&b, &p, &beads[0].id).unwrap();
         println!("show {}: {} comments", d.bead.id, d.comments.len());
+    }
+
+    #[test]
+    fn writes_become_bd_commands_under_the_actor() {
+        let w = |w: Write| write_args("yoke-5si.6", &w, "Pat").map(|a| a.join(" "));
+        assert_eq!(w(Write::Title { title: " New name ".into() }).unwrap(), "update yoke-5si.6 --title New name --actor Pat");
+        // A comment's text may start with a dash: it comes after `--`.
+        assert_eq!(w(Write::Comment { text: "-x".into() }).unwrap(), "comment yoke-5si.6 --actor Pat -- -x");
+        assert_eq!(w(Write::Status { status: "closed".into() }).unwrap(), "close yoke-5si.6 --actor Pat");
+        assert_eq!(w(Write::Status { status: "open".into() }).unwrap(), "update yoke-5si.6 --status open --actor Pat");
+        assert!(w(Write::Status { status: "--json".into() }).is_err());
+        assert!(w(Write::Title { title: "  ".into() }).is_err());
+        assert!(w(Write::Comment { text: "".into() }).is_err());
+        assert!(write_args("--all", &Write::Status { status: "open".into() }, "Pat").is_err());
     }
 
     #[test]

@@ -45,6 +45,7 @@ const HOST_ONLY: &[&str] = &[
     "bd_init",
     "bead_show",
     "bead_set_priority",
+    "bead_write",
     "set_bot_alias",
     "remove_bot_alias",
     "set_plow_home",
@@ -521,6 +522,17 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
     .await
 }
 
+/// Change a bead from the board as the host; returns the name it was recorded under.
+#[tauri::command]
+async fn bead_write(b: State<'_, Bridge>, id: String, bead: String, write: beads::Write) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
+        Ok(actor)
+    })
+    .await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -910,6 +922,7 @@ pub fn run() {
             beads_list,
             bead_show,
             bead_set_priority,
+            bead_write,
             open_url,
             get_settings,
             set_bot_alias,

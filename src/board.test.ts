@@ -190,3 +190,126 @@ describe("priority and size on a card", () => {
     expect(el.querySelector(".card .prio")!.textContent).toBe("P2 Medium");
   });
 });
+
+describe("the host's card panel and moves", () => {
+  const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+  const task = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
+  /** A fake `bd`: each write changes the bead or its comments, as the real one would. */
+  const setup = (status = "open") => {
+    const bead = { ...task, status };
+    const comments: { author: string; text: string; created_at: null }[] = [];
+    const writes: unknown[] = [];
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return [{ ...bead }];
+      if (cmd === "bead_show") return { bead: { ...bead }, comments: [...comments] };
+      if (cmd === "bead_write") {
+        const w = args!.write as { kind: string; title?: string; text?: string; status?: string };
+        writes.push(w);
+        if (w.kind === "title") bead.title = w.title!;
+        if (w.kind === "status") bead.status = w.status!;
+        if (w.kind === "comment") comments.push({ author: "DROdio", text: w.text!, created_at: null });
+        return "DROdio";
+      }
+      throw new Error(cmd);
+    });
+    const tell = vi.fn(async (_text: string) => true);
+    const el = boardView(proj, call as never, false, tell);
+    document.body.append(el);
+    return { el, call, tell, writes, bead, comments };
+  };
+  const card = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-bead="yoke-5si.6"]')!;
+  const drawer = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer");
+  const ptr = (type: string, x: number, y = 0) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+  /** Press the card, drag it past the threshold and let go over `column`. */
+  const drag = (el: HTMLElement, column: string) => {
+    card(el).dispatchEvent(ptr("pointerdown", 0));
+    const lane = el.querySelector<HTMLElement>(`[data-column="${column}"]`)!;
+    lane.dispatchEvent(ptr("pointermove", 40, 10));
+    lane.dispatchEvent(ptr("pointerup", 40, 10));
+  };
+
+  afterEach(() => document.body.replaceChildren());
+
+  it("renames the bead from the panel's title and leaves its description alone", async () => {
+    const { el, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    title.value = "Card detail panel";
+    title.dispatchEvent(new Event("blur"));
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card detail panel" }]));
+    await vi.waitFor(() => expect(card(el).textContent).toContain("Card detail panel"));
+    expect(drawer(el)!.querySelector(".desc")?.textContent).toBe("Brand blue.");
+  });
+
+  it("posts a comment on the bead, sends it to the Concierge, and shows an agent's reply on the next poll", async () => {
+    const { el, writes, tell, comments } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
+    box.value = "Make the comment box sticky.";
+    box.dispatchEvent(new Event("input"));
+    drawer(el)!.querySelector("form.comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Make the comment box sticky."));
+    expect(writes).toEqual([{ kind: "comment", text: "Make the comment box sticky." }]);
+    expect(tell).toHaveBeenCalledTimes(1);
+    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*bd comment yoke-5si\.6/s);
+    comments.push({ author: "cook-1", text: "On it.", created_at: null });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
+  });
+
+  it.each([
+    ["backlog", "in_progress", "in_progress", /to In progress on the board\. Start it/],
+    ["in_progress", "backlog", "open", /to Backlog on the board\. Tell whichever agent holds it to stop/],
+    ["open", "done", "closed", /to Done on the board\. It's closed\. Tell whichever agent holds it to stop/],
+  ])("a card dragged from %s to %s sets the status, comments and tells the Concierge", async (from, to, status, ticket) => {
+    const { el, writes, tell } = setup(from === "backlog" ? "open" : from);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, to);
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    expect(writes).toEqual([{ kind: "status", status }, { kind: "comment", text: `Moved to ${{ backlog: "Backlog", in_progress: "In progress", done: "Done" }[to]} by DROdio` }]);
+    expect(tell.mock.calls[0][0]).toMatch(ticket);
+    await vi.waitFor(() => expect(el.querySelector(`[data-column="${to}"] [data-bead="yoke-5si.6"]`)).not.toBeNull());
+  });
+
+  it("asks for an optional reason before moving a card to Blocked", async () => {
+    const { el, writes, tell } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, "blocked");
+    const form = el.querySelector<HTMLFormElement>("form.board-prompt")!;
+    expect(writes).toEqual([]);
+    form.querySelector("input")!.value = "Waiting on the relay";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    expect(writes).toEqual([{ kind: "status", status: "blocked" }, { kind: "comment", text: "Moved to Blocked by DROdio: Waiting on the relay" }]);
+    expect(tell.mock.calls[0][0]).toMatch(/to Blocked .*stop\. Reason: Waiting on the relay/);
+  });
+
+  it("undoes a move to Done in one click, reopening the bead", async () => {
+    const { el, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    drag(el, "done");
+    await vi.waitFor(() => expect(el.querySelector(".board-toast button")).not.toBeNull());
+    el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(writes).toContainEqual({ kind: "status", status: "open" }));
+    await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] [data-bead="yoke-5si.6"]')).not.toBeNull());
+  });
+
+  it("opens the card on a click, not after a drag, and leaves a press with ⌥ to drag-to-ask", async () => {
+    const { el, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    expect(card(el).hasAttribute("data-drag")).toBe(true);
+    card(el).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, altKey: true }));
+    window.dispatchEvent(ptr("pointermove", 80));
+    window.dispatchEvent(ptr("pointerup", 80));
+    expect(document.querySelector(".card-ghost")).toBeNull();
+    drag(el, "done");
+    card(el).click();
+    expect(drawer(el)).toBeNull();
+    await vi.waitFor(() => expect(writes.length).toBe(2));
+    card(el).click();
+    expect(drawer(el)).not.toBeNull();
+    expect(writes.length).toBe(2);
+  });
+});
