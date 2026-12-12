@@ -281,6 +281,25 @@ describe("remote agents", () => {
     expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
     expect(agentsPanel(p as never).querySelector(".remote-group .hover-acts")).toBeNull();
   });
+
+  it("forgets a remote agent from its Remote row, after asking", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    click(agentsPanel(p as never).querySelector(".remote-group .hover-acts .trash"));
+    const ask = agentsPanel(p as never).querySelector(".remote-group .ask-del")!;
+    expect(ask.textContent).toContain("Forget Pool House iMac?");
+    click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
+    await vi.waitFor(() => expect(app.removeProject).toHaveBeenCalledWith(ph));
+  });
+
+  it("offers a remote agent's own panel the way back to Projects", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
+    expect(note.textContent).toContain("under Remote");
+    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
+    app.state.role = "guest";
+    expect(agentsPanel(ph as never).querySelector(".remote-switch")).toBeNull();
+  });
 });
 
 describe("sidebar", () => {
