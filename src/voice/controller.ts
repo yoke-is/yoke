@@ -51,6 +51,8 @@ export interface VoiceView {
   problem: VoiceError | null;
   model: ModelProgress | null;
   muted: boolean;
+  /** Speak is paused: the window lost focus, or the screen locked or the Mac went to sleep. */
+  background: boolean;
   starting: boolean;
   listening: boolean;
   speaking: boolean;
@@ -205,6 +207,7 @@ export class VoiceController {
       problem: null,
       model: null,
       muted: false,
+      background: false,
       starting: false,
       listening: false,
       speaking: false,
@@ -246,6 +249,16 @@ export class VoiceController {
   }
 
   // ---- user actions ----
+
+  /** Speak listens only while Yoke is in front: in the background the mic is closed, not just
+   *  ignored, and the countdown waits. Push to talk needs a key held in Yoke, so it's unaffected. */
+  setBackground(background: boolean): void {
+    if (this.s.background === background) return;
+    this.s.background = background;
+    this.armTimer();
+    this.changed();
+    void this.syncMic();
+  }
 
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
@@ -515,6 +528,9 @@ export class VoiceController {
       case "warning":
         this.s.problem = { kind: e.kind, message: e.message };
         break;
+      case "paused":
+        this.setBackground(true);
+        break;
       case "model-progress":
         this.s.model = { stage: e.stage, fraction: e.total > 0 ? Math.min(1, e.done / e.total) : null };
         break;
@@ -571,7 +587,7 @@ export class VoiceController {
 
   private wantMic(): boolean {
     if (this.destroyed || !this.s.available || this.s.micFailed) return false;
-    if (this.s.mode === "speak") return !this.s.muted;
+    if (this.s.mode === "speak") return !this.s.muted && !this.s.background;
     if (this.s.mode === "ptt") return this.s.pttHeld;
     return false;
   }
@@ -712,7 +728,7 @@ export class VoiceController {
   }
 
   private armTimer(): void {
-    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted;
+    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted && !this.s.background;
     this.timer = setArmed(this.timer, on);
     this.updateCountdown();
   }

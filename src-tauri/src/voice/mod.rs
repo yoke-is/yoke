@@ -38,6 +38,8 @@ pub enum UiEvent {
 pub enum OtherEvent {
     ModelProgress { stage: &'static str, done: u64, total: u64 },
     Error { message: String },
+    /// The screen locked or the Mac is going to sleep: Speak closes the mic until focus returns.
+    Paused { reason: &'static str },
 }
 
 struct Session {
@@ -238,6 +240,29 @@ fn voice_log(app: AppHandle, kind: String, data: std::collections::BTreeMap<Stri
     timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
 }
 
+/// Report a screen lock and an imminent sleep to the UI for as long as the app runs.
+#[cfg(target_os = "macos")]
+pub fn watch_lock_and_sleep(app: AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceWillSleepNotification};
+    use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSString};
+    use std::ptr::NonNull;
+    let observe = |center: &NSNotificationCenter, name: &NSNotificationName, reason: &'static str| {
+        let app = app.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| emit(&app, UiEvent::Other(OtherEvent::Paused { reason })));
+        // SAFETY: no object filter; with no queue the block runs on the posting thread, and it
+        // only emits an event, which is thread-safe. The observer is kept for the app's life.
+        std::mem::forget(unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) });
+    };
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: AppKit's notification names are immutable statics.
+    unsafe {
+        observe(&workspace, NSWorkspaceWillSleepNotification, "sleep");
+        observe(&workspace, NSWorkspaceScreensDidSleepNotification, "sleep");
+    }
+    observe(&NSDistributedNotificationCenter::defaultCenter(), &NSString::from_str("com.apple.screenIsLocked"), "lock");
+}
+
 pub fn state() -> Arc<VoiceState> {
     Arc::new(VoiceState::default())
 }
@@ -245,4 +270,17 @@ pub fn state() -> Arc<VoiceState> {
 /// The voice commands, for the app's invoke handler to route `voice_*` calls to.
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![voice_status, voice_prepare, voice_start, voice_stop, voice_open_settings, voice_log]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_reaches_the_ui_as_the_type_it_listens_for() {
+        for reason in ["lock", "sleep"] {
+            let json = serde_json::to_value(UiEvent::Other(OtherEvent::Paused { reason })).unwrap();
+            assert_eq!(json, serde_json::json!({ "type": "paused", "reason": reason }));
+        }
+    }
 }

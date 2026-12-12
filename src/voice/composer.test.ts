@@ -120,6 +120,39 @@ describe("Speak mode composer (yoke-07q)", () => {
   });
 });
 
+describe("Speak paused while Yoke is in the background", () => {
+  const speak = (vc: { el: HTMLElement }) => vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
+
+  it("is not amber and says why on blur or a hidden window, and is live again on focus", async () => {
+    const { vc } = await mount("speak");
+    expect(speak(vc).dataset.mic).toBe("live");
+    window.dispatchEvent(new Event("blur"));
+    await flush();
+    expect(speak(vc).dataset.mic).toBe("");
+    expect(speak(vc).title).toBe("Paused while Yoke is in the background");
+    expect(vc.controller.view().listening).toBe(false);
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(speak(vc).dataset.mic).toBe("live");
+    expect(speak(vc).title).toBe("");
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(speak(vc).dataset.mic).toBe("");
+    delete (document as { hidden?: boolean }).hidden;
+    vc.destroy();
+  });
+
+  it("starts paused when the window opens without focus", async () => {
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const { vc } = await mount("speak");
+    focused.mockRestore();
+    expect(speak(vc).dataset.mic).toBe("");
+    expect(vc.controller.view().listening).toBe(false);
+    vc.destroy();
+  });
+});
+
 describe("mode buttons carry the mic's state (amber live, red failed)", () => {
   const mic = (vc: { el: HTMLElement }) =>
     Object.fromEntries([...vc.el.querySelectorAll<HTMLButtonElement>(".vc-modes button")].map((b) => [b.dataset.mode, b.dataset.mic ?? ""]));
