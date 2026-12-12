@@ -6,7 +6,7 @@ import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { markdown } from "./markdownView";
-import { openReport } from "./reportProblem";
+import { helpLink } from "./helpCard";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 type WhatsNew = { version: string; notes: string };
@@ -129,6 +129,6 @@ export function versionLabel(): HTMLElement | null {
     withContext(button(`v${updates.version}`, () => (void showWhatsNew(true), void checkForUpdate()), "version"), controlContext("What's new, and check for a newer version of Yoke")),
     note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null,
     note.restart ? button("Restart to update", () => void restartToUpdate(), "restart") : null,
-    withContext(button("Report a problem", openReport, "version report-link"), controlContext("Send a problem report to the Yoke team")),
+    helpLink(),
   );
 }

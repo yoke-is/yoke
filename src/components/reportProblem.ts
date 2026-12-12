@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 type Preview = { version: string; os: string; diagnostics: string };
 type State = { el: HTMLElement; preview: Preview | null; sending: boolean; url: string | null; error: string };
 
-const EMAIL_KEY = "yoke.report.email";
+export const EMAIL_KEY = "yoke.report.email";
 const ERRORS: Record<string, string> = {
   invalid_email: "That doesn't look like a complete email address.",
   subject_and_message_required: "Add a subject and say what happened.",
@@ -14,7 +14,7 @@ const ERRORS: Record<string, string> = {
   rate_limited: "Too many reports just now. Wait a minute and try again.",
   network: "Couldn't reach yoke.is. Check your connection and try again.",
 };
-const errorText = (e: unknown) => {
+export const errorText = (e: unknown) => {
   const kind = e && typeof e === "object" && "kind" in e ? String((e as { kind: unknown }).kind) : "";
   return ERRORS[kind] ?? "That didn't go through. Please try again in a few minutes.";
 };

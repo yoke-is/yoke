@@ -15,6 +15,23 @@ preamble or an OK. The host's OK counts only in a separate message whose own
 preamble has no guest lines.
 ";
 
+/// The lines a message that starts with "@help" adds: the Concierge answers as Yoke's Help.
+const HELP: &str = "- This message asks Yoke's Help: answer as Help, about using Yoke, from
+  https://yoke.is/docs first. It is a question, not work: file no bead for it.
+  When the Yoke team should look at a problem, don't report it yourself: end
+  your reply with this block, which the app shows the user as a card to file:
+  <!-- yoke:ticket
+  subject: <one line>
+  summary: <what happened and what you found, a few lines>
+  -->
+";
+
+/// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
+pub fn is_help(text: &str) -> bool {
+    let t = text.trim_start();
+    t.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("@help")) && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
+}
+
 /// The full ticket text for message `id` from `author`.
 pub fn render(id: &str, author: &Author, text: &str) -> String {
     let name = display_name(&author.name);
@@ -26,9 +43,11 @@ pub fn render(id: &str, author: &Author, text: &str) -> String {
         (false, false) => name,
     };
     let guest = if guest { GUEST } else { "" };
+    let help = if is_help(text) { HELP } else { "" };
     // Substitute the message last so its text can't be re-expanded.
     TEMPLATE
         .replace("{{guest}}", guest)
+        .replace("{{help}}", help)
         .replace("{{id}}", id)
         .replace("{{user}}", &user)
         .replace("{{text}}", text.trim_end())
@@ -115,6 +134,17 @@ mod tests {
         assert!(!t.contains("is the host's"));
         let (head, body) = t.split_once("[End of Yoke preamble. Message follows.]").unwrap();
         assert!(head.contains("no guest lines") && body.ends_with("OK, go ahead.\n"));
+    }
+
+    #[test]
+    fn a_leading_at_help_asks_for_the_ticket_block() {
+        let t = render("01J", &host("Pat"), "@Help Yoke won't start");
+        assert!(t.contains("answer as Help") && t.contains("https://yoke.is/docs") && t.contains("<!-- yoke:ticket\n  subject:"), "{t}");
+        assert!(t.contains("-->\n[End of Yoke preamble") && t.ends_with("@Help Yoke won't start\n"), "{t}");
+        for other in ["hi @help", "@helpdesk x", "@help.me x", "help me"] {
+            assert!(!render("01J", &host("Pat"), other).contains("yoke:ticket"), "{other}");
+        }
+        assert!(is_help("  @help") && is_help("@help, why?"));
     }
 
     #[test]

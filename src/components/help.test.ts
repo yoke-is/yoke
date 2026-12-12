@@ -1,0 +1,161 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
+const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
+  if (cmd === "report_preview") return preview;
+  if (cmd === "report_send") return "https://yoke.is/support/t/#abc";
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  initBeads: vi.fn(),
+  selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
+  state: { role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), clear: () => store.clear() });
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const sous = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] };
+const recorded = () => call.mock.calls.filter(([c]) => c === "chat_record").map(([, a]) => (a as { event: { role: string; from: string; text: string } }).event);
+const TICKET_REPLY = "Yoke can't reach the kitchen; that's a bug on our side.\n\n<!-- yoke:ticket\nsubject: Kitchen unreachable after update\nsummary: After updating to 0.1.3 the project shows offline.\nRestarting didn't help.\n-->\n";
+
+async function load() {
+  const chat = await import("../chat");
+  const view = await import("./chatView");
+  const version = await import("./versionLabel");
+  const report = await import("./reportProblem");
+  const draw = () => view.chatView(p as never);
+  return { ...chat, draw, version, report };
+}
+
+/** A thread where the user asked Help and the Concierge's reply ended with a ticket block. */
+async function withTicket() {
+  const m = await load();
+  m.chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "@help my project says offline", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: TICKET_REPLY },
+  ]);
+  m.draw();
+  await vi.waitFor(() => expect(m.draw().querySelector(".help-card pre")!.textContent).toBe(preview.diagnostics));
+  return { ...m, el: m.draw };
+}
+
+describe("@help in chat", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    app.state.role = "host";
+    app.state.projects = [p];
+    app.state.selected = "p";
+    app.state.status = new Map([["p", sous]]);
+  });
+
+  it("the sidebar's Help link posts @help as the user and Help answers 'How can I help?'", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { helpLink } = await import("./helpCard");
+    helpLink().click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(2));
+    expect(recorded().map((e) => [e.role, e.from, e.text])).toEqual([["me", "me", "@help"], ["bot", "Help", "How can I help?"]]);
+    const el = m.draw();
+    const help = [...el.querySelectorAll(".msg")].at(-1)!;
+    expect(help.querySelector(".who .help-name")!.textContent).toBe("Help");
+    expect(help.querySelector(".who .help-name svg")).not.toBeNull();
+    expect(help.textContent).not.toContain("via Plow");
+    expect(help.textContent).not.toContain("another project");
+    expect(help.classList.contains("other")).toBe(false);
+    expect(m.report.reportModal()).toBeNull();
+  });
+
+  it("typing @help by hand does the same, and what the user says next goes to Help", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    expect(await m.sendMessage(p as never, "@help")).toBe(true);
+    expect(recorded().map((e) => e.text)).toEqual(["@help", "How can I help?"]);
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    await m.sendMessage(p as never, "my project says offline");
+    expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@help my project says offline" });
+  });
+
+  it("with no Concierge running, Help opens 'Report a problem' instead", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    app.state.status = new Map();
+    await m.startHelp(p as never);
+    expect(m.report.reportModal()).not.toBeNull();
+    expect(recorded()).toEqual([]);
+  });
+
+  it("a guest gets the dialog too", async () => {
+    const m = await load();
+    app.state.role = "guest";
+    expect(await m.sendMessage(p as never, "@help")).toBe(true);
+    expect(m.report.reportModal()).not.toBeNull();
+  });
+
+  it("hides the ticket block and shows a card with the summary and the exact diagnostics", async () => {
+    const { el } = await withTicket();
+    const shown = el();
+    expect(shown.textContent).not.toContain("yoke:ticket");
+    expect(shown.textContent).toContain("Yoke can't reach the kitchen");
+    const card = shown.querySelector(".help-card")!;
+    expect(card.querySelector("h3")!.textContent).toBe("File this ticket?");
+    expect(card.textContent).toContain("Kitchen unreachable after update");
+    expect(card.querySelector(".summary")!.textContent).toBe("After updating to 0.1.3 the project shows offline.\nRestarting didn't help.");
+    expect(card.querySelector<HTMLInputElement>("input[name=include]")!.checked).toBe(true);
+  });
+
+  it("File sends what the preview showed, then Help gives the ticket link and the card goes", async () => {
+    const m = await withTicket();
+    const card = m.el().querySelector(".help-card")!;
+    card.querySelector<HTMLInputElement>("input[name=email]")!.value = "pat@example.com";
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(1));
+    const sent = (call.mock.calls.find(([c]) => c === "report_send")![1] as { report: unknown }).report;
+    expect(sent).toEqual({ email: "pat@example.com", subject: "Kitchen unreachable after update", message: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help.", diagnostics: preview.diagnostics });
+    expect(recorded()[0]).toMatchObject({ from: "Help", text: expect.stringContaining("https://yoke.is/support/t/#abc") });
+    expect(store.get("yoke.report.email")).toBe("pat@example.com");
+    const after = m.el();
+    expect(after.querySelector(".help-card")).toBeNull();
+    expect([...after.querySelectorAll(".msg")].at(-1)!.querySelector("a")!.getAttribute("data-href")).toBe("https://yoke.is/support/t/#abc");
+  });
+
+  it("unticking diagnostics previews and sends none", async () => {
+    const m = await withTicket();
+    const box = m.el().querySelector<HTMLInputElement>(".help-card input[name=include]")!;
+    box.checked = false;
+    box.dispatchEvent(new Event("change"));
+    const card = m.el().querySelector(".help-card")!;
+    expect(card.querySelector("pre")!.textContent).toBe("(no diagnostics)");
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("report_send", expect.anything()));
+    expect((call.mock.calls.find(([c]) => c === "report_send")![1] as { report: { diagnostics: unknown } }).report.diagnostics).toBeNull();
+  });
+
+  it("Not now files nothing, and Help says so", async () => {
+    const m = await withTicket();
+    [...m.el().querySelectorAll<HTMLButtonElement>(".help-card button")].find((b) => b.textContent === "Not now")!.click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(1));
+    expect(call).not.toHaveBeenCalledWith("report_send", expect.anything());
+    expect(m.el().querySelector(".help-card")).toBeNull();
+  });
+});
+
+describe("ticket blocks", () => {
+  it("are read only at the end of a reply, and need a subject and a summary", async () => {
+    const { ticketIn, withoutTicket, continueHelp } = await import("../help");
+    expect(ticketIn(TICKET_REPLY)).toEqual({ subject: "Kitchen unreachable after update", summary: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help." });
+    expect(ticketIn("<!-- yoke:ticket\nsubject: x\n-->")).toBeNull();
+    expect(ticketIn("<!-- yoke:ticket\nsubject: x\nsummary: y\n-->\nmore text")).toBeNull();
+    expect(withoutTicket(TICKET_REPLY)).toBe("Yoke can't reach the kitchen; that's a bug on our side.");
+    expect(continueHelp("@AP hi", [{ id: "h", at: 1, text: "@help", to: "", label: "@help", replies: [], answered: true, bot: "help", author: { name: "", role: "host" } }])).toBe("@AP hi");
+  });
+});
