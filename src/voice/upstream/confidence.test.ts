@@ -51,7 +51,7 @@ const CASES: Array<{ signal: string; transcript: string; tier: Confidence }> = [
   { signal: "unclosed question, short", transcript: "what happened", tier: "verylow" },
   // Interior splice: two utterances joined. The tail ends on a full stop, so without the splice
   // check these would score `high`.
-  { signal: "closing mark beats an interior splice — long two-utterance join", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "high" },
+  { signal: "interior splice ending on a dangling 'yet.' — the tail still waits", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "verylow" },
   { signal: "closing mark beats an interior splice — capitalised 'But', no stop before it", transcript: "compress the file to less information not more But looking at the logs.", tier: "high" },
   { signal: "closing mark beats an interior splice — capitalised 'So' seam", transcript: "the build is finally green So can you confirm the release is ready.", tier: "high" },
   { signal: "nothing said yet", transcript: "", tier: "verylow" },
@@ -67,10 +67,17 @@ describe("confidence — the tier table", () => {
 });
 
 describe("confidence — precedence between signals", () => {
-  it("a terminal mark beats a dangling conjunction or filler", () => {
-    // Any draft ending in . ? or ! sends on the 3 s rung; only an ellipsis is a trail-off.
-    expect(confidence("let's deploy it, and.")).toBe("high");
-    expect(confidence("ship it, um?")).toBe("high");
+  it("a dangling conjunction beats a terminal mark", () => {
+    // "…, and." is punctuation landing on an unfinished clause — a transcription artefact, not a
+    // finished thought. Sending here truncates the user mid-sentence, which is the failure the
+    // whole rail exists to avoid, so the strongest keep-waiting signal has to win outright.
+    expect(confidence("let's deploy it, and.")).toBe("verylow");
+  });
+
+  it("a trailing filler before the mark still waits; a splice before it does not", () => {
+    expect(confidence("ship it, um.")).toBe("low");
+    expect(confidence("ship it, um?")).toBe("low");
+    expect(confidence("the build is green So ship it.")).toBe("high");
     expect(confidence("let's deploy it, and...")).toBe("verylow");
   });
 
@@ -208,11 +215,15 @@ describe("endsMidClause — the shared 'is this cut off' predicate", () => {
     "compress the file to less information not more But looking at the logs.",
     "the build is finally green So can you confirm the release is ready.",
   ];
+  const SPLICED_THEN_FINISHED = new Set([
+    "compress the file to less information not more But looking at the logs.",
+    "the build is finally green So can you confirm the release is ready.",
+  ]);
   for (const text of CUT_OFF) {
     it(`reads as cut off: ${JSON.stringify(text)}`, () => {
       expect(endsMidClause(text)).toBe(true);
-      // …and the countdown prices it as such, unless it ends on a sentence mark (not an ellipsis).
-      expect(confidence(text)).toBe(/[^.][.!?]$/.test(text) ? "high" : "verylow");
+      // …and the countdown prices it as such, unless a splice is all that's wrong before a closing mark.
+      expect(confidence(text)).toBe(SPLICED_THEN_FINISHED.has(text) ? "high" : "verylow");
     });
   }
 
