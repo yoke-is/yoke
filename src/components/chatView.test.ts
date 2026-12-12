@@ -89,3 +89,25 @@ describe("the user's own message bubble", () => {
     expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
   });
 });
+
+describe("Run in terminal on a reply's command blocks", () => {
+  const reply = (text: string) => [
+    { type: "sent", id: "m9", at: 1, text: "how do I test?", to: "p", label: "Concierge" },
+    { type: "reply", id: "m9", at: 2, file: "r1", seq: 1, is_final: true, text },
+  ];
+  const view = async (text: string) => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", reply(text) as never);
+    return chatView(p as never);
+  };
+
+  it("sits beside the copy button on shell and unlabelled blocks only", async () => {
+    app.state.role = "host";
+    const v = await view("Run:\n```sh\nnpm test\n```\nor\n```\nnpm run build\n```\nThe config:\n```json\n{}\n```");
+    const blocks = [...v.querySelectorAll(".code-block")];
+    expect(blocks.map((b) => !!b.querySelector(".code-run"))).toEqual([true, true, false]);
+    expect(blocks[0].querySelector(".code-run")!.getAttribute("aria-label")).toBe("Run in terminal (pastes it; you press Return)");
+  });
+});
