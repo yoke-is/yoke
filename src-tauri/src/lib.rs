@@ -40,6 +40,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "chat_cancel",
     "add_project",
     "rename_project",
     "set_chief",
@@ -560,6 +561,18 @@ async fn chat_record(
         Ok(t.record(&id, &event)?)
     })
     .await
+}
+
+/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+#[tauri::command]
+async fn chat_cancel(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    message: String,
+) -> R<Vec<Event>> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
 /// Collect replies to the thread's open messages; returns the whole thread.
@@ -1116,6 +1129,7 @@ pub fn run() {
             chat_poll,
             chat_outbox,
             chat_record,
+            chat_cancel,
             beads_list,
             bead_show,
             bead_set_priority,

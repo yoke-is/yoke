@@ -198,6 +198,17 @@ export function tellConcierge(p: Project, text: string): Promise<boolean> {
   return sendTo(p, p.id, text);
 }
 
+/** Cancel the human's unanswered message `t`: its Concierge is told to drop it. */
+export async function cancelMessage(p: Project, t: Turn) {
+  chat.sendError.delete(p.id);
+  try {
+    replaceThread(p.id, await call<ChatEvent[]>("chat_cancel", { id: p.id, message: t.id }));
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't cancel: ${(e as UiError).message}`);
+  }
+  render();
+}
+
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
 export function askAgain(p: Project, t: Turn) {
   void sendTo(p, t.to, t.text, t.context, t.cook);
@@ -286,7 +297,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
 }
 
 function open(id: string): Turn[] {
-  return threadTurns(id).filter((t) => !t.answered && inWindow(t) && state.projects.some((p) => p.id === t.to));
+  return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
 export function inWindow(t: Turn): boolean {
