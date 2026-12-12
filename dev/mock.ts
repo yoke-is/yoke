@@ -120,7 +120,7 @@ function due(id: string): ChatEvent[] {
 }
 
 // Help's answer, as a Concierge on the Help preamble writes it: an answer, then a ticket block.
-const MOCK_HELP = "The docs say a project shows **offline** when Yoke can't run `kitchen status` there. Yours answers from the terminal, so this looks like a Yoke bug, worth a ticket.\n\n<!-- yoke:ticket\nsubject: Project shows offline while its kitchen runs\nsummary: Since 0.1.3 the Yoke project shows offline in the sidebar, while kitchen status in the project folder answers normally. Restarting Yoke didn't help.\n-->";
+const MOCK_HELP = "The docs say a project shows **offline** when Yoke can't run `kitchen status` there. Yours answers from the terminal, so this looks like a Yoke bug, worth a ticket.\n\n<!-- yoke:ticket\nsubject: Project shows offline while its kitchen runs\nsummary: Since 0.1.3 the Yoke project shows offline in the sidebar, while kitchen status in the project folder answers normally. Restarting Yoke didn't help.\n-->\n\nAnything else I can look at?";
 
 // A canned answer to a drag-to-chat message, built from its context block the
 // way a sous would read it: one JSON element per line.
