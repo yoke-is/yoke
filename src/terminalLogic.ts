@@ -56,18 +56,23 @@ export function isCommandBlock(lang: string | undefined): boolean {
 
 export type Paste = { ok: true; text: string } | { ok: false; why: string };
 
-/** A line that goes on to the next one: ends in `\`, a pipe, `&&` or `||`. */
-const CONTINUES = /(\\|\||&&)\s*$/;
+/** A line that goes on to the next one: ends in `\` (as its very last character), a pipe,
+ *  `&&` or `||`. */
+const CONTINUES = /(\\|(\||&&)\s*)$/;
 
-/** The command lines of a block: those after a `$ ` prompt, with their continuation lines;
- *  every line when no line has a prompt (then the block is the command). */
+/** The command lines of a block: those after a prompt, with their continuation lines; every
+ *  line when no line has one (then the block is the command). The prompt is `$ `, or zsh's
+ *  `% ` at the start of a line in a block with no `$ ` (indented, `%` begins output such as
+ *  curl's progress header). */
 function commandLines(lines: string[]): string[] {
-  if (!lines.some((l) => /^\s*\$ /.test(l))) return lines;
+  const dollar = /^\s*\$ /;
+  const prompt = lines.some((l) => dollar.test(l)) ? dollar : lines.some((l) => /^% /.test(l)) ? /^% / : null;
+  if (!prompt) return lines;
   const out: string[] = [];
   let going = false;
   for (const l of lines) {
-    if (/^\s*\$ /.test(l)) {
-      out.push(l.replace(/^\s*\$ /, ""));
+    if (prompt.test(l)) {
+      out.push(l.replace(prompt, ""));
       going = CONTINUES.test(l);
     } else if (going) {
       out.push(l);
@@ -90,11 +95,12 @@ export function pasteFor(block: string, bracketed: boolean): Paste {
   const text = commandLines(lines)
     .join("\n")
     // C0 controls but tab and newline, DEL, C1 controls, and format characters (bidi, zero-width).
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]|\p{Cf}/gu, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, "")
     .replace(/\s+$/, "")
     .replace(/^\s*\n/, "")
     .replace(/^[ \t]+(?=[^\n]*$)/, "");
   if (!text.trim()) return { ok: false, why: "There's no command in this block." };
-  if (/[\n\t]/.test(text) && !bracketed) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
+  if (!bracketed && text.includes("\n")) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
+  if (!bracketed && text.includes("\t")) return { ok: false, why: "Your shell would take the tab as completion. Copy it instead." };
   return { ok: true, text };
 }

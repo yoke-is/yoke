@@ -66,6 +66,8 @@ describe("Run in terminal", () => {
   it("takes only the prompted lines when the block shows a command and its output", () => {
     expect(pasteFor("$ git status\nOn branch main\nnothing to commit", false)).toEqual({ ok: true, text: "git status" });
     expect(pasteFor("$ cd src\n$ ls", true)).toEqual({ ok: true, text: "cd src\nls" });
+    // zsh's prompt, when the block has no $ one.
+    expect(pasteFor("% cd src\n% ls\nREADME.md", true)).toEqual({ ok: true, text: "cd src\nls" });
     // Output that starts with % is output, not a prompt.
     expect(pasteFor("$ curl -O https://x.io/a\n  % Total    % Received", false)).toEqual({ ok: true, text: "curl -O https://x.io/a" });
   });
@@ -73,6 +75,8 @@ describe("Run in terminal", () => {
   it("keeps a prompted command's continuation lines", () => {
     expect(pasteFor("$ docker run \\\n    -p 80:80 img\nabc123", true)).toEqual({ ok: true, text: "docker run \\\n    -p 80:80 img" });
     expect(pasteFor("$ ls |\n  wc -l\n3", true)).toEqual({ ok: true, text: "ls |\n  wc -l" });
+    // A backslash then a space escapes the space; it doesn't continue the line.
+    expect(pasteFor("$ touch a\\ \noutput", true)).toEqual({ ok: true, text: "touch a\\" });
   });
 
   it("strips control characters, so nothing can end the paste early or press a key", () => {
@@ -91,6 +95,7 @@ describe("Run in terminal", () => {
 
   it("strips invisible formatting, so what is pasted reads as what runs", () => {
     expect(pasteFor("rm \u202efdp.exe\u202c x\u200b", true)).toEqual({ ok: true, text: "rm fdp.exe x" });
+    expect(pasteFor("echo a\u2028b", false)).toEqual({ ok: true, text: "echo ab" });
   });
 
   it("drops leading blank lines and indentation of a one-line command", () => {
@@ -99,7 +104,7 @@ describe("Run in terminal", () => {
 
   it("keeps a tab only where the shell takes it as typed, not as completion", () => {
     expect(pasteFor("printf 'a\tb'", true)).toEqual({ ok: true, text: "printf 'a\tb'" });
-    expect(pasteFor("printf 'a\tb'", false).ok).toBe(false);
+    expect(pasteFor("printf 'a\tb'", false)).toEqual({ ok: false, why: "Your shell would take the tab as completion. Copy it instead." });
   });
 
   it("says so when there is nothing to paste", () => {
