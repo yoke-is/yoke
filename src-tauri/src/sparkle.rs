@@ -9,6 +9,7 @@ use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -24,8 +25,10 @@ pub const MAX_TURNS: usize = 300;
 const SLOT: f64 = 20.0;
 /// Longest text of one turn, in characters.
 const MAX_TEXT: usize = 8000;
-/// How long to wait for Sparkle to finish reading an import.
-const WAIT: Duration = Duration::from_secs(90);
+/// How long one read waits for Sparkle to finish an import; a later read picks the same import up.
+pub const WAIT: Duration = Duration::from_secs(90);
+/// One read at a time, so two views or a retry never import the same chat twice.
+static READING: Mutex<()> = Mutex::new(());
 
 /// The custom moment a Sparkle organization defines for memories: Sparkle has no built-in kind.
 pub const MOMENT_TYPES: [&str; 5] = [
@@ -108,6 +111,9 @@ pub enum MemoryState {
 struct Cache {
     /// The turns it was read from, by id, so a changed chat is read again.
     turn_ids: Vec<String>,
+    /// An import of these turns Sparkle hadn't finished, to wait on instead of importing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<String>,
     moments: Vec<Moment>,
 }
 
@@ -231,8 +237,10 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
     (turns, times)
 }
 
-/// Sparkle's moments at the chat times of their first turn.
+/// Sparkle's moments at the chat times of their first turn; one whose turns Yoke can't find
+/// is placed at the latest turn rather than at 1970.
 pub fn place(raw: Vec<RawMoment>, times: &HashMap<String, u64>) -> Vec<Moment> {
+    let latest = times.values().max().copied().unwrap_or(0);
     raw.into_iter()
         .map(|m| {
             let at = m
@@ -241,7 +249,7 @@ pub fn place(raw: Vec<RawMoment>, times: &HashMap<String, u64>) -> Vec<Moment> {
                 .filter_map(|t| times.get(t))
                 .min()
                 .copied()
-                .unwrap_or(0);
+                .unwrap_or(latest);
             let name = m.speaker.name.clone().unwrap_or_else(|| {
                 m.speaker
                     .key
@@ -274,7 +282,12 @@ pub trait Api {
     fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String>;
 }
 
-/// The project's moments: from the cache while the chat is unchanged, else read again.
+/// Whether a read may still keep what it got: the person can untick the project meanwhile.
+pub type StillOn<'a> = &'a dyn Fn() -> bool;
+
+/// The project's moments: from the cache while the chat is unchanged, else read again. An
+/// import that outlasts `wait` is kept as pending, and the next read waits on it instead.
+#[allow(clippy::too_many_arguments)]
 pub fn read(
     api: &dyn Api,
     dir: &Path,
@@ -282,41 +295,77 @@ pub fn read(
     title: &str,
     events: &[Event],
     host: &str,
+    wait: Duration,
+    still_on: StillOn,
 ) -> Result<Vec<Moment>, String> {
+    let _one = READING.lock().unwrap_or_else(|e| e.into_inner());
     let (turns, times) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
-    if let Ok(Some(c)) = read_json::<Cache>(&path) {
-        if c.turn_ids == ids {
-            return Ok(c.moments);
+    let cached = read_json::<Cache>(&path)
+        .ok()
+        .flatten()
+        .filter(|c| c.turn_ids == ids);
+    let keep = |c: &Cache| {
+        if still_on() {
+            write_json(&path, c).map_err(|e| e.to_string())
+        } else {
+            forget(dir, project);
+            Err("Memory was turned off for this project.".into())
         }
-    }
-    if turns.is_empty() {
-        return Ok(Vec::new());
-    }
-    let conv = api.import(title, &turns)?;
+    };
+    let conv = match cached {
+        Some(Cache {
+            pending: None,
+            moments,
+            ..
+        }) => return Ok(moments),
+        Some(Cache {
+            pending: Some(conv),
+            ..
+        }) => conv,
+        None if turns.is_empty() => return Ok(Vec::new()),
+        None => {
+            let conv = api.import(title, &turns)?;
+            keep(&Cache {
+                turn_ids: ids.clone(),
+                pending: Some(conv.clone()),
+                moments: Vec::new(),
+            })?;
+            conv
+        }
+    };
     let started = Instant::now();
     while !api.ended(&conv)? {
-        if started.elapsed() > WAIT {
+        if started.elapsed() >= wait {
             return Err("Sparkle is still reading this chat. Try again in a minute.".into());
         }
         std::thread::sleep(Duration::from_secs(2));
     }
     let moments = place(api.moments(&conv)?, &times);
-    write_json(
-        &path,
-        &Cache {
-            turn_ids: ids,
-            moments: moments.clone(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    keep(&Cache {
+        turn_ids: ids,
+        pending: None,
+        moments: moments.clone(),
+    })?;
     Ok(moments)
 }
 
 /// Forget a project's kept moments (when it is opted out).
 pub fn forget(dir: &Path, project: &str) {
     let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.json")));
+}
+
+/// Whether a key is saved, without reading the secret itself.
+pub fn has_key() -> bool {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(KEYCHAIN_SERVICE)
+        .account(KEYCHAIN_ACCOUNT)
+        .load_attributes(true)
+        .search()
+        .is_ok_and(|r| !r.is_empty())
 }
 
 pub fn key() -> Result<Option<String>, String> {
@@ -364,11 +413,15 @@ impl Http {
         }
     }
 
-    fn get(&self, path: &str) -> Result<serde_json::Value, String> {
-        self.agent
+    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, String> {
+        let mut req = self
+            .agent
             .get(&format!("{BASE}{path}"))
-            .set("X-API-Key", &self.key)
-            .call()
+            .set("X-API-Key", &self.key);
+        for (k, v) in query {
+            req = req.query(k, v);
+        }
+        req.call()
             .map_err(why)?
             .into_json()
             .map_err(|e| format!("Sparkle sent something unexpected ({e})"))
@@ -389,6 +442,11 @@ fn why(e: ureq::Error) -> String {
     }
 }
 
+/// A conversation id safe to put in a path, as Sparkle writes them (`cnv_…`).
+fn conversation_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 impl Api for Http {
     fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String> {
         let body = serde_json::json!({ "title": title, "turns": turns, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
@@ -403,12 +461,13 @@ impl Api for Http {
             .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
         v.pointer("/conversation/id")
             .and_then(|i| i.as_str())
+            .filter(|i| conversation_id(i))
             .map(String::from)
             .ok_or_else(|| "Sparkle didn't return a conversation.".into())
     }
 
     fn ended(&self, conversation: &str) -> Result<bool, String> {
-        let v = self.get(&format!("/conversations/{conversation}"))?;
+        let v = self.get(&format!("/conversations/{conversation}"), &[])?;
         let status = v
             .pointer("/conversation/status")
             .or_else(|| v.get("status"))
@@ -421,13 +480,11 @@ impl Api for Http {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let q = cursor
-                .as_ref()
-                .map(|c| format!("&cursor={c}"))
-                .unwrap_or_default();
-            let v = self.get(&format!(
-                "/conversations/{conversation}/moments?limit=100{q}"
-            ))?;
+            let mut query = vec![("limit", "100")];
+            if let Some(c) = &cursor {
+                query.push(("cursor", c));
+            }
+            let v = self.get(&format!("/conversations/{conversation}/moments"), &query)?;
             let page: Vec<RawMoment> =
                 serde_json::from_value(v.get("items").cloned().unwrap_or_default())
                     .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
@@ -536,6 +593,15 @@ mod tests {
 
     struct Fake {
         imports: RefCell<u32>,
+        done: std::cell::Cell<bool>,
+        turn: &'static str,
+    }
+    fn fake() -> Fake {
+        Fake {
+            imports: RefCell::new(0),
+            done: std::cell::Cell::new(true),
+            turn: "sent-m1",
+        }
     }
     impl Api for Fake {
         fn import(&self, _: &str, turns: &[Turn]) -> Result<String, String> {
@@ -544,7 +610,7 @@ mod tests {
             Ok("cnv_1".into())
         }
         fn ended(&self, _: &str) -> Result<bool, String> {
-            Ok(true)
+            Ok(self.done.get())
         }
         fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
             Ok(vec![RawMoment {
@@ -556,17 +622,19 @@ mod tests {
                     key: "person:Marcus Webb".into(),
                     name: Some("Marcus Webb".into()),
                 },
-                turn_ids: vec!["sent-m1".into()],
+                turn_ids: vec![self.turn.into()],
             }])
         }
+    }
+    const ON: StillOn = &|| true;
+    fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Vec<Moment>, String> {
+        read(api, dir, "p1", "Search", events, "Marcus Webb", WAIT, ON)
     }
 
     #[test]
     fn moments_land_at_their_turns_chat_time_and_are_read_again_only_when_the_chat_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let api = Fake {
-            imports: RefCell::new(0),
-        };
+        let api = fake();
         let mut events = vec![sent(
             "m1",
             1_700_000_000_000,
@@ -574,31 +642,81 @@ mod tests {
             Author::default(),
             None,
         )];
-        let m = read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        let m = go(&api, dir.path(), &events).unwrap();
         assert_eq!(m[0].at, 1_700_000_000_000);
         assert_eq!(m[0].speaker.name, "Marcus Webb");
-        read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        go(&api, dir.path(), &events).unwrap();
         assert_eq!(
             *api.imports.borrow(),
             1,
             "an unchanged chat is served from memory/"
         );
         events.push(reply("m1", 1_700_000_001_000, "Done.", true));
-        read(&api, dir.path(), "p1", "Search", &events, "Marcus Webb").unwrap();
+        go(&api, dir.path(), &events).unwrap();
         assert_eq!(*api.imports.borrow(), 2);
         forget(dir.path(), "p1");
         assert!(!dir.path().join("memory/p1.json").exists());
     }
 
     #[test]
-    fn an_empty_chat_sends_nothing() {
+    fn an_import_still_running_is_waited_on_next_time_not_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        api.done.set(false);
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let e = read(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            ON,
+        )
+        .unwrap_err();
+        assert!(e.contains("still reading"), "{e}");
+        api.done.set(true);
+        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
+        assert_eq!(*api.imports.borrow(), 1);
+    }
+
+    #[test]
+    fn a_project_unticked_during_a_read_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let off: StillOn = &|| false;
+        assert!(read(&api, dir.path(), "p1", "Search", &events, "", WAIT, off).is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_moment_whose_turns_are_unknown_lands_at_the_latest_turn_not_1970() {
         let dir = tempfile::tempdir().unwrap();
         let api = Fake {
-            imports: RefCell::new(0),
+            turn: "a-turn-yoke-never-sent",
+            ..fake()
         };
-        assert!(read(&api, dir.path(), "p1", "Search", &[], "")
-            .unwrap()
-            .is_empty());
+        let events = vec![
+            sent("m1", 5_000, "a", Author::default(), None),
+            sent("m2", 9_000, "b", Author::default(), None),
+        ];
+        assert_eq!(go(&api, dir.path(), &events).unwrap()[0].at, 9_000);
+    }
+
+    #[test]
+    fn an_empty_chat_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        assert!(go(&api, dir.path(), &[]).unwrap().is_empty());
         assert_eq!(*api.imports.borrow(), 0);
+    }
+
+    #[test]
+    fn only_sparkle_shaped_conversation_ids_go_in_a_path() {
+        assert!(conversation_id("cnv_2jxsy8cc8v0348asy6t1"));
+        assert!(!conversation_id("../me"));
+        assert!(!conversation_id(""));
     }
 }

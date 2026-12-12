@@ -35,9 +35,9 @@ export function leaveMemory() {
   shown = null;
 }
 
-async function load(p: Project) {
+async function load(p: Project, redraw = true) {
   loaded.set(p.id, { memory: "loading", beads: loaded.get(p.id)?.beads ?? [] });
-  render();
+  if (redraw) render();
   const [memory, beads] = await Promise.allSettled([call<MemoryState>("memory_read", { id: p.id }), call<Bead[]>("beads_list", { id: p.id })]);
   loaded.set(p.id, {
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
@@ -52,7 +52,8 @@ export function memoryView(p: Project): HTMLElement {
   if (shown !== p.id) {
     shown = p.id;
     picked = null;
-    void load(p);
+    // This draw already shows "Reading the chat…".
+    void load(p, false);
   }
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [] };
   const m = got.memory;

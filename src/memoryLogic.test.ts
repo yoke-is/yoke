@@ -32,6 +32,10 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
   it("finds only bead ids this project has, once each", () => {
     const known = new Set(["srch-44", "srch-42.1"]);
     expect(beadRefs("Raise srch-44 now; srch-44 again, and srch-42.1 and srch-99 and e-mail", known)).toEqual(["srch-44", "srch-42.1"]);
+    // Ids with more than one hyphen, in any case; not a prefix of a longer id.
+    const ids = new Set(["my-app-3f2", "srch-42.1"]);
+    expect(beadRefs("Ship MY-APP-3F2 today", ids)).toEqual(["my-app-3f2"]);
+    expect(beadRefs("see my-app-3f2x and srch-42.12", ids)).toEqual([]);
   });
 
   it("filters by who said it and orders the timeline newest first", () => {
