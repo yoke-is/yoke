@@ -61,7 +61,7 @@ describe("partition", () => {
     expect(skipped).toEqual([]);
   });
   it("holds an entry that repeats a bead id its commit named", () => {
-    const named = [c({ subject: "Board: drag (yoke-dqq)" })];
+    const named = [c({ subject: "Board: drag", body: "Cards move between columns (yoke-dqq)." })];
     const r = partition('[{"commit":"aaaaaaaaaa","title":"Drag","summary":"Closes yoke-dqq."}]', named);
     expect(r.held).toEqual([{ sha: "a".repeat(40), why: "a bead id" }]);
   });
@@ -105,8 +105,9 @@ describe("leak", () => {
     expect(leak(e(summary), none)).toBe(why);
   });
   it("holds an entry that names a bead id from its own commits, whatever its shape", () => {
-    const ids = beadIds([c({ subject: "Remote agents: rename (yoke-xlr.34) (#85)", body: "Also yoke-dqq and bd-a3f8.2" })]);
+    const ids = beadIds([c({ subject: "Remote agents: rename (yoke-xlr.34) (#85)", body: "Also fixes the yoke-desktop window (yoke-dqq, bd-a3f8.2)" })]);
     expect([...ids]).toEqual(["yoke-xlr.34", "yoke-dqq", "bd-a3f8.2"]);
+    expect(leak(e("The yoke-desktop window opens faster"), ids)).toBeNull();
     for (const summary of ["Closes Yoke-DQQ", "Fixes yoke-xlr.34", "See bd-a3f8.2"]) expect(leak(e(summary), ids)).toBe("a bead id");
     expect(leak(e("Works in the yoke-app window"), ids)).toBeNull();
     expect([...beadIds([c({ subject: "x", body: "", files: ["src/yoke-server.ts"] })])]).toEqual([]);
