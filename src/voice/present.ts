@@ -55,7 +55,7 @@ export function barState(v: VoiceView): BarState {
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
     return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true, hint: speakHint(v) };
   }
-  if (v.mode === "ptt") return { visible: true, caption: "Hold ⌘ to talk", tone: "idle", levels: false };
+  if (v.mode === "ptt") return { visible: true, caption: v.notice ?? "Hold ⌘ to talk", tone: "idle", levels: false };
   return { visible: true, caption: "Mic off", tone: "muted", levels: false };
 }
 

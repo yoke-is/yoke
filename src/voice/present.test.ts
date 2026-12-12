@@ -12,6 +12,7 @@ const base: VoiceView = {
   model: null,
   muted: false,
   background: false,
+  notice: null,
   starting: false,
   listening: true,
   speaking: false,

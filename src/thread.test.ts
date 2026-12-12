@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, isMine, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { HOST, isMine, isRoomConversation, newRoomConversations, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -193,5 +193,24 @@ describe("queuedBehind", () => {
     expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
     expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
     expect(queuedBehind(turns([sent("b", 2)]), { at: 3 }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+  });
+});
+
+describe("answers marked as room conversation", () => {
+  const reply = (file: string, text: string, is_final = true): ChatEvent => ({ type: "reply", id: "m", at: 1, file, seq: null, is_final, text });
+  const marked = `${ROOM_MARKER}\nSounds like a phone call; ignoring it.`;
+
+  it("hides the marker and leaves other text alone", () => {
+    expect(isRoomConversation(marked)).toBe(true);
+    expect(stripRoomMarker(marked)).toBe("Sounds like a phone call; ignoring it.");
+    expect(stripRoomMarker("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
+    expect(isRoomConversation("Done.")).toBe(false);
+  });
+
+  it("counts only new final answers that begin with the marker, never a thread's history", () => {
+    const old = reply("a.md", marked);
+    const polled = [old, reply("b.md", marked), reply("c.1.md", marked, false), reply("d.md", "Fixed it.")];
+    expect(newRoomConversations(polled, [old])).toBe(1);
+    expect(newRoomConversations(polled, undefined)).toBe(0);
   });
 });

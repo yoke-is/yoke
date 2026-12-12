@@ -216,3 +216,21 @@ describe("sidebar", () => {
     expect(app.removeProject).toHaveBeenCalledWith(p);
   });
 });
+
+describe("chat", () => {
+  it("never shows the room-conversation marker in an answer", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { ROOM_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    Object.assign(app.state, { beads: new Map(), rooms: new Map() });
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "ok so the meeting is at three", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: `${ROOM_MARKER}\nThat sounded like room conversation, so I've left it.` },
+    ]);
+    const el = chatView(p as never);
+    expect(el.textContent).toContain("That sounded like room conversation, so I've left it.");
+    expect(el.textContent).not.toContain("yoke:room-conversation");
+    expect(el.innerHTML).not.toContain("yoke:room-conversation");
+  });
+});

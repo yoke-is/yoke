@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { shortTime } from "../autoRetire";
-import { elapsed, mentionables, splitBeadIds, splitMentions, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { elapsed, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { roomFacts } from "../room";
@@ -89,9 +89,9 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
       h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`)),
-      ...paragraphs(p, r.text),
+      ...paragraphs(p, stripRoomMarker(r.text)),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: r.text }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: stripRoomMarker(r.text) }));
   }
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));

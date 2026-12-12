@@ -69,6 +69,12 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_the_room_conversation_marker() {
+        // The app reads replies that begin with exactly this (src/thread.ts ROOM_MARKER).
+        assert!(render("01J", &host("Pat"), "x").contains("start your reply with <!-- yoke:room-conversation -->"));
+    }
+
+    #[test]
     fn message_text_is_not_template_expanded() {
         let t = render("01J", &host("Pat"), "literal {{id}} and {{user}}");
         assert!(t.ends_with("literal {{id}} and {{user}}\n"));

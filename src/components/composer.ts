@@ -162,6 +162,9 @@ function build(): Built {
       throw { kind: "send", message };
     },
   });
+  chat.onRoomConversation = (id) => {
+    if (current?.id === id) vc.controller.noteRoomConversation();
+  };
   const text = vc.el.querySelector("textarea")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
