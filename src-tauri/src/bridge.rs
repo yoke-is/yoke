@@ -829,13 +829,20 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
     }
 }
 
-/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already. bd is never
-/// left to install git hooks itself: it writes them wherever core.hooksPath resolves,
-/// which may be a global folder every repo shares. A repo with its own (local)
-/// hooksPath gets bd's hooks there. Any other repo gets them in `.beads/hooks`, each
-/// hook git ran before kept running through a one-line call to it, and its local
-/// hooksPath points there. A folder outside git, or in a linked worktree, gets no hooks. Until the hooks are done `.beads/yoke-hooks-pending`
-/// stays, so a run that failed halfway is finished by the next.
+/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already.
+///
+/// bd is never left to install git hooks itself: it writes them wherever
+/// core.hooksPath resolves, which may be a global folder every repo shares.
+/// - A repo with its own (local) hooksPath gets bd's hooks there.
+/// - Any other repo gets them in `.beads/hooks`, and its local hooksPath points there.
+///   Each hook git ran before is kept as a call to the original, made only while it
+///   exists, so later updates to it apply. Hooks that read stdin get it buffered, so
+///   bd's part of the hook reads it too.
+/// - A folder outside git, or in a linked worktree (whose config its repo shares),
+///   gets no hooks.
+///
+/// Until the hooks are done `.beads/yoke-hooks-pending` stays (git-ignored), so a run
+/// that failed halfway is finished by the next.
 const BD_INIT_SCRIPT: &str = r##"{
 cd "$1" || exit 1
 bd=$2
@@ -843,6 +850,8 @@ pending=.beads/yoke-hooks-pending
 if [ ! -d .beads ]; then
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
   mkdir -p .beads && : > "$pending" || exit 1
+  grep -qx yoke-hooks-pending .beads/.gitignore 2>/dev/null ||
+    echo yoke-hooks-pending >> .beads/.gitignore || exit 1
 fi
 [ -f "$pending" ] || exit 0
 # A linked worktree shares its repo's config: a hooks path set here would point every
@@ -860,7 +869,12 @@ if git rev-parse --git-dir >/dev/null 2>&1 </dev/null &&
       h=.beads/hooks/${f##*/}
       [ -e "$h" ] && continue
       q=$(printf '%s' "$f" | sed "s/'/'\\''/g")
-      printf "#!/bin/sh\n'%s' \"\$@\" || exit \$?\n" "$q" > "$h" && chmod +x "$h" || exit 1
+      case "${f##*/}" in
+        pre-push|post-rewrite|reference-transaction)
+          printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || { rc=\$?; rm -f \"\$in\"; exit \$rc; }\n  exec < \"\$in\"\n  rm -f \"\$in\"\nfi\n" "$q" "$q" ;;
+        *)
+          printf "#!/bin/sh\nif [ -x '%s' ]; then '%s' \"\$@\" || exit \$?; fi\n" "$q" "$q" ;;
+      esac > "$h" && chmod +x "$h" || exit 1
     done
     "$bd" hooks install --beads </dev/null || exit $?
     git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
@@ -1676,7 +1690,18 @@ HOME={home} exec /bin/sh -s
             fs::set_permissions(&review, fs::Permissions::from_mode(0o755)).unwrap();
         }
         // Not executable, so git never ran it: not carried over.
-        fs::write(global.join("pre-push"), "#!/bin/sh\n").unwrap();
+        fs::write(global.join("pre-rebase"), "#!/bin/sh\n").unwrap();
+        let push = global.join("pre-push");
+        let pushed = d.path().join("pushed");
+        fs::write(
+            &push,
+            format!("#!/bin/sh\ncat > {}\n", sh_quote(pushed.to_str().unwrap())),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&push, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let repo = d.path().join("repo");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
@@ -1703,18 +1728,49 @@ HOME={home} exec /bin/sh -s
             "review x\n",
             "the hook git ran before still runs, as it is now"
         );
-        assert!(!hooks.join("pre-push").exists());
+        assert!(!hooks.join("pre-rebase").exists());
         assert_eq!(
             fs::read_to_string(hooks.join("pre-commit")).unwrap(),
             "bd\n"
         );
         assert!(!repo.join(".beads/yoke-hooks-pending").exists());
+        assert!(fs::read_to_string(repo.join(".beads/.gitignore"))
+            .unwrap()
+            .contains("yoke-hooks-pending\n"));
         let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
-        assert_eq!(left.len(), 2, "the global hooks folder is untouched");
+        assert_eq!(left.len(), 3, "the global hooks folder is untouched");
+
+        // pre-push reads the refs on stdin: the original and bd's part (here, a
+        // line appended after the call) both get them.
+        let wrapper = hooks.join("pre-push");
+        let rest = d.path().join("rest");
+        let mut body = fs::read_to_string(&wrapper).unwrap();
+        body.push_str(&format!("cat > {}\n", sh_quote(rest.to_str().unwrap())));
+        fs::write(&wrapper, body).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&wrapper)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let refs = b"refs/heads/x 1 refs/heads/x 0\n";
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        for f in [&pushed, &rest] {
+            assert_eq!(fs::read(f).unwrap(), refs, "{}", f.display());
+        }
+
         assert_eq!(
             fs::read_to_string(&review).unwrap(),
             "#!/bin/sh\necho \"review $1\"\n"
         );
+        // An original that's gone no longer runs, and doesn't block the hook.
+        fs::remove_file(&review).unwrap();
+        let ran = std::process::Command::new("/bin/sh")
+            .arg(hooks.join("post-commit"))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
     }
 
     #[test]
