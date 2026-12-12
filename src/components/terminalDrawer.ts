@@ -186,7 +186,9 @@ const QUIET_MS = 300;
 async function atPrompt(tab: Tab) {
   const until = Date.now() + PROMPT_WAIT_MS;
   // A tab that never got on screen never starts: the one deadline covers that wait too.
-  await Promise.race([tab.started, new Promise((r) => setTimeout(r, PROMPT_WAIT_MS))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([tab.started, new Promise((r) => (timer = setTimeout(r, PROMPT_WAIT_MS)))]);
+  clearTimeout(timer);
   while (Date.now() < until && !tab.ended && drawer.tabs.includes(tab)) {
     if (tab.term.modes.bracketedPasteMode) return;
     if (tab.lastOutput && Date.now() - tab.lastOutput >= QUIET_MS) return;
