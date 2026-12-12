@@ -90,20 +90,24 @@ const LEAKS = [
   [/(?=[A-Za-z0-9+/_]*\d)(?=[A-Za-z0-9+/_]*[a-z])(?=[A-Za-z0-9+/_]*[A-Z])[A-Za-z0-9+/_]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
-  // Bead ids are already public in commit subjects; this keeps them out of the prose. An id with a digit
-  // or a child number is caught; one of letters only (yoke-dqq) reads as a word and is left to the prompt.
-  [/\b(yoke|bd)-([a-z0-9]{2,5}\.\d+|(?=[a-z]*\d)[a-z0-9]{2,5})\b/i, "a bead id"],
+  [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
-export function leak(entry) {
+// Bead ids look like words (yoke-dqq, yoke-app), so the screen holds an entry only for an id that appears
+// in its own batch's commit text, which is the only place the model could have read one.
+const BEAD_ID = /\b(?:yoke|bd)-[a-z0-9]{2,5}(?:\.\d+)*\b/gi;
+export const beadIds = (batch) => new Set(batch.flatMap((c) => `${c.subject}\n${c.body}`.match(BEAD_ID) ?? []).map((id) => id.toLowerCase()));
+export function leak(entry, ids = new Set()) {
   const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
-  return LEAKS.find(([re]) => re.test(text))?.[1] ?? null;
+  const found = LEAKS.find(([re]) => re.test(text))?.[1];
+  if (found) return found;
+  return (text.match(BEAD_ID) ?? []).some((id) => ids.has(id.toLowerCase())) ? "a bead id" : null;
 }
 
 // The model's reply as entries for yoke.is and commits it judged not user-facing. A reply item that
 // matches no commit in the batch is dropped, so that commit is tried again on the next run.
 export function partition(text, batch) {
   const arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-  const entries = [], skipped = [], held = [];
+  const entries = [], skipped = [], held = [], ids = beadIds(batch);
   for (const e of Array.isArray(arr) ? arr : []) {
     if (!e || typeof e.commit !== "string" || !e.commit) continue;
     const id = e.commit.trim().toLowerCase();
@@ -116,7 +120,7 @@ export function partition(text, batch) {
       changeType: ["feature", "enhancement", "bug_fix"].includes(e.changeType) ? e.changeType : "enhancement",
       categories: (Array.isArray(e.categories) ? e.categories : []).filter((s) => CATEGORIES.includes(s)).slice(0, 3),
     };
-    const why = leak(entry);
+    const why = leak(entry, ids);
     if (why) { held.push({ sha: c.sha, why }); continue; }
     entries.push(entry);
   }
@@ -139,6 +143,8 @@ export async function callApi(batch, { fetch: f = fetch, wait = sleep, key = pro
         signal: AbortSignal.timeout(120_000),
       });
     } catch (err) {
+      // fetch reports a network failure as a TypeError; a bad header value is one too, and is retried
+      // twice before it fails, which costs time but no tokens.
       const dropped = err instanceof TypeError || err?.name === "TimeoutError" || err?.name === "AbortError";
       if (!dropped || attempt >= 3) throw err;
       await wait(15_000 * attempt);
