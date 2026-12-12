@@ -33,13 +33,14 @@ describe("what's new", () => {
     expect(whatsNewModal()).toBeNull();
   });
 
-  it("shows the notes after an update, and Got it records the version as seen", async () => {
+  it("shows the notes after an update, and its X records the version as seen", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
     const modal = whatsNewModal()!;
     expect(modal.querySelector("h2")?.textContent).toBe("What's new in Yoke v0.2.0");
     expect(modal.querySelector("li strong")?.textContent).toBe("Faster.");
-    [...modal.querySelectorAll("button")].find((b) => b.textContent === "Got it")!.click();
+    expect([...modal.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
+    modal.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(whatsNewModal()).toBeNull();
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });

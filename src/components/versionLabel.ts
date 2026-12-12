@@ -6,6 +6,7 @@ import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { markdown } from "./markdownView";
+import { closeX } from "./closeX";
 import { helpLink } from "./helpCard";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
@@ -91,9 +92,9 @@ export function whatsNewModal(): HTMLElement | null {
     h(
       "div",
       { class: "whats-new", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
+      closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
       h("div", { class: "notes" }, ...markdown(w.notes)),
-      h("div", { class: "actions" }, button("Got it", closeWhatsNew, "btn primary")),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());

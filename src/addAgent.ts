@@ -67,16 +67,16 @@ export function aliasFor(c: PlowChat, taken: Iterable<string>): string {
   return deriveAlias(c.kind === "own_line" ? "me" : c.name, taken);
 }
 
-/** One plain sentence for a list with nothing to pick, saying what to do next; null when there are chats. */
+/** One plain sentence for a list with nothing to pick (a `command` is backquoted), saying what to do next; null when there are chats. */
 export function listProblem(list: ChatList | { state: "error"; message: string }): string | null {
   switch (list.state) {
     case "ready":
       if (!list.chats.length) return "Your Plow agent isn't in any chats yet: add it to a chat with the agent you want, such as Grok, then click Try again.";
       return list.chats.some((c) => c.kind === "agent") ? null : "None of your Plow chats has another agent in it yet: add one, such as Grok, to a chat with your Plow agent, then click Try again.";
     case "no_plow":
-      return "Plow isn't installed on this Mac: install it, run plow setup in Terminal, then click Try again.";
+      return "Plow isn't installed on this Mac: install it, run `plow setup` in Terminal, then click Try again.";
     case "signed_out":
-      return "Plow isn't signed in on this Mac: run plow setup in Terminal, or set Plow home in Settings to your agent's folder, then click Try again.";
+      return "Plow isn't signed in on this Mac: run `plow setup` in Terminal, or set Plow home in Settings to your agent's folder, then click Try again.";
     case "error":
       return `Yoke couldn't load your Plow chats (${list.message}): click Try again, or enter a chat ID manually.`;
   }

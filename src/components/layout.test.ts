@@ -182,10 +182,16 @@ describe("toolbar", () => {
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
     expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Invite people");
+    expect(d.textContent).not.toContain("single-use link");
+    // An X in the corner closes it; there is no Done footer.
+    expect(withText(d, "Done")).toBeUndefined();
+    expect(d.querySelector("[role=dialog] > .dialog-x")!.getAttribute("aria-label")).toBe("Close");
     await flush();
     expect(call).toHaveBeenCalledWith("room_view", { id: "p" });
     const { chatView } = await import("./chatView");
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
+    d.querySelector<HTMLElement>(".dialog-x")!.click();
+    expect(dialogOverlay()).toBeNull();
   });
 
   /** Add agent, with Advanced's chat picker open unless `chats` is false. */
