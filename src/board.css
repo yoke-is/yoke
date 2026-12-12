@@ -93,9 +93,9 @@
 .board-view .drawer .comment p { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
-/* Priority pill (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
+/* Priority badge (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 .board-view .prio {
-  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 999px; white-space: nowrap;
+  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 4px; white-space: nowrap;
   font: 600 10.5px/1 system-ui, sans-serif; color: #fff; background: var(--pc); border: 1px solid var(--pc);
 }
 .board-view .prio.outline { background: #fff; color: var(--b-muted); border-color: #cfccc4; }

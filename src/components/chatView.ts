@@ -10,9 +10,10 @@ import { retireText } from "../autoRetire";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
+import { terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
-import { linkedText, markdown } from "./markdownView";
+import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -45,7 +46,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p), terminalDrawer(p));
 }
 
 function scroller(id: string) {
@@ -89,7 +90,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text))),
+      ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
       mine ? copyButton(() => t.text, "Copy message") : null,
     ),
   );
