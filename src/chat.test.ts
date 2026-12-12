@@ -93,7 +93,7 @@ describe("sendMessage to Grok", () => {
   it("asks xAI with the thread's earlier turns and shows the answer from Grok, never touching Plow", async () => {
     const { chat, sendMessage } = await import("./chat");
     const p = { id: "g", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
-    (app.state as { projects: unknown[] }).projects = [p];
+    Object.assign(app.state, { projects: [p], status: new Map() });
     chat.bots = { aliases: { grok: "xai" }, plow_home: null };
     chat.threads.set("g", [
       { type: "sent", id: "m1", at: 1, text: "plan it", to: "g", label: "Concierge" },
