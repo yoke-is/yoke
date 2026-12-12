@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -236,5 +236,36 @@ describe("answers marked as room conversation", () => {
     expect([...roomConversationKeys(events, HOST)]).toEqual(["reply|m|b.md"]);
     // The guest's own view counts the answer to their message, not the host's.
     expect([...roomConversationKeys(events, guest)]).toEqual(["reply|g|g.md"]);
+  });
+});
+
+describe("notFiled", () => {
+  const ask = "Make the board load faster on big projects";
+  const answered = (text: string, ...replies: string[]): ChatEvent[] => [
+    { type: "sent", id: "m", at: 1, text, to: "Y", label: "AD" },
+    ...replies.map((r, i): ChatEvent => ({ type: "reply", id: "m", at: 2 + i, file: `m.${i}.md`, seq: null, is_final: i === replies.length - 1, text: r })),
+  ];
+  const check = (events: ChatEvent[], known: string[] = ["yoke-7k2"]) => notFiled(turns(events)[0], known);
+
+  it("flags an answered ask whose replies name no bead", () => {
+    expect(check(answered(ask, "Looking into it.", "Done: the board now pages."))).toBe(true);
+  });
+  it("is satisfied by any reply naming a bead, known or new", () => {
+    expect(check(answered(ask, "Filed as yoke-7k2."))).toBe(false);
+    expect(check(answered(ask, "On it, yoke-9zz.", "Done."))).toBe(false);
+    expect(check(answered(ask, "Filed yoke-abc.1."), [])).toBe(false);
+  });
+  it("waits for the answer", () => {
+    expect(check([answered(ask, "Looking into it.")[0], { type: "reply", id: "m", at: 2, file: "m.1.md", seq: 1, is_final: false, text: "Looking." }])).toBe(false);
+  });
+  it("skips questions, short messages, bare approvals and room conversation", () => {
+    for (const text of ["What is left on the board today?", "fix the build", "Yes, do it please", "ok go ahead with that", "Thanks, that looks great!"]) {
+      expect(check(answered(text, "Sure.")), text).toBe(false);
+    }
+    expect(check(answered(ask, `${ROOM_MARKER}\nNot for me.`))).toBe(false);
+  });
+  it("skips bot exchanges", () => {
+    const t = turns([{ type: "bot", id: "b", at: 1, alias: "grok", role: "me", from: "", text: ask }])[0];
+    expect(notFiled(t, [])).toBe(false);
   });
 });
