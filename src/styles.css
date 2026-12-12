@@ -173,3 +173,8 @@ button.link { text-decoration: underline; font-weight: 500; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }
 .setup-mark { text-align: center; }
+.report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
+.report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report .status.error { color: var(--danger); }
+.report .status .link { padding: 0; font: inherit; text-decoration: underline; }

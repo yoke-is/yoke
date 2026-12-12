@@ -9,6 +9,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
+pub mod report;
 pub mod room;
 pub mod rooms;
 pub mod seal;
@@ -468,6 +469,7 @@ async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: Strin
 }
 
 pub fn run() {
+    report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
@@ -534,6 +536,8 @@ pub fn run() {
             set_tool_path,
             set_auto_update,
             updater::app_version,
+            report::report_preview,
+            report::report_send,
             updater::update_schedule,
             updater::update_check,
             updater::update_restart,
