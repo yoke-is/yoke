@@ -135,14 +135,11 @@ impl Store {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `~/Library/Application Support/is.yoke.app`.
+    /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
     /// App support, or `YOKE_DATA_DIR` when set, so a second instance (a guest
     /// beside a host on one Mac) keeps its own projects, threads and rooms.
     pub fn default_dir() -> PathBuf {
-        match std::env::var_os("YOKE_DATA_DIR").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => home().join("Library/Application Support/is.yoke.app"),
-        }
+        data_dir(std::env::var_os("YOKE_DATA_DIR"), tauri::is_dev(), &home())
     }
 
     pub fn dir(&self) -> &Path {
@@ -292,6 +289,16 @@ pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
 }
 
+/// A dev build gets `is.yoke.app.dev`, so a debug binary never reads or acts on
+/// the installed app's projects, threads and rooms.
+fn data_dir(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathBuf {
+    match chosen.filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None if dev => home.join("Library/Application Support/is.yoke.app.dev"),
+        None => home.join("Library/Application Support/is.yoke.app"),
+    }
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -352,6 +359,30 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_build_keeps_its_data_apart_from_the_released_app() {
+        let home = Path::new("/Users/someone");
+        let release = data_dir(None, false, home);
+        assert_eq!(
+            release,
+            home.join("Library/Application Support/is.yoke.app")
+        );
+        assert_eq!(
+            data_dir(None, true, home),
+            home.join("Library/Application Support/is.yoke.app.dev")
+        );
+        let chosen = Some(std::ffi::OsString::from("/tmp/guest"));
+        assert_eq!(
+            data_dir(chosen.clone(), true, home),
+            PathBuf::from("/tmp/guest")
+        );
+        assert_eq!(data_dir(chosen, false, home), PathBuf::from("/tmp/guest"));
+        assert_eq!(
+            data_dir(Some("".into()), true, home),
+            home.join("Library/Application Support/is.yoke.app.dev")
+        );
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();

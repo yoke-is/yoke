@@ -51,6 +51,8 @@ Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app
 creates projects from an optional `seed.json` there, or else from the kitchens running
 on this Mac. It reaches agents only through the `kitchen`, `bd` and `ssh` commands
 already on your Mac; it holds no API keys.
+A dev build (`cargo tauri dev`, `target/debug/yoke`) uses `is.yoke.app.dev/` instead,
+so it never touches the installed app's data; `YOKE_DATA_DIR` overrides either.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 `cd src-tauri && cargo build --features dev-tools`. Then, to check the kitchen bridge end to end,
