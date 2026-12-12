@@ -19,7 +19,9 @@ export interface VoiceStatus {
 export type VoiceEvent =
   | { type: "level"; rms: number }
   | { type: "speaking"; speaking: boolean }
-  | { type: "partial"; text: string }
+  /** `voice`: how the segment scored against the owner's voiceprint; absent when there is none
+   *  or the segment was too short to judge. */
+  | { type: "partial"; text: string; voice?: VoiceMatch }
   /** The words of the stretch still being spoken, so far; replaced by the next interim or partial. */
   | { type: "interim"; text: string }
   | { type: "speech-end" }
@@ -31,6 +33,11 @@ export type VoiceEvent =
   | { type: "paused"; reason: "lock" | "sleep" }
   /** The Mac woke or unlocked: Speak resumes if Yoke's window is in front and nothing's locked. */
   | { type: "resumed"; reason: "wake" | "unlock" };
+
+export interface VoiceMatch {
+  score: number;
+  matched: boolean;
+}
 
 export interface VoiceError {
   kind: string;

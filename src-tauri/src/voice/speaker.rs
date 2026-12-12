@@ -39,7 +39,7 @@ pub const MIN_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize;
 /// Scored at most this much of a segment (its end), which bounds the work on a long segment.
 const MAX_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize * 6;
 
-/// Speech needed for a voiceprint, and the most a recording waits for it.
+/// Speech needed for a voiceprint.
 pub const ENROLL_SPEECH_SAMPLES: usize = SAMPLE_RATE as usize * 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

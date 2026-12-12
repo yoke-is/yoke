@@ -704,6 +704,85 @@ describe('spoken "send it"', () => {
   });
 });
 
+describe("only the owner's voice (speaker check)", () => {
+  const other = { score: 0.12, matched: false };
+  const owner = { score: 0.71, matched: true };
+
+  it("holds words that aren't the owner's voice: never in the draft, never sent", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Let's move all this stuff away from the door.", voice: other });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("");
+    expect(c.view().countdown).toBeNull();
+    expect(c.view().held).toEqual({ text: "Let's move all this stuff away from the door.", count: 1 });
+    expect(fb.logged).toContain('held-not-you {"words":9,"score":12}');
+  });
+
+  it("sends the owner's words and holds the room's, spoken in one stretch", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Please rerun the failing test on main.", voice: owner });
+    fb.emit({ type: "partial", text: "Did you feed the dog this morning?", voice: other });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual(["Please rerun the failing test on main."]);
+    expect(c.view().held?.count).toBe(1);
+  });
+
+  it("passes words too short to judge to the usual rules", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the fix now please." });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual(["Ship the fix now please."]);
+    expect(c.view().held).toBeNull();
+  });
+
+  it("It was me moves the latest held words into the box, where they wait for Send", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Bye, see you at five then.", voice: other });
+    fb.emit({ type: "partial", text: "Add a retry to the relay client.", voice: other });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().held).toEqual({ text: "Add a retry to the relay client.", count: 2 });
+    c.claimHeld();
+    expect(c.view().draft).toBe("Add a retry to the relay client.");
+    expect(c.view().held).toBeNull();
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Add a retry to the relay client."]);
+    expect(fb.logged).toContain("held-claimed");
+  });
+
+  it("Dismiss clears the notice; changing mode does too", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "partial", text: "Bye, five.", voice: other });
+    expect(c.view().held).not.toBeNull();
+    c.dismissHeld();
+    expect(c.view().held).toBeNull();
+    fb.emit({ type: "partial", text: "Bye, five.", voice: other });
+    expect(c.view().held).not.toBeNull();
+    c.setMode("send");
+    expect(c.view().held).toBeNull();
+  });
+
+  it("Push to talk takes every voice: holding the key says who is talking", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Is the build green on main?", voice: other });
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "Is the build green on main?" });
+    await flush();
+    await flush();
+    expect(sent).toEqual(["Is the build green on main?"]);
+    expect(c.view().held).toBeNull();
+  });
+});
+
 describe("Push to talk", () => {
   it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
     const { c, fb, sent } = await setup("ptt");
