@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Tests for scripts/stop-cargo-check.sh, the Claude Code Stop hook that runs cargo check
+# when the branch changed Rust code. A stub cargo on PATH stands in for the real one, and
+# a throwaway repo with an origin/main ref stands in for a worktree.
+# Run: bash scripts/tests/stop-cargo-check.test.sh
+set -uo pipefail
+hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
+printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
+chmod +x "$tmp/bin/cargo"
+# A PATH with git but no jq, to show the hook doesn't need it.
+mkdir -p "$tmp/nojq"; for t in git grep cat bash tail; do ln -s "$(command -v $t)" "$tmp/nojq/$t"; done
+r="$tmp/repo"; g() { git -C "$r" -c user.name=t -c user.email=t@t "$@"; }
+g init -q; echo 'fn main() {}' > "$r/src-tauri/src/main.rs"; echo '{}' > "$r/src-tauri/tauri.conf.json"
+g add -A; g commit -qm init; g update-ref refs/remotes/origin/main HEAD
+
+failures=0
+run() { # json [PATH] -> hook exit status
+  rm -f "$tmp/calls"
+  printf '%s' "$1" | PATH="${2:-$tmp/bin:$PATH}" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
+}
+called() { [ -e "$tmp/calls" ] && echo checked || echo skipped; }
+expect() { # name want got
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; failures=$((failures + 1)); fi
+}
+reset() { rm -f "$r/.git/stop-cargo-check.ok"; g checkout -q main 2>/dev/null || g checkout -q master; g reset -q --hard "$(git -C "$r" rev-parse origin/main)"; g clean -qfd; rm -f "$tmp/fail"; }
+
+run '{}'; expect "nothing changed: stops without checking" "0 skipped" "$? $(called)"
+
+echo '// edit' >> "$r/src-tauri/src/main.rs"
+run '{}'; expect "uncommitted Rust change that checks clean stops" "0 checked" "$? $(called)"
+expect "check runs in src-tauri with the features CI's test job passes" "$r/src-tauri check --quiet --features dev-tools,update-e2e" "$(cat "$tmp/calls")"
+
+run '{}'; expect "same state after a pass is not checked again" "0 skipped" "$? $(called)"
+echo '// more' >> "$r/src-tauri/src/main.rs"
+run '{}'; expect "a further Rust edit is checked again" "0 checked" "$? $(called)"
+
+g commit -qam rust
+run '{}'; expect "committing checked work doesn't build again" "0 skipped" "$? $(called)"
+rm -f "$r/.git/stop-cargo-check.ok"
+run '{}'; expect "committed Rust change is still checked" "0 checked" "$? $(called)"
+
+reset; echo 'fn x() {}' > "$r/src-tauri/src/new.rs"
+run '{}'; expect "untracked new .rs file is checked" "0 checked" "$? $(called)"
+echo '// edit' >> "$r/src-tauri/src/new.rs"
+run '{}'; expect "editing that untracked file after a pass is checked again" "0 checked" "$? $(called)"
+mv "$r/src-tauri/src/new.rs" "$r/src-tauri/src/moved.rs"
+run '{}'; expect "renaming that untracked file is checked again" "0 checked" "$? $(called)"
+
+reset; echo '{"a":1}' > "$r/src-tauri/tauri.conf.json"
+run '{}'; expect "non-Rust change under src-tauri is skipped" "0 skipped" "$? $(called)"
+
+reset; echo x > "$r/README.md"
+run '{}'; expect "change outside src-tauri is skipped" "0 skipped" "$? $(called)"
+
+reset; echo '// edit' >> "$r/src-tauri/src/main.rs"; touch "$tmp/fail"
+run '{"stop_hook_active":false}'; expect "failed check sends the agent back" 2 $?
+grep -q E0425 "$tmp/err"; expect "failure output reaches the agent" 0 $?
+run '{}'; expect "a failed state is checked again on the next turn" 2 $?
+run '{"stop_hook_active": true}'; expect "second stop after a failure is let through" 0 $?
+run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works without jq" 0 $?
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"
