@@ -368,6 +368,10 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
+        // A project on this Mac always gets its own kitchen, so its own sous.
+        if host == store::LOCAL {
+            return Ok(setup::open_named(b, folder.trim(), &name)?);
+        }
         Ok(b.store().add_project(
             &name,
             folder.trim(),
