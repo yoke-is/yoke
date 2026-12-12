@@ -16,9 +16,15 @@ async function read() {
   if (reading) return;
   reading = true;
   try {
-    cards = await call<KitchenCard[]>("kitchens_overview");
+    const next = await call<KitchenCard[]>("kitchens_overview");
+    // An unchanged read leaves the page as it is, keeping hover, focus and scroll.
+    const same = problem === null && JSON.stringify(next) === JSON.stringify(cards);
+    cards = next;
     problem = null;
+    if (same) return;
   } catch (e) {
+    // No old counts under a failed read: the view says it couldn't read them.
+    cards = null;
     problem = (e as UiError).message;
   } finally {
     reading = false;
@@ -31,6 +37,9 @@ async function read() {
 export function stopKitchens() {
   if (timer) clearInterval(timer);
   timer = null;
+  // Reopened, the view reads afresh instead of showing old counts.
+  cards = null;
+  problem = null;
 }
 
 function open(c: KitchenCard) {
@@ -43,13 +52,13 @@ function open(c: KitchenCard) {
 function cardView(c: KitchenCard): HTMLElement {
   const w = cardWords(c);
   const body = [
-    h("div", { class: "k-head" }, h("span", { class: `k-dot ${w.tone}`, "aria-hidden": "true" }), h("strong", {}, w.title), c.concierge ? h("span", { class: "k-tag" }, "Concierge kitchen") : null),
-    h("p", { class: "k-place" }, w.place),
-    h("p", { class: `k-state ${w.tone}` }, w.state),
-    w.agents ? h("p", {}, w.agents) : null,
-    w.reports ? h("p", { class: c.unread ? "k-unread" : "" }, w.reports) : null,
+    h("span", { class: "k-head" }, h("span", { class: `k-dot ${w.tone}`, "aria-hidden": "true" }), h("strong", {}, w.title), c.concierge ? h("span", { class: "k-tag" }, "Concierge kitchen") : null),
+    h("span", { class: "k-place" }, w.place),
+    h("span", { class: `k-state ${w.tone}` }, w.state),
+    w.agents ? h("span", {}, w.agents) : null,
+    w.reports ? h("span", { class: c.unread ? "k-unread" : "" }, w.reports) : null,
     // Only the reason a host is out of reach, in the app's words; never a raw error.
-    c.reach === "unreachable" && c.problem ? h("p", { class: "k-problem" }, problemDetail(c.host, c.problem)) : null,
+    c.reach === "unreachable" && c.problem ? h("span", { class: "k-problem" }, problemDetail(c.host, c.problem)) : null,
   ];
   if (!c.projects.length) return h("li", { class: "k-card" }, ...body);
   return h("li", {}, withContext(button(body, () => open(c), "k-card"), controlContext(`Open ${w.title}`)));
@@ -69,7 +78,6 @@ export function kitchensView(): HTMLElement {
     { class: "kitchens" },
     h("div", { class: "k-top" }, h("h2", {}, "Kitchens"), button("Done", () => (stopKitchens(), setMode({ kind: "view" })), "btn")),
     h("p", { class: "muted" }, "Each project's Concierge and agents. The Concierge kitchen hands work to the others."),
-    cards !== null && problem ? h("p", { class: "error" }, `Last read failed: ${problem}`) : null,
     list,
   );
 }
