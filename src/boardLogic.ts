@@ -1,4 +1,4 @@
-// Pure board logic: beads → epics row + four columns. No DOM, no Tauri.
+// Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
 
 export interface Dep {
   depends_on_id: string;
@@ -73,7 +73,19 @@ export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
   return "Blocked";
 }
 
-export type Segment = "done" | "working" | "blocked" | "todo";
+/** Each column's colour: a task card's status dot and an epic's strip share it. */
+export const STATUS_COLOR: Record<Column, string> = {
+  backlog: "var(--idle, #a8a69f)",
+  blocked: "var(--bad, #a61b1b)",
+  in_progress: "var(--ok, #2f9e5b)",
+  done: "var(--ink, #15140f)",
+};
+
+/** One group per column, in board order: a bar per child task in that column. */
+export interface StripGroup {
+  column: Column;
+  bars: number;
+}
 
 export interface EpicSummary {
   epic: Bead;
@@ -81,8 +93,8 @@ export interface EpicSummary {
   done: number;
   working: number;
   blocked: number;
-  /** One per child: done first, then working, blocked, the rest. */
-  segments: Segment[];
+  /** A mini board: every column, even an empty one, so the picture keeps its shape. */
+  strip: StripGroup[];
   line: string;
 }
 
@@ -90,18 +102,11 @@ export function isEpic(b: Bead): boolean {
   return b.issue_type === "epic";
 }
 
-const SEG_ORDER: Segment[] = ["done", "working", "blocked", "todo"];
-
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
-  const kids = all.filter((b) => b.parent === epic.id);
-  const segs: Segment[] = kids.map((k) => {
-    const c = columnOf(k, byId);
-    return c === "done" ? "done" : c === "in_progress" ? "working" : c === "blocked" ? "blocked" : "todo";
-  });
-  segs.sort((a, b) => SEG_ORDER.indexOf(a) - SEG_ORDER.indexOf(b));
-  const count = (s: Segment) => segs.filter((x) => x === s).length;
-  const s = { total: kids.length, done: count("done"), working: count("working"), blocked: count("blocked") };
-  return { epic, ...s, segments: segs, line: epicLine(s) };
+  const cols = all.filter((b) => b.parent === epic.id).map((k) => columnOf(k, byId));
+  const count = (c: Column) => cols.filter((x) => x === c).length;
+  const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
+  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s) };
 }
 
 /** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
@@ -132,7 +137,7 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics across the top (open ones, plus a closed one while it is the filter),
+ * Epics down the left (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
  * epic's children.
  */

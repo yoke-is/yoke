@@ -181,7 +181,15 @@ button.link { text-decoration: underline; font-weight: 500; }
 .banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
 
 /* Agents panel (chat view only) */
-.panel { border-left: 1px solid var(--rule); padding: 18px 16px; overflow: auto; }
+/* When the list runs past the bottom, a shade there says there is more. The white cover scrolls
+   with the content and hides the shade once the end of the list is in view. */
+.panel {
+  border-left: 1px solid var(--rule); padding: 18px 16px; overflow: auto;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 40px no-repeat local,
+    linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.14)) bottom / 100% 20px no-repeat scroll,
+    var(--white);
+}
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 .agents { list-style: none; margin: 0; padding: 0; }
 .agent { display: grid; grid-template-columns: 10px 1fr; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
