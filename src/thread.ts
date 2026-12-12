@@ -23,7 +23,9 @@ export type ChatEvent =
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
-  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author };
+  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
+  /** The human cancelled message `id` before it was answered. */
+  | { type: "cancelled"; id: string; at: number };
 
 export interface ReplyPart {
   at: number;
@@ -54,6 +56,8 @@ export interface Turn {
   author: Author;
   /** The Concierge posted it unasked: `text` is empty and its one reply is the message. */
   posted?: boolean;
+  /** Cancelled by the human before an answer came. */
+  cancelled?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -77,7 +81,7 @@ export function authorName(a: Author): string {
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
   for (const t of all) {
     if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
+    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
   }
   return null;
 }
@@ -111,6 +115,11 @@ export function turns(events: ChatEvent[]): Turn[] {
       byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
+    if (e.type === "cancelled") {
+      const c = byId.get(e.id);
+      if (c) c.cancelled = true;
+      continue;
+    }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
@@ -124,8 +133,9 @@ export function turns(events: ChatEvent[]): Turn[] {
   return out;
 }
 
-export function waitState(t: Turn, now: number): "answered" | "working" | "slow" {
+export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
+  if (t.cancelled) return "cancelled";
   return now - t.at >= SLOW_MS ? "slow" : "working";
 }
 
@@ -272,6 +282,7 @@ function eventKey(e: ChatEvent): string {
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
+  if (e.type === "cancelled") return `cancelled|${e.id}`;
   return `sent|${e.id}`;
 }
 

@@ -158,6 +158,83 @@ pub fn chat_list(b: &KitchenBridge) -> Result<ChatList> {
     }
 }
 
+/// Start a chat on this Mac's agent line with `handle` (a number or an email),
+/// texting it `text`. Starting again with the same handle reaches the same
+/// chat without a second text.
+pub fn start_chat(b: &KitchenBridge, handle: &str, text: &str) -> Result<Started> {
+    let home = load(b.store())?.plow_home;
+    let started = plow(b, home)?.start(handle, text)?;
+    // The handle stays out of the log: a report carries the log's last lines.
+    eprintln!(
+        "yoke: started a Plow chat {} ({})",
+        started.chat.uid,
+        if started.created { "new" } else { "existing" }
+    );
+    Ok(started)
+}
+
+/// A number in E.164 (`+14155550100`; spaces, dashes, dots and brackets are
+/// dropped) or an iMessage email (lowercased); anything else is refused.
+pub fn normalize_handle(handle: &str) -> Result<String> {
+    let h = handle.trim();
+    if h.contains('@') {
+        let e = h.to_ascii_lowercase();
+        let ok = match e.split_once('@') {
+            Some((user, domain)) => {
+                !user.is_empty()
+                    && !user.starts_with('-')
+                    && domain.contains('.')
+                    && !domain.starts_with('.')
+                    && !domain.ends_with('.')
+                    && !domain.contains('@')
+                    && e.len() <= 254
+                    && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+            }
+            None => false,
+        };
+        return if ok {
+            Ok(e)
+        } else {
+            Err(BridgeError::Invalid(format!(
+                "that isn't an email address: {h:?}"
+            )))
+        };
+    }
+    let n: String = h
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
+        .collect();
+    let digits = n.strip_prefix('+').unwrap_or("");
+    if (8..=15).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.chars().all(|c| c.is_ascii_digit())
+    {
+        Ok(n)
+    } else {
+        Err(BridgeError::Invalid(
+            "a number needs its country code, like +1 415 555 0100".into(),
+        ))
+    }
+}
+
+/// The idempotency key for starting a chat with `handle`: the same for the
+/// same handle, so a retry or a second Add never texts twice, and short,
+/// plain and different for different handles (its SHA-256, in hex).
+fn start_key(handle: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(handle.as_bytes());
+    let hex: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("yoke-add-{hex}")
+}
+
+/// What starting a chat came to: the chat as Add agent lists it, and whether
+/// it is new or one these people already had with this line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Started {
+    pub chat: PlowChat,
+    pub created: bool,
+}
+
 /// One chat Add agent offers: its name, who is in it, and its uid to save.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlowChat {
@@ -375,6 +452,41 @@ impl Plow {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    /// `plow chat create` with one member; the text goes on stdin.
+    pub fn start(&self, handle: &str, text: &str) -> Result<Started> {
+        let handle = normalize_handle(handle)?;
+        if text.trim().is_empty() {
+            return Err(BridgeError::Invalid("empty message".into()));
+        }
+        let key = start_key(&handle);
+        let (code, v) = self.call(
+            &[
+                "chat",
+                "create",
+                "--member",
+                &handle,
+                "--idempotency-key",
+                &key,
+                "-",
+            ],
+            Some(text),
+        )?;
+        if code == Some(OUTCOME_UNKNOWN) {
+            return Err(BridgeError::Failed(
+                "Plow lost its answer, so Yoke can't tell whether the chat started: try again (it won't text twice)".into(),
+            ));
+        }
+        let chat = v.get("chat").cloned().unwrap_or(Value::Null);
+        let chat = plow_chats(&serde_json::json!({ "chats": [chat] }))
+            .pop()
+            .ok_or_else(|| BridgeError::Parse("plow chat create: no chat in its answer".into()))?;
+        Ok(Started {
+            chat,
+            // Unsaid, it isn't claimed as a new chat.
+            created: v.get("created").and_then(Value::as_bool).unwrap_or(false),
+        })
     }
 
     /// Uid of the newest message in `chat`, if any.
@@ -638,6 +750,10 @@ case "$2" in
     cat > '{stdin_log}'
     if [ {send_exit} -ne 0 ]; then echo '{{"error":{{"code":"outcome_unknown","exit":5,"message":"lost"}}}}' >&2; exit {send_exit}; fi
     echo '{{"message":{{"uid":"msg_3","direction":"outbound","body":"hello grok"}}}}' ;;
+  create)
+    cat > '{stdin_log}'
+    if [ {send_exit} -ne 0 ]; then echo '{{"error":{{"code":"outcome_unknown","exit":5,"message":"lost"}}}}' >&2; exit {send_exit}; fi
+    echo '{{"chat":{{"uid":"cht_new1","display_name":"+14155550100","trusted":false,"participants":[{{"relationship":"self","type":"agent"}},{{"role":"owner","type":"person"}},{{"type":"agent","display_name":"Atlas"}}]}},"created":true}}' ;;
   read)
     if [ "$5" = 1 ]; then
       echo '{{"chat_uid":"{CHAT}","messages":[{{"uid":"msg_2","direction":"inbound","body":"old reply"}}],"next_before":"msg_2"}}'
@@ -686,6 +802,83 @@ esac
             fs::read_to_string(dir.path().join("stdin.log")).unwrap(),
             "hello grok; it's \"$HOME\" `x`\n"
         );
+    }
+
+    #[test]
+    fn starting_a_chat_texts_the_handle_once_with_a_key_named_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: Some("/tmp/plow-home".into()),
+        };
+        let started = plow
+            .start(" +1 (415) 555-0100 ", "Hi from Yoke; it's \"$HOME\"")
+            .unwrap();
+        assert!(started.created);
+        assert_eq!(started.chat.uid, "cht_new1");
+        assert_eq!(started.chat.kind, ChatKind::Agent);
+        assert_eq!(started.chat.name, "Atlas");
+        let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert_eq!(
+            log.trim_end(),
+            format!(
+                "PLOW_HOME=/tmp/plow-home|chat|create|--member|+14155550100|--idempotency-key|{}|-|",
+                start_key("+14155550100")
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("stdin.log")).unwrap(),
+            "Hi from Yoke; it's \"$HOME\""
+        );
+    }
+
+    #[test]
+    fn a_lost_start_is_an_error_that_says_trying_again_is_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let plow = Plow {
+            program: stub(dir.path(), 5),
+            home: None,
+        };
+        let e = plow
+            .start("agent@example.com", "hi")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("won't text twice"), "{e}");
+    }
+
+    #[test]
+    fn a_handle_is_a_number_with_its_country_code_or_an_email() {
+        assert_eq!(
+            normalize_handle("+44 20 7946 0958").unwrap(),
+            "+442079460958"
+        );
+        assert_eq!(
+            normalize_handle(" Atlas@Example.COM ").unwrap(),
+            "atlas@example.com"
+        );
+        for bad in [
+            "415 555 0100",
+            "+0123456789",
+            "+1",
+            "atlas@",
+            "@example.com",
+            "a b@example.com",
+            "atlas@example",
+            "+1 415 555 01OO",
+            "",
+        ] {
+            assert!(normalize_handle(bad).is_err(), "{bad:?}");
+        }
+        assert!(normalize_handle("-x@example.com").is_err());
+        assert_ne!(start_key("+14155550100"), start_key("atlas@example.com"));
+        assert_ne!(start_key("john.smith@x.com"), start_key("john-smith@x.com"));
+        assert_ne!(start_key("a@b.c.com"), start_key("a@b-c.com"));
+        assert_ne!(start_key("a_2e@x.com"), start_key("a.@x.com"));
+        assert_eq!(start_key("+14155550100"), start_key("+14155550100"));
+        assert_eq!(start_key("atlas@example.com").len(), "yoke-add-".len() + 32);
+        assert!(start_key("atlas@example.com")
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { linksIn, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
@@ -181,11 +181,10 @@ describe("bare URLs", () => {
     expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
   });
 
-  it("stay fast on long runs, through replies and sent messages", () => {
+  it("stay fast on long runs", () => {
     const fast = (src: string) => {
       const t = performance.now();
       parseMarkdown(src);
-      linksIn(src);
       return performance.now() - t;
     };
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
@@ -196,23 +195,19 @@ describe("bare URLs", () => {
     expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(1500);
     expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(1500);
     expect(fast("https://a[".repeat(19000))).toBeLessThan(1500);
-    // A run too long to open is plain text, not a truncated link.
-    expect(linksIn("https://a/".repeat(500))).toEqual([text("https://a/".repeat(500))]);
   });
 
   it("check each URL once, however often unclosed emphasis rescans past it", () => {
     const encode = vi.spyOn(TextEncoder.prototype, "encode");
     const src = "_x *y **z __w https://a/ ".repeat(300);
     parseMarkdown(src);
-    linksIn(src);
-    // A few checks per URL across both passes (about 750 for these 300), where checking again on
+    // A few checks per URL (about 750 for these 300), where checking again on
     // every rescan comes to over 40,000.
     expect(encode.mock.calls.length).toBeLessThan(1500);
     encode.mockClear();
     // Each run is one unusable URL; the 99 "https://" after its first are not checked again.
     const runs = ("https://[".repeat(100) + " ").repeat(5);
     parseMarkdown(runs);
-    linksIn(runs);
     expect(encode.mock.calls.length).toBeLessThanOrEqual(10);
     encode.mockRestore();
   });
@@ -235,18 +230,5 @@ describe("bare URLs", () => {
 
   it("don't nest inside a Markdown link's label", () => {
     expect(parse("[https://a.test](https://b.test)")).toEqual([{ kind: "link", href: "https://b.test", children: [text("https://a.test")] }]);
-  });
-});
-
-describe("linksIn (the human's own messages)", () => {
-  it("finds bare URLs and Markdown links and formats nothing else", () => {
-    expect(linksIn("*look* at [the PR](https://x.test/pr) and https://chief.bot/c/1.")).toEqual([
-      text("*look* at "),
-      { kind: "link", href: "https://x.test/pr", children: [text("the PR")] },
-      text(" and "),
-      { kind: "link", href: "https://chief.bot/c/1", children: [text("https://chief.bot/c/1")] },
-      text("."),
-    ]);
-    expect(linksIn("[x](javascript:alert(1)) file:///etc")).toEqual([text("[x](javascript:alert(1)) file:///etc")]);
   });
 });

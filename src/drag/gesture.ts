@@ -9,8 +9,7 @@ import { selectedProject, state } from "../app";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import { openPopover, type Popover } from "./popover";
-import { contextBlock, isDrag, mayStartDrag, pick, pressOnText, rectOf, startsAsk, type Point, type Rect } from "./selection";
-
+import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
 /** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
 export function collect(sel: Rect): YokeContext[] {
@@ -21,6 +20,47 @@ export function collect(sel: Rect): YokeContext[] {
     if (ctx) candidates.push({ rect: visibleRect(el), ctx });
   }
   return pick(candidates, sel);
+}
+
+/**
+ * Visible text under the box, for a box that covers no described element. A text node
+ * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
+ */
+function visibleText(sel: Rect): string {
+  const runs: { text: string; rects: Rect[] }[] = [];
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  // Each parent's visible box, or null when it is hidden or nowhere near the selection.
+  const clips = new Map<Element, Rect | null>();
+  const clipOf = (parent: Element): Rect | null => {
+    if (clips.has(parent)) return clips.get(parent)!;
+    const hidden = parent.closest(".yk-pop, .yk-box, .rail, [hidden]") || getComputedStyle(parent).visibility === "hidden";
+    const r = hidden ? null : visibleRect(parent);
+    const c = r && intersects(r, sel) ? r : null;
+    clips.set(parent, c);
+    return c;
+  };
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const parent = n.parentElement;
+    if (!parent || !n.textContent?.trim()) continue;
+    const c = clipOf(parent);
+    if (!c) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
+    runs.push({ text: n.textContent, rects });
+  }
+  return textUnder(runs, sel);
+}
+
+/** Tell the user the box held nothing to ask about, where they drew it, then clear it. */
+function nothingHere(box: HTMLElement) {
+  box.classList.add("empty");
+  box.removeAttribute("aria-hidden");
+  const note = h("span", { class: "yk-box-note", role: "status" });
+  box.append(note);
+  // A live region is read out when its text changes, not when it arrives with it.
+  setTimeout(() => (note.textContent = "Nothing here to ask about"), 0);
+  setTimeout(() => box.remove(), 1600);
 }
 
 function visibleRect(el: Element): Rect {
@@ -134,7 +174,10 @@ export function installDragToChat(): void {
         return;
       }
       document.body.append(kept);
-      const pop = openPopover(p, sel, contextBlock(collect(sel), where()), () => {
+      const items = collect(sel);
+      const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+      if (!picked.length) return nothingHere(kept);
+      const pop = openPopover(p, sel, contextBlock(picked, where()), () => {
         kept.remove();
         if (popover === pop) popover = null;
       });
