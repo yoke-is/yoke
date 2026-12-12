@@ -48,6 +48,8 @@ export const state = {
   joined: null as GuestView | null,
   /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
+  /** The room relay answered its last check; until then, Invite and Join stay hidden. */
+  relayUp: false,
   projects: [] as Project[],
   /** False until the first project list (or its error) arrives. */
   loaded: false,

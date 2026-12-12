@@ -1,7 +1,7 @@
 // The host's controls for a project's room: invite, admit, hold, approve.
 
 import { listen } from "@tauri-apps/api/event";
-import { call, render } from "./app";
+import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
@@ -80,6 +80,19 @@ async function invite(p: Project) {
 }
 
 /** The Room line of a project's facts: invite, members, Hold and held messages. */
+/** Check the relay at launch and hourly, and redraw when that changes what shows. */
+export function watchRelay(every = 60 * 60 * 1000) {
+  const check = async () => {
+    const up = await call<boolean>("relay_up").catch(() => false);
+    if (up !== state.relayUp) (state.relayUp = up), render();
+  };
+  void check();
+  setInterval(check, every);
+}
+
+/** The facts card's Room row, absent while the relay doesn't answer. */
+export const roomRow = (p: Project): HTMLElement[] => (state.relayUp ? [h("dt", {}, "Room"), roomFacts(p)] : []);
+
 export function roomFacts(p: Project): HTMLElement {
   const r = rooms.get(p.id);
   if (r === undefined) void load(p.id);

@@ -9,7 +9,7 @@ import { retireText } from "../autoRetire";
 import { elapsed, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
-import { roomFacts } from "../room";
+import { roomRow } from "../room";
 import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -197,8 +197,7 @@ function facts(p: Project): HTMLElement {
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
-      h("dt", {}, "Room"),
-      roomFacts(p),
+      ...roomRow(p),
     ),
     factsContext(p, label),
   );

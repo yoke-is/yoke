@@ -95,6 +95,12 @@ struct AppMode {
     room: Option<guest::GuestView>,
 }
 
+/// Whether the room relay answers; the window hides room controls until it does.
+#[tauri::command]
+async fn relay_up() -> bool {
+    tauri::async_runtime::spawn_blocking(|| relay::answers(&relay::base())).await.unwrap_or(false)
+}
+
 #[tauri::command]
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode { mode: g.mode(), room: g.view() }
@@ -519,6 +525,7 @@ pub fn run() {
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+            relay_up,
             list_projects,
             add_project,
             rename_project,

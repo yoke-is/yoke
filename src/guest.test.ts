@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map() } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const setup = vi.hoisted(() => ({ startSetup: vi.fn(), roleAtSetup: "", SETUP_PENDING: "yoke.setupPending" }));
@@ -32,6 +32,20 @@ describe("welcome", () => {
     first.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
     const again = welcome(() => {});
     expect(again.querySelector<HTMLInputElement>("input[name=name]")!.value).toBe("Sam");
+  });
+});
+
+describe("welcome without the relay", () => {
+  it("offers only hosting on this Mac while the relay doesn't answer, and Join once it does", () => {
+    app.state.relayUp = false;
+    const down = welcome(() => {});
+    expect(down.textContent).not.toMatch(/Join|invite|room/i);
+    expect(down.querySelector("form")).toBeNull();
+    expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Host on this Mac"]);
+    app.state.relayUp = true;
+    const up = welcome(() => {});
+    expect(up.textContent).toContain("Join with a link");
+    expect(up.textContent).toContain("invite others");
   });
 });
 
