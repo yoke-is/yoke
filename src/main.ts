@@ -18,6 +18,7 @@ import { liveOverlay } from "./components/liveView";
 import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
+import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
@@ -53,6 +54,7 @@ function render() {
   if (state.mode.kind === "settings") {
     main = h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
+  else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)
     main = h(
       "main",
@@ -68,6 +70,7 @@ function render() {
   }
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board")) stopBoard();
+  if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
