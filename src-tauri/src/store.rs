@@ -235,6 +235,11 @@ impl Store {
         })
     }
 
+    /// What the human calls the project's Concierge; blank goes back to "Concierge".
+    pub fn set_chief(&self, id: &str, chief: &str) -> io::Result<Project> {
+        self.modify_project(id, |p| p.chief = chief.trim().to_string())
+    }
+
     /// Forget a project. Never touches its folder.
     pub fn remove_project(&self, id: &str) -> io::Result<()> {
         let _g = self.lock();
@@ -353,6 +358,17 @@ mod tests {
         assert_eq!(s.rename_project(&a.id, "Alpha 3", None).unwrap().subtitle, "the mic work");
         assert_eq!(s.rename_project(&a.id, "Alpha 3", Some(" ")).unwrap().subtitle, "");
         assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn set_chief_trims_persists_and_clears() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        assert_eq!(s.set_chief(&a.id, "  AD ").unwrap().chief, "AD");
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
+        assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
+        assert!(s.set_chief("nope", "AD").is_err());
     }
 
     #[test]

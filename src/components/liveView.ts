@@ -5,7 +5,7 @@
 
 import { call, refreshProject, render, state } from "../app";
 import { agents, refreshBrief } from "../agents";
-import { enterFailed, typedOutcome, type Typed, agentName, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
+import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
@@ -142,6 +142,7 @@ function paint() {
   if (!live) return;
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
+  live.title.className = `live-name ${a ? agentTone(a) : "idle"}`;
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", {}, agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id])));
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";

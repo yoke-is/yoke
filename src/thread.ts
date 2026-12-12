@@ -1,5 +1,6 @@
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
+import { conciergeName } from "./agentLogic";
 import { beadIdsIn, beadTokens } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -142,8 +143,9 @@ export type Target =
   /** `@grok…` with no such bot configured. */
   | { kind: "setup"; alias: string };
 
+/** The project's Concierge, as the thread labels it. */
 export function chiefLabel(p: Project): string {
-  return p.chief?.trim() || p.name;
+  return conciergeName(p);
 }
 
 function slug(name: string): string {
@@ -153,12 +155,16 @@ function slug(name: string): string {
     .replace(/^-|-$/g, "");
 }
 
-/** Every project's chief of staff, by its name (e.g. "AP") and its project's slug. */
-export function mentionables(projects: Project[]): Mentionable[] {
+/**
+ * Every project's Concierge, by its name (e.g. "AP", else "Concierge") and its
+ * project's slug. `here` comes first, so a name two projects share means here's.
+ */
+export function mentionables(projects: Project[], here?: Project): Mentionable[] {
   const out: Mentionable[] = [];
   const seen = new Set<string>();
-  for (const p of projects) {
-    for (const handle of [p.chief?.trim() ?? "", slug(p.name)]) {
+  const ordered = here ? [here, ...projects.filter((p) => p.id !== here.id)] : projects;
+  for (const p of ordered) {
+    for (const handle of [conciergeName(p), slug(p.name)]) {
       if (!handle || /\s/.test(handle) || seen.has(handle.toLowerCase())) continue;
       seen.add(handle.toLowerCase());
       out.push({ handle, project: p.id, label: chiefLabel(p) });
@@ -177,7 +183,7 @@ const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
  * the first @-mention of a chief of staff anywhere, else the thread's own.
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS): Target {
-  const known = mentionables(projects);
+  const known = mentionables(projects, here);
   const lead = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text)?.[1].toLowerCase();
   if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
     const bot = routeBot(text, bots);

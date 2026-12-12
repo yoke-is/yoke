@@ -4,7 +4,7 @@
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
-import type { AgentState, KitchenStatus, UiError } from "./logic";
+import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -30,6 +30,18 @@ export async function loadAliases() {
 export async function renameAgent(project: string, cook: string, alias: string): Promise<UiError | null> {
   try {
     agents.aliases = (await call<{ projects: Record<string, Record<string, string>> }>("set_agent_alias", { id: project, cook, alias })).projects;
+    render();
+    return null;
+  } catch (e) {
+    return e as UiError;
+  }
+}
+
+/** Name the project's Concierge everywhere; a blank name goes back to "Concierge". */
+export async function renameConcierge(project: string, name: string): Promise<UiError | null> {
+  try {
+    const p = await call<Project>("set_chief", { id: project, chief: name });
+    state.projects = state.projects.map((x) => (x.id === p.id ? p : x));
     render();
     return null;
   } catch (e) {

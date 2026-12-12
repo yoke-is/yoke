@@ -7,7 +7,10 @@ const app = {
   render: vi.fn(),
   showNotice: vi.fn(),
   refreshProject: vi.fn(),
-  statusWriter: (id: string) => (st: unknown) => published.push([id, st]),
+  statusWriter: (id: string) => (st: unknown) => {
+    published.push([id, st]);
+    app.state.status.set(id, st);
+  },
   state: { role: "host", projects: [] as { id: string; name?: string; kitchen: { host: string } }[], status: new Map() },
 };
 vi.mock("./app", () => app);
@@ -112,6 +115,8 @@ describe("status lights", () => {
   });
 
   it("a hung project doesn't hold back the others or get asked twice", async () => {
+    app.state.status.clear();
+    const _cmds = () => call.mock.calls.map((c) => c[0]);
     app.state.projects = [
       { id: "slow", kitchen: { host: "imac" } },
       { id: "fast", kitchen: { host: "local" } },
@@ -122,11 +127,12 @@ describe("status lights", () => {
       asked.push(a.id);
       if (a.id === "slow") return new Promise(() => {});
       n += 1;
-      return Promise.resolve(n === 1 ? [{ id: "x", title: "X", status: "open", issue_type: "task", priority: 2, labels: ["blocked"], parent: null, dependencies: [], description: "", assignee: null, created_at: null, updated_at: null, closed_at: null }] : []);
+      return Promise.resolve({ kitchen_id: "k", agents: n === 1 ? [{ name: "b", role: "eng", state: "idle", active: null, blocked: { reason: "login" } }] : [] });
     });
     const { ensureLights, lightOf } = await import("./statusLights");
     ensureLights();
-    await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("orange"));
+    await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("red"));
+    expect(_cmds()).toEqual(["kitchen_status", "kitchen_status"]);
     ensureLights();
     expect(asked).toEqual(["slow", "fast"]);
   });

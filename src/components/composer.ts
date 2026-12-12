@@ -24,11 +24,9 @@ interface Choice {
 function choicesFor(query: string): Choice[] {
   // A guest's messages all go to the room's sous; @-bots are the host's (D9).
   if (state.role === "guest") return [];
-  const kitchens = completions(query, mentionables(state.projects)).map((c) => ({
-    insert: `@${c.handle} `,
-    name: `@${c.handle}`,
-    detail: state.projects.find((x) => x.id === c.project)?.name ?? "",
-  }));
+  // Only this project's Concierge, by the one name it shows everywhere.
+  const here = current ? mentionables([current]).slice(0, 1) : [];
+  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: current?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
@@ -55,12 +53,18 @@ export function composer(p: Project): HTMLElement {
   shown = p;
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
+  else if (current.id === p.id && current !== p) label(built, (current = p));
   return built.wrap;
 }
 
 function take(b: Built, p: Project) {
   current = p;
   setDraft(b, drafts.get(p.id) ?? "");
+  label(b, p);
+}
+
+/** Who the box writes to, by the Concierge's name as it is now. */
+function label(b: Built, p: Project) {
   b.text.placeholder = `Message ${conciergeName(p)} — @ to ask another`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
