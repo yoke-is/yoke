@@ -1153,7 +1153,11 @@ async fn agent_type(
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
         agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
-        Ok(owners::retired(b.store(), &id, &cook)?)
+        // The cook is gone either way: a failed owner write mustn't say it isn't.
+        if let Err(e) = owners::retired(b.store(), &id, &cook) {
+            eprintln!("yoke: couldn't forget {cook}'s owner: {e}");
+        }
+        Ok(())
     })
     .await
 }
@@ -1177,8 +1181,11 @@ async fn agent_hire(
             &backend,
             account.as_deref(),
         )?;
+        // The cook is hired either way: a failed owner write mustn't say it wasn't.
         if hire == agents::Hire::Hired {
-            owners::hired(b.store(), &id, &name, owners::current(b))?;
+            if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
+                eprintln!("yoke: couldn't record {name}'s owner: {e}");
+            }
         }
         Ok(hire)
     })

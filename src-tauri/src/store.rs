@@ -171,7 +171,10 @@ impl Store {
     /// Whether some caller holds [`Store::lock`] now.
     #[cfg(test)]
     pub(crate) fn is_locked(&self) -> bool {
-        self.lock.try_lock().is_err()
+        matches!(
+            self.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
