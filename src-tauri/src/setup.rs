@@ -2,7 +2,7 @@
 //! installed one step at a time. kitchen, bd and Claude Code go into
 //! `~/.local/bin` from their own releases; tmux comes from the app bundle.
 
-use crate::bridge::{KitchenBridge, Result as BResult};
+use crate::bridge::{KitchenBridge, KitchenInfo, Result as BResult};
 use crate::store::{self, KitchenRef, Project, LOCAL};
 use minisign_verify::{PublicKey, Signature};
 use serde::Serialize;
@@ -210,9 +210,68 @@ pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the sous in `folder` and add it as a project. Claude's first-run
-/// screens are answered ahead: onboarding done and the folder trusted.
+/// Start the sous in `folder` and add it as a project named after the folder.
 pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
+    open_named(b, folder, "")
+}
+
+/// Add the project in `folder` with its own kitchen: the one already running there, or
+/// a new one. Never a kitchen in another folder, so each project gets its own sous.
+/// A folder without beads gets them. `name` blank: the folder's name.
+pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Project> {
+    if !folder.starts_with('/') {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "the project's folder must be an absolute path".into(),
+        ));
+    }
+    let kitchen = ensure_kitchen(b, folder)?;
+    // A kitchen already added (by an earlier try, or found running at launch) isn't added twice.
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    if let Some(p) = projects
+        .into_iter()
+        .find(|p| p.kitchen.host == LOCAL && p.kitchen.name == kitchen.name)
+    {
+        return Ok(p);
+    }
+    let name = match name.trim() {
+        "" => Path::new(folder)
+            .file_name()
+            .map_or("Project".into(), |n| n.to_string_lossy().to_string()),
+        n => n.to_string(),
+    };
+    let p = b.store().add_project(
+        &name,
+        folder,
+        KitchenRef {
+            host: LOCAL.into(),
+            name: kitchen.name,
+        },
+    )?;
+    ensure_beads(b, &p);
+    Ok(p)
+}
+
+/// Beads for a project whose folder has none. Best effort: the project is there either
+/// way, and its board offers the same step while beads are missing.
+pub fn ensure_beads(b: &KitchenBridge, p: &Project) {
+    // bd_init does nothing for a folder whose beads are set up, and finishes a half-done one.
+    if let Err(e) = b.bd_init(p) {
+        eprintln!("yoke: setting up beads for {}: {e}", p.name);
+    }
+}
+
+/// The running kitchen whose folder is `folder`, starting one there when none runs.
+/// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
+pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
+    // Kitchens that can't be listed count as none running; the start that follows says
+    // what's wrong if kitchen itself is.
+    let running = b.list_kitchens(LOCAL).unwrap_or_else(|e| {
+        eprintln!("yoke: listing kitchens before starting one in {folder}: {e}");
+        Vec::new()
+    });
+    if let Some(k) = kitchen_in(&running, folder, true) {
+        return Ok(k);
+    }
     let failed = crate::bridge::BridgeError::Failed;
     let kitchen = PathBuf::from(b.tool(LOCAL, "kitchen")?);
     let claude = claude().ok_or_else(|| failed("install Claude Code first".into()))?;
@@ -250,32 +309,21 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
             out.stderr.trim()
         )));
     }
-    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-    let kitchen = until_listed(LISTED_TRIES, LISTED_PAUSE, || {
-        Ok(b.list_kitchens(LOCAL)?
-            .into_iter()
-            .find(|k| k.cwd.as_deref().is_some_and(|c| canon(c) == canon(folder))))
+    until_listed(LISTED_TRIES, LISTED_PAUSE, || {
+        Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
-    .ok_or_else(|| failed("the kitchen started but isn't listed".into()))?;
-    // A kitchen already added (by an earlier try, or found running at launch) isn't added twice.
-    let projects = b.store().load_projects()?.unwrap_or_default();
-    if let Some(p) = projects
-        .into_iter()
-        .find(|p| p.kitchen.host == LOCAL && p.kitchen.name == kitchen.name)
-    {
-        return Ok(p);
-    }
-    let name = Path::new(folder)
-        .file_name()
-        .map_or("Project".into(), |n| n.to_string_lossy().to_string());
-    Ok(b.store().add_project(
-        &name,
-        folder,
-        KitchenRef {
-            host: LOCAL.into(),
-            name: kitchen.name,
-        },
-    )?)
+    .ok_or_else(|| failed("the kitchen started but isn't listed".into()))
+}
+
+/// The kitchen whose folder is `folder` (the same real path), if listed; with
+/// `running`, only a running one.
+fn kitchen_in(kitchens: &[KitchenInfo], folder: &str, running: bool) -> Option<KitchenInfo> {
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let want = canon(folder);
+    kitchens
+        .iter()
+        .find(|k| (k.running || !running) && k.cwd.as_deref().is_some_and(|c| canon(c) == want))
+        .cloned()
 }
 
 /// Replace `path` in one step with a file only the user can read: it holds account details.
@@ -609,6 +657,45 @@ mod tests {
         assert!(std::fs::read_to_string(&link)
             .unwrap()
             .contains("hasCompletedOnboarding"));
+    }
+
+    #[test]
+    fn a_project_only_gets_the_kitchen_of_its_own_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let site = d.path().join("site");
+        std::fs::create_dir(&site).unwrap();
+        let k = |name: &str, cwd: &Path, running: bool| KitchenInfo {
+            id: name.into(),
+            name: name.into(),
+            cwd: Some(cwd.display().to_string()),
+            running,
+        };
+        let parent = k("yoke", d.path(), true);
+        let ks = vec![parent.clone(), k("site", &site, false)];
+        let folder = format!("{}/./site", d.path().display());
+        // Only a stopped kitchen in the folder: a new one is opened, never the parent's.
+        assert_eq!(kitchen_in(&ks, &folder, true), None);
+        assert_eq!(kitchen_in(&ks, &folder, false).unwrap().name, "site");
+        let ks = vec![parent, k("site", &site, true)];
+        assert_eq!(kitchen_in(&ks, &folder, true).unwrap().name, "site");
+        let other = d.path().join("other");
+        assert_eq!(kitchen_in(&ks, other.to_str().unwrap(), false), None);
+    }
+
+    #[test]
+    fn adding_a_folder_whose_kitchen_runs_reuses_it_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert_eq!((p.name.as_str(), p.kitchen.name.as_str()), ("Chef", "chef"));
+        assert_eq!(open_named(&rig.bridge, "/work/chef", "Again").unwrap(), p);
+        assert_eq!(
+            rig.bridge.store().load_projects().unwrap().unwrap().len(),
+            1
+        );
+        assert!(matches!(
+            open_named(&rig.bridge, "work/chef", ""),
+            Err(crate::bridge::BridgeError::Invalid(_))
+        ));
     }
 
     #[test]
