@@ -212,7 +212,8 @@ describe("toolbar", () => {
       ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
     ]);
     expect(tiles.slice(3).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
-    expect(d.querySelector("svg, img")).toBeNull();
+    // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
+    expect(d.querySelector(".agent-types svg, .agent-types img")).toBeNull();
     const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
     expect(advanced.open).toBe(false);
     expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
@@ -247,7 +248,7 @@ describe("toolbar", () => {
     withText(d, "Choose…")!.click();
     await vi.waitFor(() => expect(folder.value).toBe("/Users/me/picked"));
     const add = withText(d, "Add")!;
-    expect(add.className).toBe("btn primary amber");
+    expect(add.className).toBe("btn primary");
     add.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2. It's starting up and shows under Agents when it's ready."));
     expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex" });

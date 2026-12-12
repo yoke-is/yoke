@@ -116,7 +116,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         if (typeof dir === "string") folder.value = dir;
       }, "btn")
     : null;
-  const add = h("button", { type: "submit", class: "btn primary amber" }, "Add");
+  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
   const form = h(
@@ -145,7 +145,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         name.value = nextCookName(backend, taken);
         say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
       } else {
-        say(r.message, ...(r.command ? [" ", h("code", {}, r.command)] : []));
+        say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
       }
     } catch (e) {
       say((e as UiError).message);
