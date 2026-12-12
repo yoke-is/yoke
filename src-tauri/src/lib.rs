@@ -567,7 +567,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
-            guidelines: b.store().guidelines()?,
+            guidelines: b.store().guidelines_or_empty(),
         })
     })
     .await

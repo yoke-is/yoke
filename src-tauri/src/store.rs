@@ -185,10 +185,20 @@ impl Store {
 
     /// The host's guidelines for every Concierge, as they wrote them; empty when none.
     pub fn guidelines(&self) -> io::Result<String> {
-        match fs::read_to_string(self.path("guidelines.md")) {
+        match fs::read(self.path("guidelines.md")) {
+            Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            r => r,
+            Err(e) => Err(e),
         }
+    }
+
+    /// The guidelines, or empty when the file can't be read: a hand edit gone wrong mustn't
+    /// break Settings or sending.
+    pub fn guidelines_or_empty(&self) -> String {
+        self.guidelines().unwrap_or_else(|e| {
+            eprintln!("yoke: guidelines.md unreadable, sending without it: {e}");
+            String::new()
+        })
     }
 
     pub fn set_guidelines(&self, text: &str) -> io::Result<()> {
@@ -469,6 +479,22 @@ mod tests {
             ""
         );
         assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn hand_edited_guidelines_that_are_not_utf8_still_read() {
+        let (_d, s) = store();
+        s.set_guidelines("x").unwrap();
+        fs::write(s.path("guidelines.md"), b"Caf\xe9 first.\n").unwrap();
+        assert_eq!(s.guidelines().unwrap(), "Caf\u{fffd} first.\n");
+    }
+
+    #[test]
+    fn unreadable_guidelines_read_as_empty() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.path("guidelines.md")).unwrap();
+        assert!(s.guidelines().is_err());
+        assert_eq!(s.guidelines_or_empty(), "");
     }
 
     #[test]
