@@ -1,0 +1,81 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// Yoke never uses fully rounded "pill" shapes. Buttons, inputs, chips, badges and switches get a small
+// radius (4-8px); only true circles (equal width and height: dots, avatars, a switch's knob) use 50%.
+
+const SRC = new URL(".", import.meta.url).pathname;
+const MAX_PX = 14; // the chat bubbles' corner, the largest radius in the app
+const MAX_EM = 0.8;
+// Thinner than this is a line or a meter bar, not a pill: its rounded ends are barely visible.
+const MIN_PILL_PX = 12;
+
+function files(dir: string, exts: string[]): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+    const p = join(dir, d.name);
+    if (d.isDirectory()) return d.name === "upstream" ? [] : files(p, exts);
+    return exts.some((e) => d.name.endsWith(e)) ? [p] : [];
+  });
+}
+
+const decl = (body: string, prop: string) =>
+  body.match(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`))?.[1].trim();
+
+/** Every reason a rule's border-radius reads as a pill; empty when it doesn't. */
+export function pillProblems(body: string): string[] {
+  const radius = decl(body, "border-radius");
+  if (!radius) return [];
+  const width = decl(body, "width");
+  const height = decl(body, "height");
+  const problems: string[] = [];
+  for (const v of radius.split(/\s+/)) {
+    const n = parseFloat(v);
+    if (v.endsWith("%")) {
+      if (n >= 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
+    } else if (v.endsWith("em") && !v.endsWith("rem")) {
+      if (n > MAX_EM) problems.push(`${v} is pill-sized`);
+    } else if (v.endsWith("px") || v.endsWith("rem")) {
+      const px = v.endsWith("rem") ? n * 16 : n;
+      if (px > MAX_PX) problems.push(`${v} is pill-sized`);
+      const h = height?.endsWith("px") ? parseFloat(height) : null;
+      if (h && h >= MIN_PILL_PX && px >= h / 2 && width !== height) problems.push(`${v} is half its ${height} height`);
+    }
+  }
+  return problems;
+}
+
+describe("no pill radii", () => {
+  it("every border-radius in the app's CSS is small, or 50% on a true circle", () => {
+    const bad: string[] = [];
+    for (const f of files(SRC, [".css"])) {
+      const css = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        for (const p of pillProblems(body)) bad.push(`${f.slice(SRC.length)}: ${selector.trim()} → ${p}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("no pill radii in inline styles or markup either", () => {
+    const sources = [...files(SRC, [".ts", ".html"]), ...files(join(SRC, "../dev"), [".ts", ".html"])]
+      .filter((f) => !f.endsWith(".test.ts"));
+    const bad: string[] = [];
+    for (const f of sources) {
+      const text = readFileSync(f, "utf8");
+      for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["']?(\d{3,}px|[2-9]\d(?:\.\d+)?px)|rounded-full/gi)) {
+        bad.push(`${f}: ${m[0]}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("catches 999px, half-height capsules and 50% on non-circles; spares circles", () => {
+    expect(pillProblems("padding: 3px 7px; border-radius: 999px;")).toEqual(["999px is pill-sized"]);
+    expect(pillProblems("width: 26px; height: 15px; border-radius: 8px;")).toEqual(["8px is half its 15px height"]);
+    expect(pillProblems("padding: 4px; border-radius: 50%;")).toEqual(["50% on a non-circle"]);
+    expect(pillProblems("width: 8px; height: 8px; border-radius: 50%;")).toEqual([]);
+    expect(pillProblems("height: 6px; border-radius: 3px;")).toEqual([]);
+    expect(pillProblems("padding: 3px 7px; border-radius: 4px;")).toEqual([]);
+  });
+});
