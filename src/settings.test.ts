@@ -32,3 +32,51 @@ describe("Settings guidelines", () => {
     expect(el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!.value).toBe("Keep replies short.");
   });
 });
+
+describe("Settings text replacements", () => {
+  it("shows the table, saves an edit, an added row and a removal", async () => {
+    let saved = [
+      { heard: "Drodeo", write: "DROdio" },
+      { heard: "Judeo", write: "DROdio" },
+    ];
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: saved };
+      if (cmd === "set_replacements") saved = (a?.rows as typeof saved).map((r) => ({ ...r }));
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call, () => {});
+    document.body.append(el);
+    await flush();
+    const inputs = () => [...el.querySelectorAll<HTMLInputElement>("table.replacements input")];
+    expect(inputs().map((i) => i.value)).toEqual(["Drodeo", "DROdio", "Judeo", "DROdio"]);
+
+    const edit = (input: HTMLInputElement, value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+      input.dispatchEvent(new Event("change"));
+    };
+    edit(inputs()[1], "DROdio Ross");
+    await flush();
+    expect(saved[0]).toEqual({ heard: "Drodeo", write: "DROdio Ross" });
+    expect(el.textContent).toContain("Saved text replacements.");
+
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Add replacement")!.click();
+    expect(inputs()).toHaveLength(6);
+    // A row with nothing heard yet isn't saved.
+    edit(inputs()[5], "Yoke");
+    await flush();
+    expect(saved).toHaveLength(2);
+    edit(inputs()[4], "yolk");
+    await flush();
+    expect(saved[2]).toEqual({ heard: "yolk", write: "Yoke" });
+
+    el.querySelector<HTMLButtonElement>('button[aria-label="Remove row 2"]')!.click();
+    await flush();
+    expect(saved.map((r) => r.heard)).toEqual(["Drodeo", "yolk"]);
+    expect(inputs().map((i) => i.value)).toEqual(["Drodeo", "DROdio Ross", "yolk", "Yoke"]);
+    el.remove();
+  });
+});
