@@ -74,6 +74,7 @@ const HOST_ONLY: &[&str] = &[
     "account_add",
     "account_remove",
     "account_meter_on",
+    "account_accept",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -671,9 +672,12 @@ async fn account_add(
     label: String,
 ) -> R<accounts::Account> {
     blocking(&b, move |b| {
-        let (acc, cmd) = accounts::add(b.store(), &provider, &label)?;
-        accounts::open_terminal(&cmd)?;
-        Ok(acc)
+        Ok(accounts::add_with(
+            b.store(),
+            &provider,
+            &label,
+            accounts::open_terminal,
+        )?)
     })
     .await
 }
@@ -686,6 +690,12 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
 #[tauri::command]
 async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
+}
+
+/// Take the email an account's folder logs in as now as the expected one.
+#[tauri::command]
+async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -1035,6 +1045,7 @@ pub fn run() {
             account_add,
             account_remove,
             account_meter_on,
+            account_accept,
             set_auto_update,
             updater::app_version,
             report::report_preview,
