@@ -77,6 +77,11 @@ describe("Run in terminal", () => {
     expect(pasteFor("$ ls |\n  wc -l\n3", true)).toEqual({ ok: true, text: "ls |\n  wc -l" });
     // A backslash then a space escapes the space; it doesn't continue the line.
     expect(pasteFor("$ touch a\\ \noutput", true)).toEqual({ ok: true, text: "touch a\\ " });
+    expect(pasteFor("touch a\\   ", false)).toEqual({ ok: true, text: "touch a\\ " });
+    // Two backslashes escape each other, not the space.
+    expect(pasteFor("echo a\\\\ ", false)).toEqual({ ok: true, text: "echo a\\\\" });
+    // A trailing newline always goes.
+    expect(pasteFor("$ foo \\\n\n", false)).toEqual({ ok: true, text: "foo \\" });
   });
 
   it("strips control characters, so nothing can end the paste early or press a key", () => {

@@ -349,6 +349,22 @@ describe("terminal drawer", () => {
       expect(document.querySelector(".term-tab.on")!.textContent).toBe("Yoke");
     });
 
+    it("gives up on a tab that never starts, and lets the next click try again", async () => {
+      // Off the chat (the Board, say) the drawer isn't drawn, so its tab never starts.
+      app.render.mockImplementation(() => {});
+      vi.useFakeTimers();
+      try {
+        const r = td.runInTerminal(here as never, "ls");
+        await vi.advanceTimersByTimeAsync(td.PROMPT_WAIT_MS + 100);
+        expect(await r).toEqual({ ok: false, why: "The terminal isn't running. Open it and try again." });
+        const again = td.runInTerminal(here as never, "ls");
+        await vi.advanceTimersByTimeAsync(td.PROMPT_WAIT_MS + 100);
+        expect(await again).not.toEqual({ ok: false, why: "Already pasting." });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("isn't offered in a guest's window", () => {
       app.state.role = "guest";
       expect(td.runAction(here as never)).toBeUndefined();

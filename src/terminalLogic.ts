@@ -96,10 +96,20 @@ export function pasteFor(block: string, bracketed: boolean): Paste {
     .join("\n")
     // C0 controls but tab and newline, DEL, C1 controls, and format characters (bidi, zero-width).
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, "")
-    // Trailing blanks go, but not a space a backslash escapes.
-    .replace(/(?<!\\)\s+$/, "")
     .replace(/^\s*\n/, "")
     .replace(/^[ \t]+(?=[^\n]*$)/, "");
+  return checked(trimEnd(text), bracketed);
+}
+
+/** Without trailing blanks, but keeping one space or tab that a backslash escapes (`a\ `). */
+function trimEnd(t: string): string {
+  const body = t.replace(/\s+$/, "");
+  const tail = t.slice(body.length);
+  const escaped = /^[ \t]/.test(tail) && /(^|[^\\])(\\\\)*\\$/.test(body);
+  return escaped ? body + tail[0] : body;
+}
+
+function checked(text: string, bracketed: boolean): Paste {
   if (!text.trim()) return { ok: false, why: "There's no command in this block." };
   if (!bracketed && text.includes("\n")) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
   if (!bracketed && text.includes("\t")) return { ok: false, why: "Your shell would take the tab as completion. Copy it instead." };
