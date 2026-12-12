@@ -263,12 +263,12 @@ describe("Speak mode", () => {
 });
 
 describe("hands-free sends (yoke-07q)", () => {
-  it("keeps a one-word utterance in the box instead of auto-sending it", async () => {
+  it("keeps a one-word utterance in the box, silently, instead of auto-sending it", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ignore." });
     fb.emit({ type: "speech-end" });
     expect(c.view().countdown).toBeNull();
-    expect(barState(c.view()).hint).toBe("too short to auto-send: press Send");
+    expect(barState(c.view()).hint).toBe("");
     advance(60_000);
     expect(sent).toEqual([]);
     expect(c.view().draft).toBe("Ignore.");
