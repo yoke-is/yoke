@@ -86,8 +86,11 @@ class Board {
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
-  /** A write to a bead is in flight; the panel's controls wait for it. */
-  private busy = false;
+  /** A title or comment write is in flight; each control waits only for its own. */
+  private renaming = false;
+  private posting = false;
+  /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
+  private pending = new Map<string, number>();
 
   constructor(
     readonly project: Project,
@@ -123,14 +126,16 @@ class Board {
     this.inflight = token;
     const gen = this.generation;
     try {
-      const beads = await this.call<Bead[]>("beads_list", { id: this.project.id });
+      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) =>
+        this.pending.has(b.id) ? { ...b, priority: this.pending.get(b.id)! } : b,
+      );
       if (this.stopped || gen !== this.generation) return;
       const changed = !sameBeads(this.beads, beads) || this.error !== null;
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
       // The open card's thread: an agent answers there with `bd comment`.
-      if (this.detail && !this.room && !this.busy) void this.reload(this.detail.id);
+      if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -213,10 +218,10 @@ class Board {
   }
 
   async rename(b: Bead, title: string) {
-    if (!title.trim() || title.trim() === b.title || this.busy) return;
-    this.busy = true;
+    if (!title.trim() || title.trim() === b.title || this.renaming) return;
+    this.renaming = true;
     const ok = (await this.write(b.id, { kind: "title", title })) !== null;
-    this.busy = false;
+    this.renaming = false;
     if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
     this.reread();
     this.render();
@@ -224,11 +229,11 @@ class Board {
 
   /** Post a comment on the bead and send it to the Concierge for the agent that holds it. */
   async comment(b: Bead, text: string) {
-    if (!text.trim() || this.busy) return;
-    this.busy = true;
+    if (!text.trim() || this.posting) return;
+    this.posting = true;
     this.render();
     const actor = await this.write(b.id, { kind: "comment", text });
-    this.busy = false;
+    this.posting = false;
     if (actor !== null) {
       this.draft = "";
       if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
@@ -445,7 +450,8 @@ class Board {
         "data-bead": b.id,
         "data-bead-id": b.id,
         "data-status": column,
-        "data-drag": "",
+        // A guest can't move cards: a press on one is drag-to-ask.
+        ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("p", { class: "t" }, b.title || b.id),
@@ -511,22 +517,32 @@ class Board {
     this.render();
   }
 
-  /** Shown at once; put back, with a note, if bd refuses. The next poll confirms it. */
+  /** Shown at once and kept over polls until bd answers; put back, with a note, if bd refuses
+   *  and no later change replaced it. Then a fresh poll shows what bd has. */
   private async setPriority(id: string, priority: number) {
     this.menu = null;
     const before = this.beads?.find((b) => b.id === id)?.priority ?? null;
     const set = (p: number | null) => (this.beads = this.beads?.map((b) => (b.id === id ? { ...b, priority: p } : b)));
     if (before === priority) return this.render();
     set(priority);
+    this.pending.set(id, priority);
     this.flash = null;
     this.render();
+    let failed: unknown = null;
     try {
       await this.call("bead_set_priority", { id: this.project.id, bead: id, priority });
     } catch (e) {
+      failed = e;
+    }
+    // A later change owns the pill now; its own answer settles it.
+    if (this.pending.get(id) !== priority) return;
+    this.pending.delete(id);
+    if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${asUiError(e).message}`;
+      this.flash = `Couldn't change ${id}'s priority: ${asUiError(failed).message}`;
       this.render();
     }
+    this.reread();
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
@@ -598,8 +614,8 @@ class Board {
     const text = h("textarea", { name: "comment", rows: "3", placeholder: "Add details or a comment…", "aria-label": "Comment" });
     text.value = this.draft;
     text.addEventListener("input", () => (this.draft = text.value));
-    const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.busy ? "Posting…" : "Post");
-    post.disabled = this.busy;
+    const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.posting ? "Posting…" : "Post");
+    post.disabled = this.posting;
     const form = h("form", { class: "comment-box" }, text, h("div", {}, h("span", { class: "muted" }, "Sent to the Concierge too"), post));
     const submit = () => void this.comment(b, text.value);
     form.addEventListener("submit", (e) => {
