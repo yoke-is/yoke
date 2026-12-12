@@ -20,6 +20,8 @@ import { toolbar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
+import { dialogOverlay } from "./components/dialogs";
+import { loadPanes, paneHandle } from "./components/panes";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -67,11 +69,14 @@ function render() {
   dropComposers(ids);
   dropScrollers(ids);
   const focused = document.activeElement;
-  root.replaceChildren(h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, liveOverlay(), updatePrompt(), whatsNewModal(), reportModal()));
+  root.replaceChildren(
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal()),
+  );
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
 }
 
 onRender(render);
+loadPanes();
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
 function start() {

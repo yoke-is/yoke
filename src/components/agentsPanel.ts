@@ -6,6 +6,8 @@ import { agentName, agentTone, hasWork, heldLine, kindOf, retireQuestion, stateW
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { Monitor } from "lucide";
+import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
@@ -36,7 +38,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const watching = open?.project === p.id && open.cook === a.name;
   // Live view and Take control act with the host's own sign-ins (D9).
   const live = state.role === "guest" ? null : withContext(
-    button(screenIcon(), () => openLive(p, a.name), "live-btn"),
+    button(icon(Monitor, 15), () => openLive(p, a.name), "live-btn"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
   live?.setAttribute("aria-label", `Live view of ${shown}`);
@@ -161,20 +163,4 @@ function startRename(p: Project, cook: string, shown: string, sous: boolean) {
   render();
   input.focus();
   input.select();
-}
-
-function screenIcon(): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M2.5 3.5h11v7h-11zM6 13h4M8 10.5V13");
-  path.setAttribute("fill", "none");
-  path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "1.3");
-  path.setAttribute("stroke-linecap", "round");
-  path.setAttribute("stroke-linejoin", "round");
-  svg.append(path);
-  return svg;
 }
