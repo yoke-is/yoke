@@ -433,21 +433,34 @@ describe("toolbar", () => {
       const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
       start.click();
       await flush();
-      for (let i = 0; i < 4; i++) {
+      const tick = async () => {
         vi.advanceTimersByTime(1000);
         await flush();
-      }
+      };
+      // Failures with an answer between them aren't "in a row".
+      for (let i = 0; i < 3; i++) await tick();
+      signinNext = { state: "starting", provider: "claude" };
+      await tick();
+      signinNext = new Error("Yoke lost track of the sign-in");
+      for (let i = 0; i < 4; i++) await tick();
       expect(d.querySelector(".signin")!.textContent).toBe("Starting the Claude sign-in…Cancel");
       vi.advanceTimersByTime(1000);
       await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toContain("Yoke lost track of the sign-in"));
       expect(start.disabled).toBe(false);
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel").length).toBe(1);
+      call.mockClear();
 
       signinNext = { state: "starting", provider: "claude" };
       start.click();
       d.remove();
       await flush();
       await flush();
-      expect(call).toHaveBeenCalledWith("account_signin_cancel");
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel").length).toBe(1);
+      // No timer was left polling for it.
+      vi.advanceTimersByTime(3000);
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_poll")).toEqual([]);
+
     } finally {
       vi.useRealTimers();
       signinNext = { state: "idle" };

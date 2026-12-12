@@ -402,7 +402,10 @@ fn hire_in(
         }
     } else if let Some(i) = &instance {
         // A cook by this name hired on an account before now runs on this Mac's login.
-        before = account_launch::set_cook_account(b.store(), i, name, None).unwrap_or_default();
+        before = account_launch::set_cook_account(b.store(), i, name, None).unwrap_or_else(|e| {
+            eprintln!("hire: clearing {name}'s old route: {e}");
+            None
+        });
     }
     args.extend(["--", name]);
     if let Err(e) = b.kitchen_call(&k.host, &k.name, &args) {
