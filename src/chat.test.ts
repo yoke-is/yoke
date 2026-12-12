@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), state: { projects: [], role: "host" } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), state: { projects: [], role: "host", mode: { kind: "view" }, view: "chat" } }));
 
 describe("replaceThread", () => {
   it("counts a marked answer that arrives by a room or guest refresh once, not again on the next", async () => {

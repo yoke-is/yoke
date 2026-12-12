@@ -6,6 +6,7 @@ import { columnOf, type Bead, type Column } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
+import { noteThread } from "./attention";
 import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
@@ -90,7 +91,9 @@ export async function loadThreads(projects: Project[]) {
       .filter((p) => !chat.threads.has(p.id))
       .map(async (p) => {
         try {
-          chat.threads.set(p.id, await call<ChatEvent[]>("chat_history", { id: p.id }));
+          const events = await call<ChatEvent[]>("chat_history", { id: p.id });
+          chat.threads.set(p.id, events);
+          noteThread(p.id, events, chat.viewer);
         } catch (e) {
           chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
         }
@@ -153,6 +156,7 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
   }
   const mine = e.type === "bot" && e.role === "me";
   if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  noteThread(p.id, chat.threads.get(p.id) ?? [], chat.viewer);
   render();
   return saved;
 }
@@ -230,6 +234,7 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   countRoomConversations(id, events);
   chat.threads.set(id, events);
+  noteThread(id, events, chat.viewer);
 }
 
 async function poll(id: string) {
@@ -246,6 +251,7 @@ async function poll(id: string) {
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
     const changed = grew || before !== JSON.stringify(errors);
     chat.threads.set(id, thread);
+    noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id);
     if (changed) render();
