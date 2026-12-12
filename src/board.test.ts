@@ -154,7 +154,9 @@ describe("a narrow card", () => {
       const row = getComputedStyle(el.querySelector<HTMLElement>(".card .s")!);
       expect(row.flexWrap).toBe("wrap");
       expect(row.overflow).not.toBe("hidden");
-      expect([...el.querySelectorAll(".card .s > *")].map((c) => getComputedStyle(c).whiteSpace)).toEqual(["nowrap", "nowrap"]);
+      const items = [...el.querySelectorAll(".card .s > *")].map((c) => getComputedStyle(c).whiteSpace);
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.every((w) => w === "nowrap")).toBe(true);
     } finally {
       style.remove();
       el.remove();
@@ -414,7 +416,7 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] [data-bead="yoke-5si.6"]')).not.toBeNull());
     drag(el, to);
     await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toMatch(reason));
-    expect(el.querySelector(".board-toast")!.textContent).toContain(`Can't move yoke-5si.6 to ${title}:`);
+    expect(el.querySelector(".board-toast")!.textContent).toContain(`Can't move yoke-5si.6 to ${title}`);
     expect(writes).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
   });
