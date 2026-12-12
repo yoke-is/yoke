@@ -12,7 +12,16 @@ export const PREVIEW_MS = 2500;
 /** project + cook → the lines last shown. */
 const shown = new Map<string, string[]>();
 const peeking = new Set<string>();
+/** project + cook → when its screen was last asked for, so the cap serves the oldest first. */
+const askedAt = new Map<string, number>();
+/** project + cook → peeks failed in a row. */
+const failures = new Map<string, number>();
 let timer = 0;
+
+/** At most this many peeks at once: each is a process, or an ssh round trip for another Mac. */
+export const MAX_PEEKS = 4;
+/** Failed peeks in a row before the lines go: old lines must not look live. */
+const STALE_AFTER = 2;
 
 const keyOf = (project: string, cook: string) => `${project}\u0000${cook}`;
 
@@ -34,42 +43,60 @@ function paint(el: HTMLElement, lines: string[]) {
   el.hidden = lines.length === 0;
 }
 
-/** Inside the window, or not laid out (a test's DOM): its row may be seen. */
+/** Inside both the window and the panel's scroll box; a hidden panel's all-zero box is in neither. */
 function onScreen(el: HTMLElement): boolean {
   const r = (el.closest(".agent") ?? el).getBoundingClientRect();
-  return r.bottom >= 0 && r.top <= window.innerHeight;
+  const box = el.closest(".panel")?.getBoundingClientRect();
+  const top = Math.max(0, box?.top ?? 0);
+  const bottom = Math.min(window.innerHeight, box?.bottom ?? window.innerHeight);
+  return r.bottom > top && r.top < bottom;
 }
 
-/** One round: read every preview on screen; stop when no panel shows one. */
+/** One round: read the previews on screen, oldest first; stop when no panel shows one. */
 export async function pollPreviews() {
   const all = [...document.querySelectorAll<HTMLElement>(".preview[data-cook]")];
   if (!all.length) {
     window.clearInterval(timer);
     timer = 0;
-    return;
   }
-  if (document.hidden) return;
-  await Promise.all(all.filter(onScreen).map((el) => read(el.dataset.project!, el.dataset.cook!)));
+  // Forget agents no panel draws now (retired, or another project's).
+  const drawn = new Set(all.map((el) => keyOf(el.dataset.project!, el.dataset.cook!)));
+  for (const k of shown.keys()) if (!drawn.has(k)) shown.delete(k);
+  for (const k of failures.keys()) if (!drawn.has(k)) failures.delete(k);
+  if (!all.length || document.hidden) return;
+  const due = all
+    .filter(onScreen)
+    .map((el) => ({ project: el.dataset.project!, cook: el.dataset.cook! }))
+    .filter((a) => !peeking.has(keyOf(a.project, a.cook)))
+    .sort((a, b) => (askedAt.get(keyOf(a.project, a.cook)) ?? 0) - (askedAt.get(keyOf(b.project, b.cook)) ?? 0))
+    .slice(0, Math.max(0, MAX_PEEKS - peeking.size));
+  await Promise.all(due.map((a) => read(a.project, a.cook)));
 }
 
 async function read(project: string, cook: string) {
   const k = keyOf(project, cook);
-  if (peeking.has(k)) return;
   peeking.add(k);
+  askedAt.set(k, Date.now());
+  let lines: string[];
   try {
     const screen = await call<{ lines: string[] }>("agent_peek", { id: project, cook, full: false });
-    const lines = previewLines(screen.lines);
-    const before = previewOf(project, cook);
-    if (lines.join("\n") === before.join("\n")) return;
-    shown.set(k, lines);
-    // The row's ticket line gives way to a preview, and comes back without one.
-    if (!before.length !== !lines.length) return render();
-    for (const el of document.querySelectorAll<HTMLElement>(".preview[data-cook]")) {
-      if (el.dataset.project === project && el.dataset.cook === cook) paint(el, lines);
-    }
+    lines = previewLines(screen.lines);
+    failures.delete(k);
   } catch {
-    /* the last lines stay; the live view says what's wrong */
+    // A failure or two keeps the lines (a slow ssh); more, and they go: the row's line comes back.
+    const n = (failures.get(k) ?? 0) + 1;
+    failures.set(k, n);
+    if (n < STALE_AFTER) return;
+    lines = [];
   } finally {
     peeking.delete(k);
+  }
+  const before = previewOf(project, cook);
+  if (lines.join("\n") === before.join("\n")) return;
+  shown.set(k, lines);
+  // The row's ticket line gives way to a preview, and comes back without one.
+  if (!before.length !== !lines.length) return render();
+  for (const el of document.querySelectorAll<HTMLElement>(".preview[data-cook]")) {
+    if (el.dataset.project === project && el.dataset.cook === cook) paint(el, lines);
   }
 }
