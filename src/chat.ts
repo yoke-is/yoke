@@ -9,7 +9,7 @@ import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -122,9 +122,7 @@ export async function sendMessage(p: Project, text: string, context?: string): P
     t = route(text, p, state.projects, chat.bots, cooks);
   }
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
-  // Something to say: anything after the name but spaces, punctuation and invisible characters,
-  // in any script; symbols and emoji count.
-  if (t.kind === "cook" && t.body.replace(/[\s\p{P}\p{Cf}\p{Cc}\p{M}\u2800\u3164]/gu, "")) return sendTo(p, t.project, text, context, t.cook);
+  if (t.kind === "cook" && saysSomething(t.body)) return sendTo(p, t.project, text, context, t.cook);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);

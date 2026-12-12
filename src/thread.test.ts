@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -63,6 +63,10 @@ describe("route", () => {
     // A Concierge's handle still wins.
     expect(to("@AP hi", yoke, all, bots, [{ name: "ap", label: "ap" }])).toBe("I");
     expect(splitMentions("@codex-1 hi", cookMentionables("Y", cooks))[0]).toEqual({ text: "@codex-1", mention: true });
+  });
+  it("tells something to say from blank, punctuation and invisible text, in any script", () => {
+    for (const yes of ["fix it", "привет", "日本語", "👍", "+1", "e\u0301", "٣"]) expect(saysSomething(yes), yes).toBe(true);
+    for (const no of ["", " \n", "…?!", "\u200b\u2060", "\u3164\u0000", "\u2800", "\u0301\uFE0F", "\u115F\u1160\uFFA0", "\uE000"]) expect(saysSomething(no), JSON.stringify(no)).toBe(false);
   });
   it("keeps the cook a message went to on its turn", () => {
     const [t] = turns([{ type: "sent", id: "m", at: 1, text: "@codex-1 hi", to: "Y", label: "Builder", cook: "codex-1" }]);
