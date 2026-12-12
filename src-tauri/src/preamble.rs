@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn asks_for_a_priority_and_size_on_each_bead() {
-        let t = render("01J", &host("Pat"), "x");
+        let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("bd create -p N -l size:M"));
         assert!(t.contains("P0 = stop everything and tell the user now; P1 = next, at most ~25% of work;"));
         assert!(t.contains("size:XS up to 1h"));
