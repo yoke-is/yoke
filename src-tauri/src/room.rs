@@ -622,14 +622,14 @@ fn fit_event(mut e: Event) -> Option<Event> {
         *context = None;
         notes.push_str("\n\n[Its context was too long to share with the room.]");
     }
-    let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = &mut e;
+    let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Posted { text, .. } | Event::Bot { text, .. }) = &mut e;
     let whole = std::mem::take(text);
     *text = notes.clone();
     if size(&e) > MAX_PLAIN {
         return None;
     }
     let with_notes = |e: &mut Event, body: &str, notes: &str| {
-        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Bot { text, .. }) = e;
+        let (Event::Sent { text, .. } | Event::Reply { text, .. } | Event::Posted { text, .. } | Event::Bot { text, .. }) = e;
         *text = format!("{body}{notes}");
     };
     with_notes(&mut e, &whole, &notes);
