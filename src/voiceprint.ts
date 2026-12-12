@@ -83,7 +83,7 @@ export function voiceprintSection(call: Call): HTMLElement {
         ? h(
             "div",
             { class: "passage", role: "status" },
-            h("p", { class: "help" }, "Read this aloud, as you'd talk to Yoke. Yoke stops once it has heard enough, within 30 seconds."),
+            h("p", { class: "help" }, "Read this aloud, as you'd talk to Yoke. Yoke stops once it has heard enough, within 30 seconds, and doesn't listen for messages meanwhile."),
             h("blockquote", {}, PASSAGE),
           )
         : null,
