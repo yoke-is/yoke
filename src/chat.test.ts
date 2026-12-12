@@ -21,6 +21,18 @@ describe("replaceThread", () => {
     expect(counted).toEqual(["p"]);
   });
 
+  it("counts a new answer on the first look at a thread already shown, but not the shown ones", async () => {
+    const { chat, replaceThread } = await import("./chat");
+    const { ROOM_MARKER } = await import("./thread");
+    const counted: string[] = [];
+    chat.onRoomConversation = (id) => void counted.push(id);
+    const sent = { type: "sent" as const, id: "m1", at: 1, text: "hm", to: "r", label: "Concierge" };
+    const answer = (file: string) => ({ type: "reply" as const, id: "m1", at: 2, file, seq: null, is_final: true, text: `${ROOM_MARKER}\nRoom talk.` });
+    chat.threads.set("r", [sent, answer("old.md")]);
+    replaceThread("r", [sent, answer("old.md"), answer("new.md")]);
+    expect(counted).toEqual(["r"]);
+  });
+
   it("takes a thread's first snapshot as history", async () => {
     const { chat, replaceThread } = await import("./chat");
     const { ROOM_MARKER } = await import("./thread");
