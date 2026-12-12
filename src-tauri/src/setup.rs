@@ -144,9 +144,11 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => return Err(e.into()),
     };
-    // Claude keys trusted folders by their real path.
-    let real = std::fs::canonicalize(folder).map_or(folder.to_string(), |p| p.display().to_string());
-    if trust(&mut config, &real) {
+    let mut changed = false;
+    for key in trust_keys(Path::new(folder)) {
+        changed |= trust(&mut config, &key.display().to_string());
+    }
+    if changed {
         write_private(&claude_json, &config)?;
     }
     // Everything kitchen's supervisor needs, on the PATH it keeps.
@@ -186,6 +188,26 @@ fn write_private(path: &Path, config: &serde_json::Value) -> std::io::Result<()>
         let _ = std::fs::remove_file(&tmp);
     }
     done
+}
+
+/// The folders to trust so Claude opens `folder` without asking: its real path, and the root of
+/// the repo it is in. A Claude in a linked worktree of that repo (a kitchen cook's) is trusted
+/// only through the main checkout's root, which this resolves to.
+fn trust_keys(folder: &Path) -> Vec<PathBuf> {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut keys = vec![real.clone()];
+    if let Some(top) = real.ancestors().find(|d| d.join(".git").exists()) {
+        // In a linked worktree `.git` is a file: `gitdir: <main>/.git/worktrees/<name>`, whose
+        // commondir leads back to `<main>/.git`.
+        let main = std::fs::read_to_string(top.join(".git"))
+            .ok()
+            .and_then(|s| Some(top.join(s.trim().strip_prefix("gitdir:")?.trim())))
+            .and_then(|admin| std::fs::read_to_string(admin.join("commondir")).ok().map(|c| admin.join(c.trim())))
+            .and_then(|common| Some(std::fs::canonicalize(common).ok()?.parent()?.to_path_buf()));
+        keys.push(main.unwrap_or_else(|| top.to_path_buf()));
+    }
+    keys.dedup();
+    keys
 }
 
 /// Mark Claude's onboarding done and `folder` trusted; whether anything changed.
@@ -354,6 +376,27 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(std::fs::read_to_string(&link).unwrap().contains("hasCompletedOnboarding"));
+    }
+
+    #[test]
+    fn a_folder_inside_a_repo_trusts_the_main_checkouts_root_too() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap().join("repo");
+        std::fs::create_dir_all(root.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        // A linked worktree, laid out as `git worktree add` leaves it.
+        let wt = root.parent().unwrap().join("wt");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", root.join(".git/worktrees/wt").display())).unwrap();
+        std::fs::write(root.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        // Through a link the real path is what Claude reads.
+        let link = root.parent().unwrap().join("link");
+        std::os::unix::fs::symlink(root.join("sub"), &link).unwrap();
+        assert_eq!(trust_keys(&root), vec![root.clone()]);
+        assert_eq!(trust_keys(&root.join("sub")), vec![root.join("sub"), root.clone()]);
+        assert_eq!(trust_keys(&link), vec![root.join("sub"), root.clone()]);
+        assert_eq!(trust_keys(&wt.join("sub")), vec![wt.join("sub"), root.clone()]);
+        assert_eq!(trust_keys(&d.path().join("missing")), vec![d.path().join("missing")]);
     }
 
     #[test]
