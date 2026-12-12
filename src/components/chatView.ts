@@ -1,6 +1,6 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
+import { beadIdsIn, columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -118,9 +118,16 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
+  // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
+  const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
+  const unnamed = filed.filter((id) => !t.replies.some((r) => beadIdsIn(r.text, [id]).length));
+  if (t.answered && unnamed.length) {
+    const columns = chat.beadColumns.get(t.to);
+    f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, columns?.get(id))])));
+  }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
-  if (!help && mine && ids && notFiled(t, ids)) {
+  if (!help && mine && ids && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
