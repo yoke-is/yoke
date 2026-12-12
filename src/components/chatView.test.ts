@@ -65,3 +65,22 @@ describe("cancelling a message still being worked on", () => {
     expect(view.querySelector(".working .cancel")).toBeNull();
   });
 });
+
+describe("the user's own message bubble", () => {
+  it("renders Markdown, keeping @-mentions and links", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const text = "Please **ship it** with `npm test`, ask @yoke\n\n- one\n- two\n\nSee https://yoke.is";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const bubble = chatView(p as never).querySelector(".msg.me .bubble")!;
+    expect(bubble.querySelector("strong")?.textContent).toBe("ship it");
+    expect(bubble.querySelector("code")?.textContent).toBe("npm test");
+    expect([...bubble.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
+    expect(bubble.querySelector(".mention")?.textContent).toBe("@yoke");
+    expect(bubble.querySelector("a")?.getAttribute("data-href")).toBe("https://yoke.is");
+    expect(bubble.textContent).not.toContain("**");
+    // The copy button still copies the text as typed.
+    expect(bubble.querySelector(".copy")).not.toBeNull();
+  });
+});
