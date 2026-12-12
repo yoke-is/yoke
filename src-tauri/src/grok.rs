@@ -40,8 +40,13 @@ fn service(dev: bool) -> &'static str {
     }
 }
 
-/// A key read from 1Password this run: `op` may ask for Touch ID, so ask once.
-static VAULT_KEY: Mutex<Option<String>> = Mutex::new(None);
+/// The last 1Password lookup this run, found or not: `op` may ask for Touch ID, so a send
+/// reuses it. `None`: not looked up yet.
+static VAULT_KEY: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+fn forget_vault_key() {
+    *VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -81,13 +86,20 @@ fn op_path() -> Option<&'static str> {
         .find(|p| Path::new(p).is_file())
 }
 
-/// The vault item's secret, trying the API Credential field, then a Password item's.
+/// The vault item's secret, trying the API Credential field, then a Password item's. By
+/// title through `op item get`: a secret reference (`op://…`) can't name an item whose title
+/// has parentheses.
 fn vault_get(op: &str) -> Option<String> {
     for field in ["credential", "password"] {
         let args = [
-            "read".to_string(),
-            "--no-newline".to_string(),
-            format!("op://{VAULT}/{VAULT_ITEM}/{field}"),
+            "item".to_string(),
+            "get".to_string(),
+            VAULT_ITEM.to_string(),
+            "--vault".to_string(),
+            VAULT.to_string(),
+            "--fields".to_string(),
+            format!("label={field}"),
+            "--reveal".to_string(),
         ];
         let out = exec::run(Spec {
             program: op,
@@ -106,20 +118,32 @@ fn vault_get(op: &str) -> Option<String> {
     None
 }
 
-/// The key and where it came from: the Keychain, then 1Password, else none.
-pub fn key(dev: bool) -> Result<Option<(String, &'static str)>> {
+/// The key and where it came from: the Keychain, then 1Password, else none. `fresh` looks in
+/// 1Password again rather than reusing this run's last answer.
+pub fn key(dev: bool, fresh: bool) -> Result<Option<(String, &'static str)>> {
     if let Some(k) = keychain_get(dev)? {
         return Ok(Some((k, "keychain")));
     }
-    let mut cached = VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner());
-    if cached.is_none() {
-        *cached = op_path().and_then(vault_get);
-    }
-    Ok(cached.clone().map(|k| (k, "1password")))
+    let cached = if fresh {
+        None
+    } else {
+        VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    };
+    // `op` runs outside the lock: a prompt waiting on the user holds up nothing else.
+    let found = match cached {
+        Some(found) => found,
+        None => {
+            let found = op_path().and_then(vault_get);
+            *VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
+            found
+        }
+    };
+    Ok(found.map(|k| (k, "1password")))
 }
 
+/// Asked when the user chooses Grok: looks in 1Password afresh, for an item just made.
 pub fn status(dev: bool) -> Result<KeyStatus> {
-    Ok(match key(dev)? {
+    Ok(match key(dev, true)? {
         Some((_, source)) => KeyStatus::Ready { source },
         None => missing(),
     })
@@ -212,12 +236,11 @@ fn api_message(body: &str) -> Option<String> {
 
 fn why(code: u16, body: &str, key: &str) -> BridgeError {
     let said = api_message(body).map(|m| scrub(&m, key));
-    let bad_key = code == 401
-        || code == 403
-        || (code == 400
-            && said
-                .as_deref()
-                .is_some_and(|m| m.to_ascii_lowercase().contains("api key")));
+    let names_key = said
+        .as_deref()
+        .is_some_and(|m| m.to_ascii_lowercase().contains("api key"));
+    // A 403 is also a team out of credits or without the model: a bad key only when it says so.
+    let bad_key = code == 401 || ((code == 400 || code == 403) && names_key);
     if bad_key {
         return BridgeError::Invalid(format!(
             "xAI didn't accept the API key ({code}). Make a new one at console.x.ai, then save it with Add agent → Grok"
@@ -276,12 +299,17 @@ pub fn ask_at(base: &str, key: &str, model: &str, messages: &[Message]) -> Resul
 /// Ask Grok, with the key from the Keychain or 1Password.
 pub fn ask(dev: bool, messages: &[Message]) -> Result<Answer> {
     check_messages(messages)?;
-    let (key, _) = key(dev)?.ok_or_else(|| {
+    let (key, source) = key(dev, false)?.ok_or_else(|| {
         BridgeError::Invalid(format!(
             "Grok has no xAI API key on this Mac. Make one at console.x.ai and save it with Add agent → Grok, or keep it in 1Password as \"{VAULT_ITEM}\""
         ))
     })?;
-    ask_at(API_BASE, &key, MODEL, messages)
+    let r = ask_at(API_BASE, &key, MODEL, messages);
+    // A refused 1Password key may since have been replaced there: look again next time.
+    if source == "1password" && matches!(r, Err(BridgeError::Invalid(_))) {
+        forget_vault_key();
+    }
+    r
 }
 
 #[cfg(test)]
@@ -395,6 +423,12 @@ mod tests {
 
     #[test]
     fn other_failures_say_what_xai_said_without_the_key() {
+        let (base, _rx) = stub(403, r#"{"error":"The team has no credits"}"#);
+        let e = ask_at(&base, KEY, MODEL, &msgs()).unwrap_err().to_string();
+        assert!(
+            e.contains("xAI answered 403: The team has no credits"),
+            "{e}"
+        );
         let (base, _rx) = stub(429, r#"{"error":"slow down"}"#);
         let e = ask_at(&base, KEY, MODEL, &msgs()).unwrap_err().to_string();
         assert!(e.contains("429"), "{e}");
