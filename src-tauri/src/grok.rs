@@ -45,36 +45,48 @@ fn service(dev: bool) -> &'static str {
 /// The last 1Password lookup this run, found or not: `op` may ask for Touch ID, so a send
 /// reuses it. One lookup runs at a time, so two sends raise one prompt.
 struct VaultCache {
-    /// `None`: not looked up yet.
-    last: Mutex<Option<Option<String>>>,
+    /// `None`: not looked up yet. The number counts `forget()`s.
+    last: Mutex<(u64, Option<Option<String>>)>,
     lookup: Mutex<()>,
 }
 
 impl VaultCache {
     const fn new() -> VaultCache {
         VaultCache {
-            last: Mutex::new(None),
+            last: Mutex::new((0, None)),
             lookup: Mutex::new(()),
         }
     }
 
     /// The cached answer, or `look()`'s when there is none or `fresh` asks to look again.
-    fn get(&self, fresh: bool, look: impl FnOnce() -> Option<String>) -> Option<String> {
+    /// `look()` gives `Err` when it couldn't tell (`op` timed out or didn't start): that
+    /// answer is "none" now but isn't remembered.
+    fn get(
+        &self,
+        fresh: bool,
+        look: impl FnOnce() -> std::result::Result<Option<String>, ()>,
+    ) -> Option<String> {
         let _one = self.lookup.lock().unwrap_or_else(|e| e.into_inner());
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let (false, Some(found)) = (fresh, last.as_ref()) {
-            return found.clone();
-        }
+        let gen = {
+            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if let (false, Some(found)) = (fresh, last.1.as_ref()) {
+                return found.clone();
+            }
+            last.0
+        };
         // The answer lock isn't held while `op` waits on the user: forget() never blocks.
-        drop(last);
         let found = look();
-        last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        *last = Some(found.clone());
-        found
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        // A forget() during the lookup wins: its key was refused, or a new one was saved.
+        if last.0 == gen {
+            last.1 = found.clone().ok();
+        }
+        found.ok().flatten()
     }
 
     fn forget(&self) {
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        *last = (last.0 + 1, None);
     }
 }
 
@@ -121,7 +133,7 @@ fn op_path() -> Option<&'static str> {
 /// The vault item's secret, trying the API Credential field, then a Password item's. By
 /// title through `op item get`: a secret reference (`op://…`) can't name an item whose title
 /// has parentheses.
-fn vault_get(op: &str) -> Option<String> {
+fn vault_get(op: &str) -> std::result::Result<Option<String>, ()> {
     for field in ["credential", "password"] {
         let args = [
             "item",
@@ -144,12 +156,12 @@ fn vault_get(op: &str) -> Option<String> {
             stdin: None,
             timeout: OP_TIMEOUT,
         })
-        .ok()?;
+        .map_err(|_| ())?;
         if let Some(k) = out.success().then(|| field_value(&out.stdout)).flatten() {
-            return Some(k);
+            return Ok(Some(k));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The `value` of `op item get --fields … --format json`'s answer: one field, or a list.
@@ -167,7 +179,7 @@ pub fn key(dev: bool, fresh: bool) -> Result<Option<(String, &'static str)>> {
         return Ok(Some((k, "keychain")));
     }
     Ok(VAULT_KEY
-        .get(fresh, || op_path().and_then(vault_get))
+        .get(fresh, || op_path().map_or(Ok(None), vault_get))
         .map(|k| (k, "1password")))
 }
 
@@ -498,7 +510,7 @@ mod tests {
         let looks = std::cell::Cell::new(0);
         let look = |k: Option<&str>| {
             looks.set(looks.get() + 1);
-            k.map(String::from)
+            Ok(k.map(String::from))
         };
         assert_eq!(cache.get(false, || look(None)), None);
         // Not found is remembered too: a send doesn't prompt again.
@@ -510,6 +522,46 @@ mod tests {
         cache.forget();
         assert_eq!(cache.get(false, || look(Some("k2"))).as_deref(), Some("k2"));
         assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn an_unanswered_lookup_and_a_forgotten_one_are_not_remembered() {
+        let cache = VaultCache::new();
+        assert_eq!(cache.get(false, || Err(())), None);
+        assert_eq!(
+            cache.get(false, || Ok(Some("k".into()))).as_deref(),
+            Some("k")
+        );
+        // A key refused while a lookup ran: the lookup's answer isn't kept.
+        let cache = VaultCache::new();
+        assert_eq!(
+            cache
+                .get(false, || {
+                    cache.forget();
+                    Ok(Some("old".into()))
+                })
+                .as_deref(),
+            Some("old")
+        );
+        assert_eq!(
+            cache.get(false, || Ok(Some("new".into()))).as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn only_a_refused_key_reads_as_refused() {
+        let refused =
+            |e: BridgeError| matches!(&e, BridgeError::Invalid(m) if m.starts_with(REFUSED));
+        assert!(refused(why(401, "{}", KEY)));
+        assert!(refused(why(
+            400,
+            r#"{"error":"Incorrect API key provided."}"#,
+            KEY
+        )));
+        assert!(!refused(why(403, r#"{"error":"no credits"}"#, KEY)));
+        assert!(!refused(why(429, "{}", KEY)));
+        assert!(!refused(why(500, "{}", KEY)));
     }
 
     #[test]
