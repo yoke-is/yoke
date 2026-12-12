@@ -33,16 +33,16 @@ export function sweepThresholdMs(tier: Confidence): number {
 }
 
 /**
- * The floor for a draft the user typed into. The ladder reads punctuation as a sign that speech
- * ended; a typed full stop says nothing of the kind, so a hand-edited draft waits at least the
- * `normal` rung. A floor, not a replacement: a draft ending in "send it to" still waits longer.
+ * The floor for a draft the user typed into that doesn't end on a sentence mark: it waits at
+ * least the `normal` rung. A draft ending in . ? or ! sends on its own 3 s, typed into or not.
+ * A floor, not a replacement: a draft ending in "send it to" still waits its own threshold.
  */
 const TYPED_EDIT_MIN_THRESHOLD_MS = CONFIDENCE_THRESHOLD_MS.normal;
 
 /** The threshold a countdown runs against: the one place the floors are applied. */
 function settleThresholdMs(tier: Confidence, handEdited: boolean): number {
   const base = sweepThresholdMs(tier);
-  return handEdited ? Math.max(base, TYPED_EDIT_MIN_THRESHOLD_MS) : base;
+  return handEdited && tier !== "high" ? Math.max(base, TYPED_EDIT_MIN_THRESHOLD_MS) : base;
 }
 
 /**

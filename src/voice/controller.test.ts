@@ -158,9 +158,9 @@ describe("Speak mode", () => {
     expect(c.view().countdown).toMatchObject({ paused: true });
     advance(200);
     expect(c.view().countdown).toMatchObject({ paused: false });
-    // Hand-edited: the 3 s full-stop wait is floored at the 10 s rung, counted from the restart.
-    expect(c.view().countdown!.remainingMs).toBeGreaterThan(9_800);
-    advance(9_700);
+    // Hand-edited, but it ends on a full stop: the full 3 s again, counted from the restart.
+    expect(c.view().countdown!.remainingMs).toBeGreaterThan(2_800);
+    advance(2_700);
     expect(sent).toEqual([]);
     advance(400);
     expect(sent).toEqual(["Ship it. Actually wait, ship the memo."]);
@@ -206,7 +206,7 @@ describe("Speak mode", () => {
     expect(sent).toEqual(["Ship the memo."]);
   });
 
-  it("typing into an idle box starts no countdown; the next pause sends with the 10 s floor", async () => {
+  it("typing into an idle box starts no countdown; the next pause sends a finished sentence in 3 s", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     c.typed("Ship the memo.");
     advance(60_000);
@@ -214,7 +214,7 @@ describe("Speak mode", () => {
     expect(c.view().countdown).toBeNull();
     fb.emit({ type: "partial", text: "Today." });
     fb.emit({ type: "speech-end" });
-    advance(9_800);
+    advance(2_800);
     expect(sent).toEqual([]);
     advance(300);
     expect(sent).toEqual(["Ship the memo. Today."]);
