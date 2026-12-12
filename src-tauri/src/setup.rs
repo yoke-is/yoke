@@ -247,16 +247,54 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
             name: kitchen.name,
         },
     )?;
-    ensure_beads(b, &p);
+    let beads = ensure_beads(b, &p);
+    crate::team::log(
+        b,
+        &p.id,
+        crate::store::ActionKind::Added,
+        format!(
+            "Added {} with its own Concierge in {}{}.",
+            p.name,
+            folder,
+            beads.words()
+        ),
+        None,
+        p.kitchen.clone(),
+    )?;
     Ok(p)
+}
+
+/// What setting up a project's beads came to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Beads {
+    Had,
+    SetUp,
+    Failed,
+}
+
+impl Beads {
+    /// The words a summary adds, after the folder.
+    pub fn words(self) -> &'static str {
+        match self {
+            Beads::Had => "",
+            Beads::SetUp => ", and set up beads there",
+            Beads::Failed => "; beads couldn't be set up there yet, so its board offers it",
+        }
+    }
 }
 
 /// Beads for a project whose folder has none. Best effort: the project is there either
 /// way, and its board offers the same step while beads are missing.
-pub fn ensure_beads(b: &KitchenBridge, p: &Project) {
+pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
+    let had = b.has_beads(p).unwrap_or(false);
     // bd_init does nothing for a folder whose beads are set up, and finishes a half-done one.
     if let Err(e) = b.bd_init(p) {
         eprintln!("yoke: setting up beads for {}: {e}", p.name);
+    }
+    match (had, b.has_beads(p).unwrap_or(false)) {
+        (true, _) => Beads::Had,
+        (false, true) => Beads::SetUp,
+        (false, false) => Beads::Failed,
     }
 }
 
