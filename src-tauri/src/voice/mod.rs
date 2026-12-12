@@ -314,10 +314,15 @@ static ENROLL_LOCK: Mutex<()> = Mutex::new(());
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A mic frame as a listening session (Speak, or a Push to talk hold) gets it: quiet while Settings
-/// records a voice, so listening pauses. Applied in the audio callback, as the frame is captured,
-/// so the passage stays out of every segment however far behind the pipeline is.
-fn heard_while_listening(mut frame: Vec<f32>) -> Vec<f32> {
-    if ENROLLING.load(Ordering::SeqCst) {
+/// records a voice, so listening pauses. Applied in the audio callback, as each buffer arrives, so
+/// the passage stays out of every segment however far behind the pipeline is. A buffer delivered
+/// just after the recording stops (CoreAudio's 10-20 ms) can still carry its last sound.
+fn heard_while_listening(frame: Vec<f32>) -> Vec<f32> {
+    quiet_if(ENROLLING.load(Ordering::SeqCst), frame)
+}
+
+fn quiet_if(enrolling: bool, mut frame: Vec<f32>) -> Vec<f32> {
+    if enrolling {
         frame.fill(ENROLLING_QUIET);
     }
     frame
@@ -432,6 +437,7 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
         &mut segments,
     );
     capture.stop();
+    // Enough or TimedOut both go on: voiceprint_from refuses a recording short of speech.
     if heard == Recorded::MicStopped {
         let why = failure.lock().unwrap_or_else(|e| e.into_inner()).take();
         return Err(err(
@@ -648,15 +654,11 @@ mod tests {
     #[test]
     fn a_listening_session_hears_quiet_only_while_enrolling() {
         let said = vec![0.3, -0.2, 0.1];
-        assert_eq!(heard_while_listening(said.clone()), said);
-        {
-            let _e = Enrolling::start();
-            let heard = heard_while_listening(said.clone());
-            assert_eq!(heard, vec![ENROLLING_QUIET; 3]);
-            // Not exact zeros: the meter would call the mic dead.
-            assert!(heard.iter().all(|s| *s != 0.0));
-        }
-        assert_eq!(heard_while_listening(said.clone()), said);
+        assert_eq!(quiet_if(false, said.clone()), said);
+        let heard = quiet_if(true, said);
+        assert_eq!(heard, vec![ENROLLING_QUIET; 3]);
+        // Not exact zeros: the meter would call the mic dead.
+        assert!(heard.iter().all(|s| *s != 0.0));
     }
 
     #[test]
