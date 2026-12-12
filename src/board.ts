@@ -131,6 +131,9 @@ class Board {
   private rankBatches = 0;
   /** A batch failed: the ones queued behind it are dropped until the queue is empty. */
   private rankFailed = false;
+  /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
+  private onCards: ReadonlyMap<string, Worker[]> = new Map();
+  private onCardsKey = "";
 
   constructor(
     readonly project: Project,
@@ -177,7 +180,8 @@ class Board {
     try {
       const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
-      const changed = !sameBeads(this.beads, beads) || this.error !== null;
+      // An agent moving between cards redraws them too, not only a change in bd.
+      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey;
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
@@ -415,6 +419,8 @@ class Board {
   }
 
   render() {
+    this.onCards = this.workers();
+    this.onCardsKey = workersKey(this.onCards);
     const scrollers = () => this.el.querySelectorAll<HTMLElement>(".epics, .lane-cards");
     const scroll = [...scrollers()].map((l) => l.scrollTop);
     const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
@@ -752,7 +758,7 @@ class Board {
         { class: "s" },
         h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
         this.pill(b),
-        this.assignee(b),
+        ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
@@ -795,14 +801,18 @@ class Board {
     return pill;
   }
 
-  /** Who has the card: the agents on it and whose they are, else bd's assignee. */
-  private assignee(b: Bead): HTMLElement | null {
-    const on = this.workers().get(b.id);
-    if (on?.length) {
-      const line = workerLine(on);
-      return h("span", { class: "worker", title: line }, line);
-    }
-    return b.assignee ? h("span", {}, b.assignee) : null;
+  /**
+   * Who has the card: the agents on it and whose they are, and bd's assignee
+   * unless it only names one of those owners (every cook claims as the shared git user).
+   */
+  private assignee(b: Bead): HTMLElement[] {
+    const on = this.onCards.get(b.id) ?? [];
+    const line = on.length ? workerLine(on) : "";
+    const owned = on.some((w) => w.owner?.name.trim() === b.assignee?.trim());
+    return [
+      line ? h("span", { class: "worker", title: line }, line) : null,
+      b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
+    ].filter((x): x is HTMLElement => x !== null);
   }
 
   private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
@@ -864,7 +874,7 @@ class Board {
       const known = byId.get(b.id) ?? b;
       const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
-      const on = this.workers().get(b.id);
+      const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
@@ -1064,6 +1074,10 @@ export function openBead(id: string) {
 }
 
 window.addEventListener("focus", () => current?.refresh());
+
+function workersKey(m: ReadonlyMap<string, Worker[]>): string {
+  return JSON.stringify([...m]);
+}
 
 /** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
 function chiclet(p: number | null): HTMLElement {

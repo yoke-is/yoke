@@ -727,9 +727,30 @@ describe("whose agent has a card", () => {
   it("names the agent on a card and whose agent it is; a card no agent is on keeps bd's assignee", async () => {
     const el = await draw(workers);
     expect(el.querySelector('[data-bead-id="demo-3"] .worker')?.textContent).toBe("Builder · DROdio's agent");
-    expect(el.querySelector('[data-bead-id="demo-3"] .s')?.textContent).not.toContain("DROdioDROdio");
+    // bd's assignee is the shared git user, the agent's owner: not said twice.
+    expect(el.querySelector('[data-bead-id="demo-3"] .assignee')).toBeNull();
     expect(el.querySelector('[data-bead-id="demo-4"] .worker')).toBeNull();
-    expect(el.querySelector('[data-bead-id="demo-4"] .s')?.textContent).toContain("Pat");
+    expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
+  });
+
+  it("keeps a person assigned in bd beside an agent that isn't theirs", async () => {
+    const el = await draw(() => new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]));
+    expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent");
+    expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
+  });
+
+  it("redraws a card when an agent moves onto it, though nothing changed in bd", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let now = new Map<string, { agent: string; owner: { name: string; this_mac: boolean } }[]>();
+      const el = await draw(() => now);
+      expect(el.querySelector(".worker")).toBeNull();
+      now = new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says in the card's detail which agent works on it and whose it is, beside bd's assignee", async () => {
