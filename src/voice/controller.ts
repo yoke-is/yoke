@@ -271,6 +271,8 @@ export class VoiceController {
       this.command = null;
       this.timer = setArmed(this.timer, false);
       this.armTimer();
+      // Until new words, not even a wordless noise starts a countdown on it.
+      if (this.s.draft.trim()) this.s.pauseWontSend = true;
     } else {
       this.timer = resumeCountdown(this.timer, now);
       if (this.command) this.command.at = now;
