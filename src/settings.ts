@@ -21,6 +21,8 @@ interface SettingsData {
   tools: ToolPaths;
   auto_update: boolean;
   guidelines: string;
+  /** What new agents start with. */
+  instructions: string;
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -85,7 +87,9 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
+  const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   let guidelinesLoaded = false;
+  let instructionsLoaded = false;
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -124,6 +128,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
       guidelinesLoaded = true;
+    }
+    if (d && !instructionsLoaded) {
+      instructions.value = d.instructions;
+      instructionsLoaded = true;
     }
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
@@ -168,6 +176,18 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
       accounts,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Agents"),
+        h(
+          "p",
+          { class: "help" },
+          "Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel.",
+        ),
+        instructions,
+        h("div", { class: "row" }, btn("Save", () => save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents."))),
+      ),
       h(
         "section",
         {},

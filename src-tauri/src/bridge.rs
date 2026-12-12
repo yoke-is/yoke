@@ -1421,7 +1421,20 @@ pub(crate) mod tests {
                     r#"#!/bin/sh
 for a; do printf '%s\0' "$a"; done >> {log}
 printf '\036' >> {log}
+# An `old-kitchen` file makes it one that predates per-cook instructions.
+if [ -e {dir}/old-kitchen ]; then
+  case " $* " in
+    " instructions "*) echo "error: unrecognized subcommand 'instructions'" >&2; exit 2 ;;
+    *" --instructions "*) echo "error: unexpected argument '--instructions' found" >&2; exit 2 ;;
+  esac
+fi
+prev=
+for a; do
+  case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
+  prev=$a
+done
 case "$1" in
+  instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo {status} ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
@@ -1440,6 +1453,7 @@ case "$1" in
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap()),
+                    dir = sh_quote(d.to_str().unwrap()),
                     status = sh_quote(status)
                 ),
             );

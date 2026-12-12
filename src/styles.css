@@ -325,3 +325,6 @@ button.link { text-decoration: underline; font-weight: 500; }
 .help-card p { margin: 0 0 8px; }
 .help-card .summary { white-space: pre-wrap; color: var(--muted); }
 .help-card .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.dialog .instructions-form textarea:read-only { color: var(--muted); }
+.dialog .instructions-form .row { display: flex; justify-content: flex-end; }
