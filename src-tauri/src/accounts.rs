@@ -252,6 +252,28 @@ fn tap_installed(dir: &Path) -> bool {
     .unwrap_or(false)
 }
 
+/// Rewrite Yoke's tap when it predates the current `tap_command` (an older one shared one temp
+/// file across every run). Someone's own status line is left alone. Best effort.
+fn refresh_tap(dir: &Path) {
+    let path = dir.join("settings.json");
+    let Ok(Some(mut s)) = read_json::<Value>(&path) else {
+        return;
+    };
+    let want = tap_command(dir);
+    match s["statusLine"]["command"].as_str() {
+        Some(c) if c.contains(USAGE) && c != want => {
+            s["statusLine"]["command"] = Value::from(want);
+            if let Err(e) = write_json(&path, &s) {
+                eprintln!(
+                    "yoke: can't update the usage tap in {}: {e}",
+                    path.display()
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Install the tap as the account's status line; refuses to replace someone's own status line.
 pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
     let a = load(store)?
@@ -286,6 +308,7 @@ pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
         let dir = cli_dir(acc);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
             let e = claude_email(acc);
+            refresh_tap(&dir);
             (
                 e.clone(),
                 e.is_some(),
@@ -582,6 +605,43 @@ mod tests {
             meter_on(&s, &acc.id).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
+    }
+
+    #[test]
+    fn an_outdated_tap_is_rewritten_and_someone_elses_status_line_is_not() {
+        let (_d, s) = store();
+        let (acc, _) = add(&s, "claude", "Work").unwrap();
+        let dir = Path::new(&acc.dir);
+        let settings = dir.join("settings.json");
+        let command = || -> Value {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+                ["statusLine"]["command"]
+                .clone()
+        };
+        // The tap before each run got its own temp file: `$$` inside the quotes.
+        let old = format!(
+            "cat > '{d}/.yoke-usage.$$.tmp'; mv -f '{d}/.yoke-usage.$$.tmp' '{d}/yoke-usage.json'",
+            d = dir.display()
+        );
+        std::fs::write(
+            &settings,
+            serde_json::json!({"statusLine": {"type": "command", "command": old}, "theme": "dark"})
+                .to_string(),
+        )
+        .unwrap();
+        list(&s).unwrap();
+        assert_eq!(command(), Value::from(tap_command(dir)));
+        let kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(kept["theme"], "dark", "other settings are kept");
+
+        std::fs::write(
+            &settings,
+            r#"{"statusLine":{"type":"command","command":"mine"}}"#,
+        )
+        .unwrap();
+        list(&s).unwrap();
+        assert_eq!(command(), Value::from("mine"));
     }
 
     #[test]
