@@ -611,12 +611,22 @@ impl GuestRoom {
 
     /// The room as the window's one project.
     pub fn project(&self) -> Project {
-        let chief = self.j.events.values().rev().find_map(|e| {
-            if let Event::Sent { label, .. } = e {
-                Some(label.clone())
-            } else {
-                None
-            }
+        let shared = self
+            .j
+            .agents
+            .as_ref()
+            .and_then(|a| a["chief"].as_str())
+            .map(str::to_string);
+        // A host that doesn't share its chief: the last message's label, which is
+        // the project's name when the host never named its Concierge.
+        let chief = shared.or_else(|| {
+            self.j.events.values().rev().find_map(|e| {
+                if let Event::Sent { label, .. } = e {
+                    Some(label.clone())
+                } else {
+                    None
+                }
+            })
         });
         Project {
             id: self.j.room.clone(),
@@ -1057,6 +1067,40 @@ mod tests {
         );
         assert!(g.has_beads() && g.project().chief == "AD");
         assert!(g.host_online(now) == g.connected);
+    }
+
+    #[test]
+    fn the_guest_names_the_concierge_as_the_host_does_not_by_the_thread_label() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let mut seq = 0;
+        let now = Instant::now();
+        // The host never named its Concierge, so its messages carry the project's name.
+        g.j.events.insert(
+            0,
+            Event::Sent {
+                id: "T0".into(),
+                at: 0,
+                text: "hi".into(),
+                to: "P".into(),
+                label: "Yoke".into(),
+                context: None,
+                author: crate::chat::Author::guest("m1", "Sam"),
+            },
+        );
+        assert_eq!(
+            g.project().chief,
+            "Yoke",
+            "an older host: the label is all there is"
+        );
+        for chief in ["", "AD"] {
+            let snap = serde_json::json!({"kitchen_id": "k", "agents": [], "chief": chief});
+            let f = h.snapshot("agents", &snap).unwrap();
+            for f in relayed(vec![f], HOST, &mut seq) {
+                g.on_frame(f, now);
+            }
+            assert_eq!(g.project().chief, chief);
+        }
     }
 
     #[test]
