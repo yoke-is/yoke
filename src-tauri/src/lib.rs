@@ -14,6 +14,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
+pub mod replacements;
 pub mod report;
 pub mod room;
 pub mod rooms;
@@ -21,6 +22,7 @@ pub mod seal;
 pub mod setup;
 pub mod store;
 pub mod team;
+pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -42,6 +44,11 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "chat_cancel",
+    // The terminal is the person's own shell on this Mac.
+    "terminal_open",
+    "terminal_write",
+    "terminal_resize",
+    "terminal_close",
     "add_project",
     "rename_project",
     "set_chief",
@@ -60,6 +67,7 @@ const HOST_ONLY: &[&str] = &[
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
+    "start_plow_chat",
     "set_plow_home",
     "set_tool_path",
     "bot_send",
@@ -120,6 +128,7 @@ const GUEST_SAFE: &[&str] = &[
     "open_url",
     "get_settings",
     "set_guidelines",
+    "set_replacements",
     "set_auto_update",
     "app_version",
     "report_preview",
@@ -713,17 +722,23 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    replacements: Vec<replacements::Replacement>,
+    /// Set when `replacements.json` couldn't be read and was moved aside to this file.
+    replacements_moved: Option<String>,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            replacements: table,
+            replacements_moved: moved.map(|p| p.display().to_string()),
         })
     })
     .await
@@ -732,6 +747,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_replacements(
+    b: State<'_, Bridge>,
+    rows: Vec<replacements::Replacement>,
+) -> R<Vec<replacements::Replacement>> {
+    blocking(&b, move |b| Ok(replacements::save(b.store().dir(), rows)?)).await
 }
 
 #[tauri::command]
@@ -752,6 +775,11 @@ async fn rename_bot_alias(b: State<'_, Bridge>, from: String, to: String) -> R<b
 #[tauri::command]
 async fn list_plow_chats(b: State<'_, Bridge>) -> R<bots::ChatList> {
     blocking(&b, |b| Ok(bots::chat_list(b)?)).await
+}
+
+#[tauri::command]
+async fn start_plow_chat(b: State<'_, Bridge>, handle: String, text: String) -> R<bots::Started> {
+    blocking(&b, move |b| Ok(bots::start_chat(b, &handle, &text)?)).await
 }
 
 #[tauri::command]
@@ -1106,6 +1134,8 @@ pub fn run() {
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
+    let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1114,6 +1144,7 @@ pub fn run() {
         .manage(rooms)
         .manage(guest)
         .manage(updater::Staged::default())
+        .manage(Arc::clone(&terminals))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
@@ -1173,10 +1204,12 @@ pub fn run() {
             open_url,
             get_settings,
             set_guidelines,
+            set_replacements,
             set_bot_alias,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
+            start_plow_chat,
             set_plow_home,
             set_tool_path,
             accounts_list,
@@ -1218,6 +1251,10 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
         ]);
     let modes = Arc::clone(&modes_of);
     builder
@@ -1234,6 +1271,12 @@ pub fn run() {
                 return voice_handler(invoke);
             }
             core_handler(invoke)
+        })
+        // A window's terminals end with it.
+        .on_window_event(move |w, e| {
+            if let tauri::WindowEvent::Destroyed = e {
+                closing.close_window(w.label());
+            }
         })
         .run(context)
         .expect("error while running Yoke");

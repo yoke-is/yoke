@@ -103,7 +103,7 @@ input, select { font: inherit; color: inherit; }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; padding: 3px 9px; }
 .view-toggle button { position: relative; }
-.view-toggle .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; box-shadow: 0 0 0 1.5px var(--white); pointer-events: none; }
+.view-toggle .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; box-shadow: 0 0 0 1.5px var(--white); pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
@@ -148,6 +148,12 @@ input, select { font: inherit; color: inherit; }
 .dialog .type-tile:disabled { cursor: default; }
 .dialog .type-tile:disabled .glyph, .dialog .type-tile:disabled .label { color: var(--faint); }
 .dialog .hire { margin-top: 14px; display: grid; gap: 10px; }
+.dialog .start-chat { margin-top: 14px; display: grid; gap: 8px; }
+.dialog .start-chat h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.dialog .start-chat .help { margin: 0; }
+.dialog .start-chat .row { display: flex; gap: 6px; }
+.dialog .start-chat input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.dialog .start-chat .notice { margin: 0; }
 .dialog .hire label { display: grid; gap: 4px; }
 .dialog .hire label > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .dialog .hire .row { display: flex; gap: 6px; }
@@ -334,3 +340,30 @@ button.link { text-decoration: underline; font-weight: 500; }
 .help-card p { margin: 0 0 8px; }
 .help-card .summary { white-space: pre-wrap; color: var(--muted); }
 .help-card .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+/* Composer tools: icons just left of Send, drawn like the window's other icon buttons */
+.vc-tools { display: inline-flex; align-items: center; gap: 2px; }
+.vc-tools:empty { display: none; }
+.vc-tool { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
+.vc-tool[hidden] { display: none; }
+
+/* Terminal drawer: under the composer, the person's own shell in tabs */
+.term-drawer { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--rule); background: var(--white); min-height: 120px; }
+.term-grip { position: absolute; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; z-index: 2; }
+.term-grip:hover, .term-grip:focus-visible { background: linear-gradient(transparent 3px, var(--line) 3px, var(--line) 5px, transparent 5px); outline: none; }
+.resizing-rows { cursor: row-resize; user-select: none; }
+.term-head { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); color: var(--muted); flex: none; }
+.term-tabs { display: flex; align-items: stretch; height: 100%; min-width: 0; overflow-x: auto; }
+.term-tab { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 8px; border-bottom: 2px solid transparent; white-space: nowrap; }
+.term-tab.on { border-bottom-color: var(--amber); color: var(--ink); }
+.term-tab-name { font-weight: 500; padding: 4px 2px; }
+.term-ended { color: var(--faint); font-weight: 400; }
+.term-tab-x, .term-new, .term-hide { display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); }
+.term-tab-x:hover, .term-new:hover, .term-hide:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.term-new { margin-left: 4px; align-self: center; }
+.term-spacer { flex: 1; }
+.term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
+.term-host { height: 100%; }
+.term-host[hidden] { display: none; }
