@@ -1171,9 +1171,14 @@ describe("Speak in the background", () => {
       jump(8 * 3_600_000);
       c.setBackground(false);
       await flush();
+      // A cough: a segment with no words.
+      fb.emit({ type: "speaking", speaking: true });
+      fb.emit({ type: "speaking", speaking: false });
+      fb.emit({ type: "speech-end" });
       advance(60_000);
       expect(sent).toEqual([]);
       expect(c.view().draft).toBe(text);
+      expect(barState(c.view()).hint).toBe("press Send");
     }
   });
 
