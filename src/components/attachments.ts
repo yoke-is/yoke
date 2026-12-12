@@ -11,7 +11,11 @@ import { iconButton } from "./icons";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
-const notes = new Map<string, { kind: "error" | "permission" | "denied"; text: string }>();
+interface Note {
+  kind: "error" | "permission" | "denied";
+  text: string;
+}
+const notes = new Map<string, Note>();
 const DENIED =
   "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke.";
 /** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
@@ -20,13 +24,21 @@ export const EXPLAINED_KEY = "yoke.screenshot.explained";
 const attached = (id: string) => files.get(id) ?? [];
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
-export function messageFor(id: string, text: string): { message: string; sent: Attachment[] } {
+export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);
-  return { message: withAttachments(text, sent), sent };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+}
+
+export interface Outgoing {
+  message: string;
+  sent: Attachment[];
+  /** The note showing when the message was built; one raised since stays. */
+  note?: Note;
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
-export function sentWith(id: string, sent: Attachment[]) {
+export function sentWith(id: string, { sent, note }: Outgoing) {
+  if (note && notes.get(id) === note) notes.delete(id);
   const left = attached(id).filter((f) => !sent.includes(f));
   if (left.length) files.set(id, left);
   else files.delete(id);
@@ -81,7 +93,7 @@ async function capture(p: Project) {
   } catch (e) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
-    notes.set(p.id, err.kind === "denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: `Couldn't take a screenshot: ${err.message}` });
+    notes.set(p.id, err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: `Couldn't take a screenshot: ${err.message}` });
     render();
   }
 }

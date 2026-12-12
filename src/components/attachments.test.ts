@@ -32,7 +32,7 @@ describe("composer attachments", () => {
     call.mockImplementation(async (cmd: string, a: { path?: string }) => {
       if (cmd === "screenshot_access") return access;
       if (cmd === "screenshot_take") {
-        if (access === "not_granted") throw { kind: "denied", message: "Yoke doesn't have Screen Recording." };
+        if (access === "not_granted") throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
         return shot;
       }
       if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
@@ -70,7 +70,7 @@ describe("composer attachments", () => {
     expect(at.messageFor("A", "Look").message).toBe("Look\n\nAttached:\n- /there/Users/me/a.txt\n- /there/Users/me/b c.pdf");
     // Another project's message carries none of them.
     expect(at.messageFor("B", "Look").message).toBe("Look");
-    at.sentWith("A", at.messageFor("A", "Look").sent);
+    at.sentWith("A", at.messageFor("A", "Look"));
     expect(at.messageFor("A", "Again").message).toBe("Again");
   });
 
@@ -82,7 +82,7 @@ describe("composer attachments", () => {
     open.mockResolvedValue(["/Users/me/later.txt"]);
     icons()[0].click();
     await flush();
-    at.sentWith("A", out.sent);
+    at.sentWith("A", out);
     app.render();
     expect(chips()).toEqual(["later.txt"]);
     expect(at.messageFor("A", "next").message).toBe("next\n\nAttached:\n- /there/Users/me/later.txt");
@@ -157,6 +157,25 @@ describe("composer attachments", () => {
     expect(card.textContent).toContain("Privacy & Security, Screen Recording");
     [...card.querySelectorAll("button")].find((b) => b.textContent === "Open System Settings")!.click();
     expect(calls("screenshot_open_settings")).toHaveLength(1);
+  });
+
+  it("clear a note the message went out under, but not one raised while it was on its way", async () => {
+    open.mockResolvedValue(["/Users/me/big.bin"]);
+    call.mockImplementation(async () => {
+      throw { kind: "invalid", message: "too big" };
+    });
+    icons()[0].click();
+    await flush();
+    // Built under the first error; a second failure comes while the message is on its way.
+    const out = at.messageFor("A", "hi");
+    icons()[0].click();
+    await flush();
+    at.sentWith("A", out);
+    app.render();
+    expect(document.querySelector(".attach-note.error")).not.toBeNull();
+    at.sentWith("A", at.messageFor("A", "again"));
+    app.render();
+    expect(document.querySelector(".attach-note")).toBeNull();
   });
 
   it("clear an old error when the next file is picked", async () => {
