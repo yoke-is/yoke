@@ -147,6 +147,9 @@ describe("a message's More menu", () => {
       menus[1].querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       expect(menus[1].open).toBe(false);
       menus[1].open = true;
+      // Pressing an item in WebKit blurs to nothing: the menu stays for the click.
+      menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: null }));
+      expect(menus[1].open).toBe(true);
       menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: document.body }));
       expect(menus[1].open).toBe(false);
       expect(menus[1].querySelector("button")!.getAttribute("role")).toBe("menuitem");

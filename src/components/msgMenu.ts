@@ -28,9 +28,10 @@ export function msgMenu(text: () => string): HTMLElement {
       summary.focus();
     }
   });
-  // Tabbing out of an open menu closes it.
+  // Tabbing to something outside closes it. A null target isn't that: WebKit doesn't focus a
+  // clicked button, so pressing an item blurs to nothing before its click lands.
   menu.addEventListener("focusout", (e) => {
-    if (!(e.relatedTarget instanceof Node && menu.contains(e.relatedTarget))) close();
+    if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget)) close();
   });
   return menu;
 }
