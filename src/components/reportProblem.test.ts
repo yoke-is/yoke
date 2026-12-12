@@ -64,20 +64,51 @@ describe("report a problem", () => {
     expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
   });
 
-  it("a send that finishes after closing and reopening leaves the new dialog alone", async () => {
+  it("can't be closed while sending, so the result still shows", async () => {
     let finish!: (url: string) => void;
     sendResult = () => new Promise((r) => (finish = r));
     const { mod, el } = await open();
     submit(el);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("report_send", expect.anything()));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    el.dispatchEvent(new MouseEvent("click"));
+    expect(mod.reportModal()).toBe(el);
+    finish("https://yoke.is/support/t/#abc");
+    await vi.waitFor(() => expect(mod.reportModal()!.querySelector(".status")!.textContent).toContain("Sent."));
+  });
+
+  it("a click outside keeps a form with something typed, and closes an empty one", async () => {
+    const { mod, el } = await open();
+    el.dispatchEvent(new MouseEvent("click"));
+    expect(mod.reportModal()).toBe(el);
+    el.querySelector<HTMLInputElement>("[name=subject]")!.value = "";
+    el.querySelector<HTMLTextAreaElement>("[name=message]")!.value = " ";
+    el.dispatchEvent(new MouseEvent("click"));
+    expect(mod.reportModal()).toBeNull();
+  });
+
+  it("won't send until diagnostics are collected", async () => {
+    let ready!: (p: unknown) => void;
+    call.mockImplementationOnce(() => new Promise((r) => (ready = r)));
+    const mod = await import("./reportProblem");
     mod.openReport();
-    finish("https://yoke.is/support/t/#old");
-    await new Promise((r) => setTimeout(r, 0));
-    const fresh = mod.reportModal()!;
-    expect(fresh).not.toBe(el);
-    expect(fresh.querySelector(".status")!.textContent).toBe("");
-    expect(fresh.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
+    const el = mod.reportModal()!;
+    expect(el.querySelector("pre")!.textContent).toBe("Collecting…");
+    expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(true);
+    ready(preview);
+    await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false));
+  });
+
+  it("when diagnostics can't be collected, unticks the box and says none will be sent", async () => {
+    call.mockImplementationOnce(async () => Promise.reject(new Error("no")));
+    const mod = await import("./reportProblem");
+    mod.openReport();
+    const el = mod.reportModal()!;
+    await vi.waitFor(() => expect(el.querySelector("pre")!.textContent).toBe("(no diagnostics)"));
+    const box = el.querySelector<HTMLInputElement>("input[name=include]")!;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
   });
 
   it("Escape closes it", async () => {

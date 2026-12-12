@@ -4,7 +4,7 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 
 type Preview = { version: string; os: string; diagnostics: string };
-type State = { el: HTMLElement; preview: Preview | null; sending: boolean; url: string | null; error: string };
+type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; url: string | null; error: string };
 
 export const EMAIL_KEY = "yoke.report.email";
 const ERRORS: Record<string, string> = {
@@ -29,11 +29,13 @@ export function openReport() {
   // Results from a dialog that was closed (and maybe reopened) since are dropped.
   void call<Preview>("report_preview").then(
     (p) => state === s && ((s.preview = p), draw()),
-    () => state === s && ((s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
+    () => state === s && ((s.preview = "failed"), (s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
   );
 }
 
+// A send in flight finishes in view, so its result (the ticket link, or why it failed) isn't lost.
 function close() {
+  if (state?.sending) return;
   state = null;
   render();
 }
@@ -65,7 +67,8 @@ function build(): HTMLElement {
       h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
     ),
   );
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
+  // A click outside closes only a form with nothing typed yet.
+  scrim.addEventListener("click", (e) => e.target === scrim && !subject.value.trim() && !message.value.trim() && close());
   const form = scrim.querySelector("form")!;
   form.addEventListener("submit", (e) => (e.preventDefault(), void send(email.value.trim(), subject.value, message.value, include.checked)));
   return scrim;
@@ -77,8 +80,13 @@ function draw() {
   const include = el.querySelector<HTMLInputElement>("input[name=include]")!;
   const pre = el.querySelector("pre")!;
   // Besides the form, this box is everything sent: the version always, the rest only when ticked.
-  pre.textContent = !preview ? "Collecting…" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
-  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = sending || !!url;
+  if (preview === "failed") {
+    include.checked = false;
+    include.disabled = true;
+  }
+  pre.textContent = !preview ? "Collecting…" : preview === "failed" ? "(no diagnostics)" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
+  // Sending waits for the preview, so what goes is what the box showed.
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = !preview || sending || !!url;
   const status = el.querySelector(".status")!;
   status.className = `status${error ? " error" : ""}`;
   status.replaceChildren(
@@ -88,11 +96,11 @@ function draw() {
 
 async function send(email: string, subject: string, message: string, include: boolean) {
   const s = state;
-  if (!s || s.sending) return;
+  if (!s || s.sending || !s.preview) return;
   s.sending = true;
   s.error = "";
   draw();
-  const diagnostics = include && s.preview ? s.preview.diagnostics : null;
+  const diagnostics = include && s.preview && s.preview !== "failed" ? s.preview.diagnostics : null;
   try {
     const url = await call<string>("report_send", { report: { email, subject, message, diagnostics } });
     localStorage.setItem(EMAIL_KEY, email);
