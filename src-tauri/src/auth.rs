@@ -105,7 +105,7 @@ impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
         match passwords::get_generic_password(&self.service, "refresh") {
             Ok(bytes) => String::from_utf8(bytes)
-                .map(Some)
+                .map(|t| Some(t).filter(|t| !t.is_empty()))
                 .map_err(|_| "the Keychain item isn't text".into()),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
             Err(e) => Err(format!("Keychain read failed ({})", e.code())),
@@ -987,6 +987,8 @@ mod tests {
         let k = Keychain {
             service: "is.yoke.app.clerk.test".into(),
         };
+        k.set("").unwrap();
+        assert_eq!(k.get().unwrap(), None, "an empty token is no token");
         k.set("rt_A-1.b~c").unwrap();
         assert_eq!(k.get().unwrap().as_deref(), Some("rt_A-1.b~c"));
         k.clear().unwrap();
