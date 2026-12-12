@@ -8,7 +8,8 @@ import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { dropComposers } from "./components/composer";
-import { loadBots, startPolling } from "./chat";
+import { chat, loadBots, startPolling } from "./chat";
+import { noteSeen, watchBanners } from "./attention";
 import { stopBoard } from "./board";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
@@ -74,6 +75,7 @@ function render() {
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
+  noteSeen(chat.threads.keys());
 }
 
 onRender(render);
@@ -92,6 +94,7 @@ function start() {
     watchRooms();
   }
   installDragToChat();
+  watchBanners(() => chat.threads.keys());
 }
 
 async function boot() {

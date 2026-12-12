@@ -243,6 +243,17 @@ mockIPC(async (cmd, args) => {
       return null;
     case "chat_poll":
       return { events: due(a.id), errors: [] };
+    // The dock badge shows in the tab title; banners are kept in window.__banners, and
+    // window.__clickBanner(i) stands in for a click on one.
+    case "set_badge":
+      document.title = args && (args as { count: number | null }).count ? `(${(args as { count: number }).count}) Yoke` : "Yoke";
+      return null;
+    case "notify": {
+      const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
+      (w.__banners ??= []).push(args);
+      w.__clickBanner = (i) => void emit("attention://open", { thread: (w.__banners![i] as { thread: string }).thread });
+      return null;
+    }
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       return (await beads()).map((b) => {

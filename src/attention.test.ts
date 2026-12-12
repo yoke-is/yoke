@@ -1,0 +1,66 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("./app", () => ({ call: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), state: {} }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const { Attention, QUIET_MS, firstLine, itemsIn } = await import("./attention");
+import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
+
+const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
+const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
+const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
+const away = { looking: false, inFront: false, now: 100_000 };
+
+describe("itemsIn", () => {
+  it("counts answers to the viewer's messages and others' messages, nothing else", () => {
+    const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
+    expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
+    expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("counts what the Concierge posted unasked, under its name", () => {
+    const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "review.md", text: "## Review done\nAll green." };
+    expect(itemsIn([posted], HOST, "AD")).toEqual([{ key: "posted|p1", who: "AD", text: "## Review done\nAll green." }]);
+  });
+});
+
+describe("firstLine", () => {
+  it("takes the first line or heading as plain text, cut to fit", () => {
+    expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
+    expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
+    expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
+  });
+});
+
+describe("Attention", () => {
+  it("takes a thread's first look as history, then counts and announces what is new", () => {
+    const a = new Attention();
+    expect(a.observe("Y", [sent("a"), reply("a", "Old answer.")], HOST, away)).toBeNull();
+    expect(a.count()).toBe(0);
+    const banner = a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it\nDetails.")], HOST, away);
+    expect(banner).toEqual({ thread: "Y", title: "AD", body: "Shipped it" });
+    expect(a.count()).toBe(1);
+    // The same events again change nothing.
+    expect(a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it")], HOST, away)).toBeNull();
+    a.read("Y");
+    expect(a.count()).toBe(0);
+  });
+
+  it("stays quiet while the viewer looks at the thread, and bannerless while Yoke is in front", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    expect(a.observe("Y", [sent("a"), reply("a", "Done.")], HOST, { ...away, looking: true })).toBeNull();
+    expect(a.count()).toBe(0);
+    expect(a.observe("Y", [sent("a"), reply("a", "Done."), sent("b", sam)], HOST, { ...away, inFront: true })).toBeNull();
+    expect(a.count()).toBe(1);
+  });
+
+  it("gives a thread one banner per quiet spell, naming how many more came", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    expect(a.observe("Y", [sent("a", sam), sent("b", sam)], HOST, away)?.title).toBe("Sam (+1 more)");
+    expect(a.observe("Y", [sent("a", sam), sent("b", sam), sent("c", sam)], HOST, { ...away, now: away.now + QUIET_MS - 1 })).toBeNull();
+    expect(a.observe("Y", [sent("a", sam), sent("b", sam), sent("c", sam), sent("d", sam)], HOST, { ...away, now: away.now + QUIET_MS })?.body).toBe("ask d");
+    expect(a.count()).toBe(4);
+    a.keepOnly(new Set());
+    expect(a.count()).toBe(0);
+  });
+});
