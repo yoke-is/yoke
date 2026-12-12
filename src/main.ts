@@ -24,6 +24,7 @@ import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
+import { logUiErrors } from "./uiErrors";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -78,6 +79,7 @@ function render() {
   noteSeen(chat.threads.keys());
 }
 
+logUiErrors();
 onRender(render);
 loadPanes();
 
