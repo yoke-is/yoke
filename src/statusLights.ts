@@ -51,6 +51,8 @@ async function readAll() {
   );
 }
 
+const beadsAsked = new Set<string>();
+
 /** Read every listed project's beads, or only those not read yet. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
@@ -59,7 +61,6 @@ function readBeads(onlyNew: boolean) {
     void loadBeadIds(p.id);
   }
 }
-const beadsAsked = new Set<string>();
 
 /** Read now when a project has no reading yet (first load, a new project). */
 export function ensureLights() {
