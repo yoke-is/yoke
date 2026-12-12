@@ -64,7 +64,11 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   }
   if (res.status === 404) return null;
   if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
-  const body = await res.json<{ data?: { role: string; public_user_data?: Record<string, string | null> }[] }>();
+  const body = await res
+    .json<{ data?: { role: string; public_user_data?: Record<string, string | null> }[] }>()
+    .catch(() => {
+      throw new ClerkUnavailable("unreadable answer");
+    });
   const m = body.data?.find((d) => d.public_user_data?.user_id === user);
   if (!m) return null;
   const u = m.public_user_data!;
