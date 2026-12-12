@@ -164,9 +164,11 @@ describe("a card's Canvas tab", () => {
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Couldn't save: disk full"));
     expect(editor.mounts[0].destroyed).toBe(false);
     expect(el.querySelector(".drawer")).not.toBeNull();
-    el.querySelector<HTMLElement>(".canvas-status button.discard")!.click();
+    const before = call.mock.calls.filter((c) => c[0] === "canvas_save").length;
+    el.querySelector<HTMLElement>(".canvas-panel button.discard")!.click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(el.querySelector(".canvas-panel")).toBeNull();
+    expect(call.mock.calls.filter((c) => c[0] === "canvas_save").length).toBe(before);
   });
 
   it("links a bead without the canvas label once, and never one that has it", async () => {
@@ -188,6 +190,18 @@ describe("a card's Canvas tab", () => {
     tab(el, "Details").click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-panel")).toBeNull());
     expect(saves()).toEqual([["t-1", true], ["t-2", false], ["t-2", true]]);
+  });
+
+  it("lets a board that is going away close a canvas whose save failed", async () => {
+    failSave = "host offline";
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    el.querySelector<HTMLElement>(".canvas-panel button.close")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-panel button.discard")?.hasAttribute("hidden")).toBe(false));
+    stopBoard();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
   });
 
   it("closes the canvas when another card opens", async () => {

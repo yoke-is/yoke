@@ -93,6 +93,32 @@ describe("SaveQueue after a failed write", () => {
   });
 });
 
+describe("SaveQueue's end", () => {
+  it("never tries again an error that the same scene can't get past", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn().mockRejectedValue({ kind: "invalid", message: "this canvas is 21.0 MB" });
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(q.unsaved).toBe(true);
+  });
+
+  it("writes nothing more once disposed, not even a retry already scheduled", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(1000);
+    q.dispose();
+    q.push(scene("b"));
+    await q.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(q.unsaved).toBe(false);
+  });
+});
+
 describe("hasCanvas", () => {
   it("is on epics and tasks only", () => {
     expect(hasCanvas("epic")).toBe(true);

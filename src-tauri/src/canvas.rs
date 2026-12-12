@@ -2,8 +2,8 @@
 //! the project at `.yoke/canvas/<bead>/canvas.excalidraw`. Reads and writes go
 //! through the bridge, so a project on another Mac is reached over ssh like
 //! every other project call. A save links the canvas from a bead that isn't
-//! linked yet: a comment naming the file, then a `canvas` label, which marks
-//! it linked.
+//! linked yet: a comment naming the file and a `canvas` label, each written
+//! only if the bead doesn't have it, so a retry never writes either twice.
 
 use crate::beads::{self, Write};
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
@@ -61,8 +61,9 @@ pub enum Saved {
 
 /// Write `scene` to `bead`'s canvas file. `empty` says the scene has nothing
 /// drawn: an empty canvas makes no file, but empties one that exists.
-/// `linked` says the bead already has the `canvas` label; if it hasn't, the
-/// link is written after the file, so a failed link is tried again next save.
+/// `linked` says the board saw the `canvas` label on the bead. When it didn't,
+/// the bead is read and whichever of the comment and the label is missing is
+/// written, after the file, so a link that failed is finished by a later save.
 pub fn save(
     b: &KitchenBridge,
     project: &Project,
@@ -75,8 +76,8 @@ pub fn save(
     let rel = rel_path(bead)?;
     if scene.len() > MAX_SCENE {
         return Err(BridgeError::Invalid(format!(
-            "this canvas is {} MB; the most a canvas can hold is {} MB (pasted images count)",
-            scene.len() / (1024 * 1024),
+            "this canvas is {:.1} MB; the most a canvas can hold is {} MB (pasted images count)",
+            scene.len() as f64 / (1024.0 * 1024.0),
             MAX_SCENE / (1024 * 1024)
         )));
     }
@@ -93,13 +94,17 @@ pub fn save(
     if linked {
         return Ok(Saved::Updated);
     }
-    // The comment first: if the label then fails, the next save writes both again.
-    let text = format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw).");
-    beads::write(b, project, bead, &Write::Comment { text }, actor)?;
-    let label = Write::Label {
-        label: LABEL.into(),
-    };
-    beads::write(b, project, bead, &label, actor)?;
+    let now = beads::show(b, project, bead)?;
+    if !now.comments.iter().any(|c| c.text.contains(&rel)) {
+        let text = format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw).");
+        beads::write(b, project, bead, &Write::Comment { text }, actor)?;
+    }
+    if !now.bead.labels.iter().any(|l| l == LABEL) {
+        let label = Write::Label {
+            label: LABEL.into(),
+        };
+        beads::write(b, project, bead, &label, actor)?;
+    }
     Ok(Saved::Linked)
 }
 
@@ -150,11 +155,50 @@ mod tests {
     const SCENE: &str =
         r#"{"type":"excalidraw","version":2,"elements":[{"id":"a","type":"rectangle"}]}"#;
 
+    /// A `bd` that keeps one bead's labels and comments in files beside it and
+    /// logs each call's argv; `fail-label` makes the next label write fail.
+    const BD: &str = r#"#!/bin/sh
+d=$(dirname "$0"); touch "$d/labels" "$d/comments"
+for a; do printf '%s\0' "$a"; done >> "$d/bd.log"; printf '\036' >> "$d/bd.log"
+json() { printf '['; sep=; while IFS= read -r l; do printf '%s"%s"' "$sep" "$l"; sep=,; done < "$1"; printf ']'; }
+case "$1" in
+  show) printf '[{"id":"%s","labels":%s}]' "$2" "$(json "$d/labels")" ;;
+  comments) printf '['; sep=; while IFS= read -r l; do printf '%s{"text":"%s"}' "$sep" "$l"; sep=,; done < "$d/comments"; printf ']' ;;
+  comment) shift 5; printf '%s\n' "$1" >> "$d/comments" ;;
+  update) if [ -f "$d/fail-label" ]; then rm "$d/fail-label"; echo "database is locked" >&2; exit 1; fi
+    printf '%s\n' "$4" >> "$d/labels" ;;
+esac
+"#;
+
     fn rig_with_folder() -> (Rig, String) {
+        use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
         let folder = rig.dir.path().join("proj");
         fs::create_dir_all(&folder).unwrap();
+        let bd = rig.dir.path().join("bd/bd");
+        fs::create_dir_all(bd.parent().unwrap()).unwrap();
+        fs::write(&bd, BD).unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge
+            .set_tool("bd", Some(bd.to_str().unwrap()))
+            .unwrap();
         (rig, folder.to_str().unwrap().to_string())
+    }
+
+    /// The writes the bd stub saw (not its reads), as argv without argv[0].
+    fn bd_writes(rig: &Rig) -> Vec<Vec<String>> {
+        fs::read_to_string(rig.dir.path().join("bd/bd.log"))
+            .unwrap_or_default()
+            .split('\x1e')
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                l.split('\0')
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|a| a[0] == "comment" || a[0] == "update")
+            .collect()
     }
 
     #[test]
@@ -174,8 +218,8 @@ mod tests {
             let (rig, folder) = rig_with_folder();
             let p = rig.project(host, "chef", &folder);
             assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), None, "{host}");
-            let saved = save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
-            assert_eq!(saved, Saved::Linked, "{host}");
+            let saved = save(&rig.bridge, &p, "b-1", SCENE, false, true, "Pat").unwrap();
+            assert_eq!(saved, Saved::Updated, "{host}");
             assert_eq!(
                 load(&rig.bridge, &p, "b-1").unwrap().as_deref(),
                 Some(SCENE),
@@ -187,27 +231,53 @@ mod tests {
     }
 
     #[test]
-    fn an_unlinked_bead_gets_the_comment_then_the_label_and_a_linked_one_nothing() {
+    fn an_unlinked_bead_gets_the_comment_and_the_label_and_a_linked_one_nothing() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        let first = save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        assert_eq!(first, Saved::Linked);
         let again = SCENE.replace("rectangle", "ellipse");
         assert_eq!(
             save(&rig.bridge, &p, "b-1", &again, false, true, "Pat").unwrap(),
             Saved::Updated
         );
-        let calls = rig.calls();
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!(&calls[0][..4], ["comment", "b-1", "--actor", "Pat"]);
-        assert!(calls[0][5].contains(".yoke/canvas/b-1/canvas.excalidraw"));
+        let w = bd_writes(&rig);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(&w[0][..4], ["comment", "b-1", "--actor", "Pat"]);
+        assert!(w[0][5].contains(".yoke/canvas/b-1/canvas.excalidraw"));
         assert_eq!(
-            calls[1],
+            w[1],
             ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
         );
     }
 
     #[test]
-    fn a_file_made_elsewhere_or_a_link_that_failed_is_linked_on_the_next_save() {
+    fn a_link_whose_label_failed_is_finished_by_the_next_save_without_a_second_comment() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        fs::write(rig.dir.path().join("bd/fail-label"), "").unwrap();
+        assert!(save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").is_err());
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
+            Saved::Linked
+        );
+        let kinds: Vec<_> = bd_writes(&rig).iter().map(|w| w[0].clone()).collect();
+        assert_eq!(kinds, ["comment", "update", "update"]);
+        let labels = fs::read_to_string(rig.dir.path().join("bd/labels")).unwrap();
+        assert_eq!(labels, "canvas\n");
+    }
+
+    #[test]
+    fn a_bead_the_board_thought_unlinked_but_is_linked_gets_no_writes() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        assert_eq!(bd_writes(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_file_made_elsewhere_is_linked_on_the_first_save() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
         let file = format!("{folder}/{}", rel_path("b-1").unwrap());
@@ -217,7 +287,7 @@ mod tests {
             save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
             Saved::Linked
         );
-        assert_eq!(rig.calls().len(), 2);
+        assert_eq!(bd_writes(&rig).len(), 2);
     }
 
     #[test]
@@ -229,7 +299,7 @@ mod tests {
             "a".repeat(MAX_SCENE)
         );
         let err = save(&rig.bridge, &p, "b-1", &big, false, false, "Pat").unwrap_err();
-        assert!(err.to_string().contains("20 MB"), "{err}");
+        assert!(err.to_string().contains("is 20.0 MB; the most"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke").exists());
     }
 
@@ -243,7 +313,7 @@ mod tests {
             Saved::Skipped
         );
         assert!(!rig.dir.path().join("proj/.yoke").exists());
-        assert!(rig.calls().is_empty());
+        assert!(bd_writes(&rig).is_empty());
         save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
         assert_eq!(
             save(&rig.bridge, &p, "b-1", empty, true, true, "Pat").unwrap(),
