@@ -308,3 +308,60 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     }
   });
 });
+
+describe("a composer that listens only while on the page (yoke-1x6)", () => {
+  async function onPage(mode: string) {
+    const calls: string[] = [];
+    const backend: VoiceBackend = {
+      status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+      prepare: async () => {},
+      start: async () => (calls.push("start"), "MacBook Microphone"),
+      stop: async () => (calls.push("stop"), ""),
+      openSettings: async () => {},
+      onEvent: async () => () => {},
+    };
+    const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? mode : null), set: () => {} };
+    const vc = createVoiceComposer({ send: () => {}, backend, prefs, onlyOnScreen: true });
+    const show = async (on: boolean) => {
+      if (on) document.body.append(vc.el);
+      else vc.el.remove();
+      vc.refreshFront();
+      await flush();
+    };
+    await vc.controller.init();
+    await show(true);
+    return { vc, calls, show };
+  }
+  const ptt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Meta" }));
+
+  it("pauses Speak while it is off the page (the Board), and listens again back on Chat", async () => {
+    const { vc, calls, show } = await onPage("speak");
+    expect(vc.controller.view().background).toBe(false);
+    expect(calls).toEqual(["start"]);
+    await show(false);
+    expect(vc.controller.view().background).toBe(true);
+    expect(calls).toEqual(["start", "stop"]);
+    await show(true);
+    expect(vc.controller.view().background).toBe(false);
+    expect(calls).toEqual(["start", "stop", "start"]);
+    vc.destroy();
+  });
+
+  it("ignores push to talk while it is off the page, and drops a hold when it leaves", async () => {
+    const { vc, calls, show } = await onPage("ptt");
+    await show(false);
+    ptt("keydown");
+    await flush();
+    expect(vc.controller.view().pttHeld).toBe(false);
+    expect(calls).toEqual([]);
+    ptt("keyup");
+    await show(true);
+    ptt("keydown");
+    await flush();
+    expect(vc.controller.view().pttHeld).toBe(true);
+    await show(false);
+    expect(vc.controller.view().pttHeld).toBe(false);
+    vc.destroy();
+  });
+});
+
