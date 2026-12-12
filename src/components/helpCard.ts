@@ -2,7 +2,7 @@
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
 // preview as "Report a problem"), and filing posts to yoke.is/support; Help then answers with the link.
 import { LifeBuoy } from "lucide";
-import { call, render, selectedProject } from "../app";
+import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -21,7 +21,12 @@ export const helpName = () => h("b", { class: "help-name" }, icon(LifeBuoy, 14),
 
 /** "Help" at the bottom right of the sidebar. */
 export function helpLink(): HTMLElement {
-  const open = () => void startHelp(selectedProject());
+  const open = () => {
+    // Help answers in the chat, so bring it into view from the board or a form.
+    setMode({ kind: "view" });
+    setView("chat");
+    void startHelp(selectedProject());
+  };
   return withContext(button([icon(LifeBuoy, 13), HELP], open, "version help-link"), controlContext("Ask Help in this chat, or report a problem"));
 }
 
