@@ -213,6 +213,14 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
 }
 
+/** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
+const BLANK_LOOKING = /[\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/** Whether `body` says anything: a letter, digit, symbol or emoji, in any script. */
+export function saysSomething(body: string): boolean {
+  return /[\p{L}\p{N}\p{S}]/u.test(body.replace(BLANK_LOOKING, ""));
+}
+
 /** A cook in a project's kitchen: its kitchen name (its @handle) and the name Yoke shows. */
 export interface Cook {
   name: string;
