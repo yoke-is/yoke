@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
+import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
 // A guest's room: no folder, beads from the host's snapshot.
@@ -31,17 +32,33 @@ describe("a guest's board", () => {
   });
 });
 
-describe("an in-progress card", () => {
+describe("a task card", () => {
   const working = { ...beads[0], id: "demo-2", title: "Wire the relay", status: "in_progress", assignee: "DROdio" };
   const draw = async () => {
     const call = vi.fn(async () => [working]);
     const el = boardView(room, call as never, true);
-    await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-2"]')).not.toBeNull());
-    return el.querySelector<HTMLElement>('[data-bead="demo-2"]')!;
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-2"]')).not.toBeNull());
+    return el.querySelector<HTMLElement>('[data-bead-id="demo-2"]')!;
   };
 
-  it("is marked in-progress", async () => {
-    expect((await draw()).classList).toContain("in-progress");
+  it("has no colour fill; its bead pill's dot shows the status", async () => {
+    const statuses: [Partial<Bead>, string][] = [
+      [{}, "var(--idle, #a8a69f)"],
+      [{ labels: ["blocked"] }, "var(--bad, #a61b1b)"],
+      [{ status: "in_progress" }, "var(--ok, #2f9e5b)"],
+      [{ status: "closed" }, "var(--ink, #15140f)"],
+    ];
+    const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));
+    const el = boardView(room, vi.fn(async () => all) as never, true);
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(4));
+    statuses.forEach(([, color], i) => {
+      const card = el.querySelector<HTMLElement>(`[data-bead-id="s-${i}"]`)!;
+      expect(card.className).toBe("card");
+      expect(card.querySelector<HTMLElement>(".chip")!.style.getPropertyValue("--dot")).toBe(color);
+    });
+    const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
+    expect(css).toMatch(/\.chip::before\s*\{[^}]*background:\s*var\(--dot/);
+    expect(css).not.toMatch(/\.card[.\w-]*\s*\{[^}]*background:\s*var\(--b-wash/);
   });
 
   // A card class that another stylesheet pins with `position: fixed` turns the card into a
@@ -61,5 +78,55 @@ describe("an in-progress card", () => {
       const token = new RegExp(`\\.${cls}(?![\\w-])`);
       expect(fixed.filter((sel) => token.test(sel)), `.${cls}`).toEqual([]);
     }
+  });
+});
+
+describe("the board's layout", () => {
+  const epic = { ...beads[0], id: "e-1", title: "Voice", issue_type: "epic" };
+  const kids = [
+    { ...beads[0], id: "e-1.1", parent: "e-1", status: "closed" },
+    { ...beads[0], id: "e-1.2", parent: "e-1", status: "closed" },
+    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress" },
+  ];
+
+  it("stacks the epics in a column left of the status lanes, and an epic filters them", async () => {
+    const el = boardView(room, vi.fn(async () => [epic, ...kids, beads[0]]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    const main = el.querySelector(".board-main")!;
+    expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
+    expect(el.querySelector(".board-main")!.previousElementSibling).toBeNull();
+    expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
+    el.querySelector<HTMLElement>(".epic")!.click();
+    expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["e-1.1", "e-1.2", "e-1.3"]);
+  });
+
+  it("marks an epic as one and draws its mini board, a placeholder for each empty column", async () => {
+    const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    const card = el.querySelector(".epic")!;
+    expect(card.querySelector(".kind")!.textContent).toBe("Epic");
+    expect(card.querySelector(".kind svg")).not.toBeNull();
+    const groups = [...card.querySelectorAll(".strip .g")].map((g) => [g.className, g.querySelectorAll("i").length, g.querySelectorAll("i.empty").length]);
+    expect(groups).toEqual([
+      ["g g-backlog", 1, 1],
+      ["g g-blocked", 1, 1],
+      ["g g-in_progress", 1, 0],
+      ["g g-done", 2, 0],
+    ]);
+    expect(card.textContent).toContain("2 of 3 done");
+  });
+
+  it("writes the column headings and counts in black", async () => {
+    const { readFileSync } = await import("node:fs");
+    const style = document.createElement("style");
+    style.textContent = [":root { --ink: #15140f; }", readFileSync(`${__dirname}/board.css`, "utf8")].join("\n");
+    document.head.append(style);
+    const el = boardView(room, vi.fn(async () => beads) as never, true);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".lane h3")).not.toBeNull());
+    const heading = el.querySelector<HTMLElement>(".lane h3")!;
+    expect([getComputedStyle(heading).color, getComputedStyle(heading.querySelector("span")!).color]).toEqual(["#15140f", "#15140f"]);
+    style.remove();
+    el.remove();
   });
 });
