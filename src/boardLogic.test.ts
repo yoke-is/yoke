@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, citedMessages, columnOf, epicLine, isNoBeads, priorityLabel, sizeOf, toggleFilter, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, citedMessages, columnOf, epicLine, isNoBeads, priorityCode, priorityLabel, sizeOf, toggleFilter, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -131,6 +131,8 @@ describe("priority and size", () => {
   it("names each priority", () => {
     expect([0, 1, 2, 3, 4].map(priorityLabel)).toEqual(["P0 Urgent", "P1 High", "P2 Medium", "P3 Low", "P4 Someday"]);
     expect([null, 5, -1].map(priorityLabel)).toEqual([null, null, null]);
+    expect([0, 1, 2, 3, 4].map(priorityCode)).toEqual(["P0", "P1", "P2", "P3", "P4"]);
+    expect([null, 5, -1].map(priorityCode)).toEqual([null, null, null]);
   });
 
   it("reads the size from a size: label as its short code, and nothing without one", () => {

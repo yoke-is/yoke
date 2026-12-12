@@ -2,6 +2,9 @@ name: CI
 
 on:
   pull_request:
+  # The merge queue tests each PR on top of main and the PRs queued ahead of it, so two PRs that pass
+  # alone can't break main together.
+  merge_group:
   push:
     branches: [main]
 
@@ -10,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  # A newer push supersedes a PR's run; every commit on main keeps its own result.
+  # A newer push supersedes a PR's run; every commit on main or in the merge queue keeps its own result.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

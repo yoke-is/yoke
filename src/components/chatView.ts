@@ -10,7 +10,7 @@ import { retireText } from "../autoRetire";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
-import { terminalDrawer } from "./terminalDrawer";
+import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
@@ -198,7 +198,11 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
   const columns = chat.beadColumns.get(p.id);
-  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)));
+  return markdown(
+    text,
+    (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)),
+    runAction(p),
+  );
 }
 
 /** A bead pill with its column's status dot; clicking it opens the card on the board. */
