@@ -51,17 +51,15 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(true);
   });
 
-  it("offers Retire on every agent but the Concierge, asking first", async () => {
+  it("offers Retire on every agent but the Concierge, and retires an idle one at once", async () => {
     let el = await panel();
     expect(row(el, "Concierge").querySelector(".retire")).toBeNull();
     expect(el.querySelectorAll(".agent .trash")).toHaveLength(0);
     expect(row(el, "app").querySelector(".retire")!.textContent).toBe("Retire");
     click(row(el, "rev").querySelector(".retire"));
-    expect(call).not.toHaveBeenCalledWith("agent_retire", expect.anything());
-    el = await panel();
-    expect(row(el, "rev").querySelector(".ask-del")!.textContent).toContain("Retire rev?");
-    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Retire")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
+    el = await panel();
+    expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
   });
 
   it("warns before retiring a working agent what it loses", async () => {
@@ -75,29 +73,37 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
-  it("shows the auto-retire ring, the time left only on hover, and Keep that pins the agent", async () => {
+  it("shows the countdown only on hover: time left over the name line, its number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
-    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5 * 60_000), seen: Date.now() - 3 * 3600_000 });
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
     expect(autoRetire.idleSince.get("p:rev")!.seen).toBeLessThan(Date.now() - 3600_000);
     autoRetire.idleSince.get("p:rev")!.seen = Date.now();
     el = await panel();
-    const arc = row(el, "rev").querySelector(".mark .ring .arc")!.getAttribute("stroke-dasharray")!;
-    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(5 / 120, 3);
-    expect(row(el, "rev").querySelector(".mark .ring .dot")).not.toBeNull();
-    // No always-visible time: it shows on hover, kept current each second between renders.
+    const arc = row(el, "rev").querySelector(".mark .count .ring .arc")!.getAttribute("stroke-dasharray")!;
+    expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(5.5 / 120, 3);
+    expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
+    expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
+    // The time shows on hover, in the name line's own grid cell so the row keeps its height.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^Retires in 5mKeepRetire$/);
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^5 min until retiredKeepRetire$/);
+    const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
+    expect(css).toMatch(/\.agent \.hover-acts \{ grid-row: 1; grid-column: 2;/);
+    expect(css).not.toMatch(/padding-bottom/);
+    expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 2;/);
+    expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
+    // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
-    const time = row(el, "rev").querySelector<HTMLElement>("[data-retires-at]")!;
+    const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
+    const time = row(el, "rev").querySelector<HTMLElement>(".hover-acts [data-retires-at]")!;
     document.body.append(el);
-    time.dataset.retiresAt = String(Date.now() + 35_200);
+    time.dataset.retiresAt = n.dataset.retiresAt = String(Date.now() + 35_200);
     tickClocks();
-    expect(time.textContent).toBe("Retires in 36s");
+    expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
     expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
@@ -112,17 +118,12 @@ describe("agents panel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("draws the ring from the top clockwise, with its dot at the end of what's left", async () => {
+  it("draws the ring gray, with no dot, shrinking as time runs out and gone at zero", async () => {
     const { countdownRing } = await import("./agentsPanel");
-    const at = (share: number) => {
-      const d = countdownRing(share).querySelector(".dot")!;
-      return [Number(d.getAttribute("cx")), Number(d.getAttribute("cy"))];
-    };
-    expect(at(1)).toEqual([11, 0.75]);
-    expect(at(0.5)).toEqual([11, 21.25]);
-    expect(at(0.25)).toEqual([21.25, 11]);
     const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
-    expect([len(1), len(0.5), len(0)]).toEqual([64.4, 32.2, 0]);
+    expect([len(1), len(0.5), len(0.01)]).toEqual([64.4, 32.2, 0.64]);
+    expect(countdownRing(0.5).querySelector(".dot")).toBeNull();
+    expect(countdownRing(0).querySelector("svg")).toBeNull();
   });
 
   it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {
@@ -153,9 +154,9 @@ describe("agents panel", () => {
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
-    click(row(agentsPanel(p as never), "rev").querySelector(".retire"));
-    expect(row(agentsPanel({ ...p, id: "q" } as never), "rev").querySelector(".ask-del")).toBeNull();
-    expect(row(agentsPanel(p as never), "rev").querySelector(".ask-del")).not.toBeNull();
+    click(row(agentsPanel(p as never), "app").querySelector(".retire"));
+    expect(row(agentsPanel({ ...p, id: "q" } as never), "app").querySelector(".ask-del")).toBeNull();
+    expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
 });
 
