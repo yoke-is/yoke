@@ -1,0 +1,136 @@
+// The composer's Attach file and Screenshot icons, and the strip above the box that lists what
+// is attached to the next message. Each project keeps its own, like its draft.
+import { open } from "@tauri-apps/plugin-dialog";
+import { Paperclip, SquareDashed, X } from "lucide";
+import { call, render, state } from "../app";
+import { adding, withAttachments, type Attachment } from "../attachLogic";
+import { button, h } from "../dom";
+import type { Project } from "../logic";
+import type { UiError } from "../logic";
+import { iconButton } from "./icons";
+
+const files = new Map<string, Attachment[]>();
+/** What the strip says besides the files: why something failed, or the Screen Recording card. */
+const notes = new Map<string, { kind: "error" | "permission"; text: string }>();
+/** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
+export const EXPLAINED_KEY = "yoke.screenshot.explained";
+
+const attached = (id: string) => files.get(id) ?? [];
+
+/** The message to send for `id`: the words, then what's attached. */
+export function messageFor(id: string, text: string): string {
+  return withAttachments(text, attached(id));
+}
+
+/** The message went: what was attached to it is no longer pending. */
+export function sentWith(id: string) {
+  files.delete(id);
+  notes.delete(id);
+}
+
+export function dropAttachments(keep: Set<string>) {
+  for (const id of files.keys()) if (!keep.has(id)) files.delete(id);
+  for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
+}
+
+async function add(p: Project, path: string) {
+  try {
+    const a = await call<Attachment>("chat_attach", { id: p.id, path });
+    files.set(p.id, adding(attached(p.id), a));
+    notes.delete(p.id);
+  } catch (e) {
+    notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${(e as UiError).message}` });
+  }
+  render();
+}
+
+export async function attachFile(p: Project) {
+  const picked = await open({ multiple: true, directory: false });
+  const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+  for (const path of paths) await add(p, path);
+}
+
+/** Take a screenshot for `p`, first saying why macOS will ask for Screen Recording if it will. */
+export async function screenshot(p: Project) {
+  const access = await call<string>("screenshot_access").catch(() => "unavailable");
+  if (access === "not_granted" && !localStorage.getItem(EXPLAINED_KEY)) {
+    notes.set(p.id, {
+      kind: "permission",
+      text: "To take a screenshot, Yoke needs Screen Recording permission. macOS will ask you once; Yoke only captures the part of the screen you drag out, and only when you click this button.",
+    });
+    render();
+    return;
+  }
+  await capture(p);
+}
+
+async function capture(p: Project) {
+  notes.delete(p.id);
+  try {
+    const path = await call<string | null>("screenshot_take");
+    if (path) await add(p, path);
+    else render();
+  } catch (e) {
+    notes.set(p.id, { kind: "error", text: `Couldn't take a screenshot: ${(e as UiError).message}` });
+    render();
+  }
+}
+
+/** The composer's Attach file and Screenshot icons; `project` is the chat on screen. */
+export function attachIcons(project: () => Project | null): HTMLButtonElement[] {
+  const on = (f: (p: Project) => Promise<void>) => () => {
+    const p = project();
+    if (p) void f(p);
+  };
+  return [iconButton(Paperclip, "Attach a file", on(attachFile), "vc-tool"), iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool")];
+}
+
+/** A guest's window attaches nothing: the host's files and screen aren't theirs to send. */
+export function syncAttachIcons(icons: HTMLElement[]) {
+  for (const b of icons) b.hidden = state.role === "guest";
+}
+
+/** What's attached to `p`'s next message, and any note about it; null when there's nothing. */
+export function attachmentStrip(p: Project): HTMLElement | null {
+  const list = attached(p.id);
+  const note = notes.get(p.id);
+  if (!list.length && !note) return null;
+  const chips = list.map((f) =>
+    h(
+      "span",
+      { class: "attach-chip", title: f.path },
+      h("span", { class: "attach-name" }, f.name),
+      iconButton(X, `Remove ${f.name}`, () => {
+        files.set(p.id, attached(p.id).filter((x) => x !== f));
+        render();
+      }, "attach-x"),
+    ),
+  );
+  let noteEl: HTMLElement | null = null;
+  if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
+  if (note?.kind === "permission") {
+    const go = () => {
+      localStorage.setItem(EXPLAINED_KEY, "1");
+      void capture(p);
+    };
+    noteEl = h(
+      "div",
+      { class: "attach-note permission", role: "status" },
+      h("p", {}, note.text),
+      h(
+        "div",
+        { class: "attach-actions" },
+        button("Continue", go, "btn primary"),
+        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn"),
+        button("Not now", () => (notes.delete(p.id), render()), "btn"),
+      ),
+    );
+  }
+  return h("div", { class: "attach-strip" }, ...chips, noteEl);
+}
+
+/** Test hook: forget everything attached. */
+export function resetAttachments() {
+  files.clear();
+  notes.clear();
+}

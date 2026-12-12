@@ -1,0 +1,165 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+const app = { call, render: vi.fn(), state: { role: "host" as string } };
+vi.mock("../app", () => app);
+const open = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
+
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+
+const here = { id: "A", name: "Yoke", folder: "/Users/me/yoke", kitchen: { host: "local", name: "yoke" } };
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+const calls = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd);
+
+describe("composer attachments", () => {
+  let at: typeof import("./attachments");
+  let access = "granted";
+  let shot: string | null = "/tmp/yoke-shots/Screenshot-1.png";
+
+  beforeEach(async () => {
+    vi.resetModules();
+    store.clear();
+    app.state.role = "host";
+    access = "granted";
+    shot = "/tmp/yoke-shots/Screenshot-1.png";
+    open.mockReset();
+    call.mockReset();
+    call.mockImplementation(async (cmd: string, a: { path?: string }) => {
+      if (cmd === "screenshot_access") return access;
+      if (cmd === "screenshot_take") return shot;
+      if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
+      return null;
+    });
+    at = await import("./attachments");
+    app.render.mockImplementation(() => {
+      const s = at.attachmentStrip(here as never);
+      document.body.replaceChildren(...(s ? [s] : []));
+    });
+  });
+  afterEach(() => {
+    at.resetAttachments();
+    document.body.replaceChildren();
+  });
+
+  const icons = () => at.attachIcons(() => here as never);
+  const chips = () => [...document.querySelectorAll(".attach-name")].map((e) => e.textContent);
+
+  it("sit in the composer as Attach a file and Take a screenshot", () => {
+    expect(icons().map((b) => b.getAttribute("aria-label"))).toEqual(["Attach a file", "Take a screenshot"]);
+    expect(icons().every((b) => b.classList.contains("vc-tool"))).toBe(true);
+  });
+
+  it("attach the files picked, by the path the project's agents can read, and send them with the words", async () => {
+    open.mockResolvedValue(["/Users/me/a.txt", "/Users/me/b c.pdf"]);
+    icons()[0].click();
+    await flush();
+    expect(open).toHaveBeenCalledWith({ multiple: true, directory: false });
+    expect(calls("chat_attach").map(([, a]) => a)).toEqual([
+      { id: "A", path: "/Users/me/a.txt" },
+      { id: "A", path: "/Users/me/b c.pdf" },
+    ]);
+    expect(chips()).toEqual(["a.txt", "b c.pdf"]);
+    expect(at.messageFor("A", "Look")).toBe("Look\n\nAttached:\n- /there/Users/me/a.txt\n- /there/Users/me/b c.pdf");
+    // Another project's message carries none of them.
+    expect(at.messageFor("B", "Look")).toBe("Look");
+    at.sentWith("A");
+    expect(at.messageFor("A", "Again")).toBe("Again");
+  });
+
+  it("let the person take one off before sending", async () => {
+    open.mockResolvedValue(["/Users/me/a.txt", "/Users/me/b.txt"]);
+    icons()[0].click();
+    await flush();
+    document.querySelector<HTMLButtonElement>('[aria-label="Remove a.txt"]')!.click();
+    expect(chips()).toEqual(["b.txt"]);
+    expect(at.messageFor("A", "x")).toBe("x\n\nAttached:\n- /there/Users/me/b.txt");
+  });
+
+  it("do nothing when the picker is cancelled", async () => {
+    open.mockResolvedValue(null);
+    icons()[0].click();
+    await flush();
+    expect(calls("chat_attach")).toEqual([]);
+  });
+
+  it("say why a file couldn't be attached", async () => {
+    open.mockResolvedValue(["/Users/me/big.bin"]);
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "chat_attach") throw { kind: "invalid", message: "big.bin is too big to send to imac: at most 20 MB." };
+      return null;
+    });
+    icons()[0].click();
+    await flush();
+    expect(document.querySelector(".attach-note.error")?.textContent).toBe("Couldn't attach that: big.bin is too big to send to imac: at most 20 MB.");
+    expect(at.messageFor("A", "x")).toBe("x");
+  });
+
+  it("take a region screenshot straight away once Yoke may capture the screen", async () => {
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(1);
+    expect(chips()).toEqual(["Screenshot-1.png"]);
+    expect(document.querySelector(".attach-note")).toBeNull();
+  });
+
+  it("explain Screen Recording the first time, and capture only when the person continues", async () => {
+    access = "not_granted";
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toEqual([]);
+    const card = document.querySelector(".attach-note.permission")!;
+    expect(card.textContent).toContain("Screen Recording permission");
+    expect(card.getAttribute("role")).toBe("status");
+    const buttons = [...card.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Continue", "Open System Settings", "Not now"]);
+    buttons[1].click();
+    expect(calls("screenshot_open_settings")).toHaveLength(1);
+    expect(calls("screenshot_take")).toEqual([]);
+    buttons[0].click();
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(1);
+    expect(chips()).toEqual(["Screenshot-1.png"]);
+    // Explained once: the next click goes straight to the capture, even before macOS says yes.
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(2);
+    expect(document.querySelector(".attach-note.permission")).toBeNull();
+  });
+
+  it("let the person put the explanation away without capturing", async () => {
+    access = "not_granted";
+    icons()[1].click();
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".attach-note button")].find((b) => b.textContent === "Not now")!.click();
+    expect(document.querySelector(".attach-note")).toBeNull();
+    expect(calls("screenshot_take")).toEqual([]);
+  });
+
+  it("attach nothing when the person presses Esc during the capture", async () => {
+    shot = null;
+    icons()[1].click();
+    await flush();
+    expect(calls("chat_attach")).toEqual([]);
+    expect(at.messageFor("A", "x")).toBe("x");
+  });
+
+  it("aren't offered in a guest's window", () => {
+    const b = icons();
+    app.state.role = "guest";
+    at.syncAttachIcons(b);
+    expect(b.every((x) => x.hidden)).toBe(true);
+  });
+
+  it("are forgotten with a removed project", async () => {
+    open.mockResolvedValue(["/Users/me/a.txt"]);
+    icons()[0].click();
+    await flush();
+    at.dropAttachments(new Set(["B"]));
+    expect(at.messageFor("A", "x")).toBe("x");
+  });
+});
