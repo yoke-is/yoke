@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
+import { callApi, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -83,6 +83,9 @@ describe("leak", () => {
   it("passes plain language, including numbers and slashes in prose", () => {
     expect(leak(e("Voice sends after 3 s, and on/off toggles work. Up to 40 agents."))).toBeNull();
     expect(leak({ title: "Drag cards", summary: "Move cards between columns.", bullets: ["Works with 2 or more boards"] })).toBeNull();
+    expect(leak(e("A Yoke-like flow, Yoke-wide settings, and yoke-wide defaults."))).toBeNull();
+    expect(leak(e("Agents can read/write/edit/delete/rename/move files and folders."))).toBeNull();
+    expect(leak(e("Undo/redo works everywhere, including drag-and-drop-between-columns-and-boards."))).toBeNull();
   });
 });
 
@@ -104,6 +107,23 @@ describe("sync", () => {
       .toEqual([[true, ["b"], ["d"]], [false, ["a"], []]]);
     expect(r).toMatchObject({ inserted: 2, news: 1, skipped: 1, allFailed: false });
   });
+  it("emails at most 10 entries from one run, the newest; an entry with no readable date is never emailed", async () => {
+    const fresh = Array.from({ length: 12 }, (_, i) => c({ sha: (i + 1).toString(16).repeat(40), date: new Date(NOW - (i + 1) * 60_000).toISOString() }));
+    const { posts } = await run(fresh);
+    const mailed = posts.filter((p) => !p.backfill).flatMap((p) => p.entries.map((e) => e.sha[0]));
+    expect(mailed).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "a"]);
+    const undated = await run([c({ date: "not a date" })]);
+    expect(undated.posts.map((p) => p.backfill)).toEqual([true]);
+  });
+  it("warns about a held-back entry and leaves its commit for the next run", async () => {
+    const warned = [];
+    const { posts } = await run([c({ date: "2026-12-12T10:00:00Z" })], { llm: async (b) => JSON.stringify([{ commit: b[0].sha.slice(0, 10), title: "x", summary: "see #12" }]), warn: (m) => warned.push(m) });
+    expect(warned).toEqual(["aaaaaaaaaa held back: its entry contained a PR number; written again next run."]);
+    expect(posts.flatMap((p) => [...p.entries, ...p.skipped])).toEqual([]);
+  });
+  it("fails the run when yoke.is refuses a post", async () => {
+    await expect(run([c()], { post: async () => { throw new Error("HTTP 422"); } })).rejects.toThrow("HTTP 422");
+  });
   it("on a backfill, nothing is emailed", async () => {
     const { posts } = await run([c({ date: "2026-12-12T10:00:00Z" })], { backfill: true });
     expect(posts.every((p) => p.backfill)).toBe(true);
@@ -117,6 +137,25 @@ describe("sync", () => {
     const seen = [];
     await run(Array.from({ length: 12 }, (_, i) => c({ sha: i.toString(16).repeat(40) })), { limit: 9, llm: async (b) => { seen.push(b.length); return reply(b); } });
     expect(seen).toEqual([8, 1]);
+  });
+});
+
+describe("callApi", () => {
+  const ok = () => new Response(JSON.stringify({ content: [{ type: "text", text: "[]" }] }), { status: 200 });
+  it("retries a rate limit as long as Retry-After asks, and a dropped connection, then gives up after 3 tries", async () => {
+    const waits = [];
+    const replies = [new Response("busy", { status: 429, headers: { "retry-after": "7" } }), "drop", ok()];
+    const f = async () => { const r = replies.shift(); if (r === "drop") throw new TypeError("fetch failed"); return r; };
+    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
+    expect(waits).toEqual([7000, 30000]);
+    const always = async () => new Response("down", { status: 503 });
+    await expect(callApi([c()], { fetch: always, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 503");
+  });
+  it("does not retry a refused request", async () => {
+    let calls = 0;
+    const f = async () => { calls++; return new Response("bad", { status: 400 }); };
+    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 400");
+    expect(calls).toBe(1);
   });
 });
 
