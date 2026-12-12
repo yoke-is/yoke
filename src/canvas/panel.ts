@@ -23,12 +23,18 @@ export class CanvasPanel {
   readonly el: HTMLElement;
   private readonly host = h("div", { class: "canvas-host" });
   private readonly status = h("p", { class: "canvas-status", role: "status" }, "Saved in the project folder.");
+  /** Shown when closing couldn't save: drops the unsaved edit. */
+  private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
   private editor: CanvasEditor | null = null;
   private closed = false;
   private closing: Promise<boolean> | null = null;
-  /** A last save before the app or page goes away. */
-  private readonly leaving = () => void this.queue.flush();
+  /** Close even if the last save fails: set even while an earlier close is still saving. */
+  private forcing = false;
+  /** A last save when the page is hidden or going away. Best effort: a webview being torn down may drop the call. */
+  private readonly leaving = () => {
+    if (document.visibilityState === "hidden") void this.queue.flush();
+  };
 
   constructor(
     readonly bead: string,
@@ -44,8 +50,13 @@ export class CanvasPanel {
     private readonly adapter: () => Promise<CanvasAdapter> = loadAdapter,
   ) {
     this.queue = new SaveQueue((s) => this.save(s.text, s.empty), (s) => this.show(s));
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, this.status, this.host);
+    this.discard.addEventListener("click", () => {
+      this.queue.dispose();
+      this.onDiscard();
+    });
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
+    document.addEventListener("visibilitychange", this.leaving);
   }
 
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
@@ -63,20 +74,21 @@ export class CanvasPanel {
   }
 
   /** Save what's unsaved, then take the editor down. If that save fails the
-   *  canvas stays open with the reason, unless `discard` says to drop it. */
-  close(discard = false): Promise<boolean> {
+   *  canvas stays open with the reason, unless `force` says to close anyway. */
+  close(force = false): Promise<boolean> {
     if (this.closed) return Promise.resolve(true);
+    this.forcing ||= force;
     this.closing ??= (async () => {
       await this.queue.flush();
-      if (this.queue.unsaved && !discard) {
-        const drop = h("button", { type: "button", class: "discard" }, "Close without saving");
-        drop.addEventListener("click", () => this.onDiscard());
-        this.status.append(" ", drop);
+      if (this.queue.unsaved && !this.forcing) {
+        this.discard.hidden = false;
         this.closing = null;
         return false;
       }
       this.closed = true;
+      this.queue.dispose();
       window.removeEventListener("pagehide", this.leaving);
+      document.removeEventListener("visibilitychange", this.leaving);
       this.editor?.destroy();
       this.editor = null;
       this.el.remove();
@@ -96,5 +108,6 @@ export class CanvasPanel {
   private show(s: SaveState) {
     this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? "Saved in the project folder." : `Couldn't save: ${s.message}`;
     this.status.classList.toggle("error", s.kind === "failed");
+    if (s.kind === "saved") this.discard.hidden = true;
   }
 }

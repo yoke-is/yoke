@@ -129,7 +129,7 @@ class Board {
   stop() {
     this.stopped = true;
     window.clearInterval(this.timer);
-    // The board is going away: save what it can, and drop the canvas whatever the answer.
+    // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
   }
 
@@ -302,12 +302,12 @@ class Board {
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open
-   *  saying why, and this answers false, unless `discard` drops the unsaved edit. */
-  private async closeCanvas(discard = false): Promise<boolean> {
+   *  saying why, and this answers false, unless `force` closes it anyway. */
+  private async closeCanvas(force = false): Promise<boolean> {
     this.opening = null;
     const c = this.canvas;
     if (!c) return true;
-    const closed = c.close(discard);
+    const closed = c.close(force);
     this.closing = Promise.all([this.closing, closed]).then(() => {});
     if (!(await closed)) return false;
     if (this.canvas === c) this.canvas = null;

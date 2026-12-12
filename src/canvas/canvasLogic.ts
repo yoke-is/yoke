@@ -1,6 +1,6 @@
 // Saving a canvas: edits are written a second after they stop, one write at a
-// time, and a failed write is tried again: with the next edit, on close, or
-// after a few seconds.
+// time, and a failed write is tried again: with the next edit, on close, or,
+// unless it can't succeed as it is, after a few seconds.
 import type { CanvasScene } from "./adapter";
 
 /** How long after the last edit a canvas is written. */
@@ -13,12 +13,16 @@ export function hasCanvas(issueType: string): boolean {
   return issueType === "epic" || issueType === "task";
 }
 
+/** Errors that a retry of the same scene won't fix. */
+const PERMANENT = new Set(["invalid", "parse", "missing_tool"]);
+
 export type SaveState = { kind: "saved" } | { kind: "saving" } | { kind: "failed"; message: string };
 
 export class SaveQueue {
   private next: CanvasScene | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> = Promise.resolve();
+  private disposed = false;
 
   constructor(
     private readonly write: (scene: CanvasScene) => Promise<void>,
@@ -34,6 +38,7 @@ export class SaveQueue {
 
   /** An edit: written once edits pause for `delay`. */
   push(scene: CanvasScene) {
+    if (this.disposed) return;
     this.next = scene;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), this.delay);
@@ -54,12 +59,24 @@ export class SaveQueue {
         // Keep it unless a newer edit has replaced it, so the next flush tries again.
         this.next ??= scene;
         this.onState({ kind: "failed", message: errorText(e) });
+        if (PERMANENT.has(errorKind(e)) || this.disposed) return;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.flush(), this.retry);
       }
     });
     return this.running;
   }
+
+  /** Drop what's unsaved and never write again. */
+  dispose() {
+    this.disposed = true;
+    this.next = null;
+    clearTimeout(this.timer);
+  }
+}
+
+function errorKind(e: unknown): string {
+  return e && typeof e === "object" && "kind" in e ? String((e as { kind: unknown }).kind) : "";
 }
 
 function errorText(e: unknown): string {
