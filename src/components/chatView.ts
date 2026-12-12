@@ -13,6 +13,7 @@ import { roomFacts } from "../room";
 import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { promptRail, type RailPrompt } from "./promptRail";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
 // browser resets a detached box's scroll, so its position is put back after.
@@ -30,11 +31,15 @@ export function chatView(p: Project): HTMLElement {
   const sentNew = mine > s.mine;
   s.mine = mine;
   const guest = state.role === "guest";
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known)), ...pendingTurns(p), sendProblem(p)));
+  const prompts: RailPrompt[] = [];
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
+  const rail = promptRail(s.el, prompts);
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    rail.layout();
   });
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), s.el, composer(p));
+  const body = h("div", { class: "thread-box" }, s.el, rail.el);
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p));
 }
 
 function scroller(id: string) {
@@ -61,7 +66,7 @@ function time(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
+function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const target = state.projects.find((x) => x.id === t.to);
   const elsewhere = t.to !== p.id;
@@ -75,6 +80,7 @@ function turn(p: Project, t: Turn, known: Mentionable[]): DocumentFragment {
     t.context ? selectionTagLine(t.context) : null,
     h("div", { class: "bubble" }, ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text)))),
   );
+  prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
   f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const name = t.bot || !target ? t.label : conciergeName(target);
