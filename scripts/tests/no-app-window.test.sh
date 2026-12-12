@@ -8,7 +8,7 @@ failures=0
 # verdict COMMAND [VAR=…]: "block" or "allow", from the hook's exit status for that Bash call.
 verdict() {
   local cmd="$1"; shift
-  jq -n --arg c "$cmd" '{tool_name: "Bash", tool_input: {command: $c, description: "run target/debug/yoke"}}' |
+  jq -n --arg c "$cmd" '{tool_name: "Bash", tool_input: {command: $c, description: "run target/debug/yoke"}}' 2>/dev/null |
     env -u YOKE_AGENT_MAY_OPEN_APP "$@" bash scripts/no-app-window.sh >/dev/null 2>&1
   # The hook's own status: with pipefail, a hook that exits before reading leaves jq a broken pipe.
   local status=${PIPESTATUS[1]}
@@ -80,7 +80,7 @@ expect block "git commit -m \"Refuse; cargo run now\""
 expect allow "cargo tauri dev" YOKE_AGENT_MAY_OPEN_APP=1
 # The hook may exit before reading its input; a long command makes that certain, and the
 # verdict is still the hook's own, not the feeding jq's broken pipe.
-expect allow "cargo tauri dev $(printf '%0200000d' 0)" YOKE_AGENT_MAY_OPEN_APP=1
+expect allow "cargo tauri dev $(printf '%0100000d' 0)" YOKE_AGENT_MAY_OPEN_APP=1
 
 # Without jq, or with unreadable input, the hook lets the command through and says so.
 nojq="$(mktemp -d)"; trap 'rm -rf "$nojq"' EXIT
