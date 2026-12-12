@@ -70,6 +70,21 @@ export function retiresIn(s: AutoRetire, project: string, cook: string, now: num
   return Math.max(0, s.delayMs - (now - c.since));
 }
 
+/** Time left before an auto-retire as the agents list shows it: "1.9" hrs, then "36" min in the
+ *  last hour, then "36" sec in the last minute. Rounded down, except seconds round up so it never
+ *  says 0 early. */
+export function retireCount(ms: number): { n: string; unit: "hrs" | "min" | "sec" } {
+  if (ms >= 3600_000) return { n: (Math.floor(ms / 360_000) / 10).toFixed(1), unit: "hrs" };
+  if (ms >= 60_000) return { n: String(Math.floor(ms / 60_000)), unit: "min" };
+  return { n: String(Math.max(1, Math.ceil(ms / 1000))), unit: "sec" };
+}
+
+/** What the hover line or the number in the ring (`ring`) says with `ms` left. */
+export function retireText(ms: number, ring: boolean): string {
+  const c = retireCount(ms);
+  return ring ? c.n : `${c.n} ${c.unit} until retired`;
+}
+
 /** "1h 20m" · "9m" · "36s" in the last minute (rounded up, so it never says 0 early). */
 export function shortTime(ms: number): string {
   if (ms < 60_000) return `${Math.max(1, Math.ceil(ms / 1000))}s`;

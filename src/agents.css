@@ -8,8 +8,8 @@
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
 .agent.ok .kind { color: var(--ok); }
 .agent.problem .kind { color: var(--warn); }
-.agent .acts { display: inline-flex; align-items: center; gap: 2px; }
-.agent .who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
+.agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent .who .role { margin-left: 0; }
 .agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent.idle .name { font-weight: 500; }
@@ -19,19 +19,22 @@
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
 .projects li:hover .trash, .trash:focus-visible { opacity: 1; }
-/* Hover area at the row's bottom right: countdown, Keep, Retire. A one-line row grows to make room. */
-.agent .hover-acts { position: absolute; right: 0; bottom: 9px; display: flex; align-items: center; gap: 8px; padding-left: 16px; font-size: 11.5px; color: var(--faint); background: linear-gradient(to right, transparent, var(--white) 14px); opacity: 0; pointer-events: none; }
-.agent:not(:has(.now)):has(.hover-acts):is(:hover, :focus-within) { padding-bottom: 34px; }
+/* On hover, over the name line in place (the row keeps its height): time left, Keep, Retire. */
+.agent .hover-acts { grid-row: 1; grid-column: 2; align-self: stretch; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; font-size: 11px; color: var(--muted); background: var(--white); opacity: 0; pointer-events: none; }
 .agent:hover .hover-acts, .agent .hover-acts:focus-within { opacity: 1; pointer-events: auto; }
+.agent .hover-acts .retire { margin-left: auto; padding: 0; box-shadow: none; text-decoration: underline; }
+.agent .hover-acts [data-retires-at] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .agent .hover-acts .link { color: var(--muted); text-decoration: underline; }
 .agent .retire { padding: 1px 7px; border-radius: 5px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); }
 .agent .retire:hover { color: var(--danger); }
-/* Auto-retire: a thin light ring round the idle mark empties as the delay runs out; a dark dot rides its end. */
+/* Auto-retire, on hover: the time left's number in place of the mark, in a gray ring that empties. */
 .agent .mark { position: relative; display: inline-flex; width: 16px; height: 16px; }
-.agent .mark .ring { position: absolute; inset: -3px; pointer-events: none; }
+.agent .mark .count { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; font: 600 8px/1 var(--display, inherit); font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
+.agent:is(:hover, :has(.hover-acts:focus-within)) .mark .count { display: flex; }
+.agent:is(:hover, :has(.hover-acts:focus-within)) .mark:has(.count) .kind { visibility: hidden; }
+.agent .mark .ring { position: absolute; inset: 0; pointer-events: none; }
 .agent .mark .ring svg { display: block; width: 22px; height: 22px; overflow: visible; }
-.agent .mark .ring .arc { fill: none; stroke: #d9d7d0; stroke-width: 1.5; }
-.agent .mark .ring .dot { fill: #3a3934; }
+.agent .mark .ring .arc { fill: none; stroke: #c9c7c0; stroke-width: 1.5; }
 .trash:hover { background: rgba(21, 20, 15, 0.06); color: var(--danger); }
 .ask-del { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--ink); }
 .ask-del .danger { color: var(--danger); font-weight: 600; }
