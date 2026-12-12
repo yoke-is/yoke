@@ -58,7 +58,13 @@ export function andList(names: string[]): string {
 
 /** What Add agent asks before adding a chat with people in it. */
 export function reachesPeople(c: PlowChat): string {
+  if (!c.people.length) return "Yoke can't tell who is in this chat. Messages you @ will reach everyone in it.";
   return `This chat includes ${andList(c.people)}. Messages you @ will reach them.`;
+}
+
+/** The alias Add agent gives a chat: from its name, or "me" for the chat with just you. */
+export function aliasFor(c: PlowChat, taken: Iterable<string>): string {
+  return deriveAlias(c.kind === "own_line" ? "me" : c.name, taken);
 }
 
 /** One plain sentence for a list with nothing to pick, saying what to do next; null when there are chats. */

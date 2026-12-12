@@ -236,11 +236,14 @@ describe("toolbar", () => {
     expect(d.querySelector(".aliases")!.textContent).toContain("Reaches Ada");
 
     const patrick = () => [...others.querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Patrick, Sam"))!;
+    document.body.append(d);
     patrick().click();
     await flush();
     expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
     const ask = d.querySelector<HTMLElement>(".confirm")!;
     expect(ask.textContent).toContain("This chat includes Patrick and Sam. Messages you @ will reach them.");
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Add anyway");
     withText(ask, "Cancel")!.click();
     expect(d.querySelector(".confirm")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
@@ -257,7 +260,7 @@ describe("toolbar", () => {
 
     // Just you and this Mac: no one else to reach, so no question.
     [...othersNow().querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Just you"))!.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "just-you", chat: "cht_me" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "me", chat: "cht_me" }));
   });
 
   it("renames an added agent inline", async () => {

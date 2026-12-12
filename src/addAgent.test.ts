@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { andList, deriveAlias, listCommand, listProblem, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
+import { aliasFor, andList, deriveAlias, listCommand, listProblem, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -71,5 +71,12 @@ describe("chats with people in them", () => {
 
   it("says who a message will reach before one is added", () => {
     expect(reachesPeople({ uid: "cht_p", name: "x", members: [], kind: "people", people: ["Patrick", "Sam"] })).toBe("This chat includes Patrick and Sam. Messages you @ will reach them.");
+    // Plow didn't say who is in it: still a warning, never a blank name.
+    expect(reachesPeople({ uid: "cht_p", name: "Plow chat", members: [], kind: "people", people: [] })).toBe("Yoke can't tell who is in this chat. Messages you @ will reach everyone in it.");
+  });
+
+  it("calls the chat with just you @me, not after this Mac's agent line", () => {
+    expect(aliasFor({ uid: "cht_me", name: "Just you", members: ["You"], kind: "own_line", people: [] }, [])).toBe("me");
+    expect(aliasFor({ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }, ["grok"])).toBe("grok-2");
   });
 });
