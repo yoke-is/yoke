@@ -366,9 +366,13 @@ fn hire_in(
         && project.is_local()
         && (account.is_some() || account_launch::has_cook_accounts(b.store()))
     {
-        let id = b
-            .list_kitchens(LOCAL)
-            .unwrap_or_default()
+        // On an account the lookup must work; for cleanup alone it may fail quietly.
+        let kitchens = match b.list_kitchens(LOCAL) {
+            Ok(k) => k,
+            Err(e) if account.is_some() => return Err(e),
+            Err(_) => Vec::new(),
+        };
+        let id = kitchens
             .into_iter()
             .find(|x| x.name == k.name || x.id == k.name)
             .map(|x| x.id);
@@ -377,20 +381,24 @@ fn hire_in(
         None
     };
     let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
+    // The cook's route before this hire, put back if kitchen refuses the hire.
+    let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
             if let Some(i) = &instance {
-                account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
+                before =
+                    account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
             }
             args.extend(["--account", &acc.id]);
         } else {
             let i = instance.as_ref().ok_or_else(|| {
                 BridgeError::Failed(format!("Yoke couldn't find kitchen {} on this Mac", k.name))
             })?;
-            account_launch::set_cook_account(b.store(), i, name, Some(&launch)).map_err(fail)?;
+            before = account_launch::set_cook_account(b.store(), i, name, Some(&launch))
+                .map_err(fail)?;
         }
     } else if let Some(i) = &instance {
         // A cook by this name hired on an account before now runs on this Mac's login.
@@ -398,9 +406,9 @@ fn hire_in(
     }
     args.extend(["--", name]);
     if let Err(e) = b.kitchen_call(&k.host, &k.name, &args) {
-        // No cook started, so none may be left routed through the account.
+        // No cook started: its route goes back to what it was.
         if let (Some(_), Some(i)) = (&account, &instance) {
-            let _ = account_launch::set_cook_account(b.store(), i, name, None);
+            let _ = account_launch::set_cook_account(b.store(), i, name, before.as_deref());
         }
         return Err(e);
     }
@@ -1103,9 +1111,18 @@ mod tests {
             )),
             "{text}"
         );
-        // A hire kitchen refuses leaves no cook routed through the account.
+        // A hire kitchen refuses leaves the cook's route as it was: none, or its old account.
         assert!(hire_t(&rig, &p, "failhire", &folder, "claude", Some("01acc")).is_err());
         assert!(!std::fs::read_to_string(&shim).unwrap().contains("failhire"));
+        let instance = rig.dir.path().join("kroot/kitchens/i1");
+        let old = vec!["/old-launcher".to_string()];
+        account_launch::set_cook_account(rig.bridge.store(), &instance, "failhire", Some(&old))
+            .unwrap();
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", Some("01acc")).is_err());
+        assert!(std::fs::read_to_string(&shim)
+            .unwrap()
+            .contains("'failhire') set -- '/old-launcher' \"$real\""));
+        account_launch::set_cook_account(rig.bridge.store(), &instance, "failhire", None).unwrap();
         // The same name hired again on this Mac's login no longer goes through the account.
         std::fs::remove_file(rig.dir.path().join("signed-out")).unwrap();
         assert_eq!(

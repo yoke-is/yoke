@@ -79,7 +79,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         stop_child(&mut self.child);
         if let Some(t) = self.token.as_mut() {
-            t.clear();
+            wipe(t);
         }
     }
 }
@@ -213,12 +213,22 @@ pub fn claude_token(screen: &str) -> Option<String> {
     whole.then(|| tok.to_string())
 }
 
-/// Stop the CLI and anything it started: it leads its own process group (`setsid`).
+/// Stop the CLI and anything it started: it leads its own process group (`setsid`). Once the
+/// CLI has been reaped its id may belong to someone else, so the group is signalled only before.
 fn stop_child(child: &mut Child) {
-    // SAFETY: signalling the process group the child leads; a stale id only fails.
-    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-    let _ = child.kill();
+    if matches!(child.try_wait(), Ok(None)) {
+        // SAFETY: the child is not yet reaped, so its id still names its own process group.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.kill();
+    }
     let _ = child.wait();
+}
+
+/// Overwrite a token's bytes before it is dropped.
+fn wipe(token: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8.
+    unsafe { token.as_bytes_mut().fill(0) };
+    token.clear();
 }
 
 /// Codex's device sign-in: its link and the one-time code to enter there.
@@ -426,7 +436,9 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
     let provider = s.provider.clone();
     let fail = |s: &mut Session, message: &str| {
         stop_child(&mut s.child);
-        s.token = None;
+        if let Some(mut t) = s.token.take() {
+            wipe(&mut t);
+        }
         let end = Signin::Failed {
             provider: s.provider.clone(),
             message: message.into(),
@@ -443,19 +455,36 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
     if s.token.is_some() || s.named {
         return Ok(Signin::NeedsName { provider });
     }
-    let screen = screen_text(&s.out.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut screen = screen_text(&s.out.lock().unwrap_or_else(|e| e.into_inner()));
     let exited = s.child.try_wait()?;
     if provider == "claude" {
         if let Some(tok) = claude_token(&screen) {
             stop_child(&mut s.child);
             s.out.lock().unwrap_or_else(|e| e.into_inner()).fill(0);
+            wipe(&mut screen);
+            let mut tok = tok;
             return Ok(match folder_email(&s.dir) {
-                Some(email) => finish(store, s, &email, Some(&tok), Some(email.clone())),
+                Some(email) => {
+                    let end = finish(store, s, &email, Some(&tok), Some(email.clone()));
+                    wipe(&mut tok);
+                    end
+                }
                 None => {
                     s.token = Some(tok);
                     Signin::NeedsName { provider }
                 }
             });
+        }
+        if screen.contains("sk-ant-")
+            && screen
+                .split_whitespace()
+                .collect::<String>()
+                .contains("Storethistoken")
+        {
+            return Ok(fail(
+                s,
+                "Claude printed a token Yoke couldn't read. Start the sign-in again; if it happens again, update Claude Code.",
+            ));
         }
         if exited.is_some() {
             return Ok(fail(s, "Claude's sign-in ended without a token. Start it again, and sign in with a Pro or Max plan."));
@@ -555,8 +584,12 @@ pub fn name(store: &Store, label: &str) -> io::Result<Signin> {
                 "No signed-in account is waiting for a name",
             )
         })?;
-    let tok = s.token.take();
-    Ok(finish(store, s, label, tok.as_deref(), None))
+    let mut tok = s.token.take();
+    let end = finish(store, s, label, tok.as_deref(), None);
+    if let Some(t) = tok.as_mut() {
+        wipe(t);
+    }
+    Ok(end)
 }
 
 /// Send the code a sign-in page showed back to Claude's sign-in.

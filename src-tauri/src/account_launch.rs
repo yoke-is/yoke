@@ -142,9 +142,14 @@ fn write_exec(path: &Path, text: &str) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Where the launcher lives, in Yoke's data folder.
+fn launcher_path(store: &Store) -> PathBuf {
+    store.dir().join("bin").join(LAUNCHER)
+}
+
 /// Write (or refresh) the launcher in Yoke's data folder; returns its path.
 pub fn install_launcher(store: &Store) -> io::Result<PathBuf> {
-    let path = store.dir().join("bin").join(LAUNCHER);
+    let path = launcher_path(store);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(LAUNCHER_SCRIPT) {
         write_exec(&path, LAUNCHER_SCRIPT)?;
     }
@@ -164,13 +169,21 @@ pub fn launcher_argv(launcher: &Path, id: &str) -> Vec<String> {
 /// an account that is a folder the CLI logged in once.
 pub fn launcher_for(store: &Store, acc: &crate::accounts::Account) -> io::Result<Vec<String>> {
     if acc.keychain {
-        return Ok(launcher_argv(&install_launcher(store)?, &acc.id));
+        install_launcher(store)?;
     }
-    Ok(vec![
+    Ok(launcher_of(store, acc))
+}
+
+/// [`launcher_for`]'s command line, without installing anything.
+pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String> {
+    if acc.keychain {
+        return launcher_argv(&launcher_path(store), &acc.id);
+    }
+    vec![
         "/usr/bin/env".into(),
         "YOKE_ACCOUNT_LAUNCHED=1".into(),
         format!("CLAUDE_CONFIG_DIR={}", acc.dir),
-    ])
+    ]
 }
 
 /// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`.
@@ -209,13 +222,17 @@ fn write_private(path: &Path, v: &Value) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut bytes = serde_json::to_vec_pretty(v).map_err(io::Error::other)?;
     bytes.push(b'\n');
     let written = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)
         .and_then(|mut f| f.write_all(&bytes))
@@ -280,31 +297,33 @@ exec "$real" "$@"
 }
 
 /// Record that `cook` in the kitchen at `instance` starts through `launch` (none: its usual
-/// login), and rewrite that kitchen's `bin/claude` shim to match. A `bin/claude` Yoke didn't
-/// write is never replaced. No shim is written while no cook of the kitchen has an account.
+/// login), and rewrite that kitchen's `bin/claude` shim to match; returns the cook's launcher
+/// before, to restore it with. A `bin/claude` Yoke didn't write is never replaced. No shim is
+/// written while no cook of the kitchen has an account.
 pub fn set_cook_account(
     store: &Store,
     instance: &Path,
     cook: &str,
     launch: Option<&[String]>,
-) -> io::Result<()> {
+) -> io::Result<Option<Vec<String>>> {
     let _g = store.lock();
     let file = store.dir().join(COOK_ACCOUNTS);
     let mut all: CookAccounts = read_json(&file)?.unwrap_or_default();
     let key = instance.to_string_lossy().into_owned();
     let cooks = all.entry(key.clone()).or_default();
-    match launch {
-        Some(argv) => {
-            cooks.insert(cook.into(), argv.to_vec());
-        }
-        None if cooks.remove(cook).is_none() => return Ok(()),
-        None => {}
-    }
+    let before = match launch {
+        Some(argv) => cooks.insert(cook.into(), argv.to_vec()),
+        None => match cooks.remove(cook) {
+            None => return Ok(None),
+            some => some,
+        },
+    };
     write_shim(instance, cooks)?;
     if cooks.is_empty() {
         all.remove(&key);
     }
-    write_json(&file, &all)
+    write_json(&file, &all)?;
+    Ok(before)
 }
 
 /// Rewrite the kitchen at `instance`'s `bin/claude` for `cooks`, or remove it when there are none.
@@ -347,15 +366,20 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
     let Some(mut all) = read_json::<CookAccounts>(&file)? else {
         return Ok(());
     };
+    // Every kitchen is pruned even if one's shim can't be rewritten; the first error is returned.
+    let mut first = Ok(());
     for (instance, cooks) in all.iter_mut() {
         let before = cooks.len();
         cooks.retain(|_, argv| argv.as_slice() != launch);
         if cooks.len() != before {
-            write_shim(Path::new(instance), cooks)?;
+            if let Err(e) = write_shim(Path::new(instance), cooks) {
+                first = first.and(Err(e));
+            }
         }
     }
     all.retain(|_, cooks| !cooks.is_empty());
-    write_json(&file, &all)
+    write_json(&file, &all)?;
+    first
 }
 
 /// Whether `kitchen hire --help` offers `--account` (kitchen's accounts, plow-pbc/kitchen#174).
@@ -578,6 +602,20 @@ mod tests {
         );
         forget_launcher(&s, &b).unwrap();
         assert!(!instance.join("bin/claude").exists());
+        assert!(!has_cook_accounts(&s));
+    }
+
+    #[test]
+    fn one_kitchen_that_cant_be_rewritten_doesnt_stop_the_rest() {
+        let (t, s) = store();
+        let a = launcher_argv(Path::new("/l"), "01a");
+        let (one, two) = (t.path().join("kitchens/one"), t.path().join("kitchens/two"));
+        set_cook_account(&s, &one, "eng-1", Some(&a)).unwrap();
+        set_cook_account(&s, &two, "eng-1", Some(&a)).unwrap();
+        // Someone replaced the first kitchen's claude in the meantime.
+        std::fs::write(one.join("bin/claude"), "#!/bin/sh\necho theirs\n").unwrap();
+        assert!(forget_launcher(&s, &a).is_err());
+        assert!(!two.join("bin/claude").exists());
         assert!(!has_cook_accounts(&s));
     }
 
