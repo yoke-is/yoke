@@ -390,6 +390,17 @@ mockIPC(async (cmd, args) => {
       saveBots(b);
       return b;
     }
+    case "start_plow_chat": {
+      // A handle with "person" in it answers as a person; anything else as an agent named for it.
+      await new Promise((r) => setTimeout(r, 400));
+      const handle = String(a.handle).trim();
+      if (!/^\+[1-9][\d ().-]{7,}$|^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(handle)) throw { kind: "invalid", message: "a number needs its country code, like +1 415 555 0100" };
+      const person = handle.includes("person");
+      const name = person ? "Dana" : handle.includes("@") ? handle.split("@")[0].replace(/^./, (c) => c.toUpperCase()) : "Atlas";
+      const chat = { uid: `cht_mock${mockChats.length}`, name, members: ["You", name], kind: person ? "people" : "agent", people: person ? [name] : [] };
+      mockChats.push(chat);
+      return { chat, created: true };
+    }
     case "list_plow_chats":
       await new Promise((r) => setTimeout(r, 400));
       if (chatsMode === "error") throw { kind: "timeout", message: "timed out: plow: no answer in 30s" };

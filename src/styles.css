@@ -148,6 +148,12 @@ input, select { font: inherit; color: inherit; }
 .dialog .type-tile:disabled { cursor: default; }
 .dialog .type-tile:disabled .glyph, .dialog .type-tile:disabled .label { color: var(--faint); }
 .dialog .hire { margin-top: 14px; display: grid; gap: 10px; }
+.dialog .start-chat { margin-top: 14px; display: grid; gap: 8px; }
+.dialog .start-chat h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.dialog .start-chat .help { margin: 0; }
+.dialog .start-chat .row { display: flex; gap: 6px; }
+.dialog .start-chat input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.dialog .start-chat .notice { margin: 0; }
 .dialog .hire label { display: grid; gap: 4px; }
 .dialog .hire label > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .dialog .hire .row { display: flex; gap: 6px; }
