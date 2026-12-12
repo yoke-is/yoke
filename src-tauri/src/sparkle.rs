@@ -482,10 +482,10 @@ impl Http {
     }
 }
 
-/// A failure in words a person can act on; never the response body, which could echo the request.
-/// What `Api` reports when Sparkle no longer has a conversation (404 or 410).
-pub const GONE: &str = "Sparkle no longer has this chat's last reading.";
+/// What `Api` reports for a 404 or 410: Sparkle doesn't have what was asked for.
+pub const GONE: &str = "Sparkle couldn't find this chat's reading.";
 
+/// A failure in words a person can act on; never the response body, which could echo the request.
 fn why(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(404 | 410, _) => GONE.into(),
