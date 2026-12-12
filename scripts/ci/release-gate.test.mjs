@@ -97,5 +97,8 @@ describe("checkChangelogPage", () => {
     expect(checkChangelogPage(page("a".repeat(40)))).toContain("aaaaaaa");
     expect(() => checkChangelogPage("<html><p>No entries yet.</p></html>")).toThrow(/format this gate reads/);
     expect(() => checkChangelogPage('<article class="entry" data-sha="aaaaaaa">')).toThrow(/format this gate reads/);
+    // Whatever the check accepts, evaluate can find: other markup with the same id still works.
+    const variant = `<div data-x="1" class="cl-entry is-new" id="${feat.sha.slice(0, 7)}-t">`;
+    expect(evaluate({ ...base, commits: [feat], changelogHtml: checkChangelogPage(variant) }).gaps).toEqual([]);
   });
 });

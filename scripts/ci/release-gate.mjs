@@ -15,9 +15,9 @@
 //   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
-// user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too. Changelog gaps only warn while
-// changelog-sync's latest finished run on main is not a success, since entries can't arrive
-// then; once it is green they block like the others. A check that can't run (no network, gh
+// user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
+// Changelog gaps only warn while changelog-sync's latest finished run on main is not a
+// success, since entries can't arrive then; once it is green they block like the others. A check that can't run (no network, gh
 // not signed in) blocks: an unknown is not a pass. The report goes to stdout and to FILE.
 
 import { execFileSync } from "node:child_process";
@@ -31,10 +31,11 @@ const CHANGELOG_URL = "https://yoke.is/changelog";
 export const DOCS_PATHS = ["public/docs"];
 export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
 
-// The changelog page as fetched, checked to still have entries with ids, so a markup change on
-// yoke.is fails as that, rather than as every commit missing.
+// An entry is found by an id starting with its commit's short sha. The page as fetched must have
+// at least one, so a markup change on yoke.is fails as that, rather than as every commit missing.
+const entryId = (short) => `id="${short}`;
 export function checkChangelogPage(html) {
-  if (!/<li class="cl-entry" id="[0-9a-f]{7}/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (li.cl-entry with a sha id)");
+  if (!/id="[0-9a-f]{7}/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
   return html;
 }
 
@@ -69,7 +70,7 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
     if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
     for (const c of visible) {
       const short = c.sha.slice(0, 7);
-      if (!changelogHtml.includes(`id="${short}`)) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
+      if (!changelogHtml.includes(entryId(short))) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
     }
   }
   for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
@@ -136,14 +137,20 @@ async function main(argv) {
   since ||= git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).trim();
   const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
   const commits = readRange(git, `${since}..HEAD`);
-  const featuresExists = featuresOnSite();
-  const res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
+  let res;
+  try {
+    res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.message}`);
+  }
   if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
+  const changelogHtml = checkChangelogPage(await res.text());
+  const featuresExists = featuresOnSite();
   const result = evaluate({
     since, commits, waivers, featuresExists,
     docsCommits: siteCommits(sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
-    changelogHtml: checkChangelogPage(await res.text()),
+    changelogHtml,
     changelogStrict: changelogSyncGreen(),
   });
   console.log(result.report);
