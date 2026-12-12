@@ -68,11 +68,11 @@ const TRAILING_CONJUNCTIONS = new Set([
 
 /**
  * The narrow set that can't end a sentence even with a stop on it: unlike the lists around it,
- * no "Turn it on.", "Can you do that?" or "Is this right?" ends on one of these.
+ * no "Turn it on.", "It works, though." or "Plan A." ends on one of these. Each is also in
+ * TRAILING_CONJUNCTIONS or TRAILING_FILLERS, so a draft ending on one waits on the 10 s rung.
  */
-const NEVER_ENDS_A_SENTENCE = new Set([
-  "and", "but", "or", "nor", "because", "although", "though", "whereas", "unless", "if", "than",
-  "whether", "the", "a", "an", "um", "uh", "erm", "er", "ah", "hmm", "hm", "mm", "mmm",
+export const NEVER_ENDS_A_SENTENCE = new Set([
+  "and", "but", "or", "nor", "because", "although", "the", "an", "um", "uh", "erm", "er",
 ]);
 
 /**
