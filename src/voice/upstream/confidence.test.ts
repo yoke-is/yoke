@@ -51,7 +51,7 @@ const CASES: Array<{ signal: string; transcript: string; tier: Confidence }> = [
   { signal: "unclosed question, short", transcript: "what happened", tier: "verylow" },
   // Interior splice: two utterances joined. The tail ends on a full stop, so without the splice
   // check these would score `high`.
-  { signal: "interior splice ending on a dangling 'yet.' — the tail still waits", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "verylow" },
+  { signal: "closing mark beats an interior splice — long two-utterance join", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "high" },
   { signal: "closing mark beats an interior splice — capitalised 'But', no stop before it", transcript: "compress the file to less information not more But looking at the logs.", tier: "high" },
   { signal: "closing mark beats an interior splice — capitalised 'So' seam", transcript: "the build is finally green So can you confirm the release is ready.", tier: "high" },
   { signal: "nothing said yet", transcript: "", tier: "verylow" },
@@ -79,6 +79,12 @@ describe("confidence — precedence between signals", () => {
     expect(confidence("ship it, um?")).toBe("low");
     expect(confidence("the build is green So ship it.")).toBe("high");
     expect(confidence("let's deploy it, and...")).toBe("verylow");
+  });
+
+  it("a finished sentence ending on a word that only sometimes dangles is finished", () => {
+    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet."]) {
+      expect(confidence(text), text).toBe("high");
+    }
   });
 
   it("a dangling conjunction beats a closed question", () => {
@@ -216,6 +222,7 @@ describe("endsMidClause — the shared 'is this cut off' predicate", () => {
     "the build is finally green So can you confirm the release is ready.",
   ];
   const SPLICED_THEN_FINISHED = new Set([
+    "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.",
     "compress the file to less information not more But looking at the logs.",
     "the build is finally green So can you confirm the release is ready.",
   ]);
