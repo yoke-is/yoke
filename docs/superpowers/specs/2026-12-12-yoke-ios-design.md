@@ -14,7 +14,7 @@ Sparkle's app is an Expo "approvals remote": it mirrors the Mac's roster over a 
 | **Host presence** plus an "account mismatch" empty state ("connected, but no Mac on this account") instead of an endless spinner. | Projects screen empty states. |
 | **Answer card**: project first, agent second; a plain-words question; the exact terminal text verbatim in a capped monospace box; reply chips; free-text fallback; a risk badge. | Ask card (§3). |
 | Approve and Deny chips **only** for an approval prompt, never faked onto a question the parser didn't understand. | Ask options come only from the host's parse. |
-| A **stale notification** routes into the agent's current state with an "already handled" banner, never a dead end. The push carries the agent id so a cold start can route. | Push tap handling. |
+| A **stale notification** routes into the agent's current state with an "already handled" banner, never a dead end. The push carries the room and frame `seq`, so a cold start can catch up and route. | Push tap handling. |
 | Not connected: keep the card and say "not sent", never drop the answer silently. | Outbox and send state. |
 | **Mock or demo mode** that runs the whole UI with no backend. It's useful for development and for App Review's sign-in. | Reuse Yoke's `dev/mock.html` data as the demo mode. |
 | A device registry with a human device name; **Unpair** revokes on the server (best effort, 5 s timeout) and always succeeds locally. | Paired devices list on the Mac. |
@@ -42,7 +42,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 - **D3. Device role.** The `auth` frame gains `device: "host" | "remote"`, which the relay stamps on every frame. Host frame types (`event`, `beads`, `agents`, `ack`, and the new `ask` and `notify`) are accepted only from the `host` device. The host app accepts the new `control` frame only from a `remote` device whose `from` is the creator.
 - **D4. Bounded powers.** A `control` frame is one of `send{project, text, mentions}`, `move{project, bead, to}`, `answer{askId, option | text}` and `pin`. The host runs each through its existing paths, as the host (no guest preamble). The phone never gets Take control, live view, free keystrokes, Add project, `bd init` or tool paths (multiplayer D9). `answer` presses only keys the host itself parsed for that ask, and only after it checks the ask is still current.
 - **D5. Asks** are a new host-side model: `{id, project, agent, kind: "prompt" | "report", question, excerpt, options[{label}], risk}`. A `prompt` is a Claude Code choice prompt parsed from the cook's screen (`kitchen peek`, already used by the agents panel); answering it is `kitchen press`. A `report` is a cook report ending `NEEDS_CONTEXT` or `BLOCKED`; answering it sends a ticket to that cook. The desktop shows the same asks, so this pays off on the Mac too.
-- **D6. Push, "waiting on you" only.** The host sends `notify{askId | mentionId}` when a new ask opens or a person @mentions you. The relay sends an APNs alert to that user's registered devices with **generic text** ("An agent is waiting on you"), plus `room` and `askId`, so no plaintext leaves E2E. Nothing else pushes. Later: a Notification Service Extension that decrypts a sealed preview.
+- **D6. Push, "waiting on you" only.** The host sends `notify{askId | mentionId}` when a new ask opens or a person @mentions you. The relay sends an APNs alert to that user's registered devices with **generic text** ("An agent is waiting on you") and a payload of only `{room, seq}`: the ask's id is inside the sealed frame, which the app reads after catching up to `seq`. So no plaintext leaves E2E. Nothing else pushes. Later: a Notification Service Extension that decrypts a sealed preview.
 - **D7. Push sender.** The relay signs APNs requests with the team's `.p8` key, held as a Worker secret, and calls APNs directly. Checked 2026-12-12: a deployed Worker's `fetch` to `api.sandbox.push.apple.com` gets APNs' own HTTP/2 answer (`403 MissingProviderToken`), which an HTTP/1.1 client can't get, so no FCM hop is needed.
 
 **A2. Client stack: Tauri 2 iOS reusing Yoke's TypeScript UI. Recommended.**
@@ -113,7 +113,7 @@ Done when: tests with a fake relay show that `send` lands as a host ticket with 
 
 ### Chunk 3: Push sender
 Implements: D6, D7
-Interfaces: consumes chunk 1's device registry and `notify` frames · produces APNs alerts with `{room, askId}` and generic text
+Interfaces: consumes chunk 1's device registry and `notify` frames · produces APNs alerts with `{room, seq}` and generic text
 Done when: a real push reaches a TestFlight build through APNs directly (HTTP/2 from the Worker is already proven, D7); vitest with the push endpoint mocked shows that the JWT is signed with the .p8 and cached under 60 minutes, a 410 response removes the device, and no frame type other than `notify` triggers a push. Budget about 200 net LOC including tests.
 
 ### Chunk 4: iOS shell, sign-in and pairing
