@@ -93,7 +93,7 @@ describe("confidence — precedence between signals", () => {
   });
 
   it("a finished sentence ending on a word that only sometimes dangles is finished", () => {
-    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet.", "It works, though.", "What if?", "Plan A.", "Hmm."]) {
+    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet.", "It works, though.", "What if?", "Plan A.", "Hmm.", "He's in the ER."]) {
       expect(confidence(text), text).toBe("high");
     }
   });
