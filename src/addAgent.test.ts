@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aliasFor, andList, deriveAlias, listCommand, listProblem, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
+import { AGENT_TYPES, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -78,5 +78,18 @@ describe("chats with people in them", () => {
   it("calls the chat with just you @me, not after this Mac's agent line", () => {
     expect(aliasFor({ uid: "cht_me", name: "Just you", members: ["You"], kind: "own_line", people: [] }, [])).toBe("me");
     expect(aliasFor({ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }, ["grok"])).toBe("grok-2");
+  });
+});
+
+describe("the agent types Add agent offers", () => {
+  it("starts Claude and Codex cooks, opens Plow chats, and offers nothing for the rest yet", () => {
+    expect(AGENT_TYPES.map((t) => [t.label, t.action.kind === "hire" ? t.action.backend : t.action.kind])).toEqual([
+      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "soon"], ["Hermes", "soon"], ["Muse", "soon"],
+    ]);
+  });
+
+  it("names a new cook after its runtime, with the first number not taken", () => {
+    expect(nextCookName("claude", [])).toBe("claude-1");
+    expect(nextCookName("codex", ["codex-1", "codex-3", "claude-2"])).toBe("codex-2");
   });
 });
