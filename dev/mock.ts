@@ -253,6 +253,27 @@ mockIPC(async (cmd, args) => {
     case "remove_project":
       save(load().filter((p) => p.id !== a.id));
       return null;
+    case "kitchens_overview": {
+      // One card per kitchen the mock projects use, plus a running kitchen no project uses.
+      const all = load();
+      const cards = new Map<string, Record<string, unknown>>();
+      all.forEach((p, i) => {
+        const key = `${p.kitchen.host}/${p.kitchen.name}`;
+        const c = cards.get(key) ?? {
+          host: p.kitchen.host, name: p.kitchen.name, folder: p.folder, projects: [], concierge: i === 0,
+          reach: p.kitchen.host === "local" ? "ok" : unreachable ? "unreachable" : "ok",
+          problem: p.kitchen.host !== "local" && unreachable ? `ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` : null,
+          sous: i === 0 ? "busy" : "idle", sous_blocked: p.name === "Site", cooks_busy: i === 0 ? 2 : 0, cooks_total: i === 0 ? 5 : 1, unread: i === 0 ? 3 : 0,
+        };
+        if (c.reach !== "ok") Object.assign(c, { sous: null, cooks_busy: 0, cooks_total: 0, unread: 0 });
+        (c.projects as unknown[]).push({ id: p.id, name: p.name });
+        cards.set(key, c);
+      });
+      return [
+        ...cards.values(),
+        { host: "local", name: "scratch", folder: "/Users/me/scratch", projects: [], concierge: false, reach: "ok", problem: null, sous: "idle", sous_blocked: false, cooks_busy: 0, cooks_total: 0, unread: 0 },
+      ];
+    }
     case "team_offer": {
       const all = load();
       const p = all.find((x) => x.id === a.id);
