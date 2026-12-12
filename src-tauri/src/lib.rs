@@ -6,6 +6,7 @@ pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
+pub mod canvas;
 pub mod chat;
 pub mod devserver;
 pub mod exec;
@@ -51,6 +52,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "canvas_load",
+    "canvas_save",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -674,6 +677,38 @@ async fn bead_write(
     .await
 }
 
+/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+#[tauri::command]
+async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Save a bead's canvas scene as the host; the first save links it from the bead.
+#[tauri::command]
+async fn canvas_save(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    scene: String,
+    empty: bool,
+) -> R<canvas::Saved> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(canvas::save(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &scene,
+            empty,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -1134,6 +1169,8 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            canvas_load,
+            canvas_save,
             open_url,
             get_settings,
             set_guidelines,

@@ -1,0 +1,62 @@
+// The canvas adapter for Excalidraw (MIT). It runs in its own React root,
+// loaded only when a canvas opens.
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { Excalidraw, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import "@excalidraw/excalidraw/index.css";
+import type { CanvasAdapter } from "./adapter";
+
+type Elements = Parameters<typeof serializeAsJSON>[0];
+type Files = Parameters<typeof serializeAsJSON>[2];
+
+/** What a save would change: element versions, image ids and the background. Cursor moves and selection leave it alone. */
+function editKey(elements: Elements, files: Files, background: string): string {
+  return `${background}|${elements.map((e) => `${e.id}:${e.version}`).join(",")}|${Object.keys(files).sort().join(",")}`;
+}
+
+export const adapter: CanvasAdapter = {
+  mount(host, initial, onChange) {
+    const data = initial ? restore(JSON.parse(initial), null, null) : null;
+    let last = data ? editKey(data.elements, data.files, data.appState.viewBackgroundColor) : editKey([], {}, "#ffffff");
+    // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
+    let api: { refresh(): void } | null = null;
+    const refresh = () => api?.refresh();
+    const resized = new ResizeObserver(refresh);
+    resized.observe(host);
+    host.addEventListener("pointerenter", refresh);
+    const root = createRoot(host);
+    root.render(
+      createElement(
+        Excalidraw,
+        {
+          excalidrawAPI: (a) => (api = a),
+          initialData: data ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files } : null,
+          UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
+          onChange: (elements, appState, files) => {
+            const key = editKey(elements, files, appState.viewBackgroundColor);
+            if (key === last) return;
+            last = key;
+            const text = serializeAsJSON(elements, appState, files, "local");
+            onChange({ text, empty: !elements.some((e) => !e.isDeleted) });
+          },
+        },
+        createElement(
+          MainMenu,
+          null,
+          createElement(MainMenu.DefaultItems.SaveAsImage),
+          createElement(MainMenu.DefaultItems.ChangeCanvasBackground),
+          createElement(MainMenu.DefaultItems.ClearCanvas),
+        ),
+      ),
+    );
+    // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
+    requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
+    return {
+      destroy: () => {
+        resized.disconnect();
+        host.removeEventListener("pointerenter", refresh);
+        root.unmount();
+      },
+    };
+  },
+};

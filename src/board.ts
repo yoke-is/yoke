@@ -31,6 +31,8 @@ import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
+import { hasCanvas } from "./canvas/canvasLogic";
+import type { CanvasPanel } from "./canvas/panel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -63,6 +65,14 @@ function asUiError(e: unknown): UiError {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
+  private readonly content = h("div", { class: "board-content" });
+  /** The open card's canvas, if its Canvas tab is open. */
+  private canvas: CanvasPanel | null = null;
+  /** A canvas whose code is still loading; a newer open or a close replaces it. */
+  private opening: object | null = null;
+  /** Settles once every closed canvas has saved. */
+  private closing: Promise<void> = Promise.resolve();
   private beads: Bead[] | undefined;
   private error: UiError | null = null;
   private filter: string | null = null;
@@ -99,6 +109,7 @@ class Board {
     private readonly room = false,
     private readonly tell: Tell = async () => false,
   ) {
+    this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
     });
@@ -118,6 +129,7 @@ class Board {
   stop() {
     this.stopped = true;
     window.clearInterval(this.timer);
+    void this.closeCanvas();
   }
 
   async refresh() {
@@ -148,6 +160,7 @@ class Board {
   }
 
   async open(id: string) {
+    if (this.canvas?.bead !== id) void this.closeCanvas();
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -255,9 +268,51 @@ class Board {
   }
 
   private close() {
+    void this.closeCanvas();
     this.detail = null;
     this.draft = "";
     this.render();
+  }
+
+  /** Open the card's canvas over the board's right side. */
+  private openCanvas(id: string) {
+    if (this.canvas?.bead === id && this.opening === null) return;
+    void this.closeCanvas();
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
+    close.addEventListener("click", () => this.close());
+    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
+    const opening = (this.opening = {});
+    // A canvas just closed may still be saving: its file is read once that save lands.
+    void Promise.all([import("./canvas/panel"), this.closing]).then(([{ CanvasPanel }]) => {
+      if (this.opening !== opening || this.stopped) return;
+      this.opening = null;
+      this.canvas = new CanvasPanel(id, this.project.id, this.call, head, () => this.reread());
+      this.el.append(this.canvas.el);
+      void this.canvas.start();
+    });
+  }
+
+  /** Back to the card's details; the canvas saves what's unsaved first. */
+  private async closeCanvas() {
+    this.opening = null;
+    const c = this.canvas;
+    this.canvas = null;
+    if (c) this.closing = Promise.all([this.closing, c.close()]).then(() => {});
+    await this.closing;
+  }
+
+  private tabs(id: string, on: "details" | "canvas"): HTMLElement {
+    const tab = (key: "details" | "canvas", label: string, go: () => void) => {
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      b.addEventListener("click", go);
+      return b;
+    };
+    return h(
+      "div",
+      { class: "bead-tabs", role: "tablist" },
+      tab("details", "Details", () => void this.closeCanvas()),
+      tab("canvas", "Canvas", () => this.openCanvas(id)),
+    );
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -312,7 +367,7 @@ class Board {
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
-    this.el.replaceChildren(...this.body());
+    this.content.replaceChildren(...this.body());
     scrollers().forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
@@ -587,7 +642,10 @@ class Board {
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), close), ...body);
+    // A guest's canvas arrives with live rooms; until then only the host draws.
+    const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
+    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", close);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
