@@ -316,12 +316,14 @@ describe("remote agents", () => {
       vi.mocked(app.renameProject).mockClear();
       dropForms();
       const cancel = agentsPanel(p as never).querySelector<HTMLFormElement>(".remote-group form.rename")!;
+      vi.mocked(app.setMode).mockClear();
       cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       expect(app.setMode).toHaveBeenLastCalledWith({ kind: "view" });
       expect(app.renameProject).not.toHaveBeenCalled();
     } finally {
       app.state.mode = { kind: "view" };
       app.state.projects = [p, ph, repo];
+      (await import("./forms")).dropForms();
     }
   });
 
