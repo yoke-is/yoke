@@ -4,6 +4,17 @@ import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 
+type CpuUsage = { user: number; system: number };
+const { process } = globalThis as unknown as { process: { cpuUsage(since?: CpuUsage): CpuUsage } };
+/** CPU time this process spends in `run`, in ms. Wall-clock time also counts the time other
+ *  processes hold the CPU, so it fails on a busy machine; CPU time only grows with our work. */
+function cpuMs(run: () => void): number {
+  const start = process.cpuUsage();
+  run();
+  const used = process.cpuUsage(start);
+  return (used.user + used.system) / 1000;
+}
+
 describe("parseMarkdown blocks", () => {
   it("splits paragraphs on blank lines and keeps single line breaks", () => {
     expect(parseMarkdown("one\ntwo\n\nthree")).toEqual([para(text("one\ntwo")), para(text("three"))]);
@@ -70,11 +81,7 @@ describe("parseMarkdown inline", () => {
   });
 
   // Each of these took seconds while closing emphasis was quadratic; linear runs take milliseconds.
-  const fast = (src: string) => {
-    const t = performance.now();
-    inline(src);
-    return performance.now() - t;
-  };
+  const fast = (src: string) => cpuMs(() => inline(src));
 
   it("stays fast on many unpaired markers", () => {
     expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(1500);
@@ -182,11 +189,7 @@ describe("bare URLs", () => {
   });
 
   it("stay fast on long runs", () => {
-    const fast = (src: string) => {
-      const t = performance.now();
-      parseMarkdown(src);
-      return performance.now() - t;
-    };
+    const fast = (src: string) => cpuMs(() => parseMarkdown(src));
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
     expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
     expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
