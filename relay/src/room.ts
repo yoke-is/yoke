@@ -112,7 +112,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
     this.setMeta("kind", kind);
     this.setMeta("org", org);
@@ -256,17 +256,20 @@ export class Room extends DurableObject<RoomEnv> {
       const name = cleanName(b.name) || "iPhone";
       const id = this.sql
         .exec<{ id: string }>(
-          `INSERT INTO devices (id, token, name, env, created) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (token) DO UPDATE SET name = excluded.name, env = excluded.env RETURNING id`,
+          `INSERT INTO devices (id, token, name, env, created, seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+           ON CONFLICT (token) DO UPDATE SET name = excluded.name, env = excluded.env, seen = excluded.seen RETURNING id`,
           randomHex(8), b.token, name, b.env, Date.now(),
         )
         .one().id;
-      // The oldest registrations go first: a phone that was wiped never says goodbye.
-      this.sql.exec("DELETE FROM devices WHERE id NOT IN (SELECT id FROM devices ORDER BY created DESC LIMIT ?)", DEVICES_MAX);
+      // The phone registers at every launch, so the least recently seen go first: a wiped phone never says goodbye.
+      this.sql.exec(
+        "DELETE FROM devices WHERE id NOT IN (SELECT id FROM devices ORDER BY seen DESC, rowid DESC LIMIT ?)",
+        DEVICES_MAX,
+      );
       return json({ id }, 201);
     }
     if (pathname === "/devices" && method === "GET") {
-      const devices = this.sql.exec("SELECT id, name, env, created FROM devices ORDER BY created").toArray();
+      const devices = this.sql.exec("SELECT id, name, env, created FROM devices ORDER BY created, rowid").toArray();
       return json({ devices });
     }
     const m = pathname.match(/^\/devices\/([0-9a-f]{16})$/);
@@ -380,6 +383,11 @@ export class Room extends DurableObject<RoomEnv> {
       const row = () =>
         this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token!.user).toArray()[0];
       if (!token || (!owner && !row())) return ws.close(4001, "unauthorized");
+      // Checked here too, not only by refusing invites: a control room is its creator's alone.
+      if (!owner && this.meta("kind") === "control") return ws.close(4001, "unauthorized");
+      if (owner && msg.device !== undefined && msg.device !== "host" && msg.device !== "remote") {
+        return ws.close(4001, "unknown device");
+      }
       try {
         if (!(await this.person(token.user))) return ws.close(4004, "not a member");
       } catch (e) {
@@ -484,5 +492,11 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
 
 /** A device name fit to show: one line, no brackets, at most 40 characters. */
 export function cleanName(s: string): string {
-  return s.replace(/[\r\n\t]+/g, " ").replace(/[[\]<>{}]/g, "").replace(/ +/g, " ").trim().slice(0, 40).trim();
+  return s
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\p{C}[\]<>{}]/gu, "")
+    .replace(/ +/g, " ")
+    .trim()
+    .slice(0, 40)
+    .trim();
 }
