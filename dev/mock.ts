@@ -52,7 +52,8 @@ const bead = (b: Record<string, unknown>) => ({
 
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
-  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/agents/pool-house", kitchen: { host: "imac", name: "pool-house" }, chief: "AP" },
+  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
+  { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
 
 const status: KitchenStatus = {
@@ -173,6 +174,10 @@ mockIPC(async (cmd, args) => {
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
+      return find(a.id);
+    }
+    case "set_remote_agent": {
+      save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
       return find(a.id);
     }
     case "set_chief": {

@@ -35,6 +35,10 @@ pub struct Project {
     /// The sidebar's second line. Empty: the kitchen's place is shown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subtitle: String,
+    /// Shown as a remote agent (another Mac's agent) rather than a project:
+    /// the human's choice; unset, the window decides from the host and folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_agent: Option<bool>,
 }
 
 impl Project {
@@ -204,6 +208,7 @@ impl Store {
             kitchen,
             chief: String::new(),
             subtitle: String::new(),
+            remote_agent: None,
         };
         validate(&p)?;
         all.push(p.clone());
@@ -238,6 +243,11 @@ impl Store {
     /// What the human calls the project's Concierge; blank goes back to "Concierge".
     pub fn set_chief(&self, id: &str, chief: &str) -> io::Result<Project> {
         self.modify_project(id, |p| p.chief = chief.trim().to_string())
+    }
+
+    /// Show the project as a remote agent, or as a project again.
+    pub fn set_remote_agent(&self, id: &str, agent: bool) -> io::Result<Project> {
+        self.modify_project(id, |p| p.remote_agent = Some(agent))
     }
 
     /// Forget a project. Never touches its folder.
@@ -369,6 +379,18 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn remote_agent_choice_persists_and_old_files_have_none() {
+        let (d, s) = store();
+        let a = s.add_project("Pool House iMac", "/Users/me/Plow/agents/ph", local("a")).unwrap();
+        assert_eq!(a.remote_agent, None);
+        assert!(!serde_json::to_string(&a).unwrap().contains("remote_agent"));
+        s.set_remote_agent(&a.id, true).unwrap();
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(reopened.get_project(&a.id).unwrap().remote_agent, Some(true));
+        assert_eq!(s.set_remote_agent(&a.id, false).unwrap().remote_agent, Some(false));
     }
 
     #[test]

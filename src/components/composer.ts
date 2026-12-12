@@ -8,7 +8,7 @@ import { chat, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
-import type { Project } from "../logic";
+import { isRemoteAgent, type Project } from "../logic";
 import { completions, mentionables, mentionAt } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -24,9 +24,10 @@ interface Choice {
 function choicesFor(query: string): Choice[] {
   // A guest's messages all go to the room's sous; @-bots are the host's (D9).
   if (state.role === "guest") return [];
-  // Only this project's Concierge, by the one name it shows everywhere.
-  const here = current ? mentionables([current]).slice(0, 1) : [];
-  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: current?.name ?? "" }));
+  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
+  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
+  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
+  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
