@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { pushAll, type Device, type PushEnv } from "./push";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -57,7 +58,7 @@ interface Attachment {
   exp?: number;
 }
 
-interface RoomEnv extends ClerkEnv {
+interface RoomEnv extends ClerkEnv, PushEnv {
   AUTH_TIMEOUT_MS?: string;
 }
 
@@ -104,7 +105,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
-  async init(org: string, owner: string, person: Person, kind: RoomKind = "project"): Promise<boolean> {
+  async init(org: string, owner: string, person: Person, kind: RoomKind = "project", room = ""): Promise<boolean> {
     if (this.meta("owner")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -115,6 +116,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
     this.setMeta("kind", kind);
+    this.setMeta("room", room);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
     this.remember(owner, person);
@@ -433,7 +435,18 @@ export class Room extends DurableObject<RoomEnv> {
 
     // `from` comes from the authenticated socket, never from the frame (D14).
     const device = att.role === "guest" ? undefined : att.role;
-    this.forward({ v: 1, from: att.member!, ...(device && { device }), type, body: msg.body }, ws);
+    const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type, body: msg.body };
+    this.forward(frame, ws);
+    // A host's `notify` is the one thing that wakes the owner's phone (the relay only lets the host send
+    // it); only a control room can hold devices.
+    if (type === "notify") this.ctx.waitUntil(this.push(frame.seq!));
+  }
+
+  /** Alerts every registered device to the `notify` frame at `seq`, and forgets the ones APNs says are gone. */
+  private async push(seq: number) {
+    const devices = this.sql.exec<Device>("SELECT id, token, env FROM devices").toArray();
+    const room = this.meta("room") ?? "";
+    for (const id of await pushAll(this.env, devices, room, seq)) this.sql.exec("DELETE FROM devices WHERE id = ?", id);
   }
 
   /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
