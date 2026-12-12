@@ -33,7 +33,7 @@ async function mount(mode = "speak", start: VoiceBackend["start"] = async () => 
   document.body.append(vc.el);
   await vc.controller.init();
   await flush();
-  const live = () => (vc.el.querySelector<HTMLElement>(".vc-live")!.hidden ? "" : vc.el.querySelector(".vc-live")!.textContent);
+  const live = () => vc.el.querySelector(".vc-interim")!.textContent!.trim();
   return { vc, sent, emit: (e: VoiceEvent) => emit(e), box: () => vc.el.querySelector("textarea")!.value, live };
 }
 
@@ -43,6 +43,21 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(live()).toBe("");
     for (const e of unbrokenSpeech) emit(e);
     expect(live()).toBe("I should be able to just talk to it. Here it is.");
+  });
+
+  it("draws the live words inline after the draft, not on a line of their own", async () => {
+    const { vc, box, emit } = await mount();
+    emit({ type: "partial", text: "First thing." });
+    emit({ type: "interim", text: "Here it is" });
+    const field = vc.el.querySelector(".vc-field")!;
+    expect(field.querySelector(".vc-ghost")!.textContent).toBe("First thing. Here it is");
+    expect(field.querySelector(".vc-ghost-draft")!.textContent).toBe("First thing.");
+    expect(field.querySelector(".vc-interim")!.textContent).toBe(" Here it is");
+    expect(box()).toBe("First thing.");
+    expect(vc.el.querySelector(".vc-live")).toBeNull();
+    emit({ type: "partial", text: "Here it is." });
+    expect(box()).toBe("First thing. Here it is.");
+    expect(field.querySelector(".vc-interim")!.textContent).toBe("");
   });
 
   it("commits the words to the draft at the pause, once", async () => {
