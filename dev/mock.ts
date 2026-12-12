@@ -17,6 +17,7 @@ const slow = params.has("slow");
 const silent = params.has("silent");
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
+const GUIDELINES_KEY = "yoke-mock-guidelines";
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
 }
@@ -334,7 +335,10 @@ mockIPC(async (cmd, args) => {
       return r?.ok ? r.json() : [];
     }
     case "get_settings":
-      return { auto_update: autoUpdate(), bots: bots(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_guidelines":
+      localStorage.setItem(GUIDELINES_KEY, a.text.trim());
+      return null;
     case "set_bot_alias": {
       const b = bots();
       const alias = a.alias.replace(/^@/, "").toLowerCase();
