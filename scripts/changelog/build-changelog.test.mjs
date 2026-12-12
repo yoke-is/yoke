@@ -172,30 +172,63 @@ describe("sync", () => {
   });
 });
 
-describe("callCli", () => {
-  // A stand-in `claude` that answers with the arguments and the auth variables it was given.
+// Each case starts node processes, up to six, which can pass 5 s on a busy machine.
+describe("callCli", { timeout: 30_000 }, () => {
+  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments and the auth variables it was given;
+  // "fail" exits 1 saying why; "is_error" reports an error the way --output-format json does; "flaky"
+  // fails until its count file reaches 2.
   const fake = () => {
     const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
     const bin = join(dir, "claude");
     writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("node:fs");
+const mode = process.env.FAKE_MODE;
 const env = {};
 for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) env[k] = process.env[k] ?? null;
-process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env }) }));
+const count = ${JSON.stringify(join(dir, "count"))};
+const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
+fs.writeFileSync(count, String(n + 1));
+if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 401 OAuth access token is invalid"); process.exit(1); }
+if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "Claude AI usage limit reached" })); process.exit(0); }
+process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
 `);
     chmodSync(bin, 0o755);
     return bin;
   };
-  it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", () => {
-    const vars = { CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+  const withEnv = async (vars, fn) => {
     const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
     Object.assign(process.env, vars);
     try {
-      const out = JSON.parse(callCli([c()]));
-      expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
-      expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
+      return await fn();
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
+  };
+  const noWait = async () => {};
+
+  it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", async () => {
+    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+    const out = JSON.parse(await withEnv(vars, () => callCli([c()], { wait: noWait })));
+    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
+    expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
+  });
+  it("runs with no tools, settings or MCP servers", async () => {
+    const { args } = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: noWait })));
+    const after = (flag) => args[args.indexOf(flag) + 1];
+    expect(after("--tools")).toBe("");
+    expect(after("--setting-sources")).toBe("");
+    expect(after("--mcp-config")).toBe('{"mcpServers":{}}');
+    expect(args).toContain("--strict-mcp-config");
+  });
+  it("tries a failed call 3 times, waiting longer each time", async () => {
+    const waits = [];
+    const out = JSON.parse(await withEnv({ FAKE_MODE: "flaky", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: async (ms) => waits.push(ms) })));
+    expect(out.calls).toBe(3);
+    expect(waits).toEqual([15000, 30000]);
+  });
+  it("gives up after 3 tries, saying what the CLI said", async () => {
+    await withEnv({ FAKE_MODE: "fail", CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: noWait })).rejects.toThrow("claude: exit 1: API Error: 401 OAuth access token is invalid"));
+    await withEnv({ FAKE_MODE: "is_error", CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: noWait })).rejects.toThrow("claude: Claude AI usage limit reached"));
   });
 });
 
