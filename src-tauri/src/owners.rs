@@ -78,24 +78,29 @@ fn now() -> u64 {
 }
 
 /// Give every agent in `st` its owner, recording one for each cook seen here
-/// for the first time. `who` is asked at most once, and only when a cook is
-/// new; `None` (the person can't be told right now) leaves new cooks without
-/// an owner until a later call.
+/// for the first time. `who` is asked at most once, only when a cook is new,
+/// and never while the store is locked (it may ask Clerk over the network);
+/// `None` (the person can't be told right now) leaves new cooks without an
+/// owner until a later call.
 pub fn stamp(
     store: &Store,
     project: &str,
     st: &mut KitchenStatus,
     who: impl FnOnce() -> Option<Who>,
 ) -> Result<()> {
-    let _g = store.lock();
+    let unknown = |all: &Owners| {
+        let known = all.projects.get(project);
+        st.agents
+            .iter()
+            .any(|a| known.is_none_or(|k| !k.contains_key(&a.name)))
+    };
+    // Writes replace the file whole, so reading it unlocked is safe.
     let mut all = load(store)?;
-    let known = all.projects.get(project);
-    let new = st
-        .agents
-        .iter()
-        .any(|a| known.is_none_or(|k| !k.contains_key(&a.name)));
-    if new {
+    if unknown(&all) {
         if let Some(who) = who() {
+            let _g = store.lock();
+            // Another call may have recorded some of them meanwhile: theirs stand.
+            all = load(store)?;
             let names = all.projects.entry(project.to_string()).or_default();
             let since = now();
             for a in &st.agents {
@@ -117,19 +122,50 @@ pub fn stamp(
 }
 
 /// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A
-/// name hired again is a new agent, so this replaces any earlier owner.
-pub fn hired(store: &Store, project: &str, cook: &str, who: Who) -> Result<()> {
+/// name hired again is a new agent, so this replaces any earlier owner; with
+/// the person unknown (`None`) the cook has no owner until it is next seen.
+pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Result<()> {
+    edit(store, project, |names| match who {
+        Some(who) => {
+            names.insert(
+                cook.to_string(),
+                Owner {
+                    who,
+                    how: How::Hired,
+                    since: now(),
+                },
+            );
+        }
+        None => {
+            names.remove(cook);
+        }
+    })
+}
+
+/// Forget a retired cook's owner, so a later cook given its name doesn't
+/// inherit it.
+pub fn retired(store: &Store, project: &str, cook: &str) -> Result<()> {
+    edit(store, project, |names| {
+        names.remove(cook);
+    })
+}
+
+fn edit(
+    store: &Store,
+    project: &str,
+    change: impl FnOnce(&mut BTreeMap<String, Owner>),
+) -> Result<()> {
     let _g = store.lock();
     let mut all = load(store)?;
-    all.projects.entry(project.to_string()).or_default().insert(
-        cook.to_string(),
-        Owner {
-            who,
-            how: How::Hired,
-            since: now(),
-        },
-    );
-    write_json(&store.dir().join(FILE), &all).map_err(Into::into)
+    let before = all.clone();
+    change(all.projects.entry(project.to_string()).or_default());
+    if all.projects.get(project).is_some_and(BTreeMap::is_empty) {
+        all.projects.remove(project);
+    }
+    if all != before {
+        write_json(&store.dir().join(FILE), &all)?;
+    }
+    Ok(())
 }
 
 /// Who uses Yoke now, as an owner: the signed-in person, or with no sign-in
@@ -307,12 +343,42 @@ mod tests {
             Some(signed_in("DROdio"))
         })
         .unwrap();
-        hired(&s, "p", "eng1", signed_in("Pat")).unwrap();
+        hired(&s, "p", "eng1", Some(signed_in("Pat"))).unwrap();
         let rec = &load(&s).unwrap().projects["p"]["eng1"];
         assert_eq!((rec.who.name.as_str(), rec.how), ("Pat", How::Hired));
         let mut st = status(&["eng1"]);
         stamp(&s, "p", &mut st, || panic!("known cook")).unwrap();
         assert_eq!(st.agents[0].owner.as_ref().unwrap().name, "Pat");
+    }
+
+    #[test]
+    fn a_hire_by_an_unknown_person_or_a_retire_leaves_no_old_owner_for_the_name() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1", "eng2"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        hired(&s, "p", "eng1", None).unwrap();
+        retired(&s, "p", "eng2").unwrap();
+        let mut st = status(&["eng1", "eng2"]);
+        stamp(&s, "p", &mut st, || None).unwrap();
+        assert_eq!(owners(&st), vec![None, None]);
+        // Once the person can be told again, the cooks get them as first seen.
+        stamp(&s, "p", &mut st, || Some(signed_in("Pat"))).unwrap();
+        assert_eq!(load(&s).unwrap().projects["p"]["eng1"].how, How::FirstSeen);
+        retired(&s, "p", "eng1").unwrap();
+        retired(&s, "p", "eng2").unwrap();
+        assert!(load(&s).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn the_person_is_asked_without_the_store_locked() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1"]), || {
+            assert!(!s.is_locked(), "the store was locked while asking who");
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
     }
 
     fn person(name: &str, email: &str) -> Person {
