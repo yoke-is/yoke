@@ -328,3 +328,30 @@ button.link { text-decoration: underline; font-weight: 500; }
 .help-card p { margin: 0 0 8px; }
 .help-card .summary { white-space: pre-wrap; color: var(--muted); }
 .help-card .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+/* Composer tools: icons just left of Send, drawn like the window's other icon buttons */
+.vc-tools { display: inline-flex; align-items: center; gap: 2px; }
+.vc-tools:empty { display: none; }
+.vc-tool { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
+.vc-tool[hidden] { display: none; }
+
+/* Terminal drawer: under the composer, the person's own shell in tabs */
+.term-drawer { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--rule); background: var(--white); min-height: 120px; }
+.term-grip { position: absolute; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; z-index: 2; }
+.term-grip:hover, .term-grip:focus-visible { background: linear-gradient(transparent 3px, var(--line) 3px, var(--line) 5px, transparent 5px); outline: none; }
+.resizing-rows { cursor: row-resize; user-select: none; }
+.term-head { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); color: var(--muted); flex: none; }
+.term-tabs { display: flex; align-items: stretch; height: 100%; min-width: 0; overflow-x: auto; }
+.term-tab { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 8px; border-bottom: 2px solid transparent; white-space: nowrap; }
+.term-tab.on { border-bottom-color: var(--amber); color: var(--ink); }
+.term-tab-name { font-weight: 500; padding: 4px 2px; }
+.term-ended { color: var(--faint); font-weight: 400; }
+.term-tab-x, .term-new, .term-hide { display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); }
+.term-tab-x:hover, .term-new:hover, .term-hide:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.term-new { margin-left: 4px; align-self: center; }
+.term-spacer { flex: 1; }
+.term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
+.term-host { height: 100%; }
+.term-host[hidden] { display: none; }
