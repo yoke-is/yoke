@@ -11,6 +11,7 @@ import { roomFacts } from "../room";
 import { AGENT_TYPES, aliasFor, andList, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
 import { closeX } from "./closeX";
 import { codeChip, withCode } from "./codeSnippet";
+import { startChatForm } from "./startChat";
 
 type Open = { kind: "invite" | "bots"; project: string } | null;
 let open: Open = null;
@@ -61,7 +62,7 @@ export function dialogOverlay(): HTMLElement | null {
   return (botsEl ??= modal("Add agent", addAgentForm(p)));
 }
 
-/** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent opens the chat picker. */
+/** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent starts a chat or opens the chat picker. */
 function addAgentForm(p: Project): HTMLElement {
   const advanced = h("details", { class: "advanced" }, h("summary", {}, "Advanced"), h("h3", {}, "Connect an existing chat"));
   // Plow's chat list loads only for someone who opens it.
@@ -77,10 +78,12 @@ function addAgentForm(p: Project): HTMLElement {
       hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
-      hireBox.replaceChildren();
+      // A chat started here is added to the list under Advanced: draw that list again.
+      const fresh = () => advanced.querySelector(".bots")?.replaceWith(botsForm());
+      hireBox.replaceChildren(startChatForm(fresh));
       advanced.open = true;
       showChats();
-      advanced.querySelector("summary")?.focus();
+      hireBox.querySelector("input")?.focus();
     }
   };
   const tile = (t: AgentType) => {

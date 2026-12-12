@@ -141,6 +141,29 @@ describe("the board's layout", () => {
   });
 });
 
+describe("a narrow card", () => {
+  it("wraps its id, priority and size onto another line instead of clipping them", async () => {
+    const { readFileSync } = await import("node:fs");
+    const style = document.createElement("style");
+    style.textContent = readFileSync(`${__dirname}/board.css`, "utf8");
+    document.head.append(style);
+    const el = boardView(room, vi.fn(async () => beads) as never, true);
+    document.body.append(el);
+    try {
+      await vi.waitFor(() => expect(el.querySelector(".card .s")).not.toBeNull());
+      const row = getComputedStyle(el.querySelector<HTMLElement>(".card .s")!);
+      expect(row.flexWrap).toBe("wrap");
+      expect(row.overflow).not.toBe("hidden");
+      const items = [...el.querySelectorAll(".card .s > *")].map((c) => getComputedStyle(c).whiteSpace);
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.every((w) => w === "nowrap")).toBe(true);
+    } finally {
+      style.remove();
+      el.remove();
+    }
+  });
+});
+
 describe("priority and size on a card", () => {
   const host: Project = { ...room, id: "h1", folder: "/work/p" };
   const task = (id: string, over: Partial<Bead> = {}) => ({ ...beads[0], id, title: id, ...over });
@@ -259,12 +282,12 @@ describe("the host's card panel and moves", () => {
   const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
   const task = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
   /** A fake `bd`: each write changes the bead or its comments, as the real one would. */
-  const setup = (status = "open") => {
-    const bead = { ...task, status };
+  const setup = (status = "open", over: Partial<Bead> = {}, others: Bead[] = []) => {
+    const bead = { ...task, status, ...over };
     const comments: { author: string; text: string; created_at: null }[] = [];
     const writes: unknown[] = [];
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "beads_list") return [{ ...bead }];
+      if (cmd === "beads_list") return [{ ...bead }, ...others];
       if (cmd === "bead_show") return { bead: { ...bead }, comments: [...comments] };
       if (cmd === "bead_write") {
         const w = args!.write as { kind: string; title?: string; text?: string; status?: string };
@@ -381,6 +404,21 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     expect(writes).toEqual([{ kind: "status", status: "blocked" }, { kind: "comment", text: "Moved to Blocked by DROdio: Waiting on the relay" }]);
     expect(tell.mock.calls[0][0]).toMatch(/to Blocked .*stop\. Reason: Waiting on the relay/);
+  });
+
+  it.each([
+    ["an open blocker", "in_progress", "In progress", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["an open blocker", "backlog", "Backlog", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["a stalled label", "in_progress", "In progress", { labels: ["stalled"] }, /Stalled/],
+  ])("refuses to move a card held in Blocked by %s to %s, and says why", async (_why, to, title, over, reason) => {
+    const blocker = { ...task, id: "yoke-1", title: "Relay", status: "in_progress" };
+    const { el, writes, tell } = setup("open", over, [blocker]);
+    await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] [data-bead="yoke-5si.6"]')).not.toBeNull());
+    drag(el, to);
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toMatch(reason));
+    expect(el.querySelector(".board-toast")!.textContent).toContain(`Can't move yoke-5si.6 to ${title}`);
+    expect(writes).toEqual([]);
+    expect(tell).not.toHaveBeenCalled();
   });
 
   it("undoes a move to Done in one click, reopening the bead", async () => {

@@ -1,22 +1,25 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
 import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
-import { askAgain, chat, inWindow, threadTurns } from "../chat";
+import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
+import { terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
-import { linkedText, markdown } from "./markdownView";
+import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
+import { iconButton } from "./icons";
+import { Trash2 } from "lucide";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -26,7 +29,7 @@ const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; at
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
-  const known = [...mentionables(state.projects), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+  const known = [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
@@ -43,7 +46,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p), terminalDrawer(p));
 }
 
 function scroller(id: string) {
@@ -87,7 +90,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text))),
+      ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
       mine ? copyButton(() => t.text, "Copy message") : null,
     ),
   );
@@ -97,7 +100,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
-  const name = help ? HELP : t.bot || !target ? t.label : conciergeName(target);
+  const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
   for (const r of t.replies) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
@@ -127,7 +130,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const wait = waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
-  } else if (wait === "working") f.append(working(t, target, mine, name));
+  } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if (wait === "working") f.append(working(p, t, target, mine, name));
   else if (wait === "slow") {
     f.append(
       h(
@@ -142,9 +146,17 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   return f;
 }
 
-function working(t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
+function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
-  const sous = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents.find((a) => a.role === "sous") : undefined;
+  const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
+  if (t.cook) {
+    // A cook works its tickets in turn: busy may be on something else, so this says only that.
+    const cook = all?.find((a) => a.name === t.cook);
+    const err = chat.pollError.get(t.id);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's kitchen any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
+  }
+  const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = state.role === "guest" && mine && target ? queuedBehind(threadTurns(target.id), t, chat.viewer, Date.now()) : null;
   const lead = ahead
@@ -155,15 +167,20 @@ function working(t: Turn, target: Project | undefined, mine: boolean, name: stri
         ? `Waiting for ${name} to pick it up`
         : `Waiting for ${name}`;
   const err = chat.pollError.get(t.id);
-  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
+  // Only the host's own messages: the host's kitchen is the one told to drop it.
+  const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
+  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
-function waitingLine(lead: string, since: number, problem: string | null): HTMLElement {
+function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null): HTMLElement {
   const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
+  const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
   return h(
     "div",
     { class: "working" },
-    h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
+    // Hovering the dots swaps them for the cancel button.
+    cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots,
     h("span", {}, `${lead}, `, clock),
     problem ? h("span", { class: "poll-error" }, problem) : null,
   );

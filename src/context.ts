@@ -14,6 +14,8 @@ export type YokeContext =
   | { kind: "project-facts"; project: string; chief_of_staff: string; folder: string; beads: string }
   | { kind: "status"; project: string; problem: string }
   | { kind: "chat-message"; project: string; id: string; from: string; to: string; text: string }
+  /** Visible text under a selection that covers no described element. */
+  | { kind: "region"; text: string }
   | { kind: "bead"; id: string; title: string; status: string; column: string; epic: string | null; assignee: string | null }
   | { kind: "epic"; id: string; title: string; done: number; total: number; blocked: number };
 

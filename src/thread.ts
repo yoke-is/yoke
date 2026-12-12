@@ -17,12 +17,15 @@ export const HOST: Author = { name: "", role: "host" };
 
 export type ChatEvent =
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author }
+  /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
-  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author };
+  | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
+  /** The human cancelled message `id` before it was answered. */
+  | { type: "cancelled"; id: string; at: number };
 
 export interface ReplyPart {
   at: number;
@@ -46,11 +49,15 @@ export interface Turn {
   answered: boolean;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
+  /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
+  cook?: string;
   /** The selection's context block, for a message sent from a drag. */
   context?: string;
   author: Author;
   /** The Concierge posted it unasked: `text` is empty and its one reply is the message. */
   posted?: boolean;
+  /** Cancelled by the human before an answer came. */
+  cancelled?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -74,7 +81,7 @@ export function authorName(a: Author): string {
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
   for (const t of all) {
     if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
+    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
   }
   return null;
 }
@@ -89,6 +96,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
       if (e.context) t.context = e.context;
+      if (e.cook) t.cook = e.cook;
       byId.set(e.id, t);
       out.push(t);
     } else if (e.type === "bot" && e.role === "me") {
@@ -107,6 +115,11 @@ export function turns(events: ChatEvent[]): Turn[] {
       byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
+    if (e.type === "cancelled") {
+      const c = byId.get(e.id);
+      if (c) c.cancelled = true;
+      continue;
+    }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
     // Two writers (the app and yoke-chat) can record the same file once each.
@@ -120,8 +133,9 @@ export function turns(events: ChatEvent[]): Turn[] {
   return out;
 }
 
-export function waitState(t: Turn, now: number): "answered" | "working" | "slow" {
+export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
+  if (t.cancelled) return "cancelled";
   return now - t.at >= SLOW_MS ? "slow" : "working";
 }
 
@@ -145,6 +159,8 @@ export interface Mentionable {
 /** Where a message goes. */
 export type Target =
   | { kind: "kitchen"; project: string; label: string }
+  /** One of `here`'s cooks, by its kitchen name; `body` is the text after the leading @name. */
+  | { kind: "cook"; project: string; cook: string; label: string; body: string }
   /** A Plow-chat bot; `body` is the text without the leading @alias. */
   | { kind: "bot"; alias: string; body: string }
   /** `@grok…` with no such bot configured. */
@@ -189,10 +205,14 @@ const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
  * A leading mention of a chief of staff wins; then a leading @bot; otherwise
  * the first @-mention of a chief of staff anywhere, else the thread's own.
  */
-export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS): Target {
+export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
   const known = mentionables(projects, here);
-  const lead = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text)?.[1].toLowerCase();
+  const leadMatch = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text);
+  const lead = leadMatch?.[1].toLowerCase();
   if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
+    // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
+    const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
+    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length).trim() };
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
@@ -201,6 +221,25 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
+}
+
+/** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
+const BLANK_LOOKING = /[\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/** Whether `body` says anything: a letter, digit, symbol or emoji, in any script. */
+export function saysSomething(body: string): boolean {
+  return /[\p{L}\p{N}\p{S}]/u.test(body.replace(BLANK_LOOKING, ""));
+}
+
+/** A cook in a project's kitchen: its kitchen name (its @handle) and the name Yoke shows. */
+export interface Cook {
+  name: string;
+  label: string;
+}
+
+/** `cooks` as @-mention handles in `project`, for autocomplete and highlighting. */
+export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] {
+  return cooks.map((c) => ({ handle: c.name, project, label: c.label }));
 }
 
 /** The "@partial" word the caret is in, if any. */
@@ -243,6 +282,7 @@ function eventKey(e: ChatEvent): string {
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
+  if (e.type === "cancelled") return `cancelled|${e.id}`;
   return `sent|${e.id}`;
 }
 

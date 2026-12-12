@@ -1,8 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { linksIn, parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
+import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
+
+// Speed checks keep the best of up to three parses, so a busy machine's one-off
+// stall doesn't fail them while a slow parser still fails all three. Retries
+// append a newline or two, which adds no work but misses parseMarkdown's cache.
+const BUDGET_MS = 1500;
+function fast(src: string, now = () => performance.now()) {
+  let best = Infinity;
+  for (let i = 0; i < 3 && best >= BUDGET_MS; i++) {
+    const t = now();
+    parseMarkdown(src + "\n".repeat(i));
+    best = Math.min(best, now() - t);
+  }
+  return best;
+}
 
 describe("parseMarkdown blocks", () => {
   it("splits paragraphs on blank lines and keeps single line breaks", () => {
@@ -70,26 +84,20 @@ describe("parseMarkdown inline", () => {
   });
 
   // Each of these took seconds while closing emphasis was quadratic; linear runs take milliseconds.
-  const fast = (src: string) => {
-    const t = performance.now();
-    inline(src);
-    return performance.now() - t;
-  };
-
   it("stays fast on many unpaired markers", () => {
-    expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(1500);
+    expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(BUDGET_MS);
   });
 
   it("stays fast on many openers that never close, with brackets and backticks", () => {
-    expect(fast("*a ".repeat(20000))).toBeLessThan(1500);
-    expect(fast("*a [ ".repeat(4000))).toBeLessThan(1500);
-    expect(fast("*a ` ".repeat(4000))).toBeLessThan(1500);
+    expect(fast("*a ".repeat(20000))).toBeLessThan(BUDGET_MS);
+    expect(fast("*a [ ".repeat(4000))).toBeLessThan(BUDGET_MS);
+    expect(fast("*a ` ".repeat(4000))).toBeLessThan(BUDGET_MS);
     // Backtick runs of distinct lengths, so none ever closes.
-    expect(fast(Array.from({ length: 300 }, (_, k) => "*a " + "`".repeat(k + 1)).join(" "))).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000))).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000) + "]")).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000) + "](a b")).toBeLessThan(1500);
-    expect(fast("**x " + "*a [ ".repeat(20000) + "**")).toBeLessThan(1500);
+    expect(fast(Array.from({ length: 300 }, (_, k) => "*a " + "`".repeat(k + 1)).join(" "))).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000))).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000) + "]")).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000) + "](a b")).toBeLessThan(BUDGET_MS);
+    expect(fast("**x " + "*a [ ".repeat(20000) + "**")).toBeLessThan(BUDGET_MS);
   });
 
   it("takes markers literally after 200 unclosed openers in one run of text", () => {
@@ -181,38 +189,42 @@ describe("bare URLs", () => {
     expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
   });
 
-  it("stay fast on long runs, through replies and sent messages", () => {
-    const fast = (src: string) => {
-      const t = performance.now();
-      parseMarkdown(src);
-      linksIn(src);
-      return performance.now() - t;
-    };
-    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
-    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
-    expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
+  it("stay fast on long runs", () => {
+    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(BUDGET_MS);
+    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
+    expect(fast("https://a/".repeat(19000))).toBeLessThan(BUDGET_MS);
     // Unclosed emphasis rescans the text to the end, through every URL, once per opener.
-    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(1500);
-    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(1500);
-    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(1500);
-    expect(fast("https://a[".repeat(19000))).toBeLessThan(1500);
-    // A run too long to open is plain text, not a truncated link.
-    expect(linksIn("https://a/".repeat(500))).toEqual([text("https://a/".repeat(500))]);
+    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(BUDGET_MS);
+    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(BUDGET_MS);
+    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(BUDGET_MS);
+    expect(fast("https://a[".repeat(19000))).toBeLessThan(BUDGET_MS);
+  });
+
+  it("keep the speed check steady through one stalled parse", () => {
+    // The first try's clock reads 0 then 5000; later tries take no time.
+    const reads = [0, 5000];
+    expect(fast("stalled once " + "a".repeat(10), () => reads.shift() ?? 0)).toBeLessThan(BUDGET_MS);
+  });
+
+  it("still fail the speed check when every parse is slow", () => {
+    let clock = 0;
+    let reads = 0;
+    const slow = () => (reads++, (clock += 5000));
+    expect(fast("slow every time", slow)).toBeGreaterThanOrEqual(BUDGET_MS);
+    expect(reads).toBe(6);
   });
 
   it("check each URL once, however often unclosed emphasis rescans past it", () => {
     const encode = vi.spyOn(TextEncoder.prototype, "encode");
     const src = "_x *y **z __w https://a/ ".repeat(300);
     parseMarkdown(src);
-    linksIn(src);
-    // A few checks per URL across both passes (about 750 for these 300), where checking again on
+    // A few checks per URL (about 750 for these 300), where checking again on
     // every rescan comes to over 40,000.
     expect(encode.mock.calls.length).toBeLessThan(1500);
     encode.mockClear();
     // Each run is one unusable URL; the 99 "https://" after its first are not checked again.
     const runs = ("https://[".repeat(100) + " ").repeat(5);
     parseMarkdown(runs);
-    linksIn(runs);
     expect(encode.mock.calls.length).toBeLessThanOrEqual(10);
     encode.mockRestore();
   });
@@ -235,18 +247,5 @@ describe("bare URLs", () => {
 
   it("don't nest inside a Markdown link's label", () => {
     expect(parse("[https://a.test](https://b.test)")).toEqual([{ kind: "link", href: "https://b.test", children: [text("https://a.test")] }]);
-  });
-});
-
-describe("linksIn (the human's own messages)", () => {
-  it("finds bare URLs and Markdown links and formats nothing else", () => {
-    expect(linksIn("*look* at [the PR](https://x.test/pr) and https://chief.bot/c/1.")).toEqual([
-      text("*look* at "),
-      { kind: "link", href: "https://x.test/pr", children: [text("the PR")] },
-      text(" and "),
-      { kind: "link", href: "https://chief.bot/c/1", children: [text("https://chief.bot/c/1")] },
-      text("."),
-    ]);
-    expect(linksIn("[x](javascript:alert(1)) file:///etc")).toEqual([text("[x](javascript:alert(1)) file:///etc")]);
   });
 });

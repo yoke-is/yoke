@@ -9,11 +9,14 @@
     "arm-skipped-speaking",
     "arm-skipped-short",
     "arm-skipped-handed-back",
+    "arm-skipped-not-request",
     "send-command",
     "countdown-arm",
     "countdown-cancel",
     "countdown-fire",
-    "countdown-stale"
+    "countdown-stale",
+    "ptt-release",
+    "ptt-held-short"
   ],
   "fields": [
     "words",
