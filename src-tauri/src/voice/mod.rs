@@ -328,7 +328,8 @@ fn quiet_if(enrolling: bool, mut frame: Vec<f32>) -> Vec<f32> {
     frame
 }
 
-/// Clears [`ENROLLING`] however the recording ends.
+/// Clears [`ENROLLING`] however the recording ends. Taken only while holding [`ENROLL_LOCK`], so
+/// one recording (or one test) sets the flag at a time.
 struct Enrolling;
 
 impl Enrolling {
