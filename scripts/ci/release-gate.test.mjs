@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { evaluate, parseWaivers, readRange } from "./release-gate.mjs";
+
+const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
+const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
+const chore = { sha: "c".repeat(40), subject: "CI: cache cargo", files: [".github/workflows/ci.yml"] };
+const bump = { sha: "d".repeat(40), subject: "Release 0.1.7 (#102)", files: ["package.json"] };
+const page = (...shas) => shas.map((s) => `<li class="cl-entry" id="${s.slice(0, 7)}-a-title">`).join("");
+const base = {
+  since: "v0.1.6", commits: [feat, fix, chore], docsCommits: ["1234567 Docs: board"], featuresExists: true,
+  featuresCommits: ["7654321 Features: board demo"], changelogHtml: page(feat.sha, fix.sha), changelogStrict: true,
+};
+const keys = (r, state) => r.gaps.filter((g) => !state || g.state === state).map((g) => g.key);
+
+describe("evaluate", () => {
+  it("passes when docs, Features and every changelog entry caught up", () => {
+    const r = evaluate(base);
+    expect([r.blocked, r.gaps]).toEqual([false, []]);
+    expect(r.report).toMatch(/User-visible commits \(2\):\n {2}aaaaaaa Board: drag cards \(#42\)\n {2}bbbbbbb Voice: hold filler/);
+    expect(r.report).toMatch(/Docs changes on yoke-is\/yoke-site \(1\):\n {2}1234567 Docs: board/);
+    expect(r.report).toMatch(/Release gate passed\./);
+  });
+
+  it("blocks a release with user-visible changes and no docs or Features change", () => {
+    const r = evaluate({ ...base, docsCommits: [], featuresCommits: [] });
+    expect(r.blocked).toBe(true);
+    expect(keys(r, "blocking")).toEqual(["docs", "features"]);
+    expect(r.report).toMatch(/BLOCKING docs: no docs change on yoke-is\/yoke-site since v0\.1\.6\. Fix it, or rerun with --waive docs="/);
+    expect(r.report).toMatch(/RELEASE BLOCKED/);
+  });
+
+  it("lists a missing changelog entry per commit, and blocks on it while changelog-sync is green", () => {
+    const r = evaluate({ ...base, changelogHtml: page(feat.sha) });
+    expect(keys(r, "blocking")).toEqual(["changelog:bbbbbbb"]);
+    expect(r.report).toMatch(/BLOCKING changelog:bbbbbbb: no entry on yoke\.is\/changelog for "Voice: hold filler \(#43\)"/);
+  });
+
+  it("only warns about changelog entries while changelog-sync's last run failed", () => {
+    const r = evaluate({ ...base, changelogHtml: "", changelogStrict: false });
+    expect(r.blocked).toBe(false);
+    expect(keys(r, "warning")).toEqual(["changelog:aaaaaaa", "changelog:bbbbbbb"]);
+    expect(r.report).toMatch(/Changelog: WARNING ONLY/);
+  });
+
+  it("a warning changelog doesn't soften a docs gap", () => {
+    expect(evaluate({ ...base, docsCommits: [], changelogStrict: false }).blocked).toBe(true);
+  });
+
+  it("a waiver with a reason clears exactly its gap and puts the reason in the report", () => {
+    const waivers = parseWaivers(["docs=Internal fixes only; nothing a reader of the docs would see"]);
+    const r = evaluate({ ...base, docsCommits: [], featuresCommits: [], waivers });
+    expect(keys(r, "waived")).toEqual(["docs"]);
+    expect(keys(r, "blocking")).toEqual(["features"]);
+    expect(r.report).toMatch(/WAIVED {3}docs: .*Reason: Internal fixes only; nothing a reader of the docs would see/);
+    const both = evaluate({ ...base, docsCommits: [], featuresCommits: [], waivers: parseWaivers(["docs=x", "features=y", "changelog:zzzzzzz=z"]) });
+    expect(both.blocked).toBe(false);
+    expect(both.report).toMatch(/unused waiver changelog:zzzzzzz/);
+  });
+
+  it("skips the Features check until the page exists", () => {
+    const r = evaluate({ ...base, featuresExists: false, featuresCommits: [] });
+    expect(r.blocked).toBe(false);
+    expect(r.report).toMatch(/Features page: not on yoke-site yet, not checked/);
+  });
+
+  it("has nothing to ask of a release with only chores and the version bump", () => {
+    const r = evaluate({ ...base, commits: [chore, bump], docsCommits: [], featuresCommits: [], changelogHtml: "" });
+    expect([r.blocked, r.gaps]).toEqual([false, []]);
+    expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none/);
+  });
+});
+
+describe("parseWaivers", () => {
+  it("needs a key and a reason", () => {
+    expect(() => parseWaivers(["docs"])).toThrow(/KEY=REASON/);
+    expect(() => parseWaivers(["docs=  "])).toThrow(/KEY=REASON/);
+    expect(() => parseWaivers(["=why"])).toThrow(/KEY=REASON/);
+    expect(parseWaivers(["features=a=b"]).get("features")).toBe("a=b");
+  });
+});
+
+describe("readRange", () => {
+  it("reads sha, subject and files from git log", () => {
+    const raw = `\x1e${"a".repeat(40)}\x1fBoard: drag (#42)\x1f\n\nsrc/board.ts\nsrc/x.ts\n\x1e${"b".repeat(40)}\x1fCI: cache\x1f\n\n.github/ci.yml\n`;
+    let args;
+    const list = readRange((a) => { args = a; return raw; }, "v0.1.6..HEAD");
+    expect(args.at(-1)).toBe("v0.1.6..HEAD");
+    expect(list).toEqual([
+      { sha: "a".repeat(40), subject: "Board: drag (#42)", files: ["src/board.ts", "src/x.ts"] },
+      { sha: "b".repeat(40), subject: "CI: cache", files: [".github/ci.yml"] },
+    ]);
+  });
+});
