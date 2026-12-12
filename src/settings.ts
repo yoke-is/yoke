@@ -97,6 +97,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
   const replacementRows = h("tbody");
+  const replacementTable = h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows);
   // One save at a time, in order, so a quick edit then removal can't land out of order.
   let replacementSaves: Promise<void> = Promise.resolve();
   const saveReplacements = () => {
@@ -104,6 +105,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     replacementSaves = replacementSaves.catch(() => {}).then(() => save(() => call("set_replacements", { rows }), "Saved text replacements."));
   };
   const drawReplacements = () => {
+    replacementTable.hidden = !replacements?.length;
     replacementRows.replaceChildren(
       ...(replacements ?? []).map((r, i) => {
         const cell = (key: keyof Replacement, label: string) => {
@@ -224,7 +226,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           { class: "help" },
           "Words the dictation keeps getting wrong, such as a name. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization: Heard \u201cDrodeo\u201d, Write \u201cDROdio\u201d.",
         ),
-        h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows),
+        replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       h(
