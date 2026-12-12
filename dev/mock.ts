@@ -24,6 +24,15 @@ if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
 const bots = () => JSON.parse(localStorage.getItem(BOTS_KEY) ?? "null") ?? { aliases: {}, plow_home: null };
 const saveBots = (b: unknown) => localStorage.setItem(BOTS_KEY, JSON.stringify(b));
 let botPolls = 0;
+// Add agent's chat list: `?chats=empty`, `?chats=noplow`, `?chats=signedout` or `?chats=error`;
+// otherwise a few made-up chats.
+const chatsMode = params.get("chats") ?? "ready";
+const mockChats = [
+  { uid: "cht_mockgrok", name: "Grok", members: ["You", "Grok"] },
+  { uid: "cht_mockcodex", name: "Codex", members: ["You", "Codex"] },
+  { uid: "cht_mockteam", name: "Launch crew", members: ["You", "Ada", "Linus", "Grace"] },
+  { uid: "cht_mockself", name: "Cedar", members: ["You"] },
+];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -355,6 +364,20 @@ mockIPC(async (cmd, args) => {
       const alias = a.alias.replace(/^@/, "").toLowerCase();
       if (!/^cht_/.test(a.chat)) throw { kind: "invalid", message: `a Plow chat uid looks like cht_…: "${a.chat}"` };
       b.aliases[alias] = a.chat;
+      saveBots(b);
+      return b;
+    }
+    case "list_plow_chats":
+      await new Promise((r) => setTimeout(r, 400));
+      if (chatsMode === "error") throw { kind: "timeout", message: "timed out: plow: no answer in 30s" };
+      if (chatsMode === "noplow") return { state: "no_plow" };
+      if (chatsMode === "signedout") return { state: "signed_out", detail: "this machine has no Plow agent credential" };
+      return { state: "ready", chats: chatsMode === "empty" ? [] : mockChats };
+    case "rename_bot_alias": {
+      const b = bots();
+      if (a.to in b.aliases && a.to !== a.from) throw { kind: "invalid", message: `@${a.to} is already taken` };
+      b.aliases[a.to] = b.aliases[a.from];
+      delete b.aliases[a.from];
       saveBots(b);
       return b;
     }
