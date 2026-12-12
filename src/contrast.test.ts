@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
-const css = ["styles.css", "board.css", "agents.css", "voice/voice.css"]
+const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css"]
   .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
   .join("\n");
 

@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hasCanvas, SaveQueue, type SaveState } from "./canvasLogic";
+
+const scene = (text: string, empty = false) => ({ text, empty });
+
+afterEach(() => vi.useRealTimers());
+
+describe("SaveQueue", () => {
+  it("writes once, a second after edits stop, with the newest scene", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn(async () => {});
+    const q = new SaveQueue(write);
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(600);
+    q.push(scene("b"));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(write.mock.calls).toEqual([[scene("b")]]);
+  });
+
+  it("writes an unsaved edit at once on flush, and a flush with nothing new writes nothing", async () => {
+    const write = vi.fn(async () => {});
+    const q = new SaveQueue(write);
+    q.push(scene("a"));
+    await q.flush();
+    await q.flush();
+    expect(write.mock.calls).toEqual([[scene("a")]]);
+  });
+
+  it("never runs two writes at once", async () => {
+    let inFlight = 0;
+    let most = 0;
+    let release = () => {};
+    const write = vi.fn(async () => {
+      most = Math.max(most, ++inFlight);
+      if (write.mock.calls.length === 1) await new Promise<void>((r) => (release = r));
+      inFlight--;
+    });
+    const q = new SaveQueue(write);
+    q.push(scene("a"));
+    const first = q.flush();
+    await vi.waitFor(() => expect(inFlight).toBe(1));
+    q.push(scene("b"));
+    const second = q.flush();
+    release();
+    await Promise.all([first, second]);
+    expect(most).toBe(1);
+    expect(write.mock.calls).toEqual([[scene("a")], [scene("b")]]);
+  });
+
+  it("keeps a failed write for the next flush and says why it failed", async () => {
+    const states: SaveState[] = [];
+    const write = vi.fn().mockRejectedValueOnce({ kind: "failed", message: "disk full" }).mockResolvedValue(undefined);
+    const q = new SaveQueue(write, (s) => states.push(s));
+    q.push(scene("a"));
+    await q.flush();
+    expect(states.at(-1)).toEqual({ kind: "failed", message: "disk full" });
+    await q.flush();
+    expect(write.mock.calls).toEqual([[scene("a")], [scene("a")]]);
+    expect(states.at(-1)).toEqual({ kind: "saved" });
+  });
+
+  it("drops a failed write that a newer edit replaced", async () => {
+    let fail = true;
+    const write = vi.fn(async () => {
+      if (fail) {
+        fail = false;
+        q.push(scene("b"));
+        throw new Error("offline");
+      }
+    });
+    const q: SaveQueue = new SaveQueue(write);
+    q.push(scene("a"));
+    await q.flush();
+    await q.flush();
+    expect(write.mock.calls).toEqual([[scene("a")], [scene("b")]]);
+  });
+});
+
+describe("hasCanvas", () => {
+  it("is on epics and tasks only", () => {
+    expect(hasCanvas("epic")).toBe(true);
+    expect(hasCanvas("task")).toBe(true);
+    expect(hasCanvas("bug")).toBe(false);
+    expect(hasCanvas("")).toBe(false);
+  });
+});
