@@ -14,7 +14,7 @@ export function copyableReply(text: string): string {
     .trim();
 }
 
-export function copyButton(text: () => string, label: string): HTMLButtonElement {
+export function copyButton(text: () => string, label: string, size = 14): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "copy";
@@ -25,7 +25,7 @@ export function copyButton(text: () => string, label: string): HTMLButtonElement
     const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : "Copy";
     b.setAttribute("aria-label", done ? tip : label);
     b.dataset.tip = tip;
-    b.replaceChildren(icon(done === "copied" ? Check : Copy, 14));
+    b.replaceChildren(icon(done === "copied" ? Check : Copy, size));
   };
   const flash = (done: "copied" | "failed") => {
     show(done);

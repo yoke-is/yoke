@@ -3,6 +3,11 @@
 :root {
   --ink: #15140f;
   --amber: #ffb200;
+  --amber-strong: #f0a400;
+  /* Code: dark red on light gray (about 7:1). */
+  --code-ink: #a3122b;
+  --code-bg: #f5f4f1;
+  --code-line: #e6e4de;
   --white: #ffffff;
   --muted: #55534b;
   --faint: #6b6962;
@@ -74,8 +79,10 @@ input, select { font: inherit; color: inherit; }
 .update-prompt p { margin: 0 0 12px; }
 .update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(21, 20, 15, 0.32); }
-.whats-new { width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 12px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
-.whats-new h2 { margin: 0 0 10px; font: 600 17px/1.3 var(--display); }
+.whats-new { position: relative; width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 12px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
+.whats-new h2 { margin: 0 0 10px; padding-right: 28px; font: 600 17px/1.3 var(--display); }
+.dialog-x { position: absolute; top: 14px; right: 14px; display: inline-flex; padding: 4px; border-radius: 6px; color: var(--faint); }
+.dialog-x:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .whats-new .notes { overflow-y: auto; line-height: 1.5; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
@@ -127,7 +134,7 @@ input, select { font: inherit; color: inherit; }
 .dialog .confirm p { margin: 0 0 8px; color: var(--danger); font-size: 12.5px; }
 .dialog .confirm .row { justify-content: flex-end; margin: 0; }
 .dialog .aliases .reaches { margin-left: 8px; color: var(--danger); }
-.dialog .manual code { font-size: 12px; overflow-wrap: anywhere; }
+.dialog .manual .code-chip code { font-size: 12px; }
 .dialog .agent-types { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .dialog .agent-types li { display: flex; }
 .dialog .type-tile { flex: 1; display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; padding: 10px; text-align: left; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
@@ -144,10 +151,8 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .row { display: flex; gap: 6px; }
 .dialog .hire input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .dialog .hire .actions { justify-content: flex-end; }
-.dialog .btn.primary.amber { background: var(--amber); color: var(--ink); }
-.dialog .btn.primary.amber:disabled { opacity: 0.6; }
 .dialog .hire-status .notice { margin: 0; }
-.dialog .hire-status code { font-size: 12px; overflow-wrap: anywhere; }
+.dialog .hire-status .code-chip code { font-size: 12px; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
@@ -190,9 +195,6 @@ input, select { font: inherit; color: inherit; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
 .msg li { margin: 0 0 2px; overflow-wrap: anywhere; }
-.msg code { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; background: var(--side); border-radius: 4px; padding: 0 4px; }
-.msg pre { margin: 0 0 8px; padding: 10px 12px; background: var(--side); border-radius: 8px; overflow-x: auto; max-width: 62ch; }
-.msg pre code { background: none; padding: 0; white-space: pre; }
 .msg a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -201,15 +203,26 @@ input, select { font: inherit; color: inherit; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
 .msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
-.msg:hover > .who .copy, .msg.me:hover .copy, .code-block:hover > .copy, .msg .copy:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
-.msg.me .bubble .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
-.code-block { position: relative; max-width: 62ch; }
-.code-block > pre { max-width: none; }
-.code-block > .copy { position: absolute; top: 6px; right: 6px; background: var(--side); }
+.msg.me .bubble > .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+/* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
+.code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
+/* One box, so the icon never wraps away from its code; long code still wraps inside it. */
+.code-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: bottom; }
+.code-chip code { min-width: 0; border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
+.code-block { position: relative; display: flex; align-items: flex-start; gap: 4px; max-width: 62ch; margin: 0 0 8px; }
+.code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+.code-block pre code { white-space: pre; }
+.code-copy { position: relative; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
+.code-copy:hover { color: var(--ink); background: var(--code-bg); }
+.code-copy.copied { color: var(--ok); }
+.code-copy.failed { color: var(--danger); }
+.msg .copy.code-copy { opacity: 1; padding: 2px; }
+.code-copy:hover::after, .code-copy.copied::after, .code-copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; z-index: 2; }
 .mention { font-weight: 600; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
@@ -236,7 +249,10 @@ button.link { text-decoration: underline; font-weight: 500; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }
 .banner .spacer { flex: 1; }
 .btn { padding: 6px 14px; border-radius: 7px; font-weight: 600; box-shadow: inset 0 0 0 1px #cfccc4; }
-.btn.primary { background: var(--ink); color: var(--white); box-shadow: none; }
+/* The main call to action: amber with ink text (about 11:1 contrast). */
+.btn.primary { background: var(--amber); color: var(--ink); box-shadow: none; }
+.btn.primary:hover:not(:disabled) { background: var(--amber-strong); }
+.btn.primary:disabled { opacity: 0.55; }
 .banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
 
 /* Agents panel (chat view only) */

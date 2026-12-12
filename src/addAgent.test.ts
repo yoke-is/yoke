@@ -53,6 +53,8 @@ describe("the words for the chat list's states", () => {
     expect(said[2]).toContain("isn't installed");
     expect(said[3]).toContain("isn't signed in");
     expect(said[4]).toContain("timed out");
+    // A backend message's backquotes don't become code.
+    expect(listProblem({ state: "error", message: "can't run `plow`" })).toContain("(can't run 'plow')");
   });
 
   it("gives the exact command that lists chat IDs, with the configured Plow home", () => {

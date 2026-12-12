@@ -3,6 +3,7 @@
 import { call } from "../app";
 import { h, type Child } from "../dom";
 import { linksIn, parseMarkdown, type Inline } from "../markdown";
+import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -11,23 +12,24 @@ export function markdown(text: string, decorate: Decorate = (t) => [t]): HTMLEle
   const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
   return parseMarkdown(text).map((b) => {
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
-    if (b.kind === "code") return h("pre", {}, h("code", {}, b.text));
+    if (b.kind === "code") return codeBlock(b.text);
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
   });
 }
 
-function inline(x: Inline, decorate: Decorate): Child[] {
+function inline(x: Inline, decorate: Decorate, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
     case "code":
-      return [h("code", {}, x.text)];
+      // A button inside a link would also open it.
+      return [inLink ? codeText(x.text) : codeChip(x.text)];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate)))];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, inLink)))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [t])))];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [t], true)))];
   }
 }
 

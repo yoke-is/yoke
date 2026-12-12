@@ -9,6 +9,8 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
 import { AGENT_TYPES, aliasFor, andList, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
+import { closeX } from "./closeX";
+import { codeChip, withCode } from "./codeSnippet";
 
 type Open = { kind: "invite" | "bots"; project: string } | null;
 let open: Open = null;
@@ -44,7 +46,7 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },
-    h("div", { class: "whats-new dialog", role: "dialog", "aria-modal": "true", "aria-label": title }, h("h2", {}, title), ...body, h("div", { class: "actions" }, button("Done", closeDialog, "btn"))),
+    h("div", { class: "whats-new dialog", role: "dialog", "aria-modal": "true", "aria-label": title }, closeX(closeDialog), h("h2", {}, title), ...body),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeDialog());
   return scrim;
@@ -54,7 +56,7 @@ export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
   if (!open || !p || p.id !== open.project) return (open = null);
   if (open.kind === "invite") {
-    return modal("Invite people", h("p", { class: "help" }, `Guests join ${p.name}'s chat with a single-use link; you admit each one.`), roomFacts(p));
+    return modal("Invite people", roomFacts(p));
   }
   return (botsEl ??= modal("Add agent", addAgentForm(p)));
 }
@@ -114,7 +116,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         if (typeof dir === "string") folder.value = dir;
       }, "btn")
     : null;
-  const add = h("button", { type: "submit", class: "btn primary amber" }, "Add");
+  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
   const form = h(
@@ -143,7 +145,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         name.value = nextCookName(backend, taken);
         say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
       } else {
-        say(r.message, ...(r.command ? [" ", h("code", {}, r.command)] : []));
+        say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
       }
     } catch (e) {
       say((e as UiError).message);
@@ -267,7 +269,7 @@ function botsForm(): HTMLElement {
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
         : problem
-          ? h("p", { class: "notice", role: "status" }, problem, " ", button("Try again", () => void list(), "link"))
+          ? h("p", { class: "notice", role: "status" }, ...withCode(problem), " ", button("Try again", () => void list(), "link"))
           : h("ul", { class: "chat-picks", "aria-label": "Agents in your Plow chats" }, ...ready.filter((c) => c.kind === "agent").map((c) => pick(c, byChat.get(c.uid)))),
       listed ? others(ready.filter((c) => c.kind !== "agent"), byChat) : "",
       added.length ? h("h3", {}, "Added") : "",
@@ -280,7 +282,7 @@ function botsForm(): HTMLElement {
               "p",
               { class: "help" },
               "For a chat that isn't listed: in Terminal, run ",
-              h("code", {}, listCommand(bots?.plow_home ?? null)),
+              codeChip(listCommand(bots?.plow_home ?? null)),
               " and copy the chat's \"uid\" (it starts with cht_). Give it a name to type after @.",
             ),
             manual,
