@@ -856,9 +856,10 @@ common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null </dev
 pending=$gitdir/yoke-beads-hooks-pending
 if [ ! -d .beads ]; then
   [ -z "$gitdir" ] || : > "$pending" || exit 1
-  # A failed init leaves nothing behind: the .beads it began is this run's own.
+  # A failed init leaves nothing behind: the .beads it began is this run's own (Yoke
+  # sets up one project at a time).
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
-    { rc=$?; rm -rf .beads; rm -f "$pending"; exit $rc; }
+    { rc=$?; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
 fi
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
@@ -1717,6 +1718,8 @@ HOME={home} exec /bin/sh -s
         let repo = d.path().join("repo");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
+        // An exclude file that doesn't end in a newline.
+        fs::write(repo.join(".git/info/exclude"), "foo").unwrap();
         let calls = bd_init_in(d.path(), &repo, &global);
         assert_eq!(
             calls,
@@ -1813,12 +1816,8 @@ HOME={home} exec /bin/sh -s
         assert_eq!(fs::read(&rest).unwrap(), refs);
         assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "no stdin copy left");
         assert_eq!(
-            fs::read_to_string(repo.join(".git/info/exclude"))
-                .unwrap()
-                .lines()
-                .filter(|l| *l == "/.beads/hooks/")
-                .count(),
-            1
+            fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
+            "foo\n/.beads/hooks/\n"
         );
     }
 
