@@ -64,6 +64,18 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
 ];
+// `?epics=1`: more epics to rank, short and long titles, ranked and not.
+if (params.has("epics")) {
+  SAMPLE_BEADS.push(
+    { id: "yoke-r4m", title: "Rooms", status: "open", issue_type: "epic", rank: 1 } as never,
+    { id: "yoke-r4m.1", title: "Invite by link", status: "in_progress", issue_type: "task", parent: "yoke-r4m", assignee: "eng2" },
+    { id: "yoke-r4m.2", title: "Seal every frame", status: "closed", issue_type: "task", parent: "yoke-r4m" },
+    { id: "yoke-b9z", title: "Board round 3: ranked epics, epic pills and the chat backlinks that jump to a message", status: "open", issue_type: "epic", rank: 2 } as never,
+    { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z" },
+    { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
+    { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
+  );
+}
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
@@ -312,6 +324,7 @@ mockIPC(async (cmd, args) => {
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
       if (b && w.kind === "status") b.status = w.status;
+      if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
     }

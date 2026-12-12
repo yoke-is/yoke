@@ -17,7 +17,10 @@ import {
   commentTicket,
   moveComment,
   moveTicket,
+  moveTo,
   isNoBeads,
+  rankWrites,
+  undoRankWrites,
   priorityLabel,
   sameBeads,
   sizeOf,
@@ -26,6 +29,7 @@ import {
   type BeadDetail,
   type Column,
   type EpicSummary,
+  type RankWrite,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -39,6 +43,9 @@ export type Tell = (text: string) => Promise<boolean>;
 export const TOAST_MS = 8000;
 
 export const POLL_MS = 4000;
+/** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
+const RANK_MENU_MAX = 320;
+const RANK_ROW = 28;
 /** Done can grow without end; show the most recent and count the rest. */
 const DONE_SHOWN = 40;
 
@@ -91,6 +98,10 @@ class Board {
   private posting = false;
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
+  /** The open rank menu: whose, and where in the board it sits. */
+  private rankMenu: { id: string; top: number; left: number } | null = null;
+  /** Epic ranks being written: shown over polls until the writes finish. */
+  private pendingRanks = new Map<string, number | null>();
 
   constructor(
     readonly project: Project,
@@ -103,9 +114,10 @@ class Board {
   ) {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
+      if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     });
     this.el.addEventListener("keydown", (ev) => {
-      if (this.menu && ev.key === "Escape") this.closeMenu();
+      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
     this.render();
   }
@@ -128,9 +140,7 @@ class Board {
     this.inflight = token;
     const gen = this.generation;
     try {
-      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) =>
-        this.pending.has(b.id) ? { ...b, priority: this.pending.get(b.id)! } : b,
-      );
+      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
       const changed = !sameBeads(this.beads, beads) || this.error !== null;
       this.beads = beads;
@@ -148,6 +158,13 @@ class Board {
     } finally {
       if (this.inflight === token) this.inflight = null;
     }
+  }
+
+  /** A polled bead with what this window has set and bd hasn't settled yet. */
+  private withPending(b: Bead): Bead {
+    if (this.pending.has(b.id)) b = { ...b, priority: this.pending.get(b.id)! };
+    if (this.pendingRanks.has(b.id)) b = { ...b, rank: this.pendingRanks.get(b.id)! };
+    return b;
   }
 
   async open(id: string) {
@@ -178,7 +195,7 @@ class Board {
   }
 
   /** Write to a bead; returns the name it was recorded under, or null after showing why not. */
-  private async write(bead: string, write: Record<string, string>): Promise<string | null> {
+  private async write(bead: string, write: Record<string, string | number | null>): Promise<string | null> {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
@@ -346,7 +363,7 @@ class Board {
         "div",
         { class: "board-main" },
         model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e)))
+          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e, i) => this.epicCard(e, i)))
           : null,
         h(
           "div",
@@ -374,6 +391,7 @@ class Board {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
+    if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
@@ -409,17 +427,23 @@ class Board {
     return form;
   }
 
-  private epicCard(s: EpicSummary): HTMLElement {
+  private epicCard(s: EpicSummary, index: number): HTMLElement {
     const on = this.filter === s.epic.id;
+    // A closed epic shows only while it is the filter: it has no place in the order.
+    const ranked = s.epic.status !== "closed";
+    const movable = ranked && !this.room;
     const b = h(
       "button",
       {
         type: "button",
         class: `epic${on ? " on" : ""}`,
         "aria-pressed": String(on),
+        "data-epic": s.epic.id,
+        ...(movable ? { "data-drag": "" } : {}),
         title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
+      ranked ? this.rankBadge(s.epic, index + 1) : null,
       h("p", { class: "kind" }, icon(Layers, 12), "Epic"),
       h("p", { class: "t" }, s.epic.title),
       h(
@@ -442,7 +466,147 @@ class Board {
       else if (this.detail?.id === s.epic.id) this.close();
       else this.render();
     });
+    if (movable) b.addEventListener("pointerdown", (e) => this.pressEpic(e, s.epic, b));
     return b;
+  }
+
+  /** "#N" in the epic's corner; on the host's board it opens the menu that changes it. */
+  private rankBadge(epic: Bead, n: number): HTMLElement {
+    const badge = h("span", { class: "rank" }, `#${n}`);
+    if (this.room) return badge;
+    badge.setAttribute("role", "button");
+    badge.setAttribute("tabindex", "0");
+    badge.setAttribute("aria-haspopup", "menu");
+    badge.setAttribute("aria-label", `Rank ${n}, change it`);
+    badge.title = "Change rank";
+    const open = (ev: Event) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const r = badge.getBoundingClientRect();
+      const box = this.el.getBoundingClientRect();
+      this.menu = null;
+      // Opens below the badge, or above it when the board has no room left below.
+      const tall = Math.min(RANK_MENU_MAX, this.epicOrder().length * RANK_ROW + 8);
+      const top = r.bottom - box.top + tall + 16 > box.height ? Math.max(0, r.top - box.top - tall - 4) : r.bottom - box.top + 4;
+      this.rankMenu = this.rankMenu?.id === epic.id ? null : { id: epic.id, top, left: r.right - box.left - 150 };
+      this.render();
+      this.el.querySelector<HTMLElement>(".rank-menu [aria-checked=true]")?.focus();
+    };
+    badge.addEventListener("click", open);
+    badge.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    badge.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") open(ev);
+    });
+    return badge;
+  }
+
+  /** #1…#N, each with the epic that holds it now; picking one moves the epic there. */
+  private rankChoices(at: { id: string; top: number; left: number }, epics: EpicSummary[]): HTMLElement {
+    const order = epics.filter((e) => e.epic.status !== "closed");
+    return h(
+      "div",
+      { class: "rank-menu", role: "menu", "aria-label": "Rank", style: `top: ${at.top}px; left: ${Math.max(0, at.left)}px` },
+      ...order.map((e, i) => {
+        const item = h(
+          "button",
+          { type: "button", role: "menuitemradio", "aria-checked": String(e.epic.id === at.id) },
+          h("b", {}, `#${i + 1}`),
+          h("span", {}, e.epic.id === at.id ? "" : e.epic.title),
+        );
+        item.addEventListener("click", () => {
+          this.rankMenu = null;
+          void this.rerank(at.id, i);
+        });
+        return item;
+      }),
+    );
+  }
+
+  /** Open epics, top to bottom, as the column shows them. */
+  private epicOrder(): string[] {
+    return buildBoard(this.beads ?? [], null)
+      .epics.filter((e) => e.epic.status !== "closed")
+      .map((e) => e.epic.id);
+  }
+
+  /** Move epic `id` to place `to` (0 is the top) and store every rank that changes. */
+  async rerank(id: string, to: number) {
+    const order = this.epicOrder();
+    const next = moveTo(order, id, to);
+    const before = new Map((this.beads ?? []).filter((b) => order.includes(b.id)).map((b) => [b.id, b.rank ?? null]));
+    const writes = rankWrites(next, before);
+    if (!writes.length) return this.render();
+    const title = this.beads?.find((b) => b.id === id)?.title || id;
+    if (!(await this.writeRanks(writes))) return;
+    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.writeRanks(undoRankWrites(writes, before)));
+  }
+
+  /** Show `writes` at once, store them one by one, then read back what bd has. */
+  private async writeRanks(writes: RankWrite[]): Promise<boolean> {
+    const set = () => (this.beads = this.beads?.map((b) => this.withPending(b)));
+    for (const w of writes) this.pendingRanks.set(w.id, w.rank);
+    set();
+    this.render();
+    let ok = true;
+    for (const w of writes) {
+      if ((await this.write(w.id, { kind: "rank", rank: w.rank })) === null) {
+        ok = false;
+        break;
+      }
+    }
+    for (const w of writes) if (this.pendingRanks.get(w.id) === w.rank) this.pendingRanks.delete(w.id);
+    this.reread();
+    return ok;
+  }
+
+  /** Press on an epic: past a few pixels it is lifted and dropped between the others. */
+  private pressEpic(down: PointerEvent, epic: Bead, card: HTMLElement) {
+    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey) return;
+    const start = { x: down.clientX, y: down.clientY };
+    let ghost: HTMLElement | null = null;
+    let to = -1;
+    const others = () => [...this.el.querySelectorAll<HTMLElement>(".epics .epic[data-drag]")].filter((e) => e.dataset.epic !== epic.id);
+    const mark = (at: number) => {
+      const list = others();
+      list.forEach((e, i) => {
+        e.classList.toggle("drop-before", i === at);
+        e.classList.toggle("drop-after", at === list.length && i === list.length - 1);
+      });
+    };
+    const moveAt = (e: PointerEvent) => {
+      if (!ghost) {
+        if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
+        ghost = card.cloneNode(true) as HTMLElement;
+        ghost.className = "epic epic-ghost";
+        ghost.style.width = `${card.offsetWidth}px`;
+        document.body.append(ghost);
+        card.classList.add("lifted");
+        document.documentElement.classList.add("yk-card-drag");
+      }
+      ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
+      // The place is how many of the others sit above the pointer.
+      to = others().filter((o) => {
+        const r = o.getBoundingClientRect();
+        return r.top + r.height / 2 < e.clientY;
+      }).length;
+      mark(to);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", moveAt, true);
+      window.removeEventListener("pointerup", up, true);
+      if (!ghost) return;
+      ghost.remove();
+      card.classList.remove("lifted");
+      document.documentElement.classList.remove("yk-card-drag");
+      mark(-1);
+      // The click this drag ends in would toggle the filter.
+      const stop = (c: Event) => c.stopPropagation();
+      window.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", stop, true), 0);
+      if (to >= 0) void this.rerank(epic.id, to);
+    };
+    window.addEventListener("pointermove", moveAt, true);
+    window.addEventListener("pointerup", up, true);
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -496,6 +660,7 @@ class Board {
       ev.preventDefault();
       const r = pill.getBoundingClientRect();
       const box = this.el.getBoundingClientRect();
+      this.rankMenu = null;
       this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
       this.render();
       this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
@@ -522,6 +687,7 @@ class Board {
 
   private closeMenu() {
     this.menu = null;
+    this.rankMenu = null;
     this.render();
   }
 
