@@ -151,8 +151,8 @@ pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
     polling: Mutex<HashSet<String>>,
-    /// Held through a cancel, so two at once can't both tell the Concierge.
-    cancelling: Mutex<()>,
+    /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
+    cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
 }
@@ -163,7 +163,7 @@ impl Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
             polling: Mutex::new(HashSet::new()),
-            cancelling: Mutex::new(()),
+            cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
         }
     }
@@ -331,7 +331,27 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        let _c = self.cancelling.lock().unwrap_or_else(|e| e.into_inner());
+        let key = format!("{thread}/{message}");
+        if !self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(BridgeError::Invalid(
+                "that message is already being cancelled".into(),
+            ));
+        }
+        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.1);
+            }
+        }
+        let _done = Done(&self.cancelling, key);
         let events = self.load(thread)?;
         let Some((to, text, at, role)) = events.iter().find_map(|e| match e {
             Event::Sent {
