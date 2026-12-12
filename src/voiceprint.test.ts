@@ -45,6 +45,27 @@ describe("Settings > Your voice", () => {
     expect(el.textContent).toContain("Forgot your voice.");
   });
 
+  it("opened again mid-recording, shows the recording and its result", async () => {
+    let finish: (v: unknown) => void = () => {};
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "voice_status") return { available: true };
+      if (cmd === "voice_voiceprint") return null;
+      if (cmd === "voice_enroll") return new Promise((r) => (finish = r));
+      return null;
+    }) as never;
+    const first = voiceprintSection(call);
+    await flush();
+    button(first, "Record my voice")!.click();
+    await flush();
+    const again = voiceprintSection(call);
+    await flush();
+    expect(again.textContent).toContain(PASSAGE);
+    expect(button(again, "Record my voice")).toBeUndefined();
+    finish({ enrolled_at: 1_765_000_000 });
+    await flush();
+    expect(again.textContent).toContain("Saved.");
+  });
+
   it("shows why a recording failed and lets you try again", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "voice_status") return { available: true };

@@ -7,6 +7,8 @@ import voiceLog from "./voiceLog.json";
 /** A backend whose calls are recorded and whose start/stop can be held open. */
 function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { kind: string; message: string } } = {}) {
   const calls: string[] = [];
+  /** Each start's `judge` option, in order. */
+  const judged: boolean[] = [];
   const logged: string[] = [];
   let listener: ((e: VoiceEvent) => void) | null = null;
   let holdStart: (() => void) | null = null;
@@ -28,8 +30,9 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
     prepare: async () => {
       calls.push("prepare");
     },
-    start: () => {
+    start: (o) => {
       calls.push("start");
+      judged.push(o?.judge ?? false);
       if (opts.startError) return Promise.reject(opts.startError);
       if (gateStart) return new Promise((r) => (holdStart = () => r("MacBook Microphone")));
       return Promise.resolve("MacBook Microphone");
@@ -50,6 +53,7 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
   return {
     backend,
     calls,
+    judged,
     logged,
     emit: (e: VoiceEvent) => listener?.(e),
     gateStart: () => (gateStart = true),
@@ -747,6 +751,9 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().held).toEqual({ text: "Add a retry to the relay client.", count: 2 });
     c.claimHeld();
     expect(c.view().draft).toBe("Add a retry to the relay client.");
+    // The one before it is still held, not lost.
+    expect(c.view().held).toEqual({ text: "Bye, see you at five then.", count: 1 });
+    c.dismissHeld();
     expect(c.view().held).toBeNull();
     advance(20_000);
     expect(sent).toEqual([]);
@@ -754,6 +761,41 @@ describe("only the owner's voice (speaker check)", () => {
     await flush();
     expect(sent).toEqual(["Add a retry to the relay client."]);
     expect(fb.logged).toContain("held-claimed");
+  });
+
+  it("It was me stops a countdown already running, so the claimed words wait for Send", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Please rerun the failing test on main.", voice: owner });
+    fb.emit({ type: "partial", text: "And the flaky relay one too.", voice: other });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.claimHeld();
+    expect(c.view().countdown).toBeNull();
+    advance(20_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Please rerun the failing test on main. And the flaky relay one too.");
+  });
+
+  it("Speak asks the backend to score voices; Push to talk doesn't", async () => {
+    const { c, fb } = await setup("speak");
+    expect(fb.judged).toEqual([true]);
+    c.setMode("ptt");
+    await flush();
+    c.pttDown();
+    await flush();
+    expect(fb.judged).toEqual([true, false]);
+  });
+
+  it("switching to Speak during a Push to talk hold reopens the mic to score voices", async () => {
+    const { c, fb } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    expect(fb.judged).toEqual([false]);
+    c.setMode("speak");
+    await flush();
+    await flush();
+    expect(fb.judged).toEqual([false, true]);
+    expect(c.view().listening).toBe(true);
   });
 
   it("Dismiss clears the notice; changing mode does too", async () => {
