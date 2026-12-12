@@ -46,3 +46,74 @@ export function clampHeight(px: number, windowHeight: number): number {
   const max = Math.max(160, windowHeight - 260);
   return Math.round(Math.min(max, Math.max(120, px)));
 }
+
+/** Fence languages whose blocks are commands to run; an unlabelled block may be one too. */
+const SHELL = new Set(["", "sh", "bash", "zsh", "shell", "console", "terminal", "fish", "shellsession"]);
+
+export function isCommandBlock(lang: string | undefined): boolean {
+  return SHELL.has((lang ?? "").trim().toLowerCase());
+}
+
+export type Paste = { ok: true; text: string } | { ok: false; why: string };
+
+/** A line that goes on to the next one: ends in `\` (as its very last character), a pipe,
+ *  `&&` or `||`. */
+const CONTINUES = /(\\|(\||&&)\s*)$/;
+
+/** The command lines of a block: those after a prompt, with their continuation lines; every
+ *  line when no line has one (then the block is the command). The prompt is `$ `, or zsh's
+ *  `% ` at the start of a line in a block with no `$ ` (indented, `%` begins output such as
+ *  curl's progress header). */
+function commandLines(lines: string[]): string[] {
+  const dollar = /^\s*\$ /;
+  const prompt = lines.some((l) => dollar.test(l)) ? dollar : lines.some((l) => /^% /.test(l)) ? /^% / : null;
+  if (!prompt) return lines;
+  const out: string[] = [];
+  let going = false;
+  for (const l of lines) {
+    if (prompt.test(l)) {
+      out.push(l.replace(prompt, ""));
+      going = CONTINUES.test(l);
+    } else if (going) {
+      out.push(l);
+      going = CONTINUES.test(l);
+    }
+  }
+  return out;
+}
+
+/**
+ * What "Run in terminal" puts at the prompt for a code block: the command only, never a key
+ * that runs it. Lines shown with a `$ ` prompt are the commands (the rest is their output).
+ * Trailing newlines go, and so do control and invisible formatting characters (an escape
+ * could end a bracketed paste early; a direction override could make it read differently
+ * from what runs). Several lines, or a tab, are pasted only when the shell takes a paste as
+ * one edit (bracketed paste); otherwise each line would run, or the tab would complete.
+ */
+export function pasteFor(block: string, bracketed: boolean): Paste {
+  const lines = block.replace(/\r\n?/g, "\n").split("\n");
+  const clean = commandLines(lines)
+    .join("\n")
+    // C0 controls but tab and newline, DEL, C1 controls, and format characters (bidi, zero-width).
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, "");
+  // The end first, so a one-line command with a trailing newline is seen as one line.
+  const text = trimEnd(clean)
+    .replace(/^\s*\n/, "")
+    .replace(/^[ \t]+(?=[^\n]*$)/, "");
+  return checked(text, bracketed);
+}
+
+/** Without trailing blanks, but keeping one space or tab that a backslash escapes (`a\ `). */
+function trimEnd(t: string): string {
+  const body = t.replace(/\s+$/, "");
+  const tail = t.slice(body.length);
+  const escaped = /^[ \t]/.test(tail) && /(^|[^\\])(\\\\)*\\$/.test(body);
+  return escaped ? body + tail[0] : body;
+}
+
+function checked(text: string, bracketed: boolean): Paste {
+  if (!text.trim()) return { ok: false, why: "There's no command in this block." };
+  if (!bracketed && text.includes("\n")) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
+  if (!bracketed && text.includes("\t")) return { ok: false, why: "Your shell would take the tab as completion. Copy it instead." };
+  return { ok: true, text };
+}
