@@ -93,16 +93,18 @@ describe("agents panel", () => {
     }
   });
 
-  it("reads the bead list for new tickets, again after a failed read, and not again for the same ones", async () => {
+  it("reads the bead list for new tickets, and for the same ones once the last read is a minute old", async () => {
     const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list" && (c[1] as { id: string }).id === "fresh").length;
     call.mockImplementation(async (cmd: unknown) => {
       if (cmd === "beads_list") throw { kind: "failed", message: "bd: locked" };
       return null;
     });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const { agents } = await import("../agents");
     const { chat } = await import("../chat");
     const { agentsPanel } = await import("./agentsPanel");
     const q = { ...p, id: "fresh" };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
     // Ids already asked for: only the brief's reads count here.
     chat.beadIds.set("fresh", new Set());
     app.state.status.set("fresh", app.state.status.get("p"));
@@ -110,28 +112,25 @@ describe("agents panel", () => {
       const brief = (t: Record<string, string>) => agents.briefs.set("fresh", { tickets: t, last_reports: {} });
       brief({ t1: "yoke-1: one" });
       agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBe(1));
-      await new Promise((r) => setTimeout(r, 0));
-      // The read failed: a later render with the same tickets tries again.
+      await settle();
+      expect(lists()).toBe(1);
+      // The same tickets, refreshed, within the minute: no read, though that one failed.
       brief({ t1: "yoke-1: one" });
+      now.mockReturnValue(1_059_000);
       agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBe(2));
-      await new Promise((r) => setTimeout(r, 0));
-      // Once read, the same tickets read nothing more.
-      call.mockImplementation(async () => []);
-      agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBe(3));
-      await new Promise((r) => setTimeout(r, 0));
-      agentsPanel(q as never);
-      await new Promise((r) => setTimeout(r, 0));
-      expect(lists()).toBe(3);
-      // New tickets read again.
+      await settle();
+      expect(lists()).toBe(1);
+      // New tickets read at once; the same ones a minute after the last read.
       brief({ t1: "yoke-1: one", t2: "yoke-2: two" });
       agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBe(4));
-      await new Promise((r) => setTimeout(r, 0));
-      expect(lists()).toBe(4);
+      await settle();
+      expect(lists()).toBe(2);
+      now.mockReturnValue(1_119_000);
+      agentsPanel(q as never);
+      await settle();
+      expect(lists()).toBe(3);
     } finally {
+      now.mockRestore();
       call.mockImplementation(async () => null);
       agents.briefs.delete("fresh");
       chat.beadIds.delete("fresh");
