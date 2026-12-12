@@ -1,6 +1,7 @@
 // The sidebar's project status lights: every project's agents, read every
-// LIGHT_MS while the window is visible, and its board's blocked tasks, read every
-// BEADS_EVERY reads (the chat view's own refresh only covers the project on screen).
+// LIGHT_MS while the window is visible, and its board's blocked tasks, read on the
+// first look and every BEADS_EVERY rounds (the chat view's own refresh only covers
+// the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
@@ -10,7 +11,6 @@ import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type Ui
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
 export const BEADS_EVERY = 4;
-let reads = 0;
 
 /** Projects whose read is still out: a hung host skips only its own next read. */
 const reading = new Set<string>();
@@ -26,11 +26,11 @@ export function lightOf(p: Project): Light | null {
 /** The other listed projects run by the same kitchen, by name. */
 function sharers(p: Project): string[] {
   if (!p.kitchen.name) return [];
-  return state.projects.filter((x) => x.id !== p.id && !isRemoteAgent(x) && x.kitchen.host === p.kitchen.host && x.kitchen.name === p.kitchen.name).map((x) => x.name);
+  const names = state.projects.filter((x) => x.id !== p.id && !isRemoteAgent(x) && x.kitchen.host === p.kitchen.host && x.kitchen.name === p.kitchen.name).map((x) => x.name);
+  return [...new Set(names)];
 }
 
 async function readAll() {
-  if (reads++ % BEADS_EVERY === 0) for (const p of state.projects) if (!isRemoteAgent(p)) void loadBeadIds(p.id);
   await Promise.allSettled(
     state.projects
       .filter((p) => !reading.has(p.id))
@@ -51,13 +51,27 @@ async function readAll() {
   );
 }
 
+/** Read every listed project's beads, or only those not read yet. */
+function readBeads(onlyNew: boolean) {
+  for (const p of state.projects) {
+    if (isRemoteAgent(p) || (onlyNew && beadsAsked.has(p.id))) continue;
+    beadsAsked.add(p.id);
+    void loadBeadIds(p.id);
+  }
+}
+const beadsAsked = new Set<string>();
+
 /** Read now when a project has no reading yet (first load, a new project). */
 export function ensureLights() {
   if (state.projects.some((p) => !state.status.has(p.id) && !reading.has(p.id))) void readAll();
+  readBeads(true);
 }
 
 export function startLights() {
+  let round = 0;
   window.setInterval(() => {
-    if (!document.hidden) void readAll();
+    if (document.hidden) return;
+    void readAll();
+    if (++round % BEADS_EVERY === 0) readBeads(false);
   }, LIGHT_MS);
 }
