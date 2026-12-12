@@ -9,9 +9,15 @@ name: Changelog sync
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (minted once with `claude setup-token`) and CHANGELOG_TOKEN (yoke.is's
 # /api/changelog). Without either, the job says so and stops, green: the changelog stays off until both
 # exist. A token that stops working fails the run red ("every batch failed"), and Changelog health too.
+#
+# The releases job sends every published release's date to yoke.is, read here with this run's token,
+# because yoke.is's own unauthenticated lookups are often refused from Cloudflare's shared IPs. It runs
+# when a release is published and on each push, and needs only CHANGELOG_TOKEN.
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       limit:
@@ -32,6 +38,7 @@ permissions:
 jobs:
   sync:
     name: Write new commits into the changelog
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -69,3 +76,25 @@ jobs:
           LIMIT: ${{ inputs.limit || '40' }}
           BACKFILL: ${{ inputs.backfill && '--backfill' || '' }}
         run: node scripts/changelog/build-changelog.mjs --limit "$LIMIT" $BACKFILL
+
+  releases:
+    name: Send release dates to the changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send each release's published date
+        env:
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGELOG_TOKEN" ]; then
+            echo "::notice::Release dates not sent: repo secret CHANGELOG_TOKEN not set."
+            exit 0
+          fi
+          body="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '{releases: [.[] | select((.draft or .prerelease) | not) | select(.tag_name | test("^v[0-9]+(\\.[0-9]+)*$")) | {tag: .tag_name, published: .published_at}]}')"
+          echo "$body"
+          curl -sS --fail-with-body --retry 3 --max-time 30 -X POST https://yoke.is/api/changelog/releases \
+            -H "authorization: Bearer $CHANGELOG_TOKEN" -H "content-type: application/json" \
+            -H "user-agent: yoke-changelog-sync" --data-binary "$body"
