@@ -19,7 +19,7 @@ end='($|[^-[:alnum:]_.])'
 # A segment's command word comes after VAR=x words, control words (then, do, {, !),
 # wrappers (env -u X, timeout 5, sudo…) and a shell's -c quote.
 wrap='(exec|nohup|time|sudo|caffeinate|arch|env|timeout)( +-[^ ]+( +[^- ][^ ]*)?)*( +[0-9.]+[smh]?)?'
-start="^ *([[:alnum:]_]+=(\"[^\"]*\"|'[^']*'|[^ ]*) +|(then|do|else|if|while|until|\\{|!) +|$wrap +|[^ ]*sh( +-[[:alpha:]]+)* +-[[:alpha:]]*c +[\"'])*"
+start="^ *([[:alnum:]_]+=(\"[^\"]*\"|'[^']*'|[^ ]*) +|(then|do|else|elif|if|while|until|\\{|!) +|$wrap +|[^ ]*sh( +-[[:alpha:]]+)* +-[[:alpha:]]*c +[\"'])*"
 flags='( +-[^ ]+)*'
 cargo_run="${start}cargo$flags +(\+[^ ]+ +)?(run|r)$end" # src-tauri's default binary is the app
 patterns=(

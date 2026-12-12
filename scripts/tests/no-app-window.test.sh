@@ -70,7 +70,11 @@ expect block $'cargo\trun'
 expect block "cargo -q run"
 expect block "pnpm tauri dev"
 expect allow "cargo run --bin=yoke-chat 2>&1"
-expect block "git commit -m \"Refuse; cargo run now\"" # known false positive: splitting ignores quotes
+expect block "if false; then :; elif cargo run; then :; fi"
+expect block "! cargo run"
+expect block "bash -l -c \"cargo run\""
+# Known false positive, not a requirement: flip to allow once splitting honours quotes.
+expect block "git commit -m \"Refuse; cargo run now\""
 expect allow "cargo tauri dev" YOKE_AGENT_MAY_OPEN_APP=1
 
 # Without jq, or with unreadable input, the hook lets the command through and says so.
