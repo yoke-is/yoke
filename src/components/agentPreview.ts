@@ -22,6 +22,7 @@ let timer = 0;
 export const MAX_PEEKS = 4;
 /** Failed peeks in a row before the lines go: old lines must not look live. */
 const STALE_AFTER = 2;
+const FAILING_MS = 30_000;
 
 const keyOf = (project: string, cook: string) => `${project}\u0000${cook}`;
 
@@ -61,16 +62,21 @@ export async function pollPreviews() {
   }
   // Forget agents no panel draws now (retired, or another project's).
   const drawn = new Set(all.map((el) => keyOf(el.dataset.project!, el.dataset.cook!)));
-  for (const k of shown.keys()) if (!drawn.has(k)) shown.delete(k);
-  for (const k of failures.keys()) if (!drawn.has(k)) failures.delete(k);
+  for (const m of [shown, failures, askedAt]) for (const k of m.keys()) if (!drawn.has(k)) m.delete(k);
   if (!all.length || document.hidden) return;
-  const due = all
-    .filter(onScreen)
-    .map((el) => ({ project: el.dataset.project!, cook: el.dataset.cook! }))
-    .filter((a) => !peeking.has(keyOf(a.project, a.cook)))
-    .sort((a, b) => (askedAt.get(keyOf(a.project, a.cook)) ?? 0) - (askedAt.get(keyOf(b.project, b.cook)) ?? 0))
+  const now = Date.now();
+  const due = new Map<string, { project: string; cook: string }>();
+  for (const el of all.filter(onScreen)) {
+    const a = { project: el.dataset.project!, cook: el.dataset.cook! };
+    const k = keyOf(a.project, a.cook);
+    // A screen that keeps failing is asked again only every FAILING_MS.
+    const failing = (failures.get(k) ?? 0) >= STALE_AFTER && now - (askedAt.get(k) ?? 0) < FAILING_MS;
+    if (!peeking.has(k) && !failing) due.set(k, a);
+  }
+  const next = [...due]
+    .sort(([a], [b]) => (askedAt.get(a) ?? 0) - (askedAt.get(b) ?? 0))
     .slice(0, Math.max(0, MAX_PEEKS - peeking.size));
-  await Promise.all(due.map((a) => read(a.project, a.cook)));
+  await Promise.all(next.map(([, a]) => read(a.project, a.cook)));
 }
 
 async function read(project: string, cook: string) {
@@ -92,11 +98,11 @@ async function read(project: string, cook: string) {
     peeking.delete(k);
   }
   const before = previewOf(project, cook);
-  if (lines.join("\n") === before.join("\n")) return;
+  const els = [...document.querySelectorAll<HTMLElement>(".preview[data-cook]")].filter((el) => el.dataset.project === project && el.dataset.cook === cook);
+  // Forgotten while the peek ran: nothing to keep it for.
+  if (!els.length || lines.join("\n") === before.join("\n")) return;
   shown.set(k, lines);
   // The row's ticket line gives way to a preview, and comes back without one.
   if (!before.length !== !lines.length) return render();
-  for (const el of document.querySelectorAll<HTMLElement>(".preview[data-cook]")) {
-    if (el.dataset.project === project && el.dataset.cook === cook) paint(el, lines);
-  }
+  for (const el of els) paint(el, lines);
 }

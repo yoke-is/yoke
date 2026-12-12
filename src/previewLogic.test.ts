@@ -35,6 +35,7 @@ describe("an agent's preview lines", () => {
         "  ⎿  Tip: Run tasks in the cloud while you keep coding locally · clau.de/web",
         "  yoke | cooks 13/17 | unread 0",
         "  yoke/improver | eng | idle",
+        "  yoke/rev | reviewer | paused",
         "✻ Cooked for 1m 9s · done 1:42 PM",
       ]),
     ).toEqual(["⏺ Shipped it.", "✻ Cooked for 1m 9s · done 1:42 PM"]);
