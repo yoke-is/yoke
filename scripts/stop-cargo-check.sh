@@ -17,7 +17,7 @@ base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev
 changed="$( { git diff --name-only "$base" -- src-tauri; git ls-files --others --exclude-standard -- src-tauri; } 2>/dev/null)"
 printf '%s\n' "$changed" | grep -Eq '(\.rs|/Cargo\.(toml|lock))$' || exit 0
 gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && stamp="$gitdir/stop-cargo-check.ok" || stamp=/dev/null
-state="$( { echo "$base"; git diff "$base" -- src-tauri
+state="$( { echo "$base"; printf '%s\n' "$changed"; git diff "$base" -- src-tauri
   git ls-files --others --exclude-standard -z -- src-tauri | xargs -0 git hash-object --; } 2>/dev/null | git hash-object --stdin)"
 [ -n "$state" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$state" ] && exit 0
 cd src-tauri || exit 0

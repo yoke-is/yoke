@@ -45,6 +45,8 @@ reset; echo 'fn x() {}' > "$r/src-tauri/src/new.rs"
 run '{}'; expect "untracked new .rs file is checked" "0 checked" "$? $(called)"
 echo '// edit' >> "$r/src-tauri/src/new.rs"
 run '{}'; expect "editing that untracked file after a pass is checked again" "0 checked" "$? $(called)"
+mv "$r/src-tauri/src/new.rs" "$r/src-tauri/src/moved.rs"
+run '{}'; expect "renaming that untracked file is checked again" "0 checked" "$? $(called)"
 
 reset; echo '{"a":1}' > "$r/src-tauri/tauri.conf.json"
 run '{}'; expect "non-Rust change under src-tauri is skipped" "0 skipped" "$? $(called)"
