@@ -206,6 +206,14 @@ describe("bare URLs", () => {
     expect(fast("stalled once " + "a".repeat(10), () => reads.shift() ?? 0)).toBeLessThan(BUDGET_MS);
   });
 
+  it("still fail the speed check when every parse is slow", () => {
+    let clock = 0;
+    let reads = 0;
+    const slow = () => (reads++, (clock += 5000));
+    expect(fast("slow every time", slow)).toBeGreaterThanOrEqual(BUDGET_MS);
+    expect(reads).toBe(6);
+  });
+
   it("check each URL once, however often unclosed emphasis rescans past it", () => {
     const encode = vi.spyOn(TextEncoder.prototype, "encode");
     const src = "_x *y **z __w https://a/ ".repeat(300);
