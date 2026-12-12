@@ -584,11 +584,14 @@ mod tests {
             let (_tcp, _) = l.accept().unwrap();
             let _ = held.recv();
         });
-        let start = Instant::now();
-        assert!(!healthy(&base, Duration::from_millis(300)));
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the probe gave up on its own timeout"
+        let (done, answered) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(healthy(&base, Duration::from_millis(300)));
+        });
+        assert_eq!(
+            answered.recv_timeout(Duration::from_secs(10)),
+            Ok(false),
+            "the probe gives up on its own timeout"
         );
         drop(release);
     }
