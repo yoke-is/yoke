@@ -36,7 +36,22 @@ expect allow "target/debug/yoke-roundtrip --project yoke"
 expect allow "./target/debug/yoke-chat --thread x hi"
 expect allow "npx tauri build --no-bundle"
 expect allow "npm run dev"
+expect block "cargo run"
+expect block "cd src-tauri && cargo +nightly run --features voice"
+expect block "bash -c \"target/debug/yoke\""
+expect block "timeout 5 src-tauri/target/debug/yoke"
+expect block "env -u FOO target/debug/yoke"
+expect block "FOO=\"a b\" target/debug/yoke"
+expect block "open -n -a Yoke"
+expect block "npm run tauri dev"
+expect allow "cargo run --bin yoke-chat --features dev-tools -- --thread x hi"
+expect allow "git commit -m \"document tauri dev\""
+expect allow "grep -rn \"tauri dev\" ."
+expect allow "echo open -a Yoke"
 expect allow "cargo tauri dev" YOKE_AGENT_MAY_OPEN_APP=1
+
+got="$(printf 'not json' | bash scripts/no-app-window.sh 2>/dev/null; echo $?)"
+if [ "$got" = 0 ]; then echo "ok   allow: unreadable input"; else echo "FAIL unreadable input: exit $got"; failures=$((failures + 1)); fi
 
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"
