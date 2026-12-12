@@ -3,6 +3,7 @@ pub mod beads;
 pub mod bots;
 pub mod bridge;
 pub mod chat;
+pub mod devserver;
 pub mod exec;
 pub mod guest;
 pub mod links;
@@ -485,6 +486,14 @@ async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: Strin
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before anything opens a window or touches the app's data.
+    if tauri::is_dev() {
+        if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2))) {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+    }
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
@@ -599,7 +608,7 @@ pub fn run() {
             }
             core_handler(invoke)
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Yoke");
 }
 
