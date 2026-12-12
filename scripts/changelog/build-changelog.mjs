@@ -135,21 +135,38 @@ export function partition(text, batch) {
   return { entries, skipped, held };
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // Headless Claude Code with no tools, settings or MCP, in an empty folder so no CLAUDE.md shapes the copy.
 // API-key variables are removed so the subscription (CLAUDE_CODE_OAUTH_TOKEN, or the CLI's own login) is
 // what's billed, and yoke.is's token never reaches the model's process.
 let cliDir;
-export function callCli(batch) {
+function runCli(batch) {
   cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
   const env = { ...process.env };
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
   const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
   { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
-  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}`);
+  // With --output-format json the CLI reports most failures (an expired token, a usage limit) in stdout's
+  // result, not stderr, so both are quoted.
+  const said = () => `${res.stdout ?? ""} ${res.stderr ?? ""}`.trim().slice(0, 300);
+  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}${said() ? `: ${said()}` : ""}`);
   const out = JSON.parse(res.stdout);
-  if (out.is_error) throw new Error(`claude: ${String(out.result).slice(0, 200)}`);
+  if (out.is_error) throw new Error(`claude: ${String(out.result).slice(0, 300)}`);
   return String(out.result);
+}
+
+// A subscription has rate and usage limits and brief outages, so a failed call is tried up to 3 times.
+export async function callCli(batch, { wait = sleep } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return runCli(batch);
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      await wait(15_000 * attempt);
+    }
+  }
 }
 
 const site = () => (process.env.CHANGELOG_URL || "https://yoke.is").replace(/\/$/, "");
@@ -249,7 +266,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = async (batch) => callCli(batch);
+  const llm = (batch) => callCli(batch);
   const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
