@@ -60,6 +60,37 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
+  it("puts the agent's task pill on its name row; a click opens that card on the Board", async () => {
+    const openBead = vi.fn();
+    vi.doMock("../board", () => ({ openBead }));
+    try {
+      const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+      st.agents.push({ name: "claimer", role: "eng", state: "busy", active: "t2" });
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel", t2: "Answers: (1) yes" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
+      chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
+      chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
+      const el = await panel();
+      const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
+      expect(pill.textContent).toBe("yoke-131");
+      expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
+      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · open on the board");
+      // The pill replaces "Working on"; the ticket's words stay.
+      expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
+      click(pill);
+      expect(app.setView).toHaveBeenCalledWith("board");
+      expect(openBead).toHaveBeenCalledWith("yoke-131");
+      // A ticket that names no bead: the bead claimed under the agent's name.
+      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("yoke-9rp");
+      expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
+      expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
+    } finally {
+      vi.doUnmock("../board");
+    }
+  });
+
   it("says why kitchen holds an agent, and doesn't call a stalled one blocked", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents.push({ name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } });

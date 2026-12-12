@@ -3,6 +3,7 @@
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import { columnOf, type Bead, type Column } from "./boardLogic";
+import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -25,6 +26,8 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's in-progress beads by assignee, for an agent's task pill. */
+  beadClaims: new Map<string, Map<string, string>>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
 };
@@ -76,6 +79,7 @@ export async function loadBeadIds(projectId: string) {
     chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
     const byId = new Map(beads.map((b) => [b.id, b]));
     chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
+    chat.beadClaims.set(projectId, claimsOf(beads));
     render();
   } catch {
     /* no beads (yet): replies show plain ids */
