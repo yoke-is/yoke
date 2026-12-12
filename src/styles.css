@@ -347,6 +347,18 @@ button.link { text-decoration: underline; font-weight: 500; }
 .vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
 .vc-tool[hidden] { display: none; }
+.attach-slot:empty { display: none; }
+.attach-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; }
+.attach-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 260px; padding: 2px 2px 2px 8px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; color: var(--ink); }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-x { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
+.attach-x:hover { background: var(--side-sel); color: var(--ink); }
+.attach-x svg { width: 13px; height: 13px; }
+.attach-note { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
+.attach-note.error { color: var(--danger); }
+.attach-note.permission { padding: 10px 12px; border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule), inset 3px 0 0 var(--amber); color: var(--ink); }
+.attach-note.permission p { margin: 0 0 8px; }
+.attach-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Terminal drawer: under the composer, the person's own shell in tabs */
 .term-drawer { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--rule); background: var(--white); min-height: 120px; }
