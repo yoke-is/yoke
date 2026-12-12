@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock } from "./mockAgents";
+import { terminalMock } from "./mockTerminal";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -195,6 +196,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
