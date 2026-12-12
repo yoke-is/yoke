@@ -27,7 +27,8 @@ impl App {
     }
 
     /// The longest text its link carries: Grok Bot documents 1,000 characters; Codex no limit,
-    /// so a long message goes by the clipboard rather than a huge URL.
+    /// so a long message goes by the clipboard rather than a huge URL. For wide characters the
+    /// encoded link's cap, `MAX_LINK`, can apply first.
     fn max_chars(self) -> usize {
         match self {
             App::Grok => 1_000,
