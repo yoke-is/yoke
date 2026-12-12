@@ -114,6 +114,36 @@ describe("SaveQueue's end", () => {
     expect(q.unsaved).toBe(false);
   });
 
+  it("waits twice as long after each failure in a row, up to five minutes", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn().mockRejectedValue({ kind: "failed", message: "host offline" });
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    q.push(scene("a"));
+    const at: number[] = [];
+    write.mockImplementation(async () => {
+      at.push(Date.now());
+      throw { kind: "failed", message: "host offline" };
+    });
+    const start = Date.now();
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+    const gaps = at.slice(1).map((t, i) => t - at[i]);
+    expect(at[0] - start).toBe(1000);
+    expect(gaps.slice(0, 7)).toEqual([5000, 10000, 20000, 40000, 80000, 160000, 300000]);
+  });
+
+  it("says nothing when a write lands after it was disposed", async () => {
+    let land = () => {};
+    const states: SaveState[] = [];
+    const q = new SaveQueue(() => new Promise<void>((r) => (land = r)), (s) => states.push(s));
+    q.push(scene("a"));
+    const done = q.flush();
+    await vi.waitFor(() => expect(states).toEqual([{ kind: "saving" }]));
+    q.dispose();
+    land();
+    await done;
+    expect(states).toEqual([{ kind: "saving" }]);
+  });
+
   it("drops a write that fails after it was disposed, and says nothing about it", async () => {
     let fail: (e: unknown) => void = () => {};
     const states: SaveState[] = [];
