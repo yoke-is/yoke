@@ -210,6 +210,38 @@ describe("an agent row's live preview", () => {
     expect(previewOf("p", "rev")).toEqual([]);
   });
 
+  it("opens the agent's live view from its preview, which replaces the monitor button", async () => {
+    await panel();
+    const { pollPreviews } = await import("./agentPreview");
+    await pollPreviews();
+    await panel();
+    const row = preview("app").closest<HTMLElement>(".agent")!;
+    expect(row.querySelector(".live-btn")).toBeNull();
+    expect(row.querySelectorAll(".acts button")).toHaveLength(0);
+    const peek = preview("app").closest<HTMLButtonElement>("button.peek")!;
+    expect(peek.getAttribute("aria-label")).toBe("Live view of app");
+    expect(peek.hidden).toBe(false);
+    peek.click();
+    const { liveCook, closeLive } = await import("./liveView");
+    expect(liveCook()).toEqual({ project: "p", cook: "app" });
+    await panel();
+    expect(preview("app").closest("button.peek")!.getAttribute("aria-pressed")).toBe("true");
+    expect(preview("rev").closest("button.peek")!.hasAttribute("aria-pressed")).toBe(false);
+    closeLive();
+  });
+
+  it("hides the button while a row has neither a line nor a preview, and shows the line meanwhile", async () => {
+    screens.app = [];
+    screens.rev = [];
+    await panel();
+    // Idle with nothing read: no strip under the name.
+    expect(preview("rev").closest<HTMLButtonElement>("button.peek")!.hidden).toBe(true);
+    // Working: the ticket line, clickable, until the screen has lines.
+    const peek = preview("app").closest<HTMLButtonElement>("button.peek")!;
+    expect(peek.hidden).toBe(false);
+    expect(peek.querySelector(".now")!.textContent).toBe("Working on t1");
+  });
+
   it("keeps nothing from a peek that ends after its agent stopped being drawn", async () => {
     await panel();
     let release = () => {};
