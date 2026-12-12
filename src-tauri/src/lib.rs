@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod agents;
+pub mod applog;
 pub mod attention;
 pub mod auth;
 pub mod beads;
@@ -855,6 +856,22 @@ async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: Strin
     .await
 }
 
+/// An error in the window (an uncaught exception or a rejected promise), into the log as one line.
+#[tauri::command]
+fn log_ui(line: String) {
+    report::record(&ui_line(&line));
+}
+
+fn ui_line(line: &str) -> String {
+    format!(
+        "yoke ui: {}",
+        line.chars()
+            .take(2000)
+            .collect::<String>()
+            .replace(['\r', '\n'], " | ")
+    )
+}
+
 pub fn run() {
     let context = tauri::generate_context!();
     // Before anything opens a window or touches the app's data.
@@ -870,6 +887,7 @@ pub fn run() {
             std::process::exit(1);
         }
     }
+    applog::start();
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
@@ -965,6 +983,7 @@ pub fn run() {
             updater::app_version,
             report::report_preview,
             report::report_send,
+            log_ui,
             updater::update_schedule,
             updater::update_check,
             updater::update_restart,
@@ -1027,6 +1046,18 @@ mod tests {
         assert_eq!(
             team_url("https://happy-fox-12.clerk.accounts.dev/"),
             "https://happy-fox-12.accounts.dev/organization"
+        );
+    }
+
+    #[test]
+    fn a_window_error_is_one_capped_line() {
+        assert_eq!(
+            super::ui_line("TypeError: x is undefined\n    at render (main.ts:9)"),
+            "yoke ui: TypeError: x is undefined |     at render (main.ts:9)"
+        );
+        assert_eq!(
+            super::ui_line(&"e".repeat(5000)).len(),
+            "yoke ui: ".len() + 2000
         );
     }
 
