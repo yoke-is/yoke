@@ -789,7 +789,17 @@ mkdir -p "$d/shown" || exit 1
 for n; do mv -f "$d/$n" "$d/shown/$n" || exit 1; done
 "#;
 
-const OUTBOX_POLL_SCRIPT: &str = r#"for f in "$HOME/.yoke/outbox/$1"/*.md; do
+/// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
+/// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
+/// Claimed files are printed until acked.
+const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
+[ -d "$d" ] || exit 0
+mkdir -p "$c" || exit 1
+for f in "$d"/*.md; do
+  [ -f "$f" ] || continue
+  [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
+done
+for f in "$c"/*.md; do
   [ -f "$f" ] || continue
   printf '\036YOKE-FILE %s\n' "${f##*/}"
   cat "$f"
@@ -799,7 +809,10 @@ done
 
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
-for n; do mv -f "$d/$n" "$d/sent/$n" || exit 1; done
+for n; do
+  [ -e "$d/claimed/$n" ] || continue
+  mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
+done
 "#;
 
 /// Config plus whether it may be saved: not when `config.json` exists but
@@ -1189,6 +1202,32 @@ pub(crate) mod tests {
         assert!(st.success());
         assert!(!d.join(format!("{ID}.md")).exists());
         assert!(d.join(format!("shown/{ID}.md")).exists());
+    }
+
+    #[test]
+    fn an_outbox_file_replaced_after_its_read_is_kept_for_the_next_poll() {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".yoke/outbox").join(ID);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.md"), "old").unwrap();
+        let sh = |script: String| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let poll = || sh(format!("set -- {ID}\n{OUTBOX_POLL_SCRIPT}"));
+        assert_eq!(parse_files(&poll()), [("a.md".into(), "old".into())]);
+        // The Concierge writes a.md again before the read one is moved aside.
+        fs::write(d.join("a.md"), "new").unwrap();
+        sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
+        assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
+        assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
     }
 
     #[test]
