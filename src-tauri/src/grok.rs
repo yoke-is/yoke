@@ -534,6 +534,9 @@ mod tests {
             cache.get(false, || Ok(Some("k".into()))).as_deref(),
             Some("k")
         );
+        // Check again timing out doesn't drop the key already found.
+        assert_eq!(cache.get(true, || Err(())), None);
+        assert_eq!(cache.get(false, || Ok(None)).as_deref(), Some("k"));
         // A key refused while a lookup ran: the lookup's answer isn't kept.
         let cache = VaultCache::new();
         assert_eq!(
