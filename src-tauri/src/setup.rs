@@ -248,7 +248,8 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         },
     )?;
     let beads = ensure_beads(b, &p);
-    crate::team::log(
+    // The add stands either way; a log that can't be written only loses its Undo.
+    if let Err(e) = crate::team::log(
         b,
         &p.id,
         crate::store::ActionKind::Added,
@@ -260,7 +261,9 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         ),
         None,
         p.kitchen.clone(),
-    )?;
+    ) {
+        eprintln!("yoke: logging the add of {}: {e}", p.name);
+    }
     Ok(p)
 }
 
@@ -270,6 +273,8 @@ pub enum Beads {
     Had,
     SetUp,
     Failed,
+    /// The folder couldn't be checked, so nothing is claimed.
+    Unknown,
 }
 
 impl Beads {
@@ -279,6 +284,7 @@ impl Beads {
             Beads::Had => "",
             Beads::SetUp => ", and set up beads there",
             Beads::Failed => "; beads couldn't be set up there yet, so its board offers it",
+            Beads::Unknown => "",
         }
     }
 }
@@ -286,15 +292,16 @@ impl Beads {
 /// Beads for a project whose folder has none. Best effort: the project is there either
 /// way, and its board offers the same step while beads are missing.
 pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
-    let had = b.has_beads(p).unwrap_or(false);
+    let had = b.has_beads(p);
     // bd_init does nothing for a folder whose beads are set up, and finishes a half-done one.
     if let Err(e) = b.bd_init(p) {
         eprintln!("yoke: setting up beads for {}: {e}", p.name);
     }
-    match (had, b.has_beads(p).unwrap_or(false)) {
-        (true, _) => Beads::Had,
-        (false, true) => Beads::SetUp,
-        (false, false) => Beads::Failed,
+    match (had, b.has_beads(p)) {
+        (Ok(true), _) => Beads::Had,
+        (Ok(false), Ok(true)) => Beads::SetUp,
+        (Ok(false), Ok(false)) => Beads::Failed,
+        _ => Beads::Unknown,
     }
 }
 
