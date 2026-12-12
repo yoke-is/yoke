@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callApi, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callApi, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -78,7 +78,6 @@ describe("leak", () => {
     ["Commit 4329116aa0bb12cd changed it", "a long hex string"],
     ["Fixed in src/board.ts today", "a file path"],
     ["Shipped in #85", "a PR number"],
-    ["Closes yoke-xlr.34", "a bead id"],
   ])("%s → %s", (summary, why) => expect(leak(e(summary))).toBe(why));
   it("passes plain language, including numbers and slashes in prose", () => {
     expect(leak(e("Voice sends after 3 s, and on/off toggles work. Up to 40 agents."))).toBeNull();
@@ -87,17 +86,20 @@ describe("leak", () => {
     expect(leak(e("Agents can read/write/edit/delete/rename/move files and folders."))).toBeNull();
     expect(leak(e("Undo/redo works everywhere, including drag-and-drop-between-columns-and-boards."))).toBeNull();
     expect(leak(e("Adds one-click-setup-for-2-or-more-agents and 3-column-drag-and-drop-between-boards."))).toBeNull();
-    expect(leak(e("Runs in the yoke-app window; yoke-dqq style words pass."))).toBeNull();
+    expect(leak(e("Runs in the yoke-app window, Yoke-v2 and Yoke-2025 style words pass."))).toBeNull();
   });
   it.each([
     ["Token aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z", "a long token"],
     ["Base64 QWxhZGRpbjpvcGVuIHNlc2FtZQ+/aBcD1234xyZ", "a long token"],
-    ["Fixes yoke-9m2", "a bead id"],
-    ["Fixes Yoke-01z", "a bead id"],
-    ["Fixes yoke-xlr.34", "a bead id"],
-    ["Fixes bd-a3f8.2", "a bead id"],
+    ["Token 3f9k2m8q1z7x4c6v0b5n8m2l4k6j9h1g3f5d7s9a", "a long token"],
   ])("still catches %s", (summary, why) => {
     expect(leak(e(summary))).toBe(why);
+  });
+  it("holds an entry that names a bead id from its own commits, whatever its shape", () => {
+    const ids = beadIds([c({ subject: "Remote agents: rename (yoke-xlr.34) (#85)", body: "Also yoke-dqq and bd-a3f8.2" })]);
+    expect([...ids]).toEqual(["yoke-xlr.34", "yoke-dqq", "bd-a3f8.2"]);
+    for (const summary of ["Closes Yoke-DQQ", "Fixes yoke-xlr.34", "See bd-a3f8.2"]) expect(leak(e(summary), ids)).toBe("a bead id");
+    expect(leak(e("Works in the yoke-app window"), ids)).toBeNull();
   });
 });
 
@@ -164,6 +166,17 @@ describe("callApi", () => {
     expect(waits).toEqual([7000, 30000]);
     const always = async () => new Response("down", { status: 503 });
     await expect(callApi([c()], { fetch: always, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 503");
+  });
+  it("retries a timeout and a dropped connection, and gives up after 3 tries", async () => {
+    const waits = [];
+    const errs = [new DOMException("", "TimeoutError"), new TypeError("fetch failed")];
+    const f = async () => { if (errs.length) throw errs.shift(); return ok(); };
+    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
+    expect(waits).toEqual([15000, 30000]);
+    let calls = 0;
+    const never = async () => { calls++; throw new TypeError("fetch failed"); };
+    await expect(callApi([c()], { fetch: never, wait: async () => {}, key: "k" })).rejects.toThrow("fetch failed");
+    expect(calls).toBe(3);
   });
   it("does not retry a fault of its own", async () => {
     let calls = 0;
