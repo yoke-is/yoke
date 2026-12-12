@@ -1,0 +1,43 @@
+name: Release downloads
+
+# Once a day, before yoke.is's daily stats email (10:00 UTC), send every release's asset download counts
+# to yoke.is. They are read here with this run's token: yoke.is's own unauthenticated GitHub API calls
+# are refused from Cloudflare's shared IPs. No model and no email: one read, one post.
+#
+# Secret: CHANGELOG_TOKEN (yoke.is's /api/changelog, as in changelog-sync). Without it, the job says so
+# and stops, green.
+on:
+  schedule:
+    - cron: "15 9 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release-downloads
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  downloads:
+    name: Send release download counts to yoke.is
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send each release's asset download counts
+        env:
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGELOG_TOKEN" ]; then
+            echo "::notice::Download counts not sent: repo secret CHANGELOG_TOKEN not set."
+            exit 0
+          fi
+          # The newest 100 published releases (drafts have no downloads), newest first; yoke.is takes at most 100.
+          body="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '{releases: [.[] | select(.draft | not) | {tag: .tag_name, assets: [.assets[] | {name, download_count}]}]}')"
+          echo "$body"
+          curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 -X POST https://yoke.is/api/changelog/downloads \
+            -H "authorization: Bearer $CHANGELOG_TOKEN" -H "content-type: application/json" \
+            -H "user-agent: yoke-release-downloads" --data-binary "$body"
