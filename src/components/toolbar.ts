@@ -1,6 +1,7 @@
 import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
+import { chat } from "../chat";
 import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
@@ -18,11 +19,14 @@ export function toolbar(): HTMLElement {
   if (!p) return h("header", { class: "bar" }, h("h1", {}, "Yoke"));
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
+  const blocked = chat.blocked.get(p.id) ?? 0;
+  const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
   for (const v of ["chat", "board"] as View[]) {
     const b = withContext(
-      iconButton(v === "chat" ? MessageSquare : SquareKanban, v === "chat" ? "Chat" : "Board", () => setView(v), ""),
-      controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : "Show this project's task board", p),
+      iconButton(v === "chat" ? MessageSquare : SquareKanban, v === "chat" ? "Chat" : boardLabel, () => setView(v), ""),
+      controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`, p),
     );
+    if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);
   }

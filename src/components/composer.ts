@@ -4,15 +4,16 @@
 
 import { render, setMode, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, sendMessage } from "../chat";
+import { chat, projectCooks, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, mentionables, mentionAt } from "../thread";
+import { completions, cookMentionables, mentionables, mentionAt } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
+import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -21,17 +22,22 @@ interface Choice {
   detail: string;
 }
 
-function choicesFor(query: string): Choice[] {
+/** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
+function choicesFor(query: string, leading: boolean): Choice[] {
   // A guest's messages all go to the room's sous; @-bots are the host's (D9).
   if (state.role === "guest") return [];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
   const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
+  // This project's cooks, as its agents panel lists them.
+  const cooks = current && leading
+    ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
+    : [];
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...bots];
+  return [...kitchens, ...cooks, ...bots];
 }
 
 interface Built {
@@ -40,6 +46,7 @@ interface Built {
   note: HTMLElement;
   vc: VoiceComposer;
   text: HTMLTextAreaElement;
+  terminal: HTMLButtonElement;
 }
 
 let built: Built | null = null;
@@ -52,6 +59,7 @@ export function composer(p: Project): HTMLElement {
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
+  syncTerminalIcon(built.terminal, p);
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -139,7 +147,10 @@ function setDraft(b: Built, text: string) {
 }
 
 function build(): Built {
+  // The project shown, not `current`: the drawer belongs to the chat on screen.
+  const terminal = terminalIcon(() => shown);
   const vc = createVoiceComposer({
+    tools: [terminal],
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -189,7 +200,7 @@ function build(): Built {
   }
   function suggest() {
     const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
-    choices = at ? choicesFor(at.query) : [];
+    choices = at ? choicesFor(at.query, !text.value.slice(0, at.start).trim()) : [];
     list.replaceChildren(
       ...choices.map((c) => {
         const li = h("li", { role: "option" }, h("b", {}, c.name), " ", h("span", {}, c.detail));
@@ -235,6 +246,6 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text, terminal };
   return b;
 }

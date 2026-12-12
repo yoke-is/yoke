@@ -3,7 +3,8 @@
 //
 // Modes:
 // - send:  mic closed; Enter or the Send button sends.
-// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in.
+// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in,
+//          unless the hold heard only filler or a single word (see `finishPtt`).
 // - speak: mic open; after you go quiet a countdown runs (scaled by how finished the sentence
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
@@ -136,12 +137,54 @@ export function wordCount(text: string): number {
 /** Words said while listening, not asking: a draft of only these is stray speech. */
 const FILLER = new Set(["yeah", "yes", "yep", "yup", "mm", "mmm", "hm", "hmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "uh-huh", "uh", "huh", "um", "umm", "okay", "ok", "right", "sure", "oh", "ah"]);
 
+/** The words of `text` with filler set aside, lowercased, apostrophes kept ("what's"). */
+function contentWords(text: string): string[] {
+  return (text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}'-]+/gu) ?? [])
+    .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w));
+}
+
 export function fillerOnly(text: string): boolean {
-  return text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).every((w) => FILLER.has(w.replace(/^-+|-+$/g, "")));
+  return contentWords(text).length === 0;
 }
 
 export function tooShortToAutoSend(draft: string): boolean {
   return wordCount(draft) < MIN_AUTO_SEND_WORDS || fillerOnly(draft);
+}
+
+/** With filler set aside, a Speak draft this long sends on a pause whatever its words. */
+export const UNPROMPTED_SEND_WORDS = 4;
+
+/** Words that open a question or a request. A draft under UNPROMPTED_SEND_WORDS sends on a pause
+ *  only if its first word after any lead-in is one of these, it names Yoke, or it ends in a
+ *  question mark. Fixed on purpose: room talk is as short as a real ask, so the line is drawn
+ *  once here rather than tuned per miss, and a word as likely said to the room ("no", "never")
+ *  is left out, since a held draft costs a Send and a stray one leaks. English only, like the
+ *  speech model. */
+const REQUEST_WORDS = new Set([
+  "what", "what's", "whats", "how", "how's", "why", "when", "where", "who", "who's", "which",
+  "can", "could", "would", "will", "should", "is", "are", "do", "does", "did", "have", "has",
+  "tell", "show", "open", "close", "send", "ship", "merge", "push", "pull", "deploy", "stop",
+  "cancel", "pause", "continue", "go", "start", "run", "retry", "check", "fix", "make", "add",
+  "remove", "delete", "update", "change", "explain", "summarize", "find", "search", "look",
+  "give", "write", "read", "list", "try", "use", "ignore", "undo", "approve", "approved", "reply",
+  "answer", "please", "let's", "lets", "wait", "hold", "revert", "redo", "rerun", "don't",
+]);
+
+/** Said before a request without changing it: "hey, stop", "so can you", "now ship it". */
+const LEAD_INS = new Set(["hey", "hi", "so", "now", "and", "then", "but"]);
+
+/**
+ * Whether a Speak draft reads as said to Yoke, so a pause may send it: long enough to be a
+ * message on its own, or short but a question, a request, or addressed to Yoke by name. Short
+ * talk that is none of these ("That one.", "So I'm tired.") is as likely to be said to someone
+ * in the room.
+ */
+export function readsAsRequest(draft: string): boolean {
+  const words = contentWords(draft);
+  if (words.length >= UNPROMPTED_SEND_WORDS) return true;
+  if (/[?？]["'”’)\]]*\s*$/.test(draft) || words.some((w) => /^yoke(?:'s|s)?$/.test(w))) return true;
+  return REQUEST_WORDS.has(words.find((w) => !LEAD_INS.has(w)) ?? "");
 }
 
 /** Every event and field name the voice log takes; the Rust side reads the same lists from
@@ -156,11 +199,14 @@ export const LOG_EVENTS = [
   "arm-skipped-speaking",
   "arm-skipped-short",
   "arm-skipped-handed-back",
+  "arm-skipped-not-request",
   "send-command",
   "countdown-arm",
   "countdown-cancel",
   "countdown-fire",
   "countdown-stale",
+  "ptt-release",
+  "ptt-held-short",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 export const LOG_FIELDS = ["words", "ms"] as const;
@@ -182,6 +228,9 @@ export class VoiceController {
   private syncing = false;
   private resync = false;
   private pttSendPending = false;
+  /** The hold in progress, or released and waiting for its last words: what it heard, and when
+   *  it began and ended. Null whenever no hold is live. */
+  private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -310,6 +359,8 @@ export class VoiceController {
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;
+    this.pttSendPending = false;
+    this.hold = null;
     this.s.muted = false;
     this.s.micFailed = false;
     this.o.prefs?.set(MODE_KEY, mode);
@@ -373,6 +424,7 @@ export class VoiceController {
     this.sendQueued = false;
     this.s.pttHeld = false;
     this.pttSendPending = false;
+    this.hold = null;
     if (this.s.mode === "speak") this.s.muted = true;
     try {
       await this.syncMic();
@@ -419,6 +471,7 @@ export class VoiceController {
     this.s.micFailed = false;
     this.s.pttHeld = true;
     this.pttSendPending = false;
+    this.hold = { heard: "", downAt: this.o.now(), upAt: null };
     void this.syncMic();
     this.changed();
   }
@@ -427,12 +480,14 @@ export class VoiceController {
     if (this.s.mode !== "ptt" || !this.s.pttHeld) return;
     this.s.pttHeld = false;
     this.pttSendPending = true;
+    if (this.hold) this.hold.upAt = this.o.now();
     void this.syncMic().then(() => this.finishPtt());
     this.changed();
   }
 
   pttAbandon(): void {
     if (!this.s.pttHeld) return;
+    this.hold = null;
     this.s.pttHeld = false;
     this.pttSendPending = false;
     void this.syncMic();
@@ -532,6 +587,7 @@ export class VoiceController {
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
+        if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
@@ -561,6 +617,7 @@ export class VoiceController {
         // Words handed back by a failed send, or left from before a long absence, wait for Send
         // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
+        else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && !readsAsRequest(this.s.draft)) this.log("arm-skipped-not-request");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
       }
@@ -709,9 +766,20 @@ export class VoiceController {
     }
     if (!this.pttSendPending || this.s.pttHeld) return;
     this.pttSendPending = false;
+    const hold = this.hold;
+    this.hold = null;
     // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
     // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
     if (this.s.micFailed) return;
+    // Releasing ⌘ is also a shortcut's last keystroke, so a hold can catch a stray "mm-hmm" or
+    // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
+    // nothing still sends a typed draft.
+    const heard = hold?.heard ?? "";
+    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt });
+    if (heard.trim() && tooShortToAutoSend(heard)) {
+      this.log("ptt-held-short");
+      return;
+    }
     await this.doSend();
   }
 
