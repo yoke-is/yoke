@@ -58,7 +58,8 @@ page hands it to the app as `yoke://join/<room>#k=…&i=…`.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
    not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
-2. The relay answers `{"v":1,"type":"hello","member","role","admitted","seq"}`,
+2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
+   (`host` is the room creator's user id: the `from` of the host's frames),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
    The relay sets `from` to the socket's Clerk user id (the host's too) and

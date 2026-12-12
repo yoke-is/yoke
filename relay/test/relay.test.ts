@@ -186,7 +186,7 @@ describe("rooms", () => {
     const r = await createRoom(org, seat(org, "Mo", "org:member"));
     expect(r.room).toMatch(/^[0-9a-f]{32}$/);
     const c = await authed(r.room, r.hostToken);
-    expect(c.hello).toMatchObject({ member: r.host, role: "host", admitted: true });
+    expect(c.hello).toMatchObject({ member: r.host, role: "host", admitted: true, host: r.host });
     expect((await call("/api/rooms", { method: "GET" })).status).toBe(405);
   });
 
@@ -537,7 +537,7 @@ describe("sockets", () => {
 
     const gc = await connect(room);
     gc.send({ type: "auth", token: g.token });
-    expect(await gc.next()).toMatchObject({ type: "hello", member: g.member, role: "guest", admitted: false });
+    expect(await gc.next()).toMatchObject({ type: "hello", member: g.member, role: "guest", admitted: false, host: r.host });
     await gc.quiet();
 
     gc.send({ type: "send", body: "let me in" });
@@ -627,7 +627,8 @@ describe("sockets", () => {
     for (let i = 0; i < BACKLOG_MAX + 3; i++) host.send({ type: "event", body: String(i) });
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
     let span: Msg = {};
-    for (let tries = 0; tries < 50 && span.hi !== BACKLOG_MAX + 3; tries++) {
+    // The frames are stored as the socket delivers them; under load that takes well over a second.
+    for (const until = Date.now() + 10_000; Date.now() < until && span.hi !== BACKLOG_MAX + 3; ) {
       await new Promise((r) => setTimeout(r, 20));
       span = await runInDurableObject(stub, (_: Room, state) =>
         state.storage.sql.exec("SELECT min(seq) lo, max(seq) hi, count(*) n FROM frames").one(),
