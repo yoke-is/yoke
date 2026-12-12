@@ -81,7 +81,7 @@ export async function pushAll(env: PushEnv, devices: Device[], room: string, seq
           body,
           signal: AbortSignal.timeout(APNS_TIMEOUT_MS),
         });
-        if (res.ok) return;
+        if (res.ok) return void (await res.body?.cancel());
         const reason = (await res.json<{ reason?: string }>().catch(() => null))?.reason ?? "";
         if (res.status === 410 || (res.status === 400 && GONE.has(reason))) gone.push(d.id);
         else {
