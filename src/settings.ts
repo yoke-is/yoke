@@ -1,4 +1,4 @@
-// Settings: bot aliases (→ Plow chats), Plow home, and this Mac's tool paths.
+// Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
@@ -74,8 +74,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   };
 
   // Inputs that keep their text across redraws.
-  const alias = h("input", { name: "alias", placeholder: "grok", "aria-label": "Alias", autocomplete: "off" });
-  const chat = h("input", { name: "chat", placeholder: "cht_…", "aria-label": "Plow chat uid", autocomplete: "off", spellcheck: "false" });
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
@@ -130,16 +128,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     trySelect.replaceChildren(...aliases.map(([a]) => h("option", { value: a }, `@${a}`)));
     if (aliases.some(([a]) => a === keep)) trySelect.value = keep;
 
-    const addForm = h("form", { class: "row" }, alias, chat, h("button", { type: "submit", class: "primary" }, "Save"));
-    addForm.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      save(() => call("set_bot_alias", { alias: alias.value, chat: chat.value }), `Saved @${alias.value.replace(/^@/, "").toLowerCase()}.`).then(() => {
-        if (!status.startsWith("Saved")) return;
-        alias.value = "";
-        chat.value = "";
-      });
-    });
-
     const autoBox = h("input", { type: "checkbox", name: "auto_update" });
     autoBox.checked = d?.auto_update ?? true;
     autoBox.addEventListener("change", () => {
@@ -165,18 +153,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       h(
         "section",
         {},
-        h("h2", {}, "Bots in Plow chats"),
-        h("p", { class: "help" }, "Type @alias in a chat to send to that bot's Plow chat; its replies show in the thread. Yoke uses this Mac's Plow agent line and never reads or shows its credential."),
-        aliases.length
-          ? h(
-              "ul",
-              { class: "aliases" },
-              ...aliases.map(([a, c]) =>
-                h("li", {}, h("b", {}, `@${a}`), h("code", {}, c), btn("Remove", () => save(() => call("remove_bot_alias", { alias: a }), `Removed @${a}.`), "danger")),
-              ),
-            )
-          : h("p", { class: "muted" }, "No bots yet. Add Grok: an alias (grok) and the uid of its Plow chat (from plow chat list)."),
-        addForm,
+        h("h2", {}, "Plow"),
+        h("p", { class: "help" }, "Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },

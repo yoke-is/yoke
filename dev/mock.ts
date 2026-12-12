@@ -67,6 +67,8 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
   ],
 };
+/** Each project's room, once Invite people opens one. */
+const rooms = new Map<string, unknown>();
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -270,6 +272,18 @@ mockIPC(async (cmd, args) => {
       setTimeout(() => location.replace(next), 300);
       return null;
     }
+    case "room_view":
+      return rooms.get(a.id) ?? null;
+    case "room_create": {
+      const r = { online: true, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
+      rooms.set(a.id, r);
+      return r;
+    }
+    case "room_invite":
+      return "https://yoke.is/join#mock-invite";
+    case "room_act":
+      if (a.act === "close") rooms.delete(a.id);
+      return rooms.get(a.id) ?? null;
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;

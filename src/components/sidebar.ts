@@ -4,7 +4,9 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
+import { Plus, Settings } from "lucide";
 import { cachedForm } from "./forms";
+import { icon, iconButton } from "./icons";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
 
@@ -44,17 +46,19 @@ export function sidebar(): HTMLElement {
     "nav",
     { class: "side", "aria-label": "Projects" },
     img(logoUrl, "lockup", "Yoke"),
-    h("h2", {}, "Projects"),
+    h(
+      "div",
+      { class: "side-head" },
+      h("h2", {}, "Projects"),
+      // Adding projects and Settings (bots, tool paths) are the host's (D9).
+      state.role === "guest" ? null : withContext(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), controlContext("Add a project to Yoke")),
+    ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    // Adding projects and Settings (bots, tool paths) are the host's (D9).
     state.role === "guest"
       ? null
-      : withContext(button([h("span", {}, "+"), "Add project"], () => setMode({ kind: "add" }), "add"), controlContext("Add a project to Yoke")),
-    state.role === "guest"
-      ? null
-      : withContext(button([h("span", {}, "⚙"), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: bots and tool paths")),
+      : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),
     versionLabel(),
   );
 }
@@ -67,22 +71,37 @@ function subtitle(p: Project): string {
   return p.subtitle?.trim() || kitchenLabel(p);
 }
 
-/** Name and subtitle in place; Enter saves, Escape leaves both as they were. */
+/** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,
+ *  Escape leaves both as they were. */
 function renameForm(p: Project): HTMLElement {
-  const input = h("input", { value: p.name, "aria-label": "Project name" });
-  const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle" });
-  const form = h("form", { class: "rename" }, input, sub, h("button", { type: "submit", hidden: "" }));
-  form.addEventListener("submit", (ev) => {
-    ev.preventDefault();
+  const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
+  const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
+  const form = h("form", { class: "proj rename" }, h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)), input, sub, h("button", { type: "submit", hidden: "" }));
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
     const name = input.value.trim();
-    if (name) renameProject(p.id, name, sub.value.trim());
-  });
-  form.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") {
+    if (save && name) renameProject(p.id, name, sub.value.trim());
+    else {
       setMode({ kind: "view" });
       loadProjects();
     }
+  };
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    finish(true);
   });
-  queueMicrotask(() => input.select());
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      finish(false);
+    }
+  });
+  // Leaving both fields saves; moving between them doesn't.
+  form.addEventListener("focusout", (ev) => {
+    if (!(ev.relatedTarget instanceof Node && form.contains(ev.relatedTarget))) setTimeout(() => form.isConnected && !form.contains(document.activeElement) && finish(true));
+  });
+  queueMicrotask(() => (input.focus(), input.select()));
   return form;
 }

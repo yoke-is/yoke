@@ -4,10 +4,12 @@
 // renders so the scroll position and a half-typed line survive them.
 
 import { call, refreshProject, render, state } from "../app";
+import { X } from "lucide";
+import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 
@@ -73,7 +75,7 @@ export function openLive(p: Project, cook: string) {
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, button("×", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       control,
@@ -81,13 +83,6 @@ export function openLive(p: Project, cook: string) {
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  el.addEventListener("keydown", (ev) => {
-    // Escape in a half-typed line doesn't throw the line away.
-    const t = ev.target;
-    if (ev.key !== "Escape" || (t instanceof HTMLInputElement && t.value)) return;
-    closeLive();
-    render();
-  });
   live = { project: p, cook, el, screen, header, title, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
@@ -105,6 +100,21 @@ async function freshStatus(l: Live) {
     paint();
   }
 }
+
+// Escape closes the panel. In its typing box the first Escape only leaves the box, keeping a
+// half-typed line; nothing is ever sent to the agent's terminal. A field elsewhere keeps its own.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || !live || ev.defaultPrevented) return;
+  const t = ev.target instanceof HTMLElement ? ev.target : null;
+  const field = t?.matches("input, textarea, select, [contenteditable]");
+  if (field && !live.el.contains(t)) return;
+  ev.preventDefault();
+  if (field) t!.blur();
+  else {
+    closeLive();
+    render();
+  }
+});
 
 /** Close without rendering (callers that are mid-render or render next). */
 export function closeLive() {

@@ -11,7 +11,7 @@ import { openPopover, type Popover } from "./popover";
 import { contextBlock, isDrag, mayStartDrag, pick, rectOf, type Point, type Rect } from "./selection";
 
 /** Presses here are left alone: typing and selecting text, and the popover itself. */
-const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop";
+const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .pane-handle";
 
 /** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
 export function collect(sel: Rect): YokeContext[] {

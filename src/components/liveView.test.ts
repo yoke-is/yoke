@@ -60,6 +60,29 @@ describe("live view", () => {
     lv.closeLive();
   });
 
+  it("Escape leaves the typing box first, keeping its line, then closes; nothing reaches the agent", async () => {
+    const { lv, el } = await open();
+    const input = el.querySelector<HTMLInputElement>(".live-input")!;
+    input.value = "half a line";
+    input.focus();
+    const esc = (t: EventTarget) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    esc(input);
+    expect([document.activeElement === input, input.value, lv.liveCook()]).toEqual([false, "half a line", { project: "p", cook: "app" }]);
+    esc(document.body);
+    expect(lv.liveCook()).toBeNull();
+    expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_press"]));
+    expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_type"]));
+  });
+
+  it("leaves Escape to a field outside the panel", async () => {
+    const { lv } = await open();
+    const outside = document.createElement("textarea");
+    document.body.append(outside);
+    outside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(lv.liveCook()).not.toBeNull();
+    lv.closeLive();
+  });
+
   it("types a line on Enter with no Take control step", async () => {
     const { lv, el } = await open();
     expect(el.querySelector("[role=switch]")).toBeNull();

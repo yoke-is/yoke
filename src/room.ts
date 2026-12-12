@@ -79,7 +79,6 @@ async function invite(p: Project) {
   });
 }
 
-/** The Room line of a project's facts: invite, members, Hold and held messages. */
 /** Check the relay at launch and hourly, and redraw when that changes what shows. */
 export function watchRelay(every = 60 * 60 * 1000) {
   const check = async () => {
@@ -90,9 +89,7 @@ export function watchRelay(every = 60 * 60 * 1000) {
   setInterval(check, every);
 }
 
-/** The facts card's Room row, absent while the relay doesn't answer. */
-export const roomRow = (p: Project): HTMLElement[] => (state.relayUp ? [h("dt", {}, "Room"), roomFacts(p)] : []);
-
+/** A project's room: invite, members, Hold and held messages. */
 export function roomFacts(p: Project): HTMLElement {
   const r = rooms.get(p.id);
   if (r === undefined) void load(p.id);
@@ -113,7 +110,7 @@ export function roomFacts(p: Project): HTMLElement {
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("dd", {}, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
@@ -121,7 +118,7 @@ export function roomFacts(p: Project): HTMLElement {
   const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   return h(
-    "dd",
+    "div",
     { class: "room" },
     h(
       "div",

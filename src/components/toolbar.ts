@@ -3,9 +3,13 @@ import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
+import { openDialog } from "./dialogs";
+import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
+import { BotPlus, Kanban, MessageSquare, UserPlus } from "lucide";
 
-/** Shared by chat and board: the Concierge's mark + project, Chat | Board. The Yoke logo stays in the sidebar. */
+/** Shared by chat and board: the Concierge's mark + project, the Chat | Board icons, and the
+ *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   if (state.mode.kind === "add" || state.mode.kind === "settings") {
@@ -13,10 +17,10 @@ export function toolbar(): HTMLElement {
   }
   if (!p) return h("header", { class: "bar" }, h("h1", {}, "Yoke"));
 
-  const toggle = h("div", { class: "modes", role: "group", "aria-label": "View" });
+  const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   for (const v of ["chat", "board"] as View[]) {
     const b = withContext(
-      button(v === "chat" ? "Chat" : "Board", () => setView(v)),
+      iconButton(v === "chat" ? MessageSquare : Kanban, v === "chat" ? "Chat" : "Board", () => setView(v), ""),
       controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : "Show this project's task board", p),
     );
     b.setAttribute("aria-pressed", String(state.view === v));
@@ -28,10 +32,19 @@ export function toolbar(): HTMLElement {
     { class: "bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
+    toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
-    toggle,
-    h("span", { class: "spacer" }),
+    // Rooms and bots are the host's (D9).
+    state.role === "guest"
+      ? null
+      : h(
+          "span",
+          { class: "bar-acts" },
+          // Until the room relay answers, an invite could only fail.
+          state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+        ),
   );
 }
 
