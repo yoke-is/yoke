@@ -242,6 +242,18 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector(".desc")?.textContent).toBe("Brand blue.");
   });
 
+  it("doesn't save a half-typed title when a re-render takes the field away", async () => {
+    const { el, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    title.value = "Card det";
+    title.remove();
+    title.dispatchEvent(new Event("blur"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toEqual([]);
+  });
+
   it("posts a comment on the bead, sends it to the Concierge, and shows an agent's reply on the next poll", async () => {
     const { el, writes, tell, comments } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
