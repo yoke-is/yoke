@@ -1022,7 +1022,7 @@ fn screenshot_access() -> &'static str {
 }
 
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
-/// Fails with kind "denied" when macOS blanked it for want of Screen Recording.
+/// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
 #[tauri::command]
 async fn screenshot_take() -> R<Option<String>> {
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
@@ -1035,7 +1035,7 @@ async fn screenshot_take() -> R<Option<String>> {
         capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
         capture::Shot::Cancelled => Ok(None),
         capture::Shot::Blank => Err(UiError {
-            kind: "denied".into(),
+            kind: "screen-denied".into(),
             message: "Yoke doesn't have Screen Recording.".into(),
         }),
     }

@@ -175,7 +175,7 @@ function build(): Built {
         failed = { error };
       }
       if (ok) {
-        sentWith(p.id, outgoing.sent);
+        sentWith(p.id, outgoing);
         render();
         return;
       }
