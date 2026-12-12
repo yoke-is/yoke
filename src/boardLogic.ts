@@ -176,6 +176,11 @@ export const PRIORITIES = [
   { p: 4, name: "Someday", color: null },
 ] as const;
 
+/** "P1": the code a priority chiclet shows; null for no (or an out-of-range) priority. */
+export function priorityCode(p: number | null): string | null {
+  return PRIORITIES.some((x) => x.p === p) ? `P${p}` : null;
+}
+
 /** "P1 High"; null for a bead with no (or an out-of-range) priority. */
 export function priorityLabel(p: number | null): string | null {
   const known = PRIORITIES.find((x) => x.p === p);
