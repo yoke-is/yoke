@@ -189,6 +189,11 @@ class Board {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
     if (from === to) return;
+    // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
+    if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
+      this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
+      return;
+    }
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
     if (actor === null) return;
