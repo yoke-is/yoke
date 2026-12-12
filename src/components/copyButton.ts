@@ -1,5 +1,5 @@
 // A copy button that appears on hover and flips to a check for a moment once the
-// text is on the clipboard.
+// text is on the clipboard, or says so when copying failed.
 import { Check, Copy } from "lucide";
 import { stripRoomMarker } from "../thread";
 import { icon } from "./icons";
@@ -19,23 +19,29 @@ export function copyButton(text: () => string, label: string): HTMLButtonElement
   b.type = "button";
   b.className = "copy";
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const show = (copied: boolean) => {
-    b.classList.toggle("copied", copied);
-    b.setAttribute("aria-label", copied ? "Copied" : label);
-    b.dataset.tip = copied ? "Copied" : "Copy";
-    b.replaceChildren(icon(copied ? Check : Copy, 14));
+  const show = (done: "copied" | "failed" | null) => {
+    b.classList.toggle("copied", done === "copied");
+    b.classList.toggle("failed", done === "failed");
+    const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : "Copy";
+    b.setAttribute("aria-label", done ? tip : label);
+    b.dataset.tip = tip;
+    b.replaceChildren(icon(done === "copied" ? Check : Copy, 14));
   };
-  show(false);
+  const flash = (done: "copied" | "failed") => {
+    show(done);
+    clearTimeout(timer);
+    timer = setTimeout(() => show(null), COPIED_MS);
+  };
+  show(null);
   b.addEventListener("click", (e) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(text()).then(
-      () => {
-        show(true);
-        clearTimeout(timer);
-        timer = setTimeout(() => show(false), COPIED_MS);
-      },
-      (err) => console.error("copy", err),
-    );
+    // Through a promise, so a missing clipboard (it throws) fails like a refused write.
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(text()))
+      .then(
+        () => flash("copied"),
+        (err) => (console.error("copy", err), flash("failed")),
+      );
   });
   return b;
 }

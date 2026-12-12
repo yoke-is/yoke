@@ -152,9 +152,10 @@ input, select { font: inherit; color: inherit; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
 .msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
-.msg:hover > .who .copy, .msg.me:hover .copy, .code-block:hover > .copy, .msg .copy:focus-visible, .msg .copy.copied { opacity: 1; }
+.msg:hover > .who .copy, .msg.me:hover .copy, .code-block:hover > .copy, .msg .copy:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
-.msg .copy:hover::after, .msg .copy.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+.msg .copy.failed { color: var(--danger); }
+.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
 .msg.me .bubble .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
 .code-block { position: relative; max-width: 62ch; }
