@@ -16,7 +16,13 @@ function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () =>
 }
 const busy = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] };
 
-afterEach(() => vi.useRealTimers());
+const initial = [...app.state.projects];
+afterEach(() => {
+  vi.useRealTimers();
+  app.state.projects = [...initial];
+  app.state.status.clear();
+  chat.blocked.clear();
+});
 
 describe("status lights", () => {
   it("turns red when a host that was fine stops answering, and stays put on other failures", async () => {
@@ -46,6 +52,12 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
     expect(chat.blocked.get("p")).toBe(1);
+    // A board that can no longer be read doesn't keep claiming blocked tasks.
+    let fail = true;
+    answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => (fail ? Promise.reject({ kind: "failed", message: "bd broke" }) : beads));
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(lightOf(p)?.color).toBe("green");
+    fail = false;
   });
 
   it("says a kitchen's agents are shared when another project uses the same kitchen", () => {

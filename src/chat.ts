@@ -76,7 +76,8 @@ export async function loadBeadIds(projectId: string) {
   try {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    /* no beads (yet): replies show plain ids */
+    // No beads (yet): replies show plain ids. A blocked count that can't be read again isn't shown.
+    if (chat.blocked.delete(projectId)) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
