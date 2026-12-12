@@ -5,8 +5,9 @@ import type { CanvasScene } from "./adapter";
 
 /** How long after the last edit a canvas is written. */
 export const SAVE_DELAY_MS = 1000;
-/** How long after a failed write it is tried again. */
+/** How long after a failed write it is tried again; each failure in a row doubles it, up to RETRY_MAX_MS. */
 export const RETRY_MS = 5000;
+export const RETRY_MAX_MS = 5 * 60 * 1000;
 
 /** Epics and tasks carry a canvas. */
 export function hasCanvas(issueType: string): boolean {
@@ -23,6 +24,8 @@ export class SaveQueue {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> = Promise.resolve();
   private disposed = false;
+  /** Failed writes in a row. */
+  private failures = 0;
 
   constructor(
     private readonly write: (scene: CanvasScene) => Promise<void>,
@@ -54,7 +57,8 @@ export class SaveQueue {
       this.onState({ kind: "saving" });
       try {
         await this.write(scene);
-        if (!this.next) this.onState({ kind: "saved" });
+        this.failures = 0;
+        if (!this.next && !this.disposed) this.onState({ kind: "saved" });
       } catch (e) {
         if (this.disposed) return;
         // Keep it unless a newer edit has replaced it, so the next flush tries again.
@@ -62,7 +66,8 @@ export class SaveQueue {
         this.onState({ kind: "failed", message: errorText(e) });
         if (errorKind(e) === REFUSED) return;
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => void this.flush(), this.retry);
+        const wait = Math.min(this.retry * 2 ** this.failures++, RETRY_MAX_MS);
+        this.timer = setTimeout(() => void this.flush(), wait);
       }
     });
     return this.running;
