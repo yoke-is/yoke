@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod agents;
 pub mod beads;
 pub mod bots;
@@ -36,7 +37,7 @@ const HOST_ONLY: &[&str] = &[
     "add_project", "rename_project", "set_chief", "set_remote_agent", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
     "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
-    "setup_status", "setup_install", "setup_open",
+    "setup_status", "setup_install", "setup_open", "accounts_list", "account_add", "account_remove", "account_meter_on",
 ];
 
 /// A guest's answers come from the joined room, never from tools.
@@ -353,6 +354,32 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
+async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
+    blocking(&b, |b| Ok(accounts::list(b.store())?)).await
+}
+
+/// Make the account's folder and start its CLI login in Terminal.
+#[tauri::command]
+async fn account_add(b: State<'_, Bridge>, provider: String, label: String) -> R<accounts::Account> {
+    blocking(&b, move |b| {
+        let (acc, cmd) = accounts::add(b.store(), &provider, &label)?;
+        accounts::open_terminal(&cmd)?;
+        Ok(acc)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::remove(b.store(), &id)?)).await
+}
+
+#[tauri::command]
+async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
+}
+
+#[tauri::command]
 async fn set_tool_path(b: State<'_, Bridge>, tool: String, path: Option<String>) -> R<store::ToolPaths> {
     blocking(&b, move |b| Ok(b.set_tool(&tool, path.as_deref())?)).await
 }
@@ -553,6 +580,10 @@ pub fn run() {
             remove_bot_alias,
             set_plow_home,
             set_tool_path,
+            accounts_list,
+            account_add,
+            account_remove,
+            account_meter_on,
             set_auto_update,
             updater::app_version,
             report::report_preview,

@@ -5,6 +5,7 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
+import { accountsSection } from "./accounts";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -81,6 +82,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   >;
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
+  const accounts = accountsSection(call);
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -150,6 +152,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
+      accounts,
       h(
         "section",
         {},
