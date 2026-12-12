@@ -6,7 +6,7 @@ import { agentName, agentTone, hasWork, heldLine, kindOf, retireQuestion, stateW
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { Monitor } from "lucide";
+import { Monitor, Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
@@ -64,6 +64,7 @@ function row(p: Project, a: AgentState): HTMLElement {
         left !== null ? h("span", { "data-retires-at": at }, retireText(left, false)) : null,
         left !== null ? withContext(button("Keep", () => keepAgent(p.id, a.name, true), "link"), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
         kept ? withContext(button("Kept", () => keepAgent(p.id, a.name, false), "link"), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+        withContext(button("Rename", () => startRename(p, a.name, shown, sous), "link"), controlContext(`Rename ${shown}`, p)),
         retire,
       )
     : null;
@@ -127,7 +128,11 @@ function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLE
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `kitchen name: ${cook}`;
   if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
-  const b = button(shown, () => startRename(p, cook, shown, sous), "name");
+  // The pencil shows on hover and keyboard focus, so a click to rename can be found.
+  const pencil = icon(Pencil, 12);
+  pencil.classList.add("pencil");
+  const b = button(h("span", { class: "label" }, shown), () => startRename(p, cook, shown, sous), "name");
+  b.append(pencil);
   b.setAttribute("title", kitchen ? `Rename (${kitchen})` : "Rename");
   return b;
 }
