@@ -48,15 +48,18 @@ export function sourceOf(key: string): Source {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The ids of `known` beads that `text` names (in any case), in order, once each. */
-export function beadRefs(text: string, known: Set<string>): string[] {
-  if (!known.size) return [];
+/** A finder for the ids of `known` beads a text names (in any case), in order, once each. */
+export function beadFinder(known: Set<string>): (text: string) => string[] {
+  if (!known.size) return () => [];
   const byLower = new Map([...known].map((id) => [id.toLowerCase(), id]));
   // Longest first, so srch-42.1 isn't read as srch-42; an id inside a longer one doesn't count.
+  // No lookbehind: WebKit before 16.4 (macOS 13.0-13.2) can't compile one.
   const alt = [...known].sort((a, b) => b.length - a.length).map(escape).join("|");
-  const re = new RegExp(`(?<![\\w-])(${alt})(?![\\w-]|\\.\\d)`, "gi");
-  return [...new Set([...text.matchAll(re)].map((m) => byLower.get(m[1].toLowerCase())!))];
+  const re = new RegExp(`(^|[^\\w-])(${alt})(?![\\w-]|\\.\\d)`, "gi");
+  return (text) => [...new Set([...text.matchAll(re)].map((m) => byLower.get(m[2].toLowerCase())!))];
 }
+
+export const beadRefs = (text: string, known: Set<string>) => beadFinder(known)(text);
 
 /** Sparkle's title without the "Name · " it starts with (the view credits the speaker itself), else the words said. */
 export function headline(m: Moment): string {
@@ -69,13 +72,14 @@ export function headline(m: Moment): string {
 /** The moments the view shows, for `filter`, newest first. */
 export function memoryItems(moments: Moment[], known: Set<string>, filter: Filter): Item[] {
   const items: Item[] = [];
+  const refs = beadFinder(known);
   for (const m of moments) {
     const category = categoryOf(m.kind);
     if (!category) continue;
     const source = sourceOf(m.speaker.key);
     if ((filter === "people" && source !== "person") || (filter === "agents" && source !== "agent")) continue;
     const text = headline(m);
-    items.push({ id: m.id, category, text, by: m.speaker.name, source, at: m.at, beads: beadRefs(`${m.title ?? ""} ${m.text}`, known) });
+    items.push({ id: m.id, category, text, by: m.speaker.name, source, at: m.at, beads: refs(`${m.title ?? ""} ${m.text}`) });
   }
   return items.sort((a, b) => b.at - a.at);
 }

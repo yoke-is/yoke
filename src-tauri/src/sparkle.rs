@@ -27,8 +27,34 @@ const SLOT: f64 = 20.0;
 const MAX_TEXT: usize = 8000;
 /// How long one read waits for Sparkle to finish an import; a later read picks the same import up.
 pub const WAIT: Duration = Duration::from_secs(90);
-/// One read at a time, so two views or a retry never import the same chat twice.
-static READING: Mutex<()> = Mutex::new(());
+/// One read per project at a time, so two views or a retry never import the same chat twice.
+static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Holds `project`'s read slot until dropped.
+struct Reading<'a>(&'a str);
+
+impl<'a> Reading<'a> {
+    fn take(project: &'a str) -> Reading<'a> {
+        loop {
+            let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
+            if !busy.iter().any(|p| p == project) {
+                busy.push(project.to_string());
+                return Reading(project);
+            }
+            drop(busy);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p != self.0);
+    }
+}
 
 /// The custom moment a Sparkle organization defines for memories: Sparkle has no built-in kind.
 pub const MOMENT_TYPES: [&str; 5] = [
@@ -298,7 +324,7 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Vec<Moment>, String> {
-    let _one = READING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = Reading::take(project);
     let (turns, times) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
@@ -306,14 +332,25 @@ pub fn read(
         .ok()
         .flatten()
         .filter(|c| c.turn_ids == ids);
-    let keep = |c: &Cache| {
+    let keep = |c: &Cache| -> Result<(), String> {
         if still_on() {
-            write_json(&path, c).map_err(|e| e.to_string())
+            write_json(&path, c).map_err(|e| e.to_string())?;
+        }
+        // Checked again after the write: an untick can land while it is being made.
+        if still_on() {
+            Ok(())
         } else {
             forget(dir, project);
             Err("Memory was turned off for this project.".into())
         }
     };
+    let resumed = matches!(
+        cached,
+        Some(Cache {
+            pending: Some(_),
+            ..
+        })
+    );
     let conv = match cached {
         Some(Cache {
             pending: None,
@@ -335,14 +372,23 @@ pub fn read(
             conv
         }
     };
-    let started = Instant::now();
-    while !api.ended(&conv)? {
-        if started.elapsed() >= wait {
-            return Err("Sparkle is still reading this chat. Try again in a minute.".into());
+    let finish = || -> Result<Vec<RawMoment>, String> {
+        let started = Instant::now();
+        while !api.ended(&conv)? {
+            if started.elapsed() >= wait {
+                return Err("Sparkle is still reading this chat. Try again in a minute.".into());
+            }
+            std::thread::sleep(Duration::from_secs(2));
         }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    let moments = place(api.moments(&conv)?, &times);
+        api.moments(&conv)
+    };
+    let raw = finish().inspect_err(|e| {
+        // A kept import Sparkle no longer answers for is dropped, so the next read sends the chat again.
+        if resumed && !e.contains("still reading") {
+            forget(dir, project);
+        }
+    })?;
+    let moments = place(raw, &times);
     keep(&Cache {
         turn_ids: ids,
         pending: None,
@@ -359,13 +405,20 @@ pub fn forget(dir: &Path, project: &str) {
 /// Whether a key is saved, without reading the secret itself.
 pub fn has_key() -> bool {
     use security_framework::item::{ItemClass, ItemSearchOptions};
-    ItemSearchOptions::new()
+    match ItemSearchOptions::new()
         .class(ItemClass::generic_password())
         .service(KEYCHAIN_SERVICE)
         .account(KEYCHAIN_ACCOUNT)
         .load_attributes(true)
         .search()
-        .is_ok_and(|r| !r.is_empty())
+    {
+        Ok(r) => !r.is_empty(),
+        Err(e) if e.code() == NOT_FOUND => false,
+        Err(e) => {
+            eprintln!("yoke: Sparkle key lookup failed ({})", e.code());
+            false
+        }
+    }
 }
 
 pub fn key() -> Result<Option<String>, String> {
@@ -703,6 +756,59 @@ mod tests {
             sent("m2", 9_000, "b", Author::default(), None),
         ];
         assert_eq!(go(&api, dir.path(), &events).unwrap()[0].at, 9_000);
+    }
+
+    struct Gone;
+    impl Api for Gone {
+        fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
+            unreachable!("the kept import is tried first")
+        }
+        fn ended(&self, _: &str) -> Result<bool, String> {
+            Err("Sparkle answered 404.".into())
+        }
+        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_kept_import_sparkle_no_longer_has_is_dropped_so_the_next_read_sends_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        api.done.set(false);
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        assert!(read(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            ON
+        )
+        .is_err());
+        assert!(dir.path().join("memory/p1.json").exists());
+        assert!(read(&Gone, dir.path(), "p1", "Search", &events, "", WAIT, ON).is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
+        api.done.set(true);
+        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
+        assert_eq!(*api.imports.borrow(), 2);
+    }
+
+    #[test]
+    fn a_cache_written_before_pending_existed_still_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("memory")).unwrap();
+        std::fs::write(
+            dir.path().join("memory/p1.json"),
+            r#"{"turn_ids":["sent-m1"],"moments":[]}"#,
+        )
+        .unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        assert!(go(&api, dir.path(), &events).unwrap().is_empty());
+        assert_eq!(*api.imports.borrow(), 0);
     }
 
     #[test]
