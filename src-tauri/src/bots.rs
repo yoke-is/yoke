@@ -57,6 +57,23 @@ pub fn set_alias(store: &Store, alias: &str, chat: &str) -> Result<BotSettings> 
     })
 }
 
+/// Give the bot at `from` the alias `to`, keeping its chat.
+pub fn rename_alias(store: &Store, from: &str, to: &str) -> Result<BotSettings> {
+    let from = normalize_alias(from)?;
+    let to = normalize_alias(to)?;
+    update(store, |s| {
+        if from != to && s.aliases.contains_key(&to) {
+            return Err(BridgeError::Invalid(format!("@{to} is already taken")));
+        }
+        let chat = s
+            .aliases
+            .remove(&from)
+            .ok_or_else(|| BridgeError::Invalid(format!("@{from} isn't set up")))?;
+        s.aliases.insert(to, chat);
+        Ok(())
+    })
+}
+
 pub fn remove_alias(store: &Store, alias: &str) -> Result<BotSettings> {
     let alias = normalize_alias(alias)?;
     update(store, |s| {
@@ -121,14 +138,103 @@ pub fn for_alias(b: &KitchenBridge, alias: &str) -> Result<(Plow, String)> {
             "@{alias} isn't set up: add its Plow chat in Settings"
         ))
     })?;
-    let program = b.tool(crate::store::LOCAL, "plow")?;
-    Ok((
-        Plow {
-            program,
-            home: settings.plow_home,
-        },
-        chat,
-    ))
+    Ok((plow(b, settings.plow_home)?, chat))
+}
+
+fn plow(b: &KitchenBridge, home: Option<String>) -> Result<Plow> {
+    Ok(Plow {
+        program: b.tool(crate::store::LOCAL, "plow")?,
+        home,
+    })
+}
+
+/// The chats this Mac's agent line is in, for Add agent to pick from.
+pub fn chat_list(b: &KitchenBridge) -> Result<ChatList> {
+    let home = load(b.store())?.plow_home;
+    match plow(b, home) {
+        Ok(p) => p.chats(),
+        Err(BridgeError::MissingTool(_)) => Ok(ChatList::NoPlow),
+        Err(e) => Err(e),
+    }
+}
+
+/// One chat Add agent offers: its name, the people in it, and its uid to save.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlowChat {
+    pub uid: String,
+    pub name: String,
+    /// Everyone in the chat but this Mac's agent line; its owner is "You".
+    pub members: Vec<String>,
+}
+
+/// What Add agent can show: the chats, or why there are none to show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ChatList {
+    Ready {
+        chats: Vec<PlowChat>,
+    },
+    /// No `plow` on this Mac.
+    NoPlow,
+    /// `plow` is here but has no agent line to act as.
+    SignedOut {
+        detail: String,
+    },
+}
+
+/// `plow chat list`'s chats, named for a person: the chat's own name when it has
+/// one with words in it (Plow names some chats by their phone numbers), else the
+/// other people in it, else the agent line's own name (a chat with just its owner).
+fn plow_chats(v: &Value) -> Vec<PlowChat> {
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    let list = v
+        .get("chats")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    list.iter()
+        .filter_map(|c| {
+            let uid = text(c.get("uid"));
+            check_chat(&uid).ok()?;
+            let mut line = String::new();
+            let mut members = Vec::new();
+            let mut others = Vec::new();
+            for p in c
+                .get("participants")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if p.get("relationship").and_then(Value::as_str) == Some("self") {
+                    line = text(p.pointer("/line/display_name"));
+                } else if p.get("role").and_then(Value::as_str) == Some("owner") {
+                    members.insert(0, "You".to_string());
+                } else {
+                    let n = text(p.get("display_name"));
+                    if !n.is_empty() {
+                        members.push(n.clone());
+                        others.push(n);
+                    }
+                }
+            }
+            let own = text(c.get("display_name"));
+            let name = if own.chars().any(char::is_alphabetic) {
+                own
+            } else if !others.is_empty() {
+                others.join(", ")
+            } else if !line.is_empty() {
+                line
+            } else {
+                "Plow chat".to_string()
+            };
+            Some(PlowChat { uid, name, members })
+        })
+        .collect()
 }
 
 /// One message from the bot's chat, as the thread shows it.
@@ -203,6 +309,20 @@ impl Plow {
             return Ok((out.code, Value::Null));
         }
         Err(plow_error(&out.stderr, &out.stdout))
+    }
+
+    /// The chats this agent line is in, or why `plow` can't list them.
+    pub fn chats(&self) -> Result<ChatList> {
+        match self.call(&["chat", "list"], None) {
+            Ok((_, v)) => Ok(ChatList::Ready {
+                chats: plow_chats(&v),
+            }),
+            Err(BridgeError::MissingTool(_)) => Ok(ChatList::NoPlow),
+            Err(BridgeError::Invalid(m)) if m.starts_with(NOT_SET_UP) => Ok(ChatList::SignedOut {
+                detail: m[NOT_SET_UP.len()..].trim().to_string(),
+            }),
+            Err(e) => Err(e),
+        }
     }
 
     /// Uid of the newest message in `chat`, if any.
@@ -302,6 +422,8 @@ fn replies_after(page: &Value, after: &[&str]) -> Vec<BotMessage> {
     out
 }
 
+const NOT_SET_UP: &str = "Plow isn't set up on this Mac:";
+
 /// plow prints `{"error":{"code","message",…}}` on failure.
 fn plow_error(stderr: &str, stdout: &str) -> BridgeError {
     let parsed = [stderr, stdout]
@@ -328,7 +450,7 @@ fn plow_error(stderr: &str, stdout: &str) -> BridgeError {
         });
     match code {
         "no_credential" | "not_configured" | "needs_setup" | "not_an_agent" => {
-            BridgeError::Invalid(format!("Plow isn't set up on this Mac: {msg}"))
+            BridgeError::Invalid(format!("{NOT_SET_UP} {msg}"))
         }
         "no_such_chat" => BridgeError::Invalid(format!("Plow has no such chat: {msg}")),
         "" => BridgeError::Failed(format!("plow: {msg}")),
@@ -558,6 +680,116 @@ esac
         ));
         let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
         assert!(!log.contains("send"), "{log}");
+    }
+
+    /// A `plow chat list` page shaped like Plow's: the agent line as `self`, its owner, others.
+    fn list_page() -> Value {
+        let line = |name: &str| json!({"line": {"display_name": name, "object": "line", "uid": "lin_1"}, "relationship": "self", "type": "agent"});
+        let member = |name: &str, role: &str| json!({"display_name": name, "role": role, "type": "member", "uid": "cpt_x"});
+        json!({"chats": [
+            {"uid": "cht_solo", "display_name": null, "trusted": false, "participants": [line("Cedar"), member("Ada", "owner")]},
+            {"uid": "cht_group", "display_name": "+1 555 010 0001, +1 555 010 0002", "trusted": true,
+             "participants": [line("Cedar"), member("Ada", "owner"), member("Patrick", "member"), member("Sam", "member")]},
+            {"uid": "cht_grok", "display_name": "Grok", "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), member("Grok", "member")]},
+            {"uid": "not a chat", "display_name": "Bad", "participants": []}
+        ]})
+    }
+
+    #[test]
+    fn chat_list_names_each_chat_for_a_person() {
+        let chats = plow_chats(&list_page());
+        let shown: Vec<_> = chats
+            .iter()
+            .map(|c| (c.uid.as_str(), c.name.as_str(), c.members.join("|")))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                // No name and no one else: the agent line's own name.
+                ("cht_solo", "Cedar", "You".to_string()),
+                // Named only by phone numbers: the people in it instead.
+                ("cht_group", "Patrick, Sam", "You|Patrick|Sam".to_string()),
+                ("cht_grok", "Grok", "You|Grok".to_string()),
+            ]
+        );
+    }
+
+    fn list_stub(dir: &Path, body: &str, exit: i32) -> Plow {
+        let p = dir.join("plow");
+        let out = if exit == 0 { "" } else { ">&2" };
+        fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\necho '{body}' {out}\nexit {exit}\n",
+                dir.join("argv.log").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        Plow {
+            program: p.to_string_lossy().into_owned(),
+            home: None,
+        }
+    }
+
+    #[test]
+    fn chat_list_runs_plow_chat_list_and_reports_each_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = list_page().to_string();
+        let ready = list_stub(dir.path(), &page, 0).chats().unwrap();
+        assert!(
+            matches!(&ready, ChatList::Ready { chats } if chats.len() == 3),
+            "{ready:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argv.log")).unwrap(),
+            "chat|list|"
+        );
+
+        let empty = list_stub(dir.path(), r#"{"chats":[]}"#, 0).chats().unwrap();
+        assert_eq!(empty, ChatList::Ready { chats: vec![] });
+
+        let out = list_stub(
+            dir.path(),
+            r#"{"error":{"code":"no_credential","exit":2,"message":"no credential"}}"#,
+            2,
+        )
+        .chats()
+        .unwrap();
+        assert_eq!(
+            out,
+            ChatList::SignedOut {
+                detail: "no credential".into()
+            }
+        );
+
+        let missing = Plow {
+            program: dir.path().join("nope").to_string_lossy().into_owned(),
+            home: None,
+        };
+        assert_eq!(missing.chats().unwrap(), ChatList::NoPlow);
+
+        let other = list_stub(
+            dir.path(),
+            r#"{"error":{"code":"plow_denied","exit":4,"message":"no"}}"#,
+            4,
+        )
+        .chats();
+        assert!(matches!(other, Err(BridgeError::Failed(_))), "{other:?}");
+    }
+
+    #[test]
+    fn renaming_keeps_the_chat_and_refuses_a_taken_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        set_alias(&store, "cedar", "cht_a").unwrap();
+        set_alias(&store, "grok", "cht_b").unwrap();
+        let s = rename_alias(&store, "cedar", "@Me").unwrap();
+        assert_eq!(s.aliases.get("me").map(String::as_str), Some("cht_a"));
+        assert!(!s.aliases.contains_key("cedar"));
+        assert!(rename_alias(&store, "me", "grok").is_err());
+        assert!(rename_alias(&store, "nobody", "x").is_err());
+        assert_eq!(load(&store).unwrap().aliases.len(), 2);
     }
 
     #[test]
