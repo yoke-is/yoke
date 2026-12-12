@@ -6,7 +6,7 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-export type Saved = "skipped" | "created" | "updated";
+export type Saved = "skipped" | "linked" | "updated";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -26,18 +26,26 @@ export class CanvasPanel {
   private readonly queue: SaveQueue;
   private editor: CanvasEditor | null = null;
   private closed = false;
+  private closing: Promise<boolean> | null = null;
+  /** A last save before the app or page goes away. */
+  private readonly leaving = () => void this.queue.flush();
 
   constructor(
     readonly bead: string,
     private readonly projectId: string,
     private readonly call: Call,
     head: HTMLElement,
-    /** The first save linked the canvas from the bead. */
-    private readonly onCreated: () => void = () => {},
+    /** The bead has the `canvas` label already. */
+    private linked: boolean,
+    /** A save linked the canvas from the bead. */
+    private readonly onLinked: () => void = () => {},
+    /** "Close without saving" after a final save failed. */
+    private readonly onDiscard: () => void = () => {},
     private readonly adapter: () => Promise<CanvasAdapter> = loadAdapter,
   ) {
     this.queue = new SaveQueue((s) => this.save(s.text, s.empty), (s) => this.show(s));
     this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, this.status, this.host);
+    window.addEventListener("pagehide", this.leaving);
   }
 
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
@@ -54,19 +62,35 @@ export class CanvasPanel {
     }
   }
 
-  /** Hide at once, save what's unsaved, then take the editor down. */
-  async close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.el.remove();
-    await this.queue.flush();
-    this.editor?.destroy();
-    this.editor = null;
+  /** Save what's unsaved, then take the editor down. If that save fails the
+   *  canvas stays open with the reason, unless `discard` says to drop it. */
+  close(discard = false): Promise<boolean> {
+    if (this.closed) return Promise.resolve(true);
+    this.closing ??= (async () => {
+      await this.queue.flush();
+      if (this.queue.unsaved && !discard) {
+        const drop = h("button", { type: "button", class: "discard" }, "Close without saving");
+        drop.addEventListener("click", () => this.onDiscard());
+        this.status.append(" ", drop);
+        this.closing = null;
+        return false;
+      }
+      this.closed = true;
+      window.removeEventListener("pagehide", this.leaving);
+      this.editor?.destroy();
+      this.editor = null;
+      this.el.remove();
+      return true;
+    })();
+    return this.closing;
   }
 
   private async save(scene: string, empty: boolean) {
-    const saved = await this.call<Saved>("canvas_save", { id: this.projectId, bead: this.bead, scene, empty });
-    if (saved === "created") this.onCreated();
+    const saved = await this.call<Saved>("canvas_save", { id: this.projectId, bead: this.bead, scene, empty, linked: this.linked });
+    if (saved === "linked") {
+      this.linked = true;
+      this.onLinked();
+    }
   }
 
   private show(s: SaveState) {

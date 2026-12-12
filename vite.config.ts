@@ -26,13 +26,18 @@ const CDN_FALLBACK = /`https:\/\/esm\.sh\/\$\{[^`]*`[^`]*`[^`]*\}\/dist\/prod\/`
 // An absolute URL, since the editor uses it as a base: the app's own origin.
 const LOCAL = `(window.location.origin + ${JSON.stringify(FONT_URL.replace(/fonts\/$/, ""))})`;
 const isEditor = (id: string) => id.includes("@excalidraw/excalidraw/dist/");
-const noCdn = (code: string) => code.replace(CDN_FALLBACK, LOCAL);
+/** Rewrites the fallback, and fails loudly if a new editor version spells it some other way. */
+export function noCdn(code: string, file = "the canvas editor"): string {
+  const out = code.replace(CDN_FALLBACK, LOCAL);
+  if (out.includes("https://esm.sh/")) throw new Error(`${file} still fetches from esm.sh: update CDN_FALLBACK in vite.config.ts`);
+  return out;
+}
 
 /** The same rewrite for Vite's dev pre-bundle, which esbuild builds. */
 const noCdnPrebundle: EsbuildPlugin = {
   name: "yoke-canvas-no-cdn",
   setup(build) {
-    build.onLoad({ filter: /@excalidraw[\\/]excalidraw[\\/]dist[\\/].*\.js$/ }, (args) => ({ contents: noCdn(readFileSync(args.path, "utf8")), loader: "js" }));
+    build.onLoad({ filter: /@excalidraw[\\/]excalidraw[\\/]dist[\\/].*\.js$/ }, (args) => ({ contents: noCdn(readFileSync(args.path, "utf8"), args.path), loader: "js" }));
   },
 };
 
@@ -49,7 +54,7 @@ function canvasFonts(): Plugin {
       });
     },
     transform(code, id) {
-      return isEditor(id) && code.includes("https://esm.sh/") ? noCdn(code) : null;
+      return isEditor(id) && code.includes("https://esm.sh/") ? noCdn(code, id) : null;
     },
     generateBundle(_, bundle) {
       for (const [name, chunk] of Object.entries(bundle)) {

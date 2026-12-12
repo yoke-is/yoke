@@ -30,7 +30,9 @@ export const adapter: CanvasAdapter = {
         Excalidraw,
         {
           excalidrawAPI: (a) => (api = a),
-          initialData: data ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files } : null,
+          initialData: data
+            ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files, scrollToContent: data.elements.length > 0 }
+            : null,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
             const key = editKey(elements, files, appState.viewBackgroundColor);

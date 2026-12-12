@@ -78,6 +78,21 @@ describe("SaveQueue", () => {
   });
 });
 
+describe("SaveQueue after a failed write", () => {
+  it("tries again on its own a few seconds later, and says when nothing is unsaved", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(q.unsaved).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(q.unsaved).toBe(false);
+  });
+});
+
 describe("hasCanvas", () => {
   it("is on epics and tasks only", () => {
     expect(hasCanvas("epic")).toBe(true);

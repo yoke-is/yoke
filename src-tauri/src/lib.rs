@@ -686,7 +686,7 @@ async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option
     .await
 }
 
-/// Save a bead's canvas scene as the host; the first save links it from the bead.
+/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
 #[tauri::command]
 async fn canvas_save(
     b: State<'_, Bridge>,
@@ -694,6 +694,7 @@ async fn canvas_save(
     bead: String,
     scene: String,
     empty: bool,
+    linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
@@ -703,6 +704,7 @@ async fn canvas_save(
             &bead,
             &scene,
             empty,
+            linked,
             &actor,
         )?)
     })
