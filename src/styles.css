@@ -117,10 +117,10 @@ input, select { font: inherit; color: inherit; }
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: 4px; touch-action: none; user-select: none; }
 .rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
-.rail-line i { position: absolute; right: 0; height: 2px; border-radius: 1px; background: #c9c6bf; transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
+.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: #c9c6bf; transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 .rail-line i.hot { background: var(--faint); }
-.rail-line i.cur { right: 50%; width: 8px !important; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
+.rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   .rail-line i { transition: none; }
 }

@@ -113,6 +113,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
   let hot: HTMLElement | null = null;
+  let hoverY = 0;
   let tops: number[] = [];
   let drag: { y0: number; moved: boolean } | null = null;
 
@@ -126,14 +127,17 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       const many = d.last > d.first;
       const dot = h("i", many ? { class: "cluster" } : {});
       dot.style.top = `${d.y}px`;
+      // A cluster's tick is as long as its longest prompt's.
       let chars = 0;
-      for (let i = d.first; i <= d.last; i++) chars += prompts[i].text.length;
-      dot.style.width = `${lineLength(chars)}px`;
+      for (let i = d.first; i <= d.last; i++) chars = Math.max(chars, prompts[i].text.length);
+      dot.style.setProperty("--len", `${lineLength(chars)}px`);
       if (many) dot.title = `${d.last - d.first + 1} prompts`;
       return dot;
     });
     line.replaceChildren(...dotEls);
     mark();
+    // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
+    if (!card.hidden) showCard(nearest(hoverY));
   };
   // On scroll only the current dot changes: nothing is measured or redrawn.
   const mark = () => {
@@ -168,6 +172,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   });
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
+    hoverY = y;
     showCard(nearest(y));
     if (!drag) return;
     drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;

@@ -109,14 +109,19 @@ describe("the rail", () => {
     expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
   });
 
-  it("draws a line per dot sized by its prompts' text, and no snippet labels", () => {
+  it("draws a tick per dot as long as its longest prompt, and no snippet labels", () => {
     prompts[0].text = "x".repeat(2000);
     prompts[1].text = "";
-    prompts[2].text = "hi";
+    prompts[2].text = "x".repeat(40);
+    prompts[3].text = "x".repeat(40);
     const rail = mount();
     const lines = rail.querySelectorAll<HTMLElement>(".rail-line i");
-    expect(lines[0].style.width).toBe("20px");
-    expect(lines[1].style.width).toBe(`${lineLength(2 + prompts[3].text.length)}px`);
+    // Prompts 0–1 share the first dot, 2–3 the second.
+    expect(lines[0].title).toBe("2 prompts");
+    expect(lines[1].title).toBe("2 prompts");
+    expect(lines[1].style.top).toBe("8px");
+    expect(lines[0].style.getPropertyValue("--len")).toBe("20px");
+    expect(lines[1].style.getPropertyValue("--len")).toBe(`${lineLength(40)}px`);
     expect(rail.querySelector(".rail-labels")).toBeNull();
   });
 
@@ -131,6 +136,17 @@ describe("the rail", () => {
     expect(rail.querySelector<HTMLElement>(".rail-line i.hot")!.style.top).toBe("200px");
     rail.dispatchEvent(new PointerEvent("pointerleave"));
     expect(rail.querySelector(".rail-line i.hot")).toBeNull();
+  });
+
+  it("keeps the darkened tick when the rail redraws under the pointer", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    pointer(r.el, "pointermove", 200);
+    r.layout();
+    const hot = r.el.querySelectorAll<HTMLElement>(".rail-line i.hot");
+    expect(hot.length).toBe(1);
+    expect(hot[0].style.top).toBe("200px");
   });
 
   it("jumps to the prompt nearest a click", () => {
