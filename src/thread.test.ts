@@ -76,6 +76,20 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+  it("makes a posted message its own answered turn that isn't the viewer's", () => {
+    const events: ChatEvent[] = [
+      { type: "sent", id: "A", at: 1, text: "hi", to: "P", label: "AD" },
+      { type: "posted", id: "X", at: 2, file: "research.md", text: "Research done." },
+      { type: "reply", id: "A", at: 3, file: "A.md", seq: null, is_final: true, text: "hello" },
+    ];
+    const [a, x] = turns(events);
+    expect(a.replies.map((r) => r.text)).toEqual(["hello"]);
+    expect(x).toMatchObject({ id: "X", text: "", posted: true, answered: true, replies: [{ text: "Research done.", isFinal: true }] });
+    expect(isMine(x, HOST)).toBe(false);
+    expect(mergePolled(events, [events[1]]).grew).toBe(true);
+    expect(mergePolled(events, events).grew).toBe(false);
+  });
+
   const sent = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: "q", to: "Y", label: "AD" });
   const reply = (id: string, at: number, is_final: boolean): ChatEvent => ({
     type: "reply", id, at, file: `${id}${is_final ? "" : `.${at}`}.md`, seq: is_final ? null : at, is_final, text: `r${at}`,

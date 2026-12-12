@@ -70,9 +70,10 @@ function time(at: number): string {
 
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
-  const target = state.projects.find((x) => x.id === t.to);
+  // A posted message has no asker: it is this project's Concierge speaking.
+  const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
   // Help's greeting is a bot line with no project, but it answers here.
-  const elsewhere = t.to !== p.id && t.bot !== "help";
+  const elsewhere = !t.posted && t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, chat.viewer);
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
@@ -88,8 +89,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       mine ? copyButton(() => t.text, "Copy message") : null,
     ),
   );
-  prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
-  f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
+  if (!t.posted) {
+    prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
+    f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
+  }
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || !target ? t.label : conciergeName(target);
