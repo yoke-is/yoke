@@ -14,6 +14,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
+pub mod replacements;
 pub mod report;
 pub mod room;
 pub mod rooms;
@@ -122,6 +123,7 @@ const GUEST_SAFE: &[&str] = &[
     "open_url",
     "get_settings",
     "set_guidelines",
+    "set_replacements",
     "set_auto_update",
     "app_version",
     "report_preview",
@@ -688,17 +690,23 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    replacements: Vec<replacements::Replacement>,
+    /// Set when `replacements.json` couldn't be read and was moved aside to this file.
+    replacements_moved: Option<String>,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            replacements: table,
+            replacements_moved: moved.map(|p| p.display().to_string()),
         })
     })
     .await
@@ -707,6 +715,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_replacements(
+    b: State<'_, Bridge>,
+    rows: Vec<replacements::Replacement>,
+) -> R<Vec<replacements::Replacement>> {
+    blocking(&b, move |b| Ok(replacements::save(b.store().dir(), rows)?)).await
 }
 
 #[tauri::command]
@@ -1152,6 +1168,7 @@ pub fn run() {
             open_url,
             get_settings,
             set_guidelines,
+            set_replacements,
             set_bot_alias,
             remove_bot_alias,
             rename_bot_alias,
