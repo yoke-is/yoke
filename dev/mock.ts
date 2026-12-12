@@ -79,10 +79,9 @@ const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
-  // ?shared: a project added before each got its own kitchen, still on Yoke's.
-  ...(params.has("shared") ? [{ id: "01SEEDSHARED", name: "DROdio", folder: "/Users/me/Projects/drodio-website", kitchen: { host: "local", name: "yoke" } }] : []),
 ];
-// `?shared`: a second project run by the same kitchen as Yoke, with nothing blocked on its board.
+// `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
+// got its own kitchen are, with nothing blocked on its board.
 const SHARED = "01SEEDSHARED";
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
