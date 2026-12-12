@@ -39,6 +39,15 @@ describe("snippet", () => {
     expect(snippet("**Done:**\n\n- yoke-7k2 `shipped`", "yoke-7k2")).toBe("Done: yoke-7k2 shipped");
   });
 
+  it("centres on the whole id, not a longer id that starts with it", () => {
+    const s = snippet(`yoke-7k2.4 ${"filler ".repeat(20)}then yoke-7k2 shipped`, "yoke-7k2");
+    expect(s).toContain("then yoke-7k2 shipped");
+  });
+
+  it("never cuts the id when no space comes before it", () => {
+    expect(snippet(`${"x".repeat(50)}/yoke-7k2 done`, "yoke-7k2")).toContain("yoke-7k2 done");
+  });
+
   it("keeps an id's underscores", () => {
     expect(snippet("**see** my_proj-a1", "my_proj-a1")).toBe("see my_proj-a1");
   });

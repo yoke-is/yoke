@@ -91,6 +91,29 @@ describe("the user's own message bubble", () => {
 });
 
 describe("jumping to a message from a card", () => {
+  it("gives up on a message that isn't drawn in time, so a later render doesn't scroll", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, jumpToMessage } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "hi", to: "p", label: "AD" }]);
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      jumpToMessage("p", "m9");
+      chatView(p as never);
+      await Promise.resolve();
+      // The message turns up only after the wait is over.
+      vi.advanceTimersByTime(5000);
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "sent", id: "m9", at: 2, text: "late", to: "p", label: "AD" }]);
+      chatView(p as never);
+      await Promise.resolve();
+      expect(into).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      into.mockRestore();
+    }
+  });
+
   it("switches to the chat, scrolls the message into view and marks it for a moment", async () => {
     const { chat } = await import("../chat");
     const { chatView, jumpToMessage } = await import("./chatView");

@@ -26,18 +26,21 @@ import { Trash2 } from "lucide";
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
 /** A message asked for from elsewhere (a card's "Mentioned in chat"): shown once its thread draws. */
-let jump: { project: string; key: string } | null = null;
+let jump: { project: string; key: string; until: number } | null = null;
 /** The message jumped to, marked until `until` across renders (each one draws the thread anew). */
 let marked: { project: string; key: string; until: number } | null = null;
 
 /** Switch to the chat and scroll to message `key` (a `data-msg`) of `project`'s thread. */
 export function jumpToMessage(project: string, key: string) {
-  jump = { project, key };
+  // A message that isn't drawn by then (gone, or its thread never loaded) is given up on,
+  // so a later render can't scroll away from where the reader is.
+  jump = { project, key, until: Date.now() + JUMP_WAIT_MS };
   setView("chat");
 }
 
-/** How long a message jumped to stays marked. */
+/** How long a message jumped to stays marked, and how long a jump waits for its message. */
 const JUMPED_MS = 2000;
+const JUMP_WAIT_MS = 3000;
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -57,12 +60,13 @@ export function chatView(p: Project): HTMLElement {
   rail.update(prompts);
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    if (jump && Date.now() > jump.until) jump = null;
     const to = jump?.project === p.id ? s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(jump.key)}"]`) : null;
     if (to) {
       to.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.atBottom = false;
-      marked = { ...jump!, until: Date.now() + JUMPED_MS };
+      marked = { project: p.id, key: jump!.key, until: Date.now() + JUMPED_MS };
       jump = null;
       setTimeout(() => s.el.querySelector(".msg.jumped")?.classList.remove("jumped"), JUMPED_MS);
     }

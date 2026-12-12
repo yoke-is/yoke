@@ -493,6 +493,21 @@ describe("a card's 'Mentioned in chat'", () => {
     expect(el.querySelector<HTMLDetailsElement>("details.chat-refs")!.open).toBe(true);
   });
 
+  it("redraws an open panel when a new chat message names the bead", async () => {
+    const mentions = [{ key: "m1", at: 1, who: "You", text: "demo-1" }];
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? beads : { bead: beads[0], comments: [] }));
+    const links = { mentions: () => [...mentions], jump: vi.fn() };
+    const el = boardView(proj, call as never, false, undefined, undefined, links);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector("details.chat-refs summary")!.textContent).toBe("Mentioned in chat (1)");
+    mentions.unshift({ key: "m2#0", at: 2, who: "AD", text: "demo-1 done" });
+    // The app's next render calls boardView again; the board keeps its first links.
+    boardView(proj, call as never, false, undefined, undefined, links);
+    expect(el.querySelector("details.chat-refs summary")!.textContent).toBe("Mentioned in chat (2)");
+  });
+
   it("isn't there when no message names the bead", async () => {
     const { el } = setup([]);
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
