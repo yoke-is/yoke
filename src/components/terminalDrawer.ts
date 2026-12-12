@@ -102,16 +102,21 @@ async function start(tab: Tab) {
   tab.fit.fit();
   if (drawer.tabs[drawer.active] === tab) tab.term.focus();
   await listenOnce();
+  const [cols, rows] = [tab.term.cols, tab.term.rows];
   try {
-    const id = await call<number>("terminal_open", { folder: tab.folder, cols: tab.term.cols, rows: tab.term.rows });
+    const id = await call<number>("terminal_open", { folder: tab.folder, cols, rows });
     if (!drawer.tabs.includes(tab)) {
+      early.delete(id);
       void call("terminal_close", { id });
       return;
     }
     tab.id = id;
     for (const e of early.get(id) ?? []) deliver(e);
     early.delete(id);
+    // Resized while the shell was starting: it gets the size it is drawn at.
+    if (tab.term.cols !== cols || tab.term.rows !== rows) void call("terminal_resize", { id, cols: tab.term.cols, rows: tab.term.rows }).catch(() => {});
   } catch (err) {
+    if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
     tab.term.write(`\x1b[2mCouldn't start your shell: ${(err as { message?: string }).message ?? String(err)}\x1b[0m\r\n`);
   }
