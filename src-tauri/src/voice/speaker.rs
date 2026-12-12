@@ -1,0 +1,370 @@
+//! Speaker verification: is this segment the owner's voice?
+//!
+//! The owner records a short sample once (Settings > Your voice). Its speaker embedding (CAM++,
+//! trained on VoxCeleb, from 3D-Speaker via sherpa-onnx's release, Apache-2.0) is kept in
+//! `voiceprint.json` in Yoke's data folder. Each closed speech segment is embedded the same way and
+//! scored by cosine similarity; the UI holds segments that score below [`MATCH_THRESHOLD`].
+//!
+//! Nothing runs until a voiceprint exists: the model is downloaded at enrollment, and loaded the
+//! first time a segment needs scoring.
+
+use super::model::{self, Pinned};
+use super::transcribe::{cached_or_build, SAMPLE_RATE};
+use serde::{Deserialize, Serialize};
+use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const RELEASE: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models";
+
+/// Published 2024-01 in sherpa-onnx's speaker-recognition release (checked 2026-12-12).
+pub const MODEL: Pinned = Pinned {
+    name: "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+    size: 29_596_979,
+    sha256: "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
+};
+
+pub const FILE: &str = "voiceprint.json";
+
+/// Cosine similarity at or above which a segment counts as the owner's. On sherpa-onnx's
+/// speaker-recognition samples (5 speakers, 12 clips of 2-8 s) the same speaker scored 0.53-0.80
+/// and different speakers -0.10-0.41; this sits in that gap.
+pub const MATCH_THRESHOLD: f32 = 0.45;
+
+/// Shorter segments embed too noisily to judge ("yes", "mm-hmm"); they pass unjudged, and the
+/// UI's short-draft rules decide them.
+pub const MIN_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize;
+
+/// Scored at most this much of a segment (its end), which bounds the work on a long segment.
+const MAX_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize * 6;
+
+/// Speech needed for a voiceprint, and the most a recording waits for it.
+pub const ENROLL_SPEECH_SAMPLES: usize = SAMPLE_RATE as usize * 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Voiceprint {
+    /// The model file the embedding came from; a print from another model is ignored.
+    pub model: String,
+    /// Unix seconds.
+    pub enrolled_at: u64,
+    pub embedding: Vec<f32>,
+}
+
+/// How a segment scored against the voiceprint.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct VoiceMatch {
+    pub score: f32,
+    pub matched: bool,
+}
+
+pub fn model_path(root: &Path) -> PathBuf {
+    root.join(MODEL.name)
+}
+
+/// Download the model into `root` unless it is already there at its pinned size and digest.
+pub fn ensure_model(root: &Path) -> Result<PathBuf, String> {
+    ensure_model_from(root, RELEASE)
+}
+
+pub(crate) fn ensure_model_from(root: &Path, base: &str) -> Result<PathBuf, String> {
+    let path = model_path(root);
+    if model::check_pinned(&path, MODEL).is_ok() {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let tmp = root.join(format!(".incomplete-speaker-{}", std::process::id()));
+    let got = model::with_retry("voice model download", || {
+        model::download(&format!("{base}/{}", MODEL.name), &tmp, MODEL, &|_, _| {})
+    });
+    if let Err(e) = got {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("failed to install the voice model: {e}"))?;
+    Ok(path)
+}
+
+pub struct Extractor {
+    inner: Mutex<SpeakerEmbeddingExtractor>,
+}
+
+impl Extractor {
+    /// The embedding of `samples` (16 kHz mono), unit length.
+    pub fn embed(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        let ex = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let stream = ex.create_stream()?;
+        stream.accept_waveform(SAMPLE_RATE as i32, samples);
+        stream.input_finished();
+        if !ex.is_ready(&stream) {
+            return None;
+        }
+        ex.compute(&stream).map(normalized)
+    }
+}
+
+static EXTRACTOR: Mutex<Option<Arc<Extractor>>> = Mutex::new(None);
+
+/// The process-wide extractor (about 30 MB), loaded on first use.
+pub fn shared_extractor(root: &Path) -> Result<Arc<Extractor>, String> {
+    cached_or_build(&EXTRACTOR, || {
+        let path = model_path(root);
+        // A malformed .onnx aborts the process inside ONNX Runtime, so check before loading.
+        model::check_pinned(&path, MODEL)?;
+        let cfg = SpeakerEmbeddingExtractorConfig {
+            model: Some(path.to_string_lossy().into_owned()),
+            num_threads: 1,
+            ..Default::default()
+        };
+        let inner = SpeakerEmbeddingExtractor::create(&cfg)
+            .ok_or("failed to load the voice model (check the model file)")?;
+        Ok(Arc::new(Extractor {
+            inner: Mutex::new(inner),
+        }))
+    })
+}
+
+fn normalized(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
+}
+
+/// The part of a segment worth scoring, or None when it is too short to judge.
+pub fn judged_part(segment: &[f32]) -> Option<&[f32]> {
+    if segment.len() < MIN_JUDGE_SAMPLES {
+        return None;
+    }
+    Some(&segment[segment.len().saturating_sub(MAX_JUDGE_SAMPLES)..])
+}
+
+pub fn verdict(score: f32) -> VoiceMatch {
+    VoiceMatch {
+        score,
+        matched: score >= MATCH_THRESHOLD,
+    }
+}
+
+/// One voiceprint from the speech segments of an enrollment recording: the mean of the
+/// embeddings of the segments long enough to judge.
+pub fn voiceprint_from(
+    segments: &[Vec<f32>],
+    embed: impl Fn(&[f32]) -> Option<Vec<f32>>,
+    enrolled_at: u64,
+) -> Result<Voiceprint, String> {
+    let speech: usize = segments.iter().map(Vec::len).sum();
+    if speech < ENROLL_SPEECH_SAMPLES {
+        return Err(format!(
+            "Yoke heard {:.0} seconds of speech and needs {}. Read the passage aloud, close to the microphone.",
+            speech as f32 / SAMPLE_RATE as f32,
+            ENROLL_SPEECH_SAMPLES / SAMPLE_RATE as usize
+        ));
+    }
+    let embeddings: Vec<Vec<f32>> = segments
+        .iter()
+        .filter_map(|s| judged_part(s))
+        .filter_map(&embed)
+        .collect();
+    let Some(dim) = embeddings.first().map(Vec::len) else {
+        return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
+    };
+    let mut mean = vec![0.0; dim];
+    for e in embeddings.iter().filter(|e| e.len() == dim) {
+        mean.iter_mut().zip(e).for_each(|(m, x)| *m += x);
+    }
+    Ok(Voiceprint {
+        model: MODEL.name.into(),
+        enrolled_at,
+        embedding: normalized(mean),
+    })
+}
+
+/// The voiceprint in `dir`, if there is one made with the current model.
+pub fn load(dir: &Path) -> Option<Voiceprint> {
+    let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
+    let vp: Voiceprint = serde_json::from_str(&text).ok()?;
+    (vp.model == MODEL.name && !vp.embedding.is_empty()).then_some(vp)
+}
+
+pub fn save(dir: &Path, vp: &Voiceprint) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(vp).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("{FILE}.tmp"));
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
+}
+
+pub fn forget(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The voiceprint the pipeline checks against. Read from disk once, then kept in step by
+/// enrollment and Forget, so a change applies to the session already listening.
+static CURRENT: Mutex<Option<Option<Arc<Voiceprint>>>> = Mutex::new(None);
+
+pub fn current(dir: &Path) -> Option<Arc<Voiceprint>> {
+    let mut slot = CURRENT.lock().unwrap_or_else(|p| p.into_inner());
+    slot.get_or_insert_with(|| load(dir).map(Arc::new)).clone()
+}
+
+pub fn set_current(vp: Option<Voiceprint>) {
+    *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(vp.map(Arc::new));
+}
+
+/// Score a closed segment against the current voiceprint: None when there is no voiceprint, the
+/// segment is too short to judge, or the model can't be used (speech then passes as before).
+pub fn check(dir: &Path, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
+    let vp = current(dir)?;
+    let part = judged_part(segment)?;
+    let ex = match shared_extractor(models) {
+        Ok(ex) => ex,
+        Err(e) => {
+            eprintln!("yoke voice: speaker check off: {e}");
+            return None;
+        }
+    };
+    let e = ex.embed(part)?;
+    Some(verdict(cosine(&e, &vp.embedding)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cosine_of_same_opposite_and_mismatched_vectors() {
+        assert!((cosine(&[1.0, 2.0], &[2.0, 4.0]) - 1.0).abs() < 1e-6);
+        assert!((cosine(&[1.0, 0.0], &[-1.0, 0.0]) + 1.0).abs() < 1e-6);
+        assert_eq!(cosine(&[1.0], &[1.0, 0.0]), 0.0);
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn the_threshold_splits_matched_from_not() {
+        assert!(verdict(MATCH_THRESHOLD).matched);
+        assert!(!verdict(MATCH_THRESHOLD - 0.01).matched);
+    }
+
+    #[test]
+    fn short_segments_are_not_judged_and_long_ones_are_trimmed_to_their_end() {
+        assert!(judged_part(&vec![0.0; MIN_JUDGE_SAMPLES - 1]).is_none());
+        let long: Vec<f32> = (0..MAX_JUDGE_SAMPLES + 10).map(|i| i as f32).collect();
+        let part = judged_part(&long).unwrap();
+        assert_eq!(part.len(), MAX_JUDGE_SAMPLES);
+        assert_eq!(part[0], 10.0);
+    }
+
+    #[test]
+    fn enrollment_needs_enough_speech_and_averages_what_it_can_judge() {
+        let fake = |s: &[f32]| Some(vec![s[0], 1.0 - s[0]]);
+        let short = vec![vec![1.0; ENROLL_SPEECH_SAMPLES - 1]];
+        assert!(voiceprint_from(&short, fake, 0)
+            .unwrap_err()
+            .contains("needs 8"));
+        let half = ENROLL_SPEECH_SAMPLES / 2;
+        // A segment too short to judge counts towards the speech but not the mean.
+        let segs = vec![vec![1.0; half], vec![0.0; half], vec![0.5; 100]];
+        let vp = voiceprint_from(&segs, fake, 7).unwrap();
+        assert_eq!(vp.model, MODEL.name);
+        assert_eq!(vp.enrolled_at, 7);
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((vp.embedding[0] - s).abs() < 1e-6 && (vp.embedding[1] - s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_saved_voiceprint_loads_and_forget_removes_it() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(load(d.path()).is_none());
+        let vp = Voiceprint {
+            model: MODEL.name.into(),
+            enrolled_at: 1,
+            embedding: vec![0.6, 0.8],
+        };
+        save(d.path(), &vp).unwrap();
+        assert_eq!(load(d.path()), Some(vp.clone()));
+        // A print from another model is ignored, not misread.
+        save(
+            d.path(),
+            &Voiceprint {
+                model: "other.onnx".into(),
+                ..vp
+            },
+        )
+        .unwrap();
+        assert!(load(d.path()).is_none());
+        forget(d.path()).unwrap();
+        assert!(!d.path().join(FILE).exists());
+        forget(d.path()).unwrap();
+    }
+
+    /// Calibration on recorded speakers: `YOKE_SPEAKER_WAVS` is a folder of 16 kHz WAVs named
+    /// `<speaker>_*.wav`, and the model is in `YOKE_MODEL_DIR` (or the app's model folder).
+    /// Prints every pair's score; fails if any same-speaker pair scores below the threshold or
+    /// any cross-speaker pair at or above it.
+    #[test]
+    #[ignore = "needs the speaker model and sample WAVs"]
+    fn threshold_separates_recorded_speakers() {
+        let root = std::env::var("YOKE_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| model::default_root());
+        let ex = shared_extractor(&root).expect("model");
+        let dir = PathBuf::from(std::env::var("YOKE_SPEAKER_WAVS").expect("YOKE_SPEAKER_WAVS"));
+        let mut items: Vec<(String, String, Vec<f32>)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+            .map(|p| {
+                let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+                let who = name.split('_').next().unwrap().to_string();
+                let s = super::super::engine::read_wav(&p).unwrap();
+                let t = std::time::Instant::now();
+                let e = ex.embed(judged_part(&s).unwrap()).unwrap();
+                eprintln!(
+                    "{name}: {:.1} s embedded in {:?}",
+                    s.len() as f32 / 16000.0,
+                    t.elapsed()
+                );
+                (who, name, e)
+            })
+            .collect();
+        items.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut bad = Vec::new();
+        for (i, a) in items.iter().enumerate() {
+            for b in &items[i + 1..] {
+                let s = cosine(&a.2, &b.2);
+                let same = a.0 == b.0;
+                eprintln!(
+                    "{:>5} {s:.3}  {} ~ {}",
+                    if same { "same" } else { "diff" },
+                    a.1,
+                    b.1
+                );
+                if same != verdict(s).matched {
+                    bad.push(format!("{} ~ {} = {s:.3}", a.1, b.1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "misjudged: {bad:?}");
+    }
+}
