@@ -230,6 +230,8 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
       if (transient) misses = 0;
     } catch (e) {
       if (transient && ++misses < MAX_MISSES) return;
+      // Told it ended, so it must end: stop a backend session that may still be running.
+      if (transient && mine === gen && signinOwner === me) void call("account_signin_cancel").catch(() => {});
       s = { state: "failed", provider: backend, message: (e as UiError).message };
     }
     if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);

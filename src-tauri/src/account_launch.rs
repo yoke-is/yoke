@@ -378,6 +378,8 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
             continue;
         }
         // A kitchen whose shim can't be rewritten keeps its record, so a later try still sees it.
+        // A `bin/claude` someone else wrote is never Yoke's to change, so its record stays and
+        // each removal reports it, until that file is gone.
         match write_shim(Path::new(instance), &pruned) {
             Ok(()) => *cooks = pruned,
             Err(e) => first = first.and(Err(e)),
