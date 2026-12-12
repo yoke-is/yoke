@@ -33,6 +33,17 @@ pub fn base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
 }
 
+/// Yoke's own relays: production and staging.
+const KNOWN_RELAYS: [&str; 2] = ["https://yoke.is", DEFAULT_RELAY];
+
+/// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
+/// one this app is configured with (`base`).
+pub fn trusted(relay: &str, base: &str) -> bool {
+    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
+    let relay = norm(relay);
+    relay == norm(base) || KNOWN_RELAYS.contains(&relay.as_str())
+}
+
 /// Whether the relay answers at all, so room controls show only when they can work: any
 /// HTTP status counts; a name that doesn't resolve, a refused connection or a timeout doesn't.
 pub fn answers(base: &str) -> bool {
@@ -65,7 +76,7 @@ fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, 
                 Err(format!("the relay answered 404 {code}"))
             }
         }
-        Err(e) => Err(why(e)),
+        Err(e) => Err(identity(e)),
     }
 }
 
@@ -76,34 +87,69 @@ fn why(e: ureq::Error) -> String {
     }
 }
 
-/// A new room on the relay: its id and the host token.
-pub fn create(base: &str) -> Result<(String, String), String> {
+/// Where a Clerk access token comes from: the signed-in session, or a stand-in in tests.
+pub type Token = std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
+/// The signed-in person's access token, refreshed when it is about to expire.
+pub fn clerk_token() -> Token {
+    std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()))
+}
+
+fn bearer(token: &Token) -> Result<String, String> {
+    Ok(format!("Bearer {}", token()?))
+}
+
+/// The relay's word on an identity problem, for a 401 or 403; anything else as `why`.
+fn identity(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(401, _) => {
+            "The relay didn't accept your sign-in. Sign out and sign in again.".into()
+        }
+        ureq::Error::Status(403, r) => {
+            match r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string)).as_deref() {
+                Some("not_member") => "You aren't a member of this organization in Yoke's sign-in. Ask its admin to add you.".into(),
+                Some("host_only") => "Only the person who opened this room can do that.".into(),
+                other => format!("the relay refused this ({})", other.unwrap_or("403")),
+            }
+        }
+        ureq::Error::Status(503, _) => {
+            "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
+        }
+        e => why(e),
+    }
+}
+
+/// A new room on the relay for the Clerk organization `org`: its id. The caller becomes its host.
+pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Made {
         room: String,
-        host_token: String,
     }
     let made: Made = agent()
         .post(&format!("{base}/api/rooms"))
-        .send_json(serde_json::json!({}))
-        .map_err(why)?
+        .set("Authorization", &bearer(token)?)
+        .send_json(serde_json::json!({ "org": org }))
+        .map_err(identity)?
         .into_json()
         .map_err(|e| e.to_string())?;
-    Ok((made.room, made.host_token))
+    Ok(made.room)
 }
 
-/// The host-only routes of one room.
+/// The host-only routes of one room, signed with the host's Clerk access token.
 pub struct Api {
     url: String,
-    token: String,
+    token: Token,
 }
 
 impl Api {
     pub fn new(room: &Room) -> Api {
+        Api::with_token(room, clerk_token())
+    }
+
+    pub fn with_token(room: &Room, token: Token) -> Api {
         Api {
             url: format!("{}/api/rooms/{}", room.relay, room.room),
-            token: format!("Bearer {}", room.host_token),
+            token,
         }
     }
 
@@ -111,9 +157,9 @@ impl Api {
     pub fn invite(&self) -> Result<(String, String), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
-            .set("Authorization", &self.token)
+            .set("Authorization", &bearer(&self.token)?)
             .send_json(serde_json::json!({}))
-            .map_err(why)?
+            .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
         match (r["id"].as_str(), r["secret"].as_str()) {
@@ -127,7 +173,7 @@ impl Api {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
-                .set("Authorization", &self.token)
+                .set("Authorization", &bearer(&self.token)?)
                 .call(),
             &["no_invite", "no_room"],
         )
@@ -143,28 +189,31 @@ impl Members for Api {
         }
         let r = agent()
             .get(&format!("{}/members", self.url))
-            .set("Authorization", &self.token)
+            .set("Authorization", &bearer(&self.token)?)
             .call();
         if let Err(ureq::Error::Status(404, _)) = r {
             gone(r, &["no_room"])?;
             return Err(crate::room::ROOM_GONE.into());
         }
-        let r: List = r.map_err(why)?.into_json().map_err(|e| e.to_string())?;
+        let r: List = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
         agent()
             .post(&format!("{}/members/{member}/admit", self.url))
-            .set("Authorization", &self.token)
+            .set("Authorization", &bearer(&self.token)?)
             .call()
-            .map_err(why)
+            .map_err(identity)
             .map(drop)
     }
     fn revoke(&self, member: &str) -> Result<(), String> {
         gone(
             agent()
                 .delete(&format!("{}/members/{member}", self.url))
-                .set("Authorization", &self.token)
+                .set("Authorization", &bearer(&self.token)?)
                 .call(),
             &["no_member", "no_room"],
         )
@@ -228,11 +277,14 @@ impl Outgoing {
 /// send what arrives on `outbox` (frames the host's own actions produced).
 /// Frames not yet sent wait for the next connection. `changed` is called when
 /// a guest frame changed the room or the thread, or the room went on or offline.
+/// Each connection authenticates with a fresh `token`, so one closed for an
+/// expired token (4002) comes back signed in again.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     room: &Mutex<HostRoom>,
     sous: &dyn Sous,
     members: &dyn Members,
+    token: &Token,
     url: &str,
     outbox: &Receiver<Frame>,
     stop: &AtomicBool,
@@ -243,7 +295,7 @@ pub fn run(
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(
-            room, sous, members, url, outbox, stop, online, changed, &mut out,
+            room, sous, members, token, url, outbox, stop, online, changed, &mut out,
         );
         out.reconnect();
         if let Err(e) = r {
@@ -309,6 +361,7 @@ fn session(
     room: &Mutex<HostRoom>,
     sous: &dyn Sous,
     members: &dyn Members,
+    token: &Token,
     url: &str,
     outbox: &Receiver<Frame>,
     stop: &AtomicBool,
@@ -317,11 +370,15 @@ fn session(
     out: &mut Outgoing,
 ) -> (bool, Result<(), String>) {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let token = match token() {
+        Ok(t) => t,
+        Err(e) => return (false, Err(format!("not signed in: {e}"))),
+    };
     let mut ws = match connect(url) {
         Ok(ws) => ws,
         Err(e) => return (false, Err(e)),
     };
-    let auth = lock().auth();
+    let auth = lock().auth(&token);
     if let Err(e) = ws.send(Message::text(auth)) {
         return (false, Err(e.to_string()));
     }
@@ -409,16 +466,7 @@ fn session(
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
                     Message::Pong(_) => out.pong(),
-                    Message::Close(_) => {
-                        return end(
-                            greeted,
-                            if greeted {
-                                Ok(())
-                            } else {
-                                Err("the relay refused the room's token".into())
-                            },
-                        )
-                    }
+                    Message::Close(c) => return end(greeted, closed(greeted, c.as_ref())),
                     _ => {}
                 }
             }
@@ -442,6 +490,19 @@ fn session(
     }
 }
 
+/// Why the relay closed a socket, in words for the log. Each case reconnects;
+/// 4002 (token expired) does so with a fresh token.
+fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Result<(), String> {
+    match c.map(|c| u16::from(c.code)) {
+        Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
+        Some(4004) => Err("the relay says you're no longer in the room's organization".into()),
+        Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
+        Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
+        _ if greeted => Ok(()),
+        _ => Err("the relay closed the connection before saying hello".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +510,24 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn only_yokes_relays_and_the_configured_one_are_trusted() {
+        let base = "http://127.0.0.1:8787";
+        for (relay, ok) in [
+            ("https://yoke.is", true),
+            ("HTTPS://YOKE.IS/", true),
+            ("https://relay-staging.yoke.is", true),
+            ("http://127.0.0.1:8787/", true),
+            ("https://yoke.is.evil.example", false),
+            ("https://evil.example/yoke.is", false),
+            ("https://evilyoke.is", false),
+            ("http://yoke.is", false),
+            ("http://127.0.0.1:9999", false),
+        ] {
+            assert_eq!(trusted(relay, base), ok, "{relay}");
+        }
+    }
 
     #[test]
     fn answers_means_any_http_reply_and_nothing_else() {
@@ -475,9 +554,16 @@ mod tests {
         );
     }
 
+    /// A token source that hands out `host-1`, `host-2`, ... one per call.
+    fn tokens() -> Token {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        std::sync::Arc::new(move || Ok(format!("host-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
+    }
+
     /// A relay stand-in on a local socket: checks the auth frame, then plays `frames`.
     fn serve(
         l: &TcpListener,
+        expect_token: &str,
         expect_since: u64,
         frames: &[Frame],
         acks_wanted: usize,
@@ -492,7 +578,7 @@ mod tests {
                 auth["token"].as_str(),
                 auth["since"].as_u64()
             ),
-            (Some("auth"), Some("host-secret"), Some(expect_since))
+            (Some("auth"), Some(expect_token), Some(expect_since))
         );
         let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
         ws.send(Message::text(hello.to_string())).unwrap();
@@ -531,6 +617,12 @@ mod tests {
             "a wrong path"
         );
         assert!(gone(r(500, "{}"), &["no_member"]).is_err());
+        // Identity problems read as sign-in messages, not a bare status.
+        let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
+        assert!(said(403, r#"{"error":"not_member"}"#).contains("organization"));
+        assert!(said(403, r#"{"error":"host_only"}"#).contains("opened this room"));
+        assert!(said(401, "{}").contains("sign in again"));
+        assert!(said(503, "{}").contains("sign-in service"));
         assert_eq!(
             gone(
                 Ok(ureq::Response::new(204, "No Content", "").unwrap()),
@@ -590,11 +682,21 @@ mod tests {
                 let mut ws = tungstenite::accept(tcp).unwrap();
                 ws.read().unwrap();
                 drop(ws);
-                let got = serve(&l, 0, &[], 1);
+                let got = serve(&l, "host-2", 0, &[], 1);
                 stop.store(true, Ordering::Relaxed);
                 got
             });
-            run(&room, &sous, &sam(), &url, &rx, &stop, &online, &|| {});
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
             relay.join().unwrap()
         });
         assert!(got
@@ -659,19 +761,30 @@ mod tests {
             let relay = s.spawn(|| {
                 // The first socket drops after two messages; the second one replays
                 // the whole backlog, as a relay ignoring `since` would.
-                let first = serve(&l, 0, &frames[..2], 2);
-                // Acks never confirmed by a pong are sent again, then the new one.
-                let second = serve(&l, 2, &frames, 3);
+                let first = serve(&l, "host-1", 0, &frames[..2], 2);
+                // Acks never confirmed by a pong are sent again, then the new one. The
+                // new connection signs in with a fresh token, as after a 4002 close.
+                let second = serve(&l, "host-2", 2, &frames, 3);
                 stop.store(true, Ordering::Relaxed);
                 (first, second)
             });
             // What the window would see at each change: members listed, last frame handled.
-            run(&room, &sous, &listed, &url, &rx, &stop, &online, &|| {
-                seen.lock().unwrap().push(
-                    room.try_lock()
-                        .map_or((usize::MAX, 0), |h| (h.room.members.len(), h.room.last_seq)),
-                )
-            });
+            run(
+                &room,
+                &sous,
+                &listed,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    seen.lock().unwrap().push(
+                        room.try_lock()
+                            .map_or((usize::MAX, 0), |h| (h.room.members.len(), h.room.last_seq)),
+                    )
+                },
+            );
             relay.join().unwrap()
         });
         let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
