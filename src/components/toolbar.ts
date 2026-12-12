@@ -6,7 +6,7 @@ import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { BotPlus, Kanban, MessageSquare, UserPlus } from "lucide";
+import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
 /** Shared by chat and board: the Concierge's mark + project, the Chat | Board icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -20,7 +20,7 @@ export function toolbar(): HTMLElement {
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   for (const v of ["chat", "board"] as View[]) {
     const b = withContext(
-      iconButton(v === "chat" ? MessageSquare : Kanban, v === "chat" ? "Chat" : "Board", () => setView(v), ""),
+      iconButton(v === "chat" ? MessageSquare : SquareKanban, v === "chat" ? "Chat" : "Board", () => setView(v), ""),
       controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : "Show this project's task board", p),
     );
     b.setAttribute("aria-pressed", String(state.view === v));

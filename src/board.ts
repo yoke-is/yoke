@@ -1,8 +1,10 @@
-// The board view: epics row across the top, Backlog · Blocked · In progress ·
-// Done below, read-only card detail. Owns its polling; main.ts mounts it.
+// The board view: epics down the left, Backlog · Blocked · In progress · Done
+// to their right, read-only card detail. Owns its polling; main.ts mounts it.
 import "./board.css";
+import { Layers } from "lucide";
 import {
   COLUMNS,
+  STATUS_COLOR,
   blockedWhy,
   buildBoard,
   columnOf,
@@ -13,6 +15,7 @@ import {
   type BeadDetail,
   type EpicSummary,
 } from "./boardLogic";
+import { icon } from "./components/icons";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 
@@ -130,12 +133,13 @@ class Board {
   }
 
   render() {
-    const scroll = [...this.el.querySelectorAll<HTMLElement>(".lane-cards")].map((l) => l.scrollTop);
+    const scrollers = () => this.el.querySelectorAll<HTMLElement>(".epics, .lane-cards");
+    const scroll = [...scrollers()].map((l) => l.scrollTop);
     const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
     const active = document.activeElement;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     this.el.replaceChildren(...this.body());
-    this.el.querySelectorAll<HTMLElement>(".lane-cards").forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
+    scrollers().forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer) {
       drawer.scrollTop = drawerScroll;
@@ -152,28 +156,34 @@ class Board {
     const model = buildBoard(this.beads, this.filter);
     this.filter = model.filter;
     const nodes: Node[] = [];
-    if (model.epics.length) nodes.push(h("div", { class: "epics" }, ...model.epics.map((e) => this.epicCard(e))));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
     nodes.push(
       h(
         "div",
-        { class: "lanes" },
-        ...COLUMNS.map(({ key, title }) => {
-          const all = model.columns[key];
-          const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
-          return h(
-            "section",
-            { class: `lane lane-${key}`, "aria-label": title },
-            h("h3", {}, title, h("span", {}, String(all.length))),
-            h(
-              "div",
-              { class: "lane-cards" },
-              ...shown.map((b) => this.card(b, byId)),
-              all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
-              all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
-            ),
-          );
-        }),
+        { class: "board-main" },
+        model.epics.length
+          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e)))
+          : null,
+        h(
+          "div",
+          { class: "lanes" },
+          ...COLUMNS.map(({ key, title }) => {
+            const all = model.columns[key];
+            const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
+            return h(
+              "section",
+              { class: `lane lane-${key}`, "aria-label": title },
+              h("h3", {}, title, h("span", {}, String(all.length))),
+              h(
+                "div",
+                { class: "lane-cards" },
+                ...shown.map((b) => this.card(b, byId)),
+                all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
+                all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+              ),
+            );
+          }),
+        ),
       ),
     );
     if (this.beads.length === 0) {
@@ -194,8 +204,19 @@ class Board {
         title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
+      h("p", { class: "kind" }, icon(Layers, 12), "Epic"),
       h("p", { class: "t" }, s.epic.title),
-      h("div", { class: "p", "aria-hidden": "true" }, ...s.segments.map((seg) => h("i", { class: seg }))),
+      h(
+        "div",
+        { class: "strip", "aria-hidden": "true" },
+        ...s.strip.map((g) =>
+          h(
+            "span",
+            { class: `g g-${g.column}`, style: `flex-grow: ${Math.max(g.bars, 1)}` },
+            ...(g.bars ? Array.from({ length: g.bars }, () => h("i", { style: `background: ${STATUS_COLOR[g.column]}` })) : [h("i", { class: "empty" })]),
+          ),
+        ),
+      ),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
     );
     b.addEventListener("click", () => {
@@ -206,7 +227,6 @@ class Board {
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
-    const live = b.status === "in_progress";
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
@@ -214,8 +234,10 @@ class Board {
       "button",
       {
         type: "button",
-        class: `card${live && !blocked ? " in-progress" : ""}`,
+        class: "card",
         "data-bead": b.id,
+        "data-bead-id": b.id,
+        "data-status": column,
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("p", { class: "t" }, b.title || b.id),
@@ -223,7 +245,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: `chip${live ? " is-progress" : ""}` }, b.id),
+        h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
         b.assignee ? h("span", {}, b.assignee) : null,
       ),
     );
