@@ -222,6 +222,9 @@ pub struct Joined {
     /// The host's id, as the relay stamps the `from` of its frames (from `hello`).
     #[serde(default)]
     host: Option<String>,
+    /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
+    #[serde(default, rename = "token", skip_serializing)]
+    legacy_token: Option<serde_json::Value>,
 }
 
 /// What the window shows about the room.
@@ -280,6 +283,13 @@ impl GuestRoom {
         token: &crate::relay::Token,
     ) -> Result<GuestRoom, String> {
         let i = parse_link(link, default_relay)?;
+        // The redeem and every socket carry the person's Clerk token: only to a relay Yoke trusts.
+        if !crate::relay::trusted(&i.relay, default_relay) {
+            return Err(format!(
+                "This invite points at a relay Yoke doesn't know ({}), so Yoke won't send your sign-in there. Ask the host for a link from Yoke.",
+                i.relay
+            ));
+        }
         let clean = crate::chat::display_name(name);
         if clean.is_empty() {
             return Err("Pick a name the host will see.".into());
@@ -299,6 +309,7 @@ impl GuestRoom {
             agents: None,
             outbox: Vec::new(),
             host: None,
+            legacy_token: None,
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -307,6 +318,12 @@ impl GuestRoom {
     }
 
     fn open(dir: &Path, j: Joined) -> io::Result<GuestRoom> {
+        if j.legacy_token.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "joined before Yoke sign-in; ask the host for a new link",
+            ));
+        }
         let key = RoomKey::decode(&j.key)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
         Ok(GuestRoom {
@@ -985,7 +1002,7 @@ mod tests {
             &d.join("guest"),
             &link,
             "Sam",
-            "https://unused.test",
+            "https://relay.test",
             &FakeRelay,
             &tokens(),
         )
@@ -1556,6 +1573,63 @@ mod tests {
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
+    }
+
+    #[test]
+    fn a_link_to_a_relay_yoke_doesnt_know_never_gets_the_sign_in() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(&d.path().join("host"));
+        h.room.room = ROOM.into();
+        h.room.relay = "https://evil.example".into();
+        let link = invite_link(&h.room, "inv-secret");
+        struct NoRedeem;
+        impl Redeem for NoRedeem {
+            fn redeem(&self, _: &Invite, _: &str, _: &str) -> Result<(String, String), String> {
+                panic!("redeemed at an unknown relay")
+            }
+        }
+        let asked = Arc::new(AtomicBool::new(false));
+        let a = Arc::clone(&asked);
+        let token: crate::relay::Token = Arc::new(move || {
+            a.store(true, Ordering::SeqCst);
+            Ok("secret".into())
+        });
+        let err = GuestRoom::join(
+            &d.path().join("guest"),
+            &link,
+            "Sam",
+            "https://relay-staging.yoke.is",
+            &NoRedeem,
+            &token,
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("evil.example"), "{err}");
+        assert!(!asked.load(Ordering::SeqCst), "no token was fetched");
+        assert!(crate::relay::trusted("https://yoke.is/", "https://x.test"));
+        assert!(crate::relay::trusted(
+            "http://127.0.0.1:8787",
+            "http://127.0.0.1:8787"
+        ));
+        assert!(!crate::relay::trusted(
+            "https://yoke.is.evil.example",
+            "https://x.test"
+        ));
+    }
+
+    #[test]
+    fn a_room_joined_before_sign_in_is_not_reconnected() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let dir = d.path().join("guest");
+        let mut old: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert!(old.get("token").is_none(), "no token is saved now");
+        drop(g);
+        old["token"] = "old-guest-token".into();
+        std::fs::write(dir.join(FILE), old.to_string()).unwrap();
+        let err = GuestRoom::load(&dir).err().unwrap().to_string();
+        assert!(err.contains("before Yoke sign-in"), "{err}");
     }
 
     #[test]
