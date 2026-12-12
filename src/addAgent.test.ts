@@ -142,6 +142,10 @@ describe("Add agent's account picker", () => {
       acc("ok", "claude", { meter: meter([40, 2000]) }),
     ];
     expect(preselect(accountChoices(known, "claude", now), known, now)).toBe("ok");
+    // The first choice is always this Mac's login, built from its own entry; a tie keeps it.
+    expect(accountChoices(known, "claude", now)[0]).toEqual({ id: "claude-default", text: "claude-default · 60% used", disabled: null });
+    const tie = [acc("claude-default", "claude", { meter: meter([40, 2000]) }), acc("same", "claude", { meter: meter([40, 2000]) })];
+    expect(preselect(accountChoices(tie, "claude", now), tie, now)).toBe("claude-default");
     // This Mac's login unknown: stay on it rather than move to a known, busy account.
     const busy = [acc("claude-default", "claude"), acc("busy", "claude", { meter: meter([95, 2000]) })];
     expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");

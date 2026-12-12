@@ -224,10 +224,14 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Overwrite a token's bytes before it is dropped.
+/// Overwrite a token's bytes before it is dropped; volatile, so the writes aren't optimized away.
 fn wipe(token: &mut String) {
-    // SAFETY: zero bytes are valid UTF-8.
-    unsafe { token.as_bytes_mut().fill(0) };
+    // SAFETY: zero bytes are valid UTF-8, and each write stays inside the string's bytes.
+    unsafe {
+        for b in token.as_bytes_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
     token.clear();
 }
 
@@ -481,6 +485,8 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
                 .collect::<String>()
                 .contains("Storethistoken")
         {
+            wipe(&mut screen);
+            s.out.lock().unwrap_or_else(|e| e.into_inner()).fill(0);
             return Ok(fail(
                 s,
                 "Claude printed a token Yoke couldn't read. Start the sign-in again; if it happens again, update Claude Code.",
@@ -621,6 +627,20 @@ pub fn cancel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_cli_that_already_ended_signals_nothing_and_can_repeat() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .unwrap();
+        while child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop_child(&mut child);
+        stop_child(&mut child);
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
 
     #[test]
     fn screen_text_drops_escapes_and_keeps_spacing() {

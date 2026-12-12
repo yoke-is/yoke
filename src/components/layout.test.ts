@@ -405,12 +405,49 @@ describe("toolbar", () => {
       withText(d, "ClClaudeWorks in this project")!.click();
       withText(d, "Sign in to another Claude account…")!.click();
       await flush();
+      const first = d.querySelector(".signin")!;
       withText(d, "CxCodexWorks in this project")!.click();
+      expect(first.isConnected).toBe(false);
       withText(d, "Sign in to another ChatGPT account…")!.click();
       await flush();
+      const polls = call.mock.calls.filter(([c]) => c === "account_signin_poll").length;
       vi.advanceTimersByTime(1000);
       await flush();
+      // The newer picker polled; the older one noticed it was gone and left the session alone.
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_poll").length).toBe(polls + 1);
       expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel")).toEqual([]);
+      d.remove();
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
+  });
+
+  it("ends a sign-in whose polls keep failing, and one whose dialog closed while it started", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      signinNext = new Error("Yoke lost track of the sign-in");
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
+      start.click();
+      await flush();
+      for (let i = 0; i < 4; i++) {
+        vi.advanceTimersByTime(1000);
+        await flush();
+      }
+      expect(d.querySelector(".signin")!.textContent).toBe("Starting the Claude sign-in…Cancel");
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toContain("Yoke lost track of the sign-in"));
+      expect(start.disabled).toBe(false);
+
+      signinNext = { state: "starting", provider: "claude" };
+      start.click();
+      d.remove();
+      await flush();
+      await flush();
+      expect(call).toHaveBeenCalledWith("account_signin_cancel");
     } finally {
       vi.useRealTimers();
       signinNext = { state: "idle" };
