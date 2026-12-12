@@ -66,8 +66,8 @@ export interface VoiceView {
   /** Words still being spoken, shown under the draft (not editable, not sent) until the pause
    *  commits them to the draft. */
   interim: string;
-  /** The draft was handed back by a failed send: a pause won't send it, only Send or more
-   *  speech will. */
+  /** A pause won't send this draft, because a send failed and handed it back or the user was
+   *  away a long time; only Send or more speech will. */
   pauseWontSend: boolean;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
@@ -538,7 +538,8 @@ export class VoiceController {
           this.log("send-command");
           this.command = { cut: this.s.draft.length - command.length, at: now };
         } else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
-        // Words handed back by a failed send wait for Send unless speech has added to them since.
+        // Words handed back by a failed send, or left from before a long absence, wait for Send
+        // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
