@@ -29,8 +29,8 @@ export type VoiceEvent =
   | { type: "error"; message: string }
   /** The screen locked or the Mac is going to sleep; focus coming back resumes. */
   | { type: "paused"; reason: "lock" | "sleep" }
-  /** The Mac woke or unlocked: Speak resumes if Yoke's window is still in front. */
-  | { type: "resumed" };
+  /** The Mac woke or unlocked: Speak resumes if Yoke's window is in front and nothing's locked. */
+  | { type: "resumed"; reason: "wake" | "unlock" };
 
 export interface VoiceError {
   kind: string;

@@ -1098,9 +1098,9 @@ describe("Speak in the background", () => {
     expect(c.view().listening).toBe(true);
   });
 
-  it.each(["lock", "sleep"] as const)("closes the mic on a screen %s until focus returns", async (reason) => {
+  it("closes the mic on sleep until focus returns", async () => {
     const { c, fb } = await setup("speak");
-    fb.emit({ type: "paused", reason });
+    fb.emit({ type: "paused", reason: "sleep" });
     await flush();
     expect(fb.calls.at(-1)).toBe("stop");
     expect(c.view().listening).toBe(false);
@@ -1109,32 +1109,49 @@ describe("Speak in the background", () => {
     expect(starts(fb.calls)).toBe(2);
   });
 
+  it("closes the mic on a screen lock until the unlock, whatever focus or a wake say", async () => {
+    const { c, fb } = await setup("speak", { inFront: () => true });
+    fb.emit({ type: "paused", reason: "lock" });
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    c.setBackground(false);
+    fb.emit({ type: "resumed", reason: "wake" });
+    await flush();
+    expect(c.view().listening).toBe(false);
+    expect(starts(fb.calls)).toBe(1);
+    fb.emit({ type: "resumed", reason: "unlock" });
+    await flush();
+    expect(c.view().listening).toBe(true);
+  });
+
   it("resumes after a sleep without a lock once the Mac wakes with Yoke still in front", async () => {
     let front = true;
     const { c, fb } = await setup("speak", { inFront: () => front });
     fb.emit({ type: "paused", reason: "sleep" });
     await flush();
     expect(c.view().listening).toBe(false);
-    fb.emit({ type: "resumed" });
+    fb.emit({ type: "resumed", reason: "wake" });
     await flush();
     expect(c.view().listening).toBe(true);
-    // Waking to the lock screen: Yoke isn't in front, so the mic stays closed.
-    fb.emit({ type: "paused", reason: "lock" });
+    // Woken with another app in front: still paused.
+    fb.emit({ type: "paused", reason: "sleep" });
     front = false;
-    fb.emit({ type: "resumed" });
+    fb.emit({ type: "resumed", reason: "wake" });
     await flush();
     expect(c.view().listening).toBe(false);
   });
 
-  it("holds the countdown while away, then waits the full time again once back", async () => {
+  it("holds the countdown while away, hidden, then waits the full time again once back", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship the build tonight." });
     fb.emit({ type: "speech-end" });
     expect(c.view().countdown).not.toBeNull();
     c.setBackground(true);
     await flush();
+    expect(c.view().countdown).toBeNull();
     fb.emit({ type: "final", text: "Ship the build tonight." });
-    advance(60_000);
+    expect(c.view().countdown).toBeNull();
+    advance(20_000);
     expect(sent).toEqual([]);
     c.setBackground(false);
     await flush();
@@ -1142,6 +1159,22 @@ describe("Speak in the background", () => {
     expect(sent).toEqual([]);
     advance(15_000);
     expect(sent).toEqual(["Ship the build tonight."]);
+  });
+
+  it("after a long absence, drops a held countdown or send-it and leaves the draft for Send", async () => {
+    for (const text of ["Ship the build tonight.", "Ship the memo today. Send it."]) {
+      const { c, fb, sent, advance, jump } = await setup("speak");
+      fb.emit({ type: "partial", text });
+      fb.emit({ type: "speech-end" });
+      c.setBackground(true);
+      await flush();
+      jump(8 * 3_600_000);
+      c.setBackground(false);
+      await flush();
+      advance(60_000);
+      expect(sent).toEqual([]);
+      expect(c.view().draft).toBe(text);
+    }
   });
 
   it("holds a spoken send-it while away, said before leaving or in the last words", async () => {
