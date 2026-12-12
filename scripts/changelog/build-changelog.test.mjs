@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { beadIds, callApi, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, sync, SYSTEM } from "./build-changelog.mjs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -169,39 +172,82 @@ describe("sync", () => {
   });
 });
 
-describe("callApi", () => {
-  const ok = () => new Response(JSON.stringify({ content: [{ type: "text", text: "[]" }] }), { status: 200 });
-  it("retries a rate limit as long as Retry-After asks, and a dropped connection, then gives up after 3 tries", async () => {
-    const waits = [];
-    const replies = [new Response("busy", { status: 429, headers: { "retry-after": "7" } }), "drop", ok()];
-    const f = async () => { const r = replies.shift(); if (r === "drop") throw new TypeError("fetch failed"); return r; };
-    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
-    expect(waits).toEqual([7000, 30000]);
-    const always = async () => new Response("down", { status: 503 });
-    await expect(callApi([c()], { fetch: always, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 503");
+// Each case starts node processes, up to six, which can pass 5 s on a busy machine.
+describe("callCli", { timeout: 30_000 }, () => {
+  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, the auth variables it was given and
+  // its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
+  // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers.
+  const fake = () => {
+    const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
+    const bin = join(dir, "claude");
+    writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("node:fs");
+const mode = process.env.FAKE_MODE;
+const env = {};
+for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) env[k] = process.env[k] ?? null;
+const count = ${JSON.stringify(join(dir, "count"))};
+const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
+fs.writeFileSync(count, String(n + 1));
+if (mode === "auth") { process.stdout.write(JSON.stringify({ is_error: true, result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1); }
+if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 529 Overloaded"); process.exit(1); }
+if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
+if (mode === "limit") { process.stdout.write(JSON.stringify({ is_error: true, result: process.env.FAKE_SAYS })); process.exit(0); }
+if (mode === "garbled") { process.stdout.write("not json"); process.exit(0); }
+process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
+`);
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+  const withEnv = async (vars, fn) => {
+    const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, vars);
+    try {
+      return await fn();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  };
+  const noWait = async () => {};
+
+  it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", async () => {
+    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+    const out = JSON.parse(await withEnv(vars, () => callCli([c()], { wait: noWait })));
+    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
+    expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
   });
-  it("retries a timeout and a dropped connection, and gives up after 3 tries", async () => {
+  it("runs with no tools, settings or MCP servers", async () => {
+    const { args } = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: noWait })));
+    const after = (flag) => args[args.indexOf(flag) + 1];
+    expect(after("--tools")).toBe("");
+    expect(after("--setting-sources")).toBe("");
+    expect(after("--mcp-config")).toBe('{"mcpServers":{}}');
+    expect(args).toContain("--strict-mcp-config");
+  });
+  it("tries a failed call 3 times, waiting longer each time", async () => {
     const waits = [];
-    const errs = [new DOMException("", "TimeoutError"), new TypeError("fetch failed")];
-    const f = async () => { if (errs.length) throw errs.shift(); return ok(); };
-    expect(await callApi([c()], { fetch: f, wait: async (ms) => waits.push(ms), key: "k" })).toBe("[]");
+    const out = JSON.parse(await withEnv({ FAKE_MODE: "flaky", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: async (ms) => waits.push(ms) })));
+    expect(out.calls).toBe(3);
     expect(waits).toEqual([15000, 30000]);
-    let calls = 0;
-    const never = async () => { calls++; throw new TypeError("fetch failed"); };
-    await expect(callApi([c()], { fetch: never, wait: async () => {}, key: "k" })).rejects.toThrow("fetch failed");
-    expect(calls).toBe(3);
   });
-  it("does not retry a fault of its own", async () => {
-    let calls = 0;
-    const f = async () => { calls++; throw new RangeError("bug"); };
-    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("bug");
-    expect(calls).toBe(1);
+  it("gives up after 3 tries, saying what the CLI said", async () => {
+    for (const [mode, said] of [["fail", "claude: exit 1: API Error: 529 Overloaded"], ["is_error", "claude: API Error: 500 Internal server error"], ["garbled", "claude: output isn't JSON: not json"]]) {
+      const waits = [];
+      await withEnv({ FAKE_MODE: mode, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(said));
+      expect(waits, mode).toEqual([15000, 30000]);
+    }
   });
-  it("does not retry a refused request", async () => {
-    let calls = 0;
-    const f = async () => { calls++; return new Response("bad", { status: 400 }); };
-    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 400");
-    expect(calls).toBe(1);
+  it("doesn't retry a usage limit, which resets in hours", async () => {
+    for (const says of ["Claude AI usage limit reached|1765600000", "You've hit your limit · resets 3pm (America/Los_Angeles)"]) {
+      const waits = [];
+      await withEnv({ FAKE_MODE: "limit", FAKE_SAYS: says, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(says));
+      expect(waits, says).toEqual([]);
+    }
+  });
+  it("doesn't retry a rejected token, and quotes the CLI's reason", async () => {
+    const waits = [];
+    await withEnv({ FAKE_MODE: "auth", CLAUDE_BIN: fake() }, () =>
+      expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow("claude: exit 1: Failed to authenticate. API Error: 401 OAuth access token is invalid."));
+    expect(waits).toEqual([]);
   });
 });
 

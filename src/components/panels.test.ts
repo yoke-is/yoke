@@ -209,7 +209,7 @@ describe("agents panel", () => {
     let mark = toolbar().querySelector(".concierge-mark")!;
     expect(toolbar().querySelector("img")).toBeNull();
     expect(mark.classList.contains("idle")).toBe(true);
-    expect(mark.querySelector(".kind svg")).not.toBeNull();
+    expect(mark.querySelector(".kind .mono")!.textContent).toBe("Cl");
     expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
     status.agents[0].state = "busy";
     mark = toolbar().querySelector(".concierge-mark")!;

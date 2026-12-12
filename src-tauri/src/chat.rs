@@ -3,7 +3,7 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{KitchenBridge, Outgoing, Reply, Result};
+use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -97,6 +97,9 @@ pub enum Event {
         text: String,
         to: String,
         label: String,
+        /// Set when the message went to this cook in `to`'s kitchen, not to its chief of staff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cook: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
         #[serde(default)]
@@ -228,12 +231,73 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let sent = bridge.send_to_sous_with(to, text, context, author)?;
         let label = if to.chief.trim().is_empty() {
             to.name.clone()
         } else {
             to.chief.clone()
+        };
+        self.send_ticket(bridge, thread, to, None, label, text, context, author)
+    }
+
+    /// Ticket `cook` in `to`'s kitchen as the host, and record the message in
+    /// `thread` under the cook's name as the human sees it.
+    pub fn send_to_cook(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+    ) -> Result<Event> {
+        crate::agents::check_cook(cook)?;
+        let here = bridge.status(to)?;
+        if !here
+            .agents
+            .iter()
+            .any(|a| a.name == cook && a.role != "sous")
+        {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} isn't an agent in {} any more.",
+                to.name
+            )));
+        }
+        let label = crate::agents::load_aliases(bridge.store())?
+            .projects
+            .get(&to.id)
+            .and_then(|names| names.get(cook))
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| cook.to_string());
+        let author = bridge.host_author();
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            Some(cook),
+            label,
+            text,
+            context,
+            &author,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_ticket(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        label: String,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+        let sent = match cook {
+            Some(c) => bridge.send_ticket_with(to, c, text, context, author)?,
+            None => bridge.send_to_sous_with(to, text, context, author)?,
         };
         let e = Event::Sent {
             id: sent.message_id,
@@ -241,6 +305,7 @@ impl Threads {
             text: text.to_string(),
             to: to.id.clone(),
             label,
+            cook: cook.map(str::to_string),
             context: context.map(str::to_string),
             author: Author {
                 name: display_name(&author.name),
@@ -485,6 +550,7 @@ mod tests {
             text: "hi".into(),
             to: "P".into(),
             label: "AD".into(),
+            cook: None,
             context: None,
             author: Author::default(),
         }
@@ -507,6 +573,7 @@ mod tests {
             text: "hi".into(),
             to: "P".into(),
             label: "AD".into(),
+            cook: None,
             context: Some("[Selected]".into()),
             author: Author::default(),
         };
@@ -577,6 +644,78 @@ mod tests {
             };
             assert_eq!(author.role, Role::Host);
         }
+    }
+
+    #[test]
+    fn a_message_to_a_cook_tickets_that_cook_with_the_preamble() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"codex-1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "codex-1", "Builder").unwrap();
+        let e = t
+            .send_to_cook(
+                &rig.bridge,
+                &p.id,
+                &p,
+                "codex-1",
+                "@codex-1 fix the test",
+                Some("[Selected]"),
+            )
+            .unwrap();
+        let calls = rig.calls();
+        let argv = calls.iter().find(|c| c[0] == "ticket").unwrap();
+        assert_eq!(
+            &argv[..5],
+            &["ticket", "--kitchen", "chef", "--", "codex-1"]
+        );
+        let Event::Sent {
+            id,
+            label,
+            cook,
+            to,
+            context,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert!(
+            argv[5].contains(&format!("~/.yoke/replies/{id}.md")),
+            "{}",
+            argv[5]
+        );
+        assert!(
+            argv[5].ends_with("[Selected]\n\n@codex-1 fix the test\n"),
+            "{:?}",
+            argv[5]
+        );
+        assert_eq!(
+            (
+                label.as_str(),
+                cook.as_deref(),
+                to.as_str(),
+                context.as_deref()
+            ),
+            (
+                "Builder",
+                Some("codex-1"),
+                p.id.as_str(),
+                Some("[Selected]")
+            )
+        );
+        // Recorded with its cook, and an old line without one still reads.
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        // The sous and cooks that aren't in the kitchen aren't reached this way.
+        for cook in ["sous", "ghost", "bad name"] {
+            assert!(
+                t.send_to_cook(&rig.bridge, &p.id, &p, cook, "hi", None)
+                    .is_err(),
+                "{cook}"
+            );
+        }
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
     }
 
     #[test]
@@ -716,6 +855,7 @@ mod tests {
             text: "q".into(),
             to: to.into(),
             label: "X".into(),
+            cook: None,
             context: None,
             author: Author::default(),
         };
