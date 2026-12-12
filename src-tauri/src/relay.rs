@@ -45,14 +45,22 @@ pub fn answers(base: &str) -> bool {
 }
 
 fn healthy(base: &str, timeout: Duration) -> bool {
-    let probe = ureq::AgentBuilder::new().timeout(timeout).build();
+    // No redirects: the configured relay itself must answer.
+    let probe = ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .redirects(0)
+        .build();
     let Ok(r) = probe
         .get(&format!("{}/api/health", base.trim_end_matches('/')))
         .call()
     else {
         return false;
     };
-    let Ok(v) = r.into_json::<serde_json::Value>() else {
+    if r.status() != 200 {
+        return false;
+    }
+    let body = std::io::Read::take(r.into_reader(), 64 * 1024);
+    let Ok(v) = serde_json::from_reader::<_, serde_json::Value>(body) else {
         return false;
     };
     v["service"] == "yoke-relay"
@@ -515,6 +523,8 @@ mod tests {
     #[test]
     fn error_statuses_are_unavailable() {
         for status in [
+            "201 Created",
+            "204 No Content",
             "404 Not Found",
             "401 Unauthorized",
             "500 Internal Server Error",
@@ -537,6 +547,7 @@ mod tests {
             r#"{"service":"yoke-relay"}"#,
             r#"{"service":"yoke-relay","protocol":"1"}"#,
             r#"{"service":"something-else","protocol":1}"#,
+            r#"{"protocol":1}"#,
         ] {
             let (base, _rx) = reply_once(json_reply("200 OK", body));
             assert!(!answers(&base), "{body:?}");
@@ -553,21 +564,33 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_is_unavailable_even_to_a_healthy_relay() {
+        let (healthy_base, _h) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":1}"#,
+        ));
+        let (base, _rx) = reply_once(format!(
+            "HTTP/1.1 302 Found\r\nlocation: {healthy_base}/api/health\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ));
+        assert!(!answers(&base));
+    }
+
+    #[test]
     fn a_relay_that_never_replies_is_unavailable() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        let held = std::thread::spawn(move || {
-            let (tcp, _) = l.accept().unwrap();
-            std::thread::sleep(Duration::from_secs(2));
-            drop(tcp);
+        let (release, held) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (_tcp, _) = l.accept().unwrap();
+            let _ = held.recv();
         });
         let start = Instant::now();
         assert!(!healthy(&base, Duration::from_millis(300)));
         assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "timed out, not closed"
+            start.elapsed() < Duration::from_secs(10),
+            "the probe gave up on its own timeout"
         );
-        held.join().unwrap();
+        drop(release);
     }
 
     #[test]
