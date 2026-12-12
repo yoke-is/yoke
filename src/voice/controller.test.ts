@@ -340,6 +340,19 @@ describe("hands-free sends (yoke-07q)", () => {
     ["Bye. Stop.", false],
     ["So I'm tired.", false],
     ["Uh-huh, the header looks wrong", true],
+    ["No.", false],
+    ["Never again.", false],
+    ["Don't merge.", true],
+    ["So.", false],
+    ["Hey, hi", false],
+    ["So, um, stop", true],
+    ["Then wait.", true],
+    ["And approved", true],
+    ["Yoke's stuck.", true],
+    ["Really?”", true],
+    ["(why?)", true],
+    ["Uh, I'm", false],
+    ["Mm-hmm, 'kay", false],
   ] as const)("readsAsRequest(%j) is %s", (text, want) => {
     expect(readsAsRequest(text)).toBe(want);
   });
