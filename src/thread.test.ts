@@ -207,10 +207,15 @@ describe("answers marked as room conversation", () => {
     expect(isRoomConversation("Done.")).toBe(false);
   });
 
-  it("counts only new final answers that begin with the marker, never a thread's history", () => {
-    const old = reply("a.md", marked);
-    const polled = [old, reply("b.md", marked), reply("c.1.md", marked, false), reply("d.md", "Fixed it.")];
-    expect(newRoomConversations(polled, [old])).toBe(1);
-    expect(newRoomConversations(polled, undefined)).toBe(0);
+  it("counts only new final answers to the viewer's own messages that begin with the marker, never history", () => {
+    const sent = (id: string, author?: Author): ChatEvent => ({ type: "sent", id, at: 0, text: "x", to: "p", label: "C", ...(author ? { author } : {}) });
+    const ans = (id: string, file: string, text: string, is_final = true): ChatEvent => ({ ...reply(file, text, is_final), id } as ChatEvent);
+    const guest: Author = { name: "Sam", role: "guest", id: "g1" };
+    const old = ans("m", "a.md", marked);
+    const polled = [sent("m"), old, ans("m", "b.md", marked), ans("m", "c.1.md", marked, false), ans("m", "d.md", "Fixed it."), sent("g", guest), ans("g", "g.md", marked)];
+    expect(newRoomConversations(polled, [sent("m"), old], HOST)).toBe(1);
+    expect(newRoomConversations(polled, undefined, HOST)).toBe(0);
+    // The guest's own view counts the answer to their message, not the host's.
+    expect(newRoomConversations(polled, [sent("m"), old], guest)).toBe(1);
   });
 });

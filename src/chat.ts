@@ -181,6 +181,16 @@ async function sendTo(p: Project, to: string, text: string, context?: string): P
   }
 }
 
+function countRoomConversations(id: string, events: ChatEvent[]) {
+  for (let n = newRoomConversations(events, chat.threads.get(id), chat.viewer); n > 0; n--) chat.onRoomConversation?.(id);
+}
+
+/** Show the backend's copy of a thread, counting the room-conversation answers new in it. */
+export function replaceThread(id: string, events: ChatEvent[]) {
+  countRoomConversations(id, events);
+  chat.threads.set(id, events);
+}
+
 async function poll(id: string) {
   if (polling.has(id)) return;
   polling.add(id);
@@ -190,7 +200,7 @@ async function poll(id: string) {
     const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
     for (const m of ids) chat.pollError.delete(m);
     for (const [m, why] of errors) chat.pollError.set(m, why);
-    for (let n = newRoomConversations(events, chat.threads.get(id)); n > 0; n--) chat.onRoomConversation?.(id);
+    countRoomConversations(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
     const changed = grew || before !== JSON.stringify(errors);

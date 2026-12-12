@@ -50,7 +50,10 @@ export interface Turn {
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
 export function isMine(t: Turn, viewer: Author): boolean {
-  const a = t.author;
+  return sameAuthor(t.author, viewer);
+}
+
+function sameAuthor(a: Author, viewer: Author): boolean {
   return a.role === viewer.role && (a.role === "host" || (!!a.id && a.id === viewer.id));
 }
 
@@ -235,11 +238,14 @@ export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
 export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
 export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
 
-/** How many answers in a poll are new and marked as room conversation. A thread not yet
- *  loaded (`shown` undefined) is history: none of it counts. */
-export function newRoomConversations(polled: ChatEvent[], shown: ChatEvent[] | undefined): number {
-  const had = new Set((shown ?? []).map(eventKey));
-  return shown ? polled.filter((e) => e.type === "reply" && e.is_final && !had.has(eventKey(e)) && isRoomConversation(e.text)).length : 0;
+/** How many answers in a poll are new, marked as room conversation, and to the viewer's own
+ *  messages (another's mic isn't theirs). A thread not yet loaded (`shown` undefined) is
+ *  history: none of it counts. */
+export function newRoomConversations(polled: ChatEvent[], shown: ChatEvent[] | undefined, viewer: Author): number {
+  if (!shown) return 0;
+  const had = new Set(shown.map(eventKey));
+  const mine = new Set([...shown, ...polled].filter((e) => e.type === "sent" && sameAuthor(e.author ?? HOST, viewer)).map((e) => e.id));
+  return polled.filter((e) => e.type === "reply" && e.is_final && mine.has(e.id) && !had.has(eventKey(e)) && isRoomConversation(e.text)).length;
 }
 
 /**

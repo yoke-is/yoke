@@ -1,0 +1,19 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), state: { projects: [], role: "host" } }));
+
+describe("replaceThread", () => {
+  it("counts a marked answer that arrives by a room or guest refresh once, not again on the next", async () => {
+    const { chat, replaceThread } = await import("./chat");
+    const { ROOM_MARKER } = await import("./thread");
+    const counted: string[] = [];
+    chat.onRoomConversation = (id) => void counted.push(id);
+    const sent = { type: "sent" as const, id: "m1", at: 1, text: "hm", to: "p", label: "Concierge" };
+    replaceThread("p", [sent]);
+    const history = [sent, { type: "reply" as const, id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: `${ROOM_MARKER}\nRoom talk.` }];
+    replaceThread("p", history);
+    replaceThread("p", history);
+    expect(counted).toEqual(["p"]);
+  });
+});
