@@ -2,7 +2,7 @@
 // node; links open in the default browser through the backend, never in this window.
 import { call } from "../app";
 import { h, type Child } from "../dom";
-import { parseMarkdown, type Inline } from "../markdown";
+import { linksIn, parseMarkdown, type Inline } from "../markdown";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -26,18 +26,27 @@ function inline(x: Inline, decorate: Decorate): Child[] {
     case "strong":
     case "em":
       return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate)))];
-    case "link": {
-      // No href: the webview then has no URL to open in this window (context menu, drag).
-      const a = h("a", { role: "link", tabindex: "0", "data-href": x.href, title: x.href }, ...x.children.flatMap((c) => inline(c, (t) => [t])));
-      const open = () => void call("open_url", { url: x.href }).catch((err) => console.error("open link", err));
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        open();
-      });
-      a.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") open();
-      });
-      return [a];
-    }
+    case "link":
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [t])))];
   }
+}
+
+/** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
+export function link(href: string, children: Child[]): HTMLElement {
+  // No href: the webview then has no URL to open in this window (context menu, drag).
+  const a = h("a", { role: "link", tabindex: "0", "data-href": href, title: href }, ...children);
+  const open = () => void call("open_url", { url: href }).catch((err) => console.error("open link", err));
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    open();
+  });
+  a.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") open();
+  });
+  return a;
+}
+
+/** Plain text with its links (bare URLs and Markdown links) made clickable; nothing else is formatted. */
+export function linkedText(text: string): Child[] {
+  return linksIn(text).map((x) => (x.kind === "link" ? link(x.href, x.children.map((c) => (c.kind === "text" ? c.text : ""))) : x.kind === "text" ? x.text : ""));
 }

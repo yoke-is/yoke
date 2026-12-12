@@ -236,7 +236,7 @@ mod tests {
     use crate::store::{KitchenRef, Project};
 
     fn project(id: &str) -> Project {
-        Project { id: id.into(), name: id.into(), folder: "/f".into(), kitchen: KitchenRef { host: "local".into(), name: "k".into() }, chief: String::new() }
+        Project { id: id.into(), name: id.into(), folder: "/f".into(), kitchen: KitchenRef { host: "local".into(), name: "k".into() }, chief: String::new(), subtitle: String::new() }
     }
 
     fn rooms(dir: &Path) -> Rooms {

@@ -1,9 +1,10 @@
 // Agent state beyond `kitchen status`: display names given in Yoke, and the
 // per-project brief (active tickets' first lines, each cook's last report).
 
-import { call, render } from "./app";
-import { unknownTickets } from "./agentLogic";
-import type { AgentState, UiError } from "./logic";
+import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
+import { agentName, unknownTickets } from "./agentLogic";
+import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
+import type { AgentState, KitchenStatus, UiError } from "./logic";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -34,6 +35,68 @@ export async function renameAgent(project: string, cook: string, alias: string):
   } catch (e) {
     return e as UiError;
   }
+}
+
+/**
+ * `kitchen clock-out` the cook, then read the project's agents again (so a
+ * refused retire is asked again from fresh status). `warned`: the question
+ * said what retiring loses; the backend refuses a cook with new work otherwise.
+ */
+export async function retireAgent(project: string, cook: string, warned: boolean): Promise<UiError | null> {
+  try {
+    await call("agent_retire", { id: project, cook, warned });
+    return null;
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    void refreshProject(project);
+  }
+}
+
+export const autoRetire = loadAutoRetire();
+
+/** Pin an agent so auto-retire passes it by, or let the clock run again. */
+export function keepAgent(project: string, cook: string, keep: boolean) {
+  if (keep) autoRetire.kept.add(clockKey(project, cook));
+  else autoRetire.kept.delete(clockKey(project, cook));
+  saveAutoRetire(autoRetire);
+  render();
+}
+
+let sweeping = false;
+/** Read each project's agents and retire the ones idle past the delay (host only). */
+export async function sweepIdle(now = Date.now()) {
+  if (sweeping || state.role !== "host") return;
+  sweeping = true;
+  const said: string[] = [];
+  await Promise.allSettled(
+    state.projects.map(async (p) => {
+      const publish = statusWriter(p.id);
+      const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+      publish(st);
+      // Only a fresh read moves the clocks: a cached one would hide the gaps.
+      for (const cook of observe(autoRetire, p.id, st.agents, now)) {
+        // Keep, the switch or the delay may have changed while an earlier retire ran.
+        const k = clockKey(p.id, cook);
+        if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
+        const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
+        const idle = shortTime(autoRetire.delayMs);
+        // Not warned: the backend refuses one that picked up work since this read.
+        const err = await retireAgent(p.id, cook, false);
+        // A failed one waits a whole delay before the next try.
+        if (err) autoRetire.idleSince.delete(k);
+        said.push(err ? `Couldn't auto-retire ${shown} in ${p.name}: ${err.message}` : `Retired ${shown} in ${p.name}, idle ${idle}`);
+      }
+    }),
+  );
+  sweeping = false;
+  if (said.length) showNotice(said.join(" · "));
+  render();
+}
+
+export function startAutoRetire() {
+  void sweepIdle();
+  window.setInterval(() => void sweepIdle(), 60_000);
 }
 
 const briefing = new Set<string>();

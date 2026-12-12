@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer } from "./composer";
 
@@ -16,19 +16,19 @@ const unbrokenSpeech: VoiceEvent[] = [
   { type: "interim", text: "I should be able to just talk to it. Here it is." },
 ];
 
-async function mount() {
+async function mount(mode = "speak", start: VoiceBackend["start"] = async () => "MacBook Microphone") {
   const sent: string[] = [];
   const send = (t: string) => void sent.push(t);
   let emit: (e: VoiceEvent) => void = () => {};
   const backend: VoiceBackend = {
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
     prepare: async () => {},
-    start: async () => "MacBook Microphone",
+    start,
     stop: async () => "",
     openSettings: async () => {},
     onEvent: async (cb) => ((emit = cb), () => {}),
   };
-  const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "speak" : null), set: () => {} };
+  const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? mode : null), set: () => {} };
   const vc = createVoiceComposer({ send, backend, prefs });
   document.body.append(vc.el);
   await vc.controller.init();
@@ -116,6 +116,114 @@ describe("Speak mode composer (yoke-07q)", () => {
       expect(vc.controller.view().countdown).toMatchObject({ paused: false });
       fire(vc.el.querySelector("textarea")!);
       expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+    }
+  });
+});
+
+describe("mode buttons carry the mic's state (amber live, red failed)", () => {
+  const mic = (vc: { el: HTMLElement }) =>
+    Object.fromEntries([...vc.el.querySelectorAll<HTMLButtonElement>(".vc-modes button")].map((b) => [b.dataset.mode, b.dataset.mic ?? ""]));
+
+  it("has no separate mic button; Speak is amber the whole time it's the mode", async () => {
+    const { vc, emit } = await mount("speak");
+    expect(vc.el.querySelector(".vc-mic")).toBeNull();
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "live" });
+    emit({ type: "speaking", speaking: true });
+    expect(mic(vc).speak).toBe("live");
+    vc.controller.setMode("send");
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "" });
+    vc.destroy();
+  });
+
+  it("Push to talk is neutral, amber only while its button is held", async () => {
+    const { vc } = await mount("ptt");
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "" });
+    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+    expect(vc.controller.view().pttHeld).toBe(true);
+    expect(mic(vc).ptt).toBe("live");
+    const up = vi.spyOn(vc.controller, "pttUp");
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 1_000);
+    ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+    expect(up).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+    await flush();
+    expect(mic(vc).ptt).toBe("");
+    vc.destroy();
+  });
+
+  it("a click or double-click on Push to talk sends nothing, and only the main button holds", async () => {
+    const { vc, sent, emit } = await mount("ptt");
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    vc.controller.typed("Not yet.");
+    for (let i = 0; i < 2; i++) {
+      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+      await flush();
+      ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      ptt.click();
+      await flush();
+      emit({ type: "final", text: "" });
+      await flush();
+      await flush();
+    }
+    expect(sent).toEqual([]);
+    expect(vc.controller.view().draft).toBe("Not yet.");
+    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, button: 2 }));
+    expect(vc.controller.view().pttHeld).toBe(false);
+    vc.destroy();
+  });
+
+  it("in Push to talk, a failed hold stays red after release, and the next hold tries the mic again", async () => {
+    let starts = 0;
+    const { vc, sent } = await mount("ptt", async () => {
+      starts++;
+      throw { kind: "failed", message: "The mic didn't start." };
+    });
+    vc.controller.typed("Half a thought,");
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    const hold = async () => {
+      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+      await flush();
+      await flush();
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 1_000);
+      ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      vi.restoreAllMocks();
+      ptt.click();
+      await flush();
+    };
+    await hold();
+    expect(starts).toBe(1);
+    expect(mic(vc).ptt).toBe("error");
+    const bannerEl = vc.el.querySelector<HTMLElement>(".vc-banner")!;
+    expect(bannerEl.hidden).toBe(false);
+    expect(bannerEl.textContent).toContain("The mic didn't start.");
+    // Holding is the retry here; a Try again link would only hide the error.
+    expect([...bannerEl.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Try again")!.hidden).toBe(true);
+    await hold();
+    expect(starts).toBe(2);
+    expect(mic(vc).ptt).toBe("error");
+    // Nothing was said, so the typed half isn't sent.
+    expect(sent).toEqual([]);
+    expect(vc.controller.view().draft).toBe("Half a thought,");
+    vc.destroy();
+  });
+
+  it("shows a mic error red on the selected mode, and that button tries again", async () => {
+    for (const kind of ["mic-denied", "failed"]) {
+      let starts = 0;
+      const { vc } = await mount("speak", async () => {
+        starts++;
+        throw { kind, message: "The mic didn't start." };
+      });
+      await flush();
+      expect(mic(vc)).toEqual({ send: "", ptt: "", speak: "error" });
+      vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.click();
+      await flush();
+      await flush();
+      expect(starts).toBe(2);
+      vc.destroy();
     }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, clockSeconds, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { Bead } from "./boardLogic";
 import type { AgentState } from "./logic";
 
@@ -124,15 +124,15 @@ describe("statusLight", () => {
     expect(statusLight(null, null)).toBeNull();
   });
 
-  it("turns yellow when a bead of the top epic is blocked, green again when cleared", () => {
+  it("turns orange when a bead of the top epic is blocked, green again when cleared", () => {
     const blocked = bead("a", { parent: "e", title: "Ask for the mic", labels: ["blocked"] });
     const working = bead("b", { parent: "e", status: "in_progress" });
-    expect(statusLight([epic, blocked, working], null)).toEqual({ color: "yellow", why: "“Ask for the mic” is blocked in “Voice”" });
+    expect(statusLight([epic, blocked, working], null)).toEqual({ color: "orange", why: "“Ask for the mic” is blocked in “Voice”" });
     expect(statusLight([epic, { ...blocked, labels: [] }, working], null)?.color).toBe("green");
   });
 
-  it("without epics, any blocked bead makes it yellow", () => {
-    expect(statusLight([bead("a", { labels: ["blocked"] }), bead("b", { status: "in_progress" })], null)?.color).toBe("yellow");
+  it("without epics, any blocked bead makes it orange", () => {
+    expect(statusLight([bead("a", { labels: ["blocked"] }), bead("b", { status: "in_progress" })], null)?.color).toBe("orange");
   });
 
   it("ignores blocked beads outside the top epic", () => {
@@ -152,6 +152,74 @@ describe("statusLight", () => {
     const blocked = bead("a", { parent: "e", labels: ["blocked"] });
     expect(statusLight([{ ...epic, labels: ["status:green"] }, blocked], null)?.color).toBe("green");
     expect(statusLight([{ ...epic, labels: ["status:red"] }], null)?.color).toBe("red");
-    expect(statusLight([{ ...epic, labels: ["status:purple"] }], null)?.color).toBe("green");
+    expect(statusLight([{ ...epic, labels: ["status:yellow"] }], null)).toEqual({ color: "orange", why: "Set by the Concierge on “Voice”" });
+    expect(statusLight([{ ...epic, labels: ["status:purple"] }], null)?.color).toBe("gray");
+  });
+
+  it("is gray when nothing is in progress and nothing is blocked", () => {
+    expect(statusLight([epic, bead("a", { parent: "e" }), bead("b", { parent: "e", status: "closed" })], null)).toEqual({ color: "gray", why: "Nothing in progress" });
+    expect(statusLight([], null)?.color).toBe("gray");
+  });
+});
+
+describe("agentTone", () => {
+  const agent = (state: string, blocked: unknown = null) => ({ state, blocked });
+
+  it("is ok (green) working, idle (gray) waiting, and a problem (orange) otherwise", () => {
+    expect(agentTone(agent("busy"))).toBe("ok");
+    expect(agentTone(agent("idle"))).toBe("idle");
+    expect(agentTone(agent("busy", { reason: "permission prompt" }))).toBe("problem");
+    expect(agentTone(agent("idle", "waiting on a login"))).toBe("problem");
+    expect(agentTone(agent("paused"))).toBe("problem");
+    expect(agentTone(agent("dead"))).toBe("problem");
+  });
+
+  it("names the state in a word: blocked wins over busy or idle, else kitchen's own word", () => {
+    const named = (state: string, blocked: unknown = null) => stateWord({ name: "a", role: "eng", state, active: null, blocked });
+    expect([named("busy"), named("idle"), named("busy", { reason: "prompt" }), named("idle", "login"), named("paused"), named("dead")]).toEqual([
+      "working",
+      "idle",
+      "blocked",
+      "blocked",
+      "paused",
+      "dead",
+    ]);
+  });
+});
+
+describe("the Concierge", () => {
+  it("is the sous's name unless the human named it, and only the sous's", () => {
+    expect(conciergeName({})).toBe("Concierge");
+    expect(conciergeName({ chief: "  " })).toBe("Concierge");
+    expect(conciergeName({ chief: "AD" })).toBe("AD");
+    expect(agentName({}, { name: "sous", role: "sous" }, { sous: "Chef" })).toBe("Concierge");
+    expect(agentName({}, { name: "app", role: "eng" }, { app: "Ada" })).toBe("Ada");
+    expect(agentName({}, { name: "app", role: "eng" }, undefined)).toBe("app");
+  });
+});
+
+describe("retireQuestion", () => {
+  const tickets = { t1: "Make the board load faster" };
+
+  it("asks plainly for an idle agent with nothing queued", () => {
+    expect(retireQuestion("rev", { state: "idle", active: null, queued: 0 }, tickets)).toBe("Retire rev? Kitchen clocks it out.");
+  });
+
+  it("warns what a working agent loses: its ticket, its queue and its context", () => {
+    expect(retireQuestion("app", { state: "busy", active: "t1", queued: 3 }, tickets)).toBe(
+      "Retire app before it's done? Its ticket in progress, “Make the board load faster”, stops unfinished; 3 queued tickets won't run; and its working context ends.",
+    );
+    expect(retireQuestion("app", { state: "busy", active: "t9", queued: 1 }, tickets)).toBe(
+      "Retire app before it's done? Its ticket in progress, “t9”, stops unfinished; 1 queued ticket won't run; and its working context ends.",
+    );
+    expect(retireQuestion("app", { state: "busy", active: null }, tickets)).toBe(
+      "Retire app before it's done? The work in progress stops unfinished and its working context ends.",
+    );
+  });
+
+  it("counts an idle agent with queued tickets as active", () => {
+    expect(retireQuestion("ops", { state: "idle", active: null, queued: 2 }, tickets)).toBe(
+      "Retire ops before it's done? 2 queued tickets won't run and its working context ends.",
+    );
   });
 });

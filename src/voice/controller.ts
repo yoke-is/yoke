@@ -55,6 +55,8 @@ export interface VoiceView {
   listening: boolean;
   speaking: boolean;
   pttHeld: boolean;
+  /** Set after a failed start so the mic isn't retried in a loop; cleared by a user action. */
+  micFailed: boolean;
   /** Recent mic levels, oldest first; `speech` marks readings taken while speech was detected. */
   levels: LevelSample[];
   draft: string;
@@ -170,8 +172,6 @@ export class VoiceController {
   private unlisten: (() => void) | null = null;
   private syncing = false;
   private resync = false;
-  /** Set after a failed start so the mic isn't retried in a loop; cleared by a user action. */
-  private micFailed = false;
   private pttSendPending = false;
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
@@ -209,6 +209,7 @@ export class VoiceController {
       listening: false,
       speaking: false,
       pttHeld: false,
+      micFailed: false,
       levels: [],
       draft: "",
       interim: "",
@@ -253,7 +254,7 @@ export class VoiceController {
     this.command = null;
     this.s.pttHeld = false;
     this.s.muted = false;
-    this.micFailed = false;
+    this.s.micFailed = false;
     this.o.prefs?.set(MODE_KEY, mode);
     this.enterMode();
     this.changed();
@@ -266,26 +267,11 @@ export class VoiceController {
     this.changed();
   }
 
-  /** The mic button: in Send it switches to Speak; in Speak it mutes and unmutes; after a
-   *  failed start it retries. */
-  micButton(): void {
-    if (!this.s.available) return;
-    if (this.s.mode === "send") return this.setMode("speak");
-    if (this.micFailed || (this.s.problem && MIC_PROBLEMS.has(this.s.problem.kind))) return this.retry();
-    if (this.s.mode === "speak") {
-      this.s.muted = !this.s.muted;
-      this.command = null;
-      this.armTimer();
-      void this.syncMic();
-      this.changed();
-    }
-  }
-
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
   retry(): void {
     if (!this.s.available) return;
     this.s.problem = null;
-    this.micFailed = false;
+    this.s.micFailed = false;
     if (this.s.mode === "ptt") void this.prepareModel();
     void this.refreshStatus().then(() => this.syncMic());
     this.changed();
@@ -373,7 +359,7 @@ export class VoiceController {
 
   pttDown(): void {
     if (this.s.mode !== "ptt" || !this.s.available) return;
-    this.micFailed = false;
+    this.s.micFailed = false;
     this.s.pttHeld = true;
     this.pttSendPending = false;
     void this.syncMic();
@@ -415,7 +401,7 @@ export class VoiceController {
       // has another cause and retrying would loop.
       if (st.mic === "authorized" && was !== "authorized" && this.s.problem && MIC_PROBLEMS.has(this.s.problem.kind)) {
         this.s.problem = null;
-        this.micFailed = false;
+        this.s.micFailed = false;
         void this.syncMic();
       }
     } catch {
@@ -535,7 +521,7 @@ export class VoiceController {
       case "error":
         this.s.problem = { kind: "stream", message: e.message };
         // Close the dead stream now; "Try again" opens a fresh one.
-        this.micFailed = true;
+        this.s.micFailed = true;
         void this.syncMic();
         break;
     }
@@ -549,7 +535,7 @@ export class VoiceController {
     this.armTimer();
     if (this.s.mode !== "send" && this.s.available) {
       if (this.blockedByPermission()) {
-        this.micFailed = true;
+        this.s.micFailed = true;
       } else if (this.s.mode === "ptt") {
         void this.prepareModel();
       }
@@ -584,7 +570,7 @@ export class VoiceController {
   }
 
   private wantMic(): boolean {
-    if (this.destroyed || !this.s.available || this.micFailed) return false;
+    if (this.destroyed || !this.s.available || this.s.micFailed) return false;
     if (this.s.mode === "speak") return !this.s.muted;
     if (this.s.mode === "ptt") return this.s.pttHeld;
     return false;
@@ -612,7 +598,7 @@ export class VoiceController {
           } catch (e) {
             const err = toVoiceError(e);
             if (err.kind !== "cancelled") {
-              this.micFailed = true;
+              this.s.micFailed = true;
               this.s.problem = err;
               if (MIC_PROBLEMS.has(err.kind)) await this.refreshStatus();
             }
@@ -657,6 +643,9 @@ export class VoiceController {
     }
     if (!this.pttSendPending || this.s.pttHeld) return;
     this.pttSendPending = false;
+    // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
+    // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
+    if (this.s.micFailed) return;
     await this.doSend();
   }
 

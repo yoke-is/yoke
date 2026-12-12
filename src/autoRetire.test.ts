@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retiresIn, setDelay, shortTime, type AutoRetire } from "./autoRetire";
+import type { AgentState } from "./logic";
+
+const H = 3600_000;
+const M = 60_000;
+const fresh = (): AutoRetire => ({ on: true, delayMs: 2 * H, idleSince: new Map(), kept: new Set() });
+const agent = (name: string, extra: Partial<AgentState> = {}): AgentState => ({ name, role: "eng", state: "idle", active: null, ...extra });
+/** Read the kitchen every minute from `from` to `to`, as the sweep does; what came due at the last reading. */
+function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p") {
+  let due: string[] = [];
+  for (let t = from; t <= to; t += M) due = observe(s, project, list, t);
+  return due;
+}
+
+describe("auto-retire", () => {
+  it("retires an idle agent once it has been idle for the whole delay, not before", () => {
+    const s = fresh();
+    expect(watch(s, [agent("rev")], 0, 80 * M)).toEqual([]);
+    expect(retiresIn(s, "p", "rev", 80 * M)).toBe(40 * M);
+    expect(watch(s, [agent("rev")], 81 * M, 2 * H - M)).toEqual([]);
+    expect(observe(s, "p", [agent("rev")], 2 * H)).toEqual(["rev"]);
+  });
+
+  it("starts the clock over on any work: busy, a ticket, a queue or a hold", () => {
+    for (const work of [{ state: "busy" }, { active: "t1" }, { queued: 1 }, { blocked: "login" }, { state: "paused" }]) {
+      const s = fresh();
+      watch(s, [agent("rev")], 0, H);
+      expect(observe(s, "p", [agent("rev", work)], H + M)).toEqual([]);
+      expect(retiresIn(s, "p", "rev", H + M)).toBeNull();
+      expect(watch(s, [agent("rev")], H + 2 * M, 3 * H + M)).toEqual([]);
+      expect(observe(s, "p", [agent("rev")], 3 * H + 2 * M)).toEqual(["rev"]);
+    }
+  });
+
+  it("starts over after a gap in readings that could hide work (asleep, host unreachable)", () => {
+    const s = fresh();
+    watch(s, [agent("rev")], 0, H);
+    expect(watch(s, [agent("rev")], 3 * H, 3 * H)).toEqual([]);
+    expect(retiresIn(s, "p", "rev", 3 * H)).toBe(2 * H);
+  });
+
+  it("gives a cook that left and came back under the same name a whole new delay", () => {
+    const s = fresh();
+    watch(s, [agent("rev")], 0, 2 * H - M);
+    observe(s, "p", [], 2 * H);
+    expect(watch(s, [agent("rev")], 2 * H + M, 2 * H + 2 * M)).toEqual([]);
+    expect(retiresIn(s, "p", "rev", 2 * H + 2 * M)).toBe(2 * H - M);
+  });
+
+  it("never retires the Concierge or a kept agent, nor anything while off, and gives the whole delay after", () => {
+    const s = fresh();
+    s.kept.add(clockKey("p", "pinned"));
+    s.on = false;
+    const list = [agent("sous", { role: "sous" }), agent("pinned"), agent("rev")];
+    expect(watch(s, list, 0, 3 * H)).toEqual([]);
+    expect(retiresIn(s, "p", "sous", 3 * H)).toBeNull();
+    expect(retiresIn(s, "p", "rev", 3 * H)).toBeNull();
+    s.on = true;
+    s.kept.delete(clockKey("p", "pinned"));
+    expect(observe(s, "p", list, 3 * H + M)).toEqual([]);
+    expect(retiresIn(s, "p", "pinned", 3 * H + M)).toBe(2 * H - M);
+    expect(watch(s, list, 3 * H + 2 * M, 5 * H + M)).toEqual(["pinned", "rev"]);
+    expect(watch(s, list, 5 * H + 2 * M, 9 * H)).toContain("rev");
+    expect(observe(s, "p", list, 9 * H + M)).not.toContain("sous");
+  });
+
+  it("starts every clock over on a new delay, so a shorter one retires nobody at once", () => {
+    const s = fresh();
+    watch(s, [agent("rev")], 0, 90 * M);
+    setDelay(s, H);
+    expect(observe(s, "p", [agent("rev")], 91 * M)).toEqual([]);
+    expect(retiresIn(s, "p", "rev", 91 * M)).toBe(H);
+  });
+
+  it("keeps clocks per project", () => {
+    const s = fresh();
+    watch(s, [agent("rev")], 0, H, "a");
+    watch(s, [agent("rev")], H, 2 * H, "b");
+    watch(s, [agent("rev")], H + M, 2 * H - M, "a");
+    expect(observe(s, "a", [agent("rev")], 2 * H)).toEqual(["rev"]);
+    expect(observe(s, "b", [agent("rev")], 2 * H + M)).toEqual([]);
+  });
+
+  it("defaults to on after 2 h, and reads saved settings and pins", () => {
+    expect(loadAutoRetire(undefined)).toMatchObject({ on: true, delayMs: DEFAULT_DELAY_MS });
+    const saved: Record<string, string> = { "yoke.autoRetire": '{"on":false,"delayMs":3600000}', "yoke.kept": '["p:rev"]' };
+    const s = loadAutoRetire({ getItem: (k) => saved[k] ?? null });
+    expect([s.on, s.delayMs, s.kept.has("p:rev")]).toEqual([false, H, true]);
+  });
+
+  it("says the time left in hours and minutes, rounding up", () => {
+    expect([shortTime(80 * M), shortTime(2 * H), shortTime(9 * M - 1), shortTime(M), shortTime(35_200), shortTime(0)]).toEqual(["1h 20m", "2h", "9m", "1m", "36s", "1s"]);
+  });
+});

@@ -1,8 +1,14 @@
-/* Agent rows: kind mark · name (click to rename) · live-view button; the line below. */
-.agent { grid-template-columns: 16px 1fr 24px; }
-.agent .kind { width: 16px; height: 16px; display: inline-flex; color: var(--ink); }
+/* Status colours: the agent's mark and the project's initial carry them. */
+:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #c8321e; }
+
+/* Agent rows: kind mark (status colour) · name (click to rename) · live-view button; the line below; Retire on hover. */
+.agent { grid-template-columns: 16px 1fr auto; position: relative; }
+.agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
+.agent .kind:empty::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
-.agent.idle .kind { color: var(--faint); }
+.agent.ok .kind { color: var(--ok); }
+.agent.problem .kind { color: var(--warn); }
+.agent .acts { display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent .who .role { margin-left: 0; }
 .agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -10,6 +16,27 @@
 .agent .name:hover { background: rgba(21, 20, 15, 0.06); }
 .agent-rename input { width: 120px; font: inherit; font-style: normal; color: var(--ink); padding: 1px 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); }
 .agent .now { grid-column: 2 / 4; }
+.trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
+.trash svg { width: 14px; height: 14px; }
+.projects li:hover .trash, .trash:focus-visible { opacity: 1; }
+/* Hover area at the row's bottom right: countdown, Keep, Retire. A one-line row grows to make room. */
+.agent .hover-acts { position: absolute; right: 0; bottom: 9px; display: flex; align-items: center; gap: 8px; padding-left: 16px; font-size: 11.5px; color: var(--faint); background: linear-gradient(to right, transparent, var(--white) 14px); opacity: 0; pointer-events: none; }
+.agent:not(:has(.now)):has(.hover-acts):is(:hover, :focus-within) { padding-bottom: 34px; }
+.agent:hover .hover-acts, .agent .hover-acts:focus-within { opacity: 1; pointer-events: auto; }
+.agent .hover-acts .link { color: var(--muted); text-decoration: underline; }
+.agent .retire { padding: 1px 7px; border-radius: 5px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); }
+.agent .retire:hover { color: var(--danger); }
+/* Auto-retire: a thin light ring round the idle mark empties as the delay runs out; a dark dot rides its end. */
+.agent .mark { position: relative; display: inline-flex; width: 16px; height: 16px; }
+.agent .mark .ring { position: absolute; inset: -3px; pointer-events: none; }
+.agent .mark .ring svg { display: block; width: 22px; height: 22px; overflow: visible; }
+.agent .mark .ring .arc { fill: none; stroke: #d9d7d0; stroke-width: 1.5; }
+.agent .mark .ring .dot { fill: #3a3934; }
+.trash:hover { background: rgba(21, 20, 15, 0.06); color: var(--danger); }
+.ask-del { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--ink); }
+.ask-del .danger { color: var(--danger); font-weight: 600; }
+.ask-del button { padding: 1px 4px; border-radius: 4px; }
+.agent .ask-del { grid-column: 1 / -1; padding: 4px 0 0 22px; }
 .agent.idle .now { color: var(--faint); font-style: italic; }
 .live-btn { width: 24px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; }
 .live-btn svg { width: 15px; height: 15px; }
@@ -26,21 +53,23 @@
 .live-view .live-close { font-size: 18px; line-height: 1; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); }
 .live-view .live-close:hover { background: rgba(21, 20, 15, 0.06); }
 .live-view .live-line { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; }
-.live-view .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #faf9f6; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
+.live-view .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
 .live-view .live-error { margin: 0; padding: 0 16px; color: var(--danger); font-size: 12px; }
 .live-view .live-error:empty { display: none; }
 .live-view footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
-.live-view .switch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .live-view .live-type { flex: 1; display: flex; gap: 8px; }
-.live-view .live-type[hidden] { display: none; }
+@media (prefers-color-scheme: dark) { .live-view .screen { background: #1f2124; color: #e3e4e6; } }
 .live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 7px; }
 
-/* Sidebar project status light */
-.proj { position: relative; }
-.proj .light { position: absolute; right: 10px; top: 13px; width: 8px; height: 8px; border-radius: 50%; }
-.proj .light.green { background: #2f9e5b; }
-.proj .light.yellow { background: #e8b400; }
-.proj .light.red { background: var(--danger); }
+/* Sidebar: the initial's square carries the project's status; trash at the top right on hover. */
+.projects li { position: relative; }
+.proj .mono.green { background: var(--ok); }
+.proj .mono.gray { background: var(--idle); }
+.proj .mono.orange { background: var(--warn); }
+.proj .mono.red { background: var(--bad); }
+.projects li > .trash { position: absolute; top: 4px; right: 4px; }
+.projects li > .ask-del { padding: 4px 10px 8px 38px; }
+.rename { display: grid; gap: 4px; padding: 2px 0; }
 .live-view .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .live-view .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }
 .live-view .live-press { padding: 3px 10px; font-size: 12px; }

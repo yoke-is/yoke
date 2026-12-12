@@ -14,7 +14,7 @@ const FILE: &str = "agents.json";
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
-/// Longest line Take control will type.
+/// Longest line the live view will type.
 const MAX_LINE: usize = 500;
 
 /// Project id → cook name → display name.
@@ -67,7 +67,7 @@ pub struct Screen {
     pub lines: Vec<String>,
 }
 
-/// What Take control did: typed and sent, or typed but Enter failed (`detail`).
+/// What typing a line did: typed and sent, or typed but Enter failed (`detail`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Typed {
     pub sent: bool,
@@ -144,6 +144,47 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
         Ok(_) => Typed { sent: true, detail: None, kind: None },
         Err(e) => Typed { sent: false, detail: Some(e.to_string()), kind: Some(error_kind(&e)) },
     })
+}
+
+/// `kitchen clock-out` a cook, working or not. `warned`: the human was told
+/// what retiring it loses; without that, a cook that has work now (the
+/// window's status may be old) is refused, so it can ask again. The sous (the
+/// Concierge) is never retired.
+pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
+    check_cook(cook)?;
+    match b.status(project)?.agents.iter().find(|a| a.name == cook) {
+        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this kitchen."))),
+        Some(a) if a.role == "sous" => return Err(BridgeError::Invalid("The Concierge can't be retired.".into())),
+        Some(a) if !warned && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) => {
+            return Err(BridgeError::Invalid(format!("{cook} has work now: look again before retiring it.")))
+        }
+        Some(_) => {}
+    }
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    Ok(())
+}
+
+/// Largest pasted image taken.
+const MAX_IMAGE: usize = 20 << 20;
+
+/// Save a pasted image (base64) on the host `cook` runs on and return its
+/// path: Claude Code reads an image whose path is in a prompt.
+pub fn save_image(b: &KitchenBridge, project: &Project, cook: &str, data: &str, ext: &str) -> Result<String> {
+    use base64::Engine;
+    check_cook(cook)?;
+    let ext = ext.to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str()) {
+        return Err(BridgeError::Invalid(format!("Can't paste a .{ext} image: PNG, JPEG, GIF or WebP.")));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| BridgeError::Invalid("The pasted image didn't come through whole.".into()))?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE {
+        return Err(BridgeError::Invalid(format!("A pasted image is at most {} MB.", MAX_IMAGE >> 20)));
+    }
+    let k = b.kitchen_of(project)?;
+    b.put_temp_file(&k.host, &format!("yoke-paste-{}.{ext}", ulid::Ulid::new()), &bytes)
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
@@ -428,6 +469,50 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(type_line(&rig.bridge, &p, "blank", "hi"), Err(BridgeError::Failed(_))));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
+    }
+
+    #[test]
+    fn clock_out_retires_an_idle_or_working_cook_but_never_the_sous() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        // The Concierge: refused whether or not the warning was confirmed.
+        for warned in [false, true] {
+            assert!(matches!(clock_out(&rig.bridge, &p, "sous", warned), Err(BridgeError::Invalid(_))));
+        }
+        assert!(matches!(clock_out(&rig.bridge, &p, "ghost", true), Err(BridgeError::Invalid(_))));
+        assert!(rig.calls().iter().all(|c| c[0] == "status"));
+        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"},{"name":"eng3","role":"eng","state":"idle","active":null,"queued":2}]}"#);
+        let p = rig.project("box", "chef", "/work/chef");
+        clock_out(&rig.bridge, &p, "eng1", false).unwrap();
+        assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
+        // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
+        assert!(matches!(clock_out(&rig.bridge, &p, "eng2", false), Err(BridgeError::Invalid(_))));
+        assert!(matches!(clock_out(&rig.bridge, &p, "eng3", false), Err(BridgeError::Invalid(_))));
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "clock-out").count(), 1);
+        // With it: retired.
+        for cook in ["eng2", "eng3"] {
+            clock_out(&rig.bridge, &p, cook, true).unwrap();
+            assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", cook]);
+        }
+    }
+
+    #[test]
+    fn save_image_writes_the_bytes_on_the_cooks_host() {
+        use base64::Engine;
+        let png = [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255].repeat(40_000);
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let path = save_image(&rig.bridge, &p, "eng1", &data, "PNG").unwrap();
+            assert!(path.contains("/yoke-paste-") && path.ends_with(".png"), "{path}");
+            assert_eq!(std::fs::read(&path).unwrap(), png, "host {host}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        assert!(matches!(save_image(&rig.bridge, &p, "eng1", &data, "exe"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(save_image(&rig.bridge, &p, "eng1", "not base64!", "png"), Err(BridgeError::Invalid(_))));
     }
 
     #[test]

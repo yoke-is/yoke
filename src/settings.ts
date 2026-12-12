@@ -2,6 +2,8 @@
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
+import { autoRetire } from "./agents";
+import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -144,6 +146,18 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates automatically." : "Automatic update checks are off.");
     });
 
+    const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
+    retireBox.checked = autoRetire.on;
+    const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
+    delay.value = String(autoRetire.delayMs);
+    const saveRetire = () => {
+      autoRetire.on = retireBox.checked;
+      setDelay(autoRetire, Number(delay.value));
+      saveAutoRetire(autoRetire);
+    };
+    retireBox.addEventListener("change", saveRetire);
+    delay.addEventListener("change", saveRetire);
+
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
@@ -189,6 +203,13 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           { class: "help" },
           "A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check.",
         ),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Idle agents"),
+        h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
+        h("p", { class: "help" }, "Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
       ),
       h(
         "section",

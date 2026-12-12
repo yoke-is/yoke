@@ -32,6 +32,9 @@ pub struct Project {
     /// @-mention handle. Empty: none set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chief: String,
+    /// The sidebar's second line. Empty: the kitchen's place is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subtitle: String,
 }
 
 impl Project {
@@ -200,6 +203,7 @@ impl Store {
             folder: folder.to_string(),
             kitchen,
             chief: String::new(),
+            subtitle: String::new(),
         };
         validate(&p)?;
         all.push(p.clone());
@@ -221,8 +225,14 @@ impl Store {
         Ok(p)
     }
 
-    pub fn rename_project(&self, id: &str, name: &str) -> io::Result<Project> {
-        self.modify_project(id, |p| p.name = name.trim().to_string())
+    /// New name, and a new subtitle when one is given (blank clears it).
+    pub fn rename_project(&self, id: &str, name: &str, subtitle: Option<&str>) -> io::Result<Project> {
+        self.modify_project(id, |p| {
+            p.name = name.trim().to_string();
+            if let Some(s) = subtitle {
+                p.subtitle = s.trim().to_string();
+            }
+        })
     }
 
     /// Forget a project. Never touches its folder.
@@ -332,13 +342,16 @@ mod tests {
         let (d, s) = store();
         let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
         let b = s.add_project("Beta", "/tmp/b", local("b")).unwrap();
-        s.rename_project(&a.id, "  Alpha 2 ").unwrap();
+        s.rename_project(&a.id, "  Alpha 2 ", Some(" the mic work ")).unwrap();
         s.remove_project(&b.id).unwrap();
 
         let reopened = Store::new(d.path().join("is.yoke.app"));
         let all = reopened.load_projects().unwrap().unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].name, "Alpha 2");
+        assert_eq!((all[0].name.as_str(), all[0].subtitle.as_str()), ("Alpha 2", "the mic work"));
+        // A rename that names no subtitle keeps it; a blank one clears it.
+        assert_eq!(s.rename_project(&a.id, "Alpha 3", None).unwrap().subtitle, "the mic work");
+        assert_eq!(s.rename_project(&a.id, "Alpha 3", Some(" ")).unwrap().subtitle, "");
         assert_eq!(all[0].id, a.id);
     }
 
@@ -425,7 +438,7 @@ mod tests {
         let (_d, s) = store();
         let p = s.add_project("Old", "/tmp/x", local("")).unwrap();
         let stale = p.clone();
-        s.rename_project(&p.id, "New").unwrap();
+        s.rename_project(&p.id, "New", None).unwrap();
         // A writer holding a stale copy only changes the field it owns.
         s.modify_project(&stale.id, |q| q.kitchen.name = "found".into()).unwrap();
         let now = s.get_project(&p.id).unwrap();

@@ -1,0 +1,78 @@
+// Auto-retire: an agent idle with nothing queued for `delayMs` is clocked out
+// by the host app. Kitchen gives no idle-since time, so the clock starts when
+// Yoke first sees the agent idle and starts over on any work it sees, and after
+// any gap in its readings (asleep, host unreachable) long enough to hide work.
+// A kept (pinned) agent and the Concierge are never retired.
+
+import { hasWork } from "./agentLogic";
+import type { AgentState } from "./logic";
+
+export interface AutoRetire {
+  on: boolean;
+  delayMs: number;
+  /** `project:cook` → when it was first seen idle, and last seen at all. */
+  idleSince: Map<string, { since: number; seen: number }>;
+  kept: Set<string>;
+}
+
+export const DEFAULT_DELAY_MS = 2 * 3600_000;
+/** Readings further apart than this may have missed work: the clock starts over. */
+export const GAP_MS = 5 * 60_000;
+const SETTINGS = "yoke.autoRetire";
+const KEPT = "yoke.kept";
+
+export const clockKey = (project: string, cook: string) => `${project}:${cook}`;
+
+export function loadAutoRetire(store: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): AutoRetire {
+  const s = JSON.parse(store?.getItem(SETTINGS) ?? "{}") as { on?: boolean; delayMs?: number };
+  return { on: s.on ?? true, delayMs: s.delayMs ?? DEFAULT_DELAY_MS, idleSince: new Map(), kept: new Set(JSON.parse(store?.getItem(KEPT) ?? "[]")) };
+}
+
+export function saveAutoRetire(s: AutoRetire, store: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
+  store?.setItem(SETTINGS, JSON.stringify({ on: s.on, delayMs: s.delayMs }));
+  store?.setItem(KEPT, JSON.stringify([...s.kept]));
+}
+
+/** Update the idle clocks from a status read; returns the cooks now due for retiring. */
+export function observe(s: AutoRetire, project: string, list: AgentState[], now: number): string[] {
+  const due: string[] = [];
+  const here = new Set(list.map((a) => clockKey(project, a.name)));
+  // A cook that left takes its clock with it; one clocked in later under its name starts fresh.
+  for (const k of s.idleSince.keys()) if (k.startsWith(`${project}:`) && !here.has(k)) s.idleSince.delete(k);
+  for (const a of list) {
+    const k = clockKey(project, a.name);
+    // Working, queued, held or not plainly idle: the clock starts over.
+    if (a.role === "sous" || hasWork(a) || a.blocked || a.state !== "idle") {
+      s.idleSince.delete(k);
+      continue;
+    }
+    const c = s.idleSince.get(k);
+    // Off or kept, the clock stays full, so switching back on gives the whole delay.
+    const since = !c || now - c.seen > GAP_MS || !s.on || s.kept.has(k) ? now : c.since;
+    s.idleSince.set(k, { since, seen: now });
+    if (s.on && !s.kept.has(k) && now - since >= s.delayMs) due.push(a.name);
+  }
+  return due;
+}
+
+/** A new delay starts every clock over, so a shorter one can't retire long-idle agents at once, unwarned. */
+export function setDelay(s: AutoRetire, ms: number) {
+  if (s.delayMs !== ms) s.idleSince.clear();
+  s.delayMs = ms;
+}
+
+/** Ms left before `cook` is retired; null when it won't be (off, kept, working, the Concierge). */
+export function retiresIn(s: AutoRetire, project: string, cook: string, now: number): number | null {
+  const k = clockKey(project, cook);
+  const c = s.idleSince.get(k);
+  // Not read lately: the next reading starts it over, so there's nothing true to count down.
+  if (!s.on || !c || s.kept.has(k) || now - c.seen > GAP_MS) return null;
+  return Math.max(0, s.delayMs - (now - c.since));
+}
+
+/** "1h 20m" · "9m" · "36s" in the last minute (rounded up, so it never says 0 early). */
+export function shortTime(ms: number): string {
+  if (ms < 60_000) return `${Math.max(1, Math.ceil(ms / 1000))}s`;
+  const m = Math.ceil(ms / 60_000);
+  return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`;
+}
