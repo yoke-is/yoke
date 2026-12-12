@@ -707,6 +707,52 @@ describe("Push to talk", () => {
     await flush();
     expect(sent).toEqual(["typed by hand"]);
   });
+
+  /** One hold that hears `words`, released; returns once the release has settled. */
+  async function holdSaying(c: VoiceController, fb: ReturnType<typeof fakeBackend>, words: string, advance: (ms: number) => void, ms = 1_500) {
+    c.pttDown();
+    await flush();
+    if (words) fb.emit({ type: "partial", text: words });
+    advance(ms);
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: words });
+    await flush();
+    await flush();
+  }
+
+  it.each(["Mm-hmm.", "Yeah.", "Mm.", "Okay. Yeah.", "Hello."])("a hold that hears only %j keeps it in the box, unsent", async (words) => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, words, advance);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe(words);
+    expect(fb.logged).toContain("ptt-held-short");
+  });
+
+  it("stray filler heard over a typed draft holds the draft too, and Send still sends it", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("typed by hand");
+    await holdSaying(c, fb, "Mm-hmm.", advance);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("typed by hand Mm-hmm.");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["typed by hand Mm-hmm."]);
+  });
+
+  it("a short real request after a typed draft still sends", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("The memo is ready.");
+    await holdSaying(c, fb, "Ship it.", advance);
+    expect(sent).toEqual(["The memo is ready. Ship it."]);
+  });
+
+  it("logs each release with how long it was held and how many words it heard, never the words", async () => {
+    const { c, fb, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Is the build green?", advance, 1_200);
+    expect(fb.logged).toContain('ptt-release {"words":4,"ms":1200}');
+    expect(fb.logged.join(" ")).not.toMatch(/build/);
+  });
 });
 
 describe("microphone permission", () => {
