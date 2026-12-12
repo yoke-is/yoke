@@ -23,17 +23,16 @@ they add value. Comments explain code, never the ticket or spec that requested i
 const FILE: &str = "agent-instructions.md";
 
 /// The instructions new agents start with: the saved file, or the seed while there is none.
-/// A file emptied or broken by hand also gives the seed, so no agent starts with nothing and
-/// Settings still opens to fix it.
+/// A file emptied by hand, or no longer text, also gives the seed, so no agent starts with
+/// nothing and Settings still opens to fix it. Any other read error is reported: the saved
+/// text is still there, and showing the seed would invite saving over it.
 pub fn default_text(store: &Store) -> Result<String> {
     match fs::read_to_string(store.dir().join(FILE)) {
         Ok(text) if !text.trim().is_empty() => Ok(text),
         Ok(_) => Ok(SEED.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SEED.to_string()),
-        Err(e) => {
-            eprintln!("yoke: {FILE} unreadable, using the seed instructions: {e}");
-            Ok(SEED.to_string())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(SEED.to_string()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -240,7 +239,7 @@ pub fn role_name(k: &KitchenRef, cook: &str) -> String {
             .collect::<String>()
     };
     let hash = Sha256::digest(format!("{}\0{cook}", k.name));
-    let tag: String = hash[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let tag: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("yoke-{}-{}-{tag}", slug(&k.name), slug(cook))
 }
 
@@ -468,6 +467,10 @@ mod tests {
         assert_eq!(default_text(store).unwrap(), SEED);
         fs::write(store.dir().join(FILE), [0xff, 0xfe]).unwrap();
         assert_eq!(default_text(store).unwrap(), SEED);
+        // A file that can't be read at all is an error, not the seed: the saved text is still there.
+        fs::remove_file(store.dir().join(FILE)).unwrap();
+        fs::create_dir(store.dir().join(FILE)).unwrap();
+        assert!(default_text(store).is_err());
     }
 
     #[test]
