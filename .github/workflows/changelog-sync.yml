@@ -1,0 +1,66 @@
+name: Changelog sync
+
+# After anything ships to main, write the new commits into yoke.is/changelog, as Founder Festival's
+# changelog-sync does. scripts/changelog/build-changelog.mjs leaves out commits yoke.is already has
+# before any model call, so a push with nothing new is a fast no-op. New entries are emailed to
+# subscribers by yoke.is; a backfill (run by hand) is stored as already emailed.
+#
+# Secrets: ANTHROPIC_API_KEY (Claude Haiku) and CHANGELOG_TOKEN (yoke.is's /api/changelog). Without
+# either, the job says so and stops, green: the changelog stays off until both exist.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Most commits to send to the model this run"
+        default: "40"
+      backfill:
+        description: "Store entries as already emailed (history)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: changelog-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Write new commits into the changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check secrets
+        id: secrets
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$ANTHROPIC_API_KEY" ] || missing="$missing ANTHROPIC_API_KEY"
+          [ -n "$CHANGELOG_TOKEN" ] || missing="$missing CHANGELOG_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::notice::Changelog sync is off: repo secret(s)$missing not set."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          fetch-depth: 600
+      - uses: actions/setup-node@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          node-version: 22
+      - name: Write entries
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+          LIMIT: ${{ inputs.limit || '40' }}
+          BACKFILL: ${{ inputs.backfill && '--backfill' || '' }}
+        run: node scripts/changelog/build-changelog.mjs --limit "$LIMIT" $BACKFILL
