@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import type { Bead } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import { HOST, mergePolled, newRoomConversations, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -181,8 +181,20 @@ async function sendTo(p: Project, to: string, text: string, context?: string): P
   }
 }
 
+/** Marked answers already seen, by thread: kept apart from the shown thread, which a late,
+ *  older snapshot can roll back. */
+const roomCounted = new Map<string, Set<string>>();
+
+/** Tell `onRoomConversation` of each marked answer new in `events`. The first look at a thread
+ *  takes what it already shows (or, unloaded, this snapshot) as history, never counted. */
 function countRoomConversations(id: string, events: ChatEvent[]) {
-  for (let n = newRoomConversations(events, chat.threads.get(id), chat.viewer); n > 0; n--) chat.onRoomConversation?.(id);
+  let seen = roomCounted.get(id);
+  if (!seen) roomCounted.set(id, (seen = roomConversationKeys(chat.threads.get(id) ?? events, chat.viewer)));
+  for (const key of roomConversationKeys(events, chat.viewer)) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chat.onRoomConversation?.(id);
+  }
 }
 
 /** Show the backend's copy of a thread, counting the room-conversation answers new in it. */
