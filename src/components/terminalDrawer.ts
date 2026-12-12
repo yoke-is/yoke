@@ -5,13 +5,14 @@ import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ChevronDown, Plus, SquareTerminal, X } from "lucide";
+import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render, state } from "../app";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { afterClose, clampHeight, iconAction, startFolder, tabTitle } from "../terminalLogic";
+import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { TALK_KEY } from "../voice/pushToTalk";
 import { icon, iconButton } from "./icons";
+import type { CodeAction } from "./markdownView";
 
 type TermEvent = { kind: "output"; id: number; data: string } | { kind: "exit"; id: number; code: number | null };
 
@@ -28,6 +29,10 @@ interface Tab {
   ended: boolean;
   /** Keystrokes go to the shell one after another, in the order typed. */
   writes: Promise<unknown>;
+  /** When the shell last printed, and settles once its session is known (or failed). */
+  lastOutput: number;
+  started: Promise<void>;
+  markStarted: () => void;
 }
 
 const drawer = {
@@ -37,7 +42,15 @@ const drawer = {
   height: 280,
   /** Put the keyboard in the shown tab at the next draw: it was just opened or picked. */
   focus: false,
+  /** What the last Run in terminal did, until the person types or moves on. */
+  note: "",
 };
+
+function setNote(note: string) {
+  if (drawer.note === note) return;
+  drawer.note = note;
+  render();
+}
 
 /** Output for a session the drawer hasn't been told about yet (it starts printing at once). */
 const early = new Map<number, TermEvent[]>();
@@ -55,6 +68,7 @@ function deliver(e: TermEvent) {
     return;
   }
   if (e.kind === "output") {
+    tab.lastOutput = Date.now();
     if (!tab.ended) tab.term.write(e.data);
   } else {
     tab.ended = true;
@@ -84,8 +98,11 @@ function newTab(p: Project): Tab {
   const fit = new FitAddon();
   term.loadAddon(fit);
   const host = h("div", { class: "term-host" });
-  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, writes: Promise.resolve() };
+  let markStarted = () => {};
+  const started = new Promise<void>((r) => (markStarted = r));
+  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
   term.onData((data) => {
+    if (drawer.note) setNote("");
     if (tab.id === null || tab.ended) return;
     const id = tab.id;
     tab.writes = tab.writes.then(() => call("terminal_write", { id, data })).catch((err) => console.error("terminal write", err));
@@ -120,24 +137,30 @@ async function start(tab: Tab) {
     if (!drawer.tabs.includes(tab)) return;
     tab.ended = true;
     tab.term.write(`\x1b[2mCouldn't start your shell: ${(err as { message?: string }).message ?? String(err)}\x1b[0m\r\n`);
+  } finally {
+    tab.markStarted();
   }
   render();
 }
 
 function show(i: number) {
+  drawer.note = "";
   drawer.active = i;
   drawer.open = true;
   drawer.focus = true;
   render();
 }
 
-function openNew(p: Project) {
-  drawer.tabs.push(newTab(p));
+function openNew(p: Project): Tab {
+  const tab = newTab(p);
+  drawer.tabs.push(tab);
   show(drawer.tabs.length - 1);
+  return tab;
 }
 
 function closeTab(i: number) {
   const [tab] = drawer.tabs.splice(i, 1);
+  tab.markStarted();
   if (tab.id !== null) void call("terminal_close", { id: tab.id }).catch(() => {});
   tab.term.dispose();
   drawer.active = afterClose(drawer.tabs.length + 1, drawer.active, i);
@@ -153,6 +176,59 @@ export function toggleTerminal(p: Project) {
     render();
   } else if (a.kind === "show") show(a.tab);
   else openNew(p);
+}
+
+/** How long a new shell may take to show its prompt before a paste goes in anyway. */
+export const PROMPT_WAIT_MS = 3000;
+const QUIET_MS = 300;
+
+/** Until the shell is at its prompt: it has turned on bracketed paste, or printed and gone quiet. */
+async function atPrompt(tab: Tab) {
+  await tab.started;
+  const until = Date.now() + PROMPT_WAIT_MS;
+  while (Date.now() < until && !tab.ended && drawer.tabs.includes(tab)) {
+    if (tab.term.modes.bracketedPasteMode) return;
+    if (tab.lastOutput && Date.now() - tab.lastOutput >= QUIET_MS) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/**
+ * Put a code block's command at the prompt in `p`'s terminal, opening one if it has none, and
+ * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't.
+ */
+export async function runInTerminal(p: Project, block: string): Promise<Paste> {
+  const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended;
+  const shown = drawer.tabs[drawer.active];
+  const tab = live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
+  if (tab) show(drawer.tabs.indexOf(tab));
+  const target = tab ?? openNew(p);
+  await atPrompt(target);
+  if (target.id === null || target.ended || !drawer.tabs.includes(target)) return { ok: false, why: "The terminal didn't start." };
+  const plan = pasteFor(block, target.term.modes.bracketedPasteMode);
+  if (plan.ok) {
+    target.term.paste(plan.text);
+    target.term.focus();
+  }
+  setNote(plan.ok ? "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);
+  return plan;
+}
+
+/** Run in terminal for `p`'s command blocks; none in a guest's window, which has no terminal. */
+export function runAction(p: Project): CodeAction | undefined {
+  if (state.role === "guest") return undefined;
+  return (code, lang) => (isCommandBlock(lang) ? runButton(p, code) : null);
+}
+
+/** The button after a command block's copy button. What it did shows in the drawer. */
+export function runButton(p: Project, block: string): HTMLButtonElement {
+  const label = "Run in terminal (pastes it; you press Return)";
+  const b = h("button", { type: "button", class: "copy code-copy code-run", "aria-label": label, "data-tip": "Run in terminal" }, icon(SquareChevronRight, 12));
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void runInTerminal(p, block);
+  });
+  return b;
 }
 
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
@@ -171,7 +247,7 @@ export function syncTerminalIcon(b: HTMLElement, p: Project) {
   b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
 }
 
-let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement } | null = null;
+let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement; note: HTMLElement } | null = null;
 
 /** The drawer for the chat of `p`, or null while it is closed. */
 export function terminalDrawer(p: Project): HTMLElement | null {
@@ -181,6 +257,7 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   // shell before the window could note where it was: give it back after.
   const typing = built.el.contains(document.activeElement);
   built.el.style.height = `${clampHeight(drawer.height, window.innerHeight)}px`;
+  built.note.textContent = drawer.note;
   built.tabs.replaceChildren(
     ...drawer.tabs.map((t, i) => {
       const current = i === drawer.active;
@@ -206,13 +283,14 @@ export function terminalDrawer(p: Project): HTMLElement | null {
 
 function build() {
   const tabs = h("div", { class: "term-tabs", role: "tablist", "aria-label": "Terminal tabs" });
+  const note = h("span", { class: "term-note", role: "status" });
   const hide = iconButton(ChevronDown, "Hide the terminal", () => {
     drawer.open = false;
     render();
   }, "term-hide");
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
-  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), hide), body);
+  const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
   // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), never Push to talk.
   el.addEventListener("keydown", (e) => {
     if (e.key === TALK_KEY) e.stopPropagation();
@@ -247,7 +325,7 @@ function build() {
     const t = drawer.tabs[drawer.active];
     if (t?.mounted && t.host.isConnected) t.fit.fit();
   }).observe(body);
-  return { el, tabs, body };
+  return { el, tabs, body, note };
 }
 
 /** Test hook: forget every tab without asking the backend. */
