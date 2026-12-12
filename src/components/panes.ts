@@ -44,19 +44,23 @@ export function paneHandle(pane: Pane): HTMLElement {
   const el = h("div", { class: `pane-handle for-${pane}`, role: "separator", "aria-orientation": "vertical", "aria-label": label, title: label, tabindex: "0" });
   const dir = pane === "side" ? 1 : -1;
   el.addEventListener("pointerdown", (down) => {
+    if (down.button !== 0) return;
     down.preventDefault();
     const [x0, w0] = [down.clientX, widths[pane]];
     document.body.classList.add("resizing");
-    // On the window, not the handle: a render mid-drag replaces the handle.
+    // Captured, so a release outside the window still arrives. Listened for on the window, not
+    // the handle: a render mid-drag replaces the handle.
+    el.setPointerCapture?.(down.pointerId);
     const move = (e: PointerEvent) => setWidth(pane, w0 + dir * (e.clientX - x0));
+    const ends = ["pointerup", "pointercancel", "blur"] as const;
     const up = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      for (const t of ends) window.removeEventListener(t, up);
       document.body.classList.remove("resizing");
       save();
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    for (const t of ends) window.addEventListener(t, up);
   });
   el.addEventListener("keydown", (e) => {
     const step = e.key === "ArrowRight" ? 16 : e.key === "ArrowLeft" ? -16 : 0;
