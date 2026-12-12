@@ -1,5 +1,6 @@
 // The prompt rail: a thin line at the thread's right edge, in place of its
-// scrollbar, with a dot per prompt placed by where it sits in the thread.
+// scrollbar, with a short tick per prompt placed by where it sits in the thread
+// and sized by how much it says.
 
 import { h } from "../dom";
 
@@ -15,6 +16,20 @@ export interface Dot {
   y: number;
   first: number;
   last: number;
+}
+
+/** A tick's shortest and longest length in px, and the text length that earns the longest. */
+const MIN_LEN = 4;
+const MAX_LEN = 20;
+const MAX_CHARS = 2000;
+
+/**
+ * How long a tick is for `chars` characters of text: on a log scale, so short
+ * prompts still differ and one huge prompt doesn't flatten the rest.
+ */
+export function lineLength(chars: number): number {
+  const share = Math.min(1, Math.log1p(Math.max(0, chars)) / Math.log1p(MAX_CHARS));
+  return Math.round((MIN_LEN + (MAX_LEN - MIN_LEN) * share) * 10) / 10;
 }
 
 /** Where a jumped-to prompt lands below the thread's top edge. */
@@ -92,12 +107,13 @@ export interface Rail {
 /** The rail for `thread`, which shows `prompts`. */
 export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const line = h("div", { class: "rail-line" });
-  const labels = h("div", { class: "rail-labels" });
   const card = h("div", { class: "rail-card" });
   card.hidden = true;
-  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, labels, line, card);
+  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, card);
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
+  let hot: HTMLElement | null = null;
+  let hoverY = 0;
   let tops: number[] = [];
   let drag: { y0: number; moved: boolean } | null = null;
 
@@ -106,25 +122,22 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     dots = placeDots(tops, total, view);
-    let labelled = -Infinity;
-    const shown: HTMLElement[] = [];
+    hot = null;
     dotEls = dots.map((d) => {
       const many = d.last > d.first;
       const dot = h("i", many ? { class: "cluster" } : {});
       dot.style.top = `${d.y}px`;
+      // A cluster's tick is as long as its longest prompt's.
+      let chars = 0;
+      for (let i = d.first; i <= d.last; i++) chars = Math.max(chars, prompts[i].text.length);
+      dot.style.setProperty("--len", `${lineLength(chars)}px`);
       if (many) dot.title = `${d.last - d.first + 1} prompts`;
-      // A short label where there's room for one.
-      if (d.y - labelled >= 40) {
-        labelled = d.y;
-        const lab = h("span", {}, prompts[d.first].text.split("\n")[0].slice(0, 40));
-        lab.style.top = `${d.y}px`;
-        shown.push(lab);
-      }
       return dot;
     });
     line.replaceChildren(...dotEls);
-    labels.replaceChildren(...shown);
     mark();
+    // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
+    if (!card.hidden) showCard(nearest(hoverY));
   };
   // On scroll only the current dot changes: nothing is measured or redrawn.
   const mark = () => {
@@ -135,6 +148,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const yOf = (e: PointerEvent) => Math.max(0, Math.min(thread.clientHeight, e.clientY - el.getBoundingClientRect().top));
   const nearest = (y: number) => dots.reduce<Dot | null>((a, d) => (!a || Math.abs(d.y - y) < Math.abs(a.y - y) ? d : a), null);
   const showCard = (d: Dot | null) => {
+    hot?.classList.remove("hot");
+    hot = d ? dotEls[dots.indexOf(d)] : null;
+    hot?.classList.add("hot");
     card.hidden = !d;
     if (!d) return;
     const p = prompts[d.first];
@@ -156,6 +172,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   });
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
+    hoverY = y;
     showCard(nearest(y));
     if (!drag) return;
     drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
