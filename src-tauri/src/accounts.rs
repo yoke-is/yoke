@@ -3,8 +3,10 @@
 //! files: who the folder is logged in as (`.claude.json`'s `oauthAccount`) and plan usage, which the
 //! CLIs themselves report. Claude Code reports to its status line, which kitchen shows per cook in
 //! `kitchen status`; for Claude sessions outside kitchen an opt-in tap copies it to
-//! `yoke-usage.json`. Codex reports into its session logs. Credentials, keychain items and
-//! `auth.json`'s contents are never read.
+//! `yoke-usage.json`. Codex reports into its session logs. Credentials, the CLIs' keychain items
+//! and `auth.json`'s contents are never read. A Claude account signed in from Add agent is a
+//! `claude setup-token` token that Yoke files in the Keychain itself ([`crate::account_launch`]);
+//! only the launcher reads it back, to start that account's agents.
 
 use crate::store::{home, new_id, read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,10 @@ pub struct Account {
     pub dir: String,
     /// The email first seen logged in here; a later different one is a warning.
     pub expected_email: Option<String>,
+    /// Signed in from Add agent: a `claude setup-token` token in the Keychain
+    /// ([`crate::account_launch`]) runs its agents, not a login in `dir`.
+    #[serde(default)]
+    pub keychain: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -167,6 +173,7 @@ fn load(store: &Store) -> io::Result<Accounts> {
                 label,
                 dir: String::new(),
                 expected_email: None,
+                keychain: false,
             });
         }
     }
@@ -374,11 +381,18 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
-            let e = claude_email(acc);
-            refresh_tap(&dir);
+            let e =
+                claude_email(acc).or_else(|| acc.expected_email.clone().filter(|_| acc.keychain));
+            if !acc.keychain {
+                refresh_tap(&dir);
+            }
             (
                 e.clone(),
-                e.is_some(),
+                if acc.keychain {
+                    crate::account_launch::has_token(&acc.id)
+                } else {
+                    e.is_some()
+                },
                 kitchen_meter(
                     readings,
                     read_json::<Value>(&dir.join(USAGE))
@@ -498,6 +512,7 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         label: label.into(),
         dir,
         expected_email: None,
+        keychain: false,
     };
     let q = format!("'{}'", acc.dir.replace('\'', r"'\''"));
     let cmd = if provider == "claude" {
@@ -510,6 +525,59 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
     a.pending_at = Some(now_secs());
     write_json(&store.dir().join(FILE), &a)?;
     Ok((acc, cmd))
+}
+
+/// Save an account signed in from Add agent ([`crate::account_signin`]): its folder `dir`
+/// already holds the CLI's login (Codex), or its token is already in the Keychain (`keychain`).
+pub fn add_signed_in(
+    store: &Store,
+    id: &str,
+    provider: &str,
+    label: &str,
+    dir: &str,
+    email: Option<String>,
+    keychain: bool,
+) -> io::Result<Account> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Name the account",
+        ));
+    }
+    let _g = store.lock();
+    let mut a = load(store)?;
+    let acc = Account {
+        id: id.into(),
+        provider: provider.into(),
+        label: label.into(),
+        dir: dir.into(),
+        expected_email: email,
+        keychain,
+    };
+    a.accounts.retain(|x| x.id != id);
+    a.accounts.push(acc.clone());
+    write_json(&store.dir().join(FILE), &a)?;
+    Ok(acc)
+}
+
+/// The saved account `id`.
+pub fn find(store: &Store, id: &str) -> io::Result<Account> {
+    load(store)?
+        .accounts
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))
+}
+
+/// Whether a folder account's CLI is logged in there (a Keychain account: see
+/// [`crate::account_launch::has_token`]).
+pub fn signed_in(acc: &Account) -> bool {
+    if acc.provider == "claude" {
+        claude_email(acc).is_some()
+    } else {
+        cli_dir(acc).join("auth.json").exists()
+    }
 }
 
 /// Take the email the account is logged in as now as the one it should be.
@@ -529,7 +597,8 @@ pub fn accept(store: &Store, id: &str) -> io::Result<()> {
     write_json(&store.dir().join(FILE), &a)
 }
 
-/// Forget an added account. Its folder (and the CLI's login for it) is left alone.
+/// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
+/// put in the Keychain is deleted, and so is the account's entry in kitchen's `kitchen.json`.
 pub fn remove(store: &Store, id: &str) -> io::Result<()> {
     let _g = store.lock();
     let mut a = load(store)?;
@@ -538,6 +607,10 @@ pub fn remove(store: &Store, id: &str) -> io::Result<()> {
             io::ErrorKind::InvalidInput,
             "This Mac's own login can't be removed",
         ));
+    }
+    if a.accounts.iter().any(|x| x.id == id && x.keychain) {
+        crate::account_launch::remove_kitchen_account(&crate::account_launch::kitchen_root(), id)?;
+        crate::account_launch::delete_token(id);
     }
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
@@ -580,6 +653,7 @@ mod tests {
             label: id.into(),
             dir: dir.into(),
             expected_email: None,
+            keychain: false,
         }
     }
 
