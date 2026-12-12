@@ -483,14 +483,16 @@ class Board {
   private pill(b: Bead): HTMLElement {
     const pill = chiclet(b.priority);
     const name = priorityLabel(b.priority);
-    pill.title = name ?? "No priority";
-    pill.setAttribute("aria-label", name ? `Priority ${name}` : "Priority: none");
+    const title = name ?? "No priority";
+    const label = name ? `Priority ${name}` : "Priority: none";
     if (this.room) {
+      pill.title = title;
+      pill.setAttribute("aria-label", label);
       pill.setAttribute("role", "img");
       return pill;
     }
-    pill.title += " · Change priority";
-    pill.setAttribute("aria-label", `${pill.getAttribute("aria-label")}, change`);
+    pill.title = `${title} · Change priority`;
+    pill.setAttribute("aria-label", `${label}, change`);
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
