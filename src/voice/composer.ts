@@ -19,6 +19,8 @@ export interface VoiceComposerOptions {
   prefs?: Prefs;
   /** Where the hold-⌘ gesture is heard; defaults to `window`. */
   keyTarget?: EventTarget;
+  /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
+  onlyOnScreen?: boolean;
 }
 
 export interface VoiceComposer {
@@ -26,6 +28,8 @@ export interface VoiceComposer {
   controller: VoiceController;
   focus(): void;
   setDisabled(disabled: boolean): void;
+  /** Re-check whether it is in front, after `el` was put on or taken off the page. */
+  refreshFront(): void;
   destroy(): void;
 }
 
@@ -120,7 +124,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     ghost.scrollTop = text.scrollTop;
   };
 
-  const inFront = () => !document.hidden && document.hasFocus();
+  const onScreen = () => !opts.onlyOnScreen || root.isConnected;
+  const inFront = () => !document.hidden && document.hasFocus() && onScreen();
   const controller = new VoiceController({
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
@@ -216,7 +221,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const keyTarget = opts.keyTarget ?? window;
   const unbindPtt = bindPushToTalk(keyTarget, {
     onHoldStart: () => {
-      if (!disabled) controller.pttDown();
+      if (!disabled && onScreen()) controller.pttDown();
     },
     onHoldEnd: () => controller.pttUp(),
     onAbandon: () => controller.pttAbandon(),
@@ -243,6 +248,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     setDisabled(d: boolean) {
       disabled = d;
       render(controller.view());
+    },
+    refreshFront() {
+      if (!onScreen()) controller.pttAbandon();
+      controller.setBackground(!inFront());
     },
     destroy() {
       window.clearInterval(ticker);

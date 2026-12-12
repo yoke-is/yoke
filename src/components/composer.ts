@@ -122,6 +122,11 @@ const mic = handover({
 export const parkComposer = (by: object) => mic.park(by);
 export const unparkComposer = (by: object, before: () => Promise<void>) => mic.unpark(by, before);
 
+/** After the window is redrawn: the composer listens only while it is on the page. */
+export function composerShown() {
+  built?.vc.refreshFront();
+}
+
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
@@ -135,6 +140,8 @@ function setDraft(b: Built, text: string) {
 
 function build(): Built {
   const vc = createVoiceComposer({
+    // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
+    onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const p = current;
