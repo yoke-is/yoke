@@ -81,9 +81,15 @@ pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
     check_bead_id(id)?;
     if priority > 4 {
-        return Err(BridgeError::Invalid(format!("priority {priority} is not 0-4")));
+        return Err(BridgeError::Invalid(format!(
+            "priority {priority} is not 0-4"
+        )));
     }
-    bd(b, project, &["update", id, "--priority", &priority.to_string()])?;
+    bd(
+        b,
+        project,
+        &["update", id, "--priority", &priority.to_string()],
+    )?;
     Ok(())
 }
 
@@ -93,9 +99,18 @@ fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     }
     let mut argv = vec!["bd".to_string()];
     argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, CALL_TIMEOUT)?;
+    let out = b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        CALL_TIMEOUT,
+    )?;
     if !out.success() {
-        let msg = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        let msg = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
+        } else {
+            out.stderr.trim()
+        };
         let first = msg.lines().next().unwrap_or("");
         return Err(BridgeError::Failed(format!("bd {}: {first}", args[0])));
     }
@@ -125,7 +140,8 @@ fn parse_array<T: serde::de::DeserializeOwned>(what: &str, stdout: &str) -> Resu
         if !line.trim_start().starts_with('[') {
             continue;
         }
-        let mut values = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Vec<T>>();
+        let mut values =
+            serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Vec<T>>();
         match values.next() {
             Some(Ok(v)) if v.is_empty() => empty = true,
             Some(Ok(v)) => return Ok(v),
@@ -177,7 +193,9 @@ fn check_bead_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 80
         && !id.starts_with('-')
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if ok {
         Ok(())
     } else {
@@ -249,7 +267,10 @@ mod tests {
         assert!(parse_list("").unwrap().is_empty());
         assert!(parse_list("null\n").unwrap().is_empty());
         assert!(parse_list("[]").unwrap().is_empty());
-        assert!(matches!(parse_list("Error: no beads database found"), Err(BridgeError::Parse(_))));
+        assert!(matches!(
+            parse_list("Error: no beads database found"),
+            Err(BridgeError::Parse(_))
+        ));
     }
 
     #[test]
@@ -282,14 +303,20 @@ mod tests {
             id: "live".into(),
             name: "live".into(),
             folder,
-            kitchen: crate::store::KitchenRef { host: crate::store::LOCAL.into(), name: String::new() },
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
         };
         let beads = list(&b, &p).unwrap();
         for x in &beads {
-            println!("{} [{}] {} {:?} parent={:?}", x.id, x.status, x.title, x.labels, x.parent);
+            println!(
+                "{} [{}] {} {:?} parent={:?}",
+                x.id, x.status, x.title, x.labels, x.parent
+            );
         }
         assert!(!beads.is_empty());
         let d = show(&b, &p, &beads[0].id).unwrap();

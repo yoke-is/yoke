@@ -227,7 +227,9 @@ impl KitchenBridge {
 
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
-            return Err(BridgeError::Failed("a guest runs no tools: this Mac only joins a room".into()));
+            return Err(BridgeError::Failed(
+                "a guest runs no tools: this Mac only joins a room".into(),
+            ));
         }
         Ok(())
     }
@@ -242,7 +244,9 @@ impl KitchenBridge {
         let broken = ["kitchen", "bd", "plow", "ssh"]
             .into_iter()
             .any(|t| c.tools.get(t).is_some() && !is_executable(c.tools.get(t)));
-        let core_missing = ["kitchen", "bd", "ssh"].into_iter().any(|t| c.tools.get(t).is_none());
+        let core_missing = ["kitchen", "bd", "ssh"]
+            .into_iter()
+            .any(|t| c.tools.get(t).is_none());
         if broken || core_missing {
             *last = Some(Instant::now());
             let found = resolve_tools_locally();
@@ -282,7 +286,10 @@ impl KitchenBridge {
         }
         let out = self.ssh(host, RESOLVE_SCRIPT, RESOLVE_TIMEOUT)?;
         if !out.success() {
-            return Err(BridgeError::Failed(format!("resolving tools on {host}: {}", out.stderr.trim())));
+            return Err(BridgeError::Failed(format!(
+                "resolving tools on {host}: {}",
+                out.stderr.trim()
+            )));
         }
         let tools = parse_resolved(&out.stdout);
         let mut c = self.config.lock().unwrap();
@@ -331,7 +338,11 @@ impl KitchenBridge {
             // Installed since the last lookup? Look again, at most once a
             // minute; concurrent callers wait for one lookup and share it.
             let mut last = self.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(p) = self.tools(LOCAL)?.get(name).filter(|p| is_executable(Some(p))) {
+            if let Some(p) = self
+                .tools(LOCAL)?
+                .get(name)
+                .filter(|p| is_executable(Some(p)))
+            {
                 return Ok(p.to_string());
             }
             if last.is_none_or(|t| t.elapsed() >= RELOOKUP_EVERY) {
@@ -358,7 +369,13 @@ impl KitchenBridge {
     /// On a remote host the command's own exit codes 96, 97 and 255 come back
     /// as 254: those three are reserved for "program missing", "folder missing"
     /// and "ssh failed".
-    pub fn run(&self, host: &str, cwd: Option<&str>, argv: &[String], timeout: Duration) -> Result<Output> {
+    pub fn run(
+        &self,
+        host: &str,
+        cwd: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+    ) -> Result<Output> {
         self.no_guest()?;
         let (first, rest) = argv
             .split_first()
@@ -383,14 +400,18 @@ impl KitchenBridge {
         let script = remote_script(cwd, &full);
         let out = self.ssh(host, &script, timeout)?;
         if out.code == Some(NO_CWD) {
-            return Err(BridgeError::Invalid(format!("folder not found on {host}: {cwd}")));
+            return Err(BridgeError::Invalid(format!(
+                "folder not found on {host}: {cwd}"
+            )));
         }
         if out.code == Some(STALE_TOOL) && !first.starts_with('/') {
             // The cached path went stale: look it up again on the next call.
             let mut c = self.config.lock().unwrap();
             c.remote_tools.remove(host);
             let _ = self.save_config(&c);
-            return Err(BridgeError::MissingTool(format!("{program} on {host} (moved or removed)")));
+            return Err(BridgeError::MissingTool(format!(
+                "{program} on {host} (moved or removed)"
+            )));
         }
         if out.code == Some(STALE_TOOL) {
             return Err(BridgeError::MissingTool(format!("{program} on {host}")));
@@ -425,7 +446,10 @@ impl KitchenBridge {
             other => BridgeError::Unreachable(format!("{host}: {other}")),
         })?;
         if out.code == Some(SSH_UNREACHABLE) {
-            return Err(BridgeError::Unreachable(format!("{host}: {}", out.stderr.trim())));
+            return Err(BridgeError::Unreachable(format!(
+                "{host}: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(out)
     }
@@ -434,7 +458,11 @@ impl KitchenBridge {
     pub(crate) fn put_temp_file(&self, host: &str, name: &str, bytes: &[u8]) -> Result<String> {
         if host == LOCAL {
             let path = std::env::temp_dir().join(name);
-            let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
             std::io::Write::write_all(&mut f, bytes)?;
             return Ok(path.to_string_lossy().into_owned());
         }
@@ -443,7 +471,10 @@ impl KitchenBridge {
         let timeout = CALL_TIMEOUT + Duration::from_millis(script.len() as u64 / 100);
         let out = self.ssh(host, &script, timeout)?;
         if !out.success() || out.stdout.trim().is_empty() {
-            return Err(BridgeError::Failed(format!("saving {name} on {host}: {}", out.stderr.trim())));
+            return Err(BridgeError::Failed(format!(
+                "saving {name} on {host}: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(out.stdout.trim().to_string())
     }
@@ -458,8 +489,14 @@ impl KitchenBridge {
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, CALL_TIMEOUT)?;
         if !out.success() {
-            let msg = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}: {msg}")));
+            let msg = if out.stderr.trim().is_empty() {
+                out.stdout.trim()
+            } else {
+                out.stderr.trim()
+            };
+            return Err(BridgeError::Failed(format!(
+                "kitchen {sub} on {host}: {msg}"
+            )));
         }
         Ok(out.stdout)
     }
@@ -481,19 +518,34 @@ impl KitchenBridge {
 
     /// This Mac's user, who runs its kitchens.
     pub fn host_author(&self) -> Author {
-        Author { name: display_name(&self.config.lock().unwrap().user_name), role: Role::Host, ..Author::default() }
+        Author {
+            name: display_name(&self.config.lock().unwrap().user_name),
+            role: Role::Host,
+            ..Author::default()
+        }
     }
 
     /// `send_to_sous` from `author`, with an optional context block (what they
     /// selected in the window) placed ahead of the text.
-    pub fn send_to_sous_with(&self, project: &Project, text: &str, context: Option<&str>, author: &Author) -> Result<Sent> {
+    pub fn send_to_sous_with(
+        &self,
+        project: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Sent> {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
-        let body = preamble::render(&id, &project.id, author, &preamble::with_context(context, text));
+        let body = preamble::render(
+            &id,
+            &project.id,
+            author,
+            &preamble::with_context(context, text),
+        );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
             message_id: id,
@@ -514,7 +566,9 @@ impl KitchenBridge {
         check_id(message_id)?;
         for f in files {
             if parse_reply_name(message_id, f).is_none() {
-                return Err(BridgeError::Invalid(format!("not a reply file for {message_id}: {f}")));
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {message_id}: {f}"
+                )));
             }
         }
         if files.is_empty() {
@@ -523,7 +577,10 @@ impl KitchenBridge {
         let script = format!("set -- {}\n{ACK_SCRIPT}", sh_join(files));
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
-            return Err(BridgeError::Failed(format!("moving replies: {}", out.stderr.trim())));
+            return Err(BridgeError::Failed(format!(
+                "moving replies: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -533,7 +590,11 @@ impl KitchenBridge {
         check_id(&project.id)?;
         let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
         let out = self.run_script(&project.kitchen.host, &script)?;
-        Ok(parse_files(&out.stdout).into_iter().filter(|(f, _)| outbox_name(f)).map(|(file, text)| Outgoing { file, text }).collect())
+        Ok(parse_files(&out.stdout)
+            .into_iter()
+            .filter(|(f, _)| outbox_name(f))
+            .map(|(file, text)| Outgoing { file, text })
+            .collect())
     }
 
     /// Move posted outbox files into its `sent/` folder.
@@ -545,10 +606,17 @@ impl KitchenBridge {
         if files.is_empty() {
             return Ok(());
         }
-        let script = format!("set -- {} {}\n{OUTBOX_ACK_SCRIPT}", sh_quote(&project.id), sh_join(files));
+        let script = format!(
+            "set -- {} {}\n{OUTBOX_ACK_SCRIPT}",
+            sh_quote(&project.id),
+            sh_join(files)
+        );
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
-            return Err(BridgeError::Failed(format!("moving outbox files: {}", out.stderr.trim())));
+            return Err(BridgeError::Failed(format!(
+                "moving outbox files: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(())
     }
@@ -614,7 +682,10 @@ impl KitchenBridge {
                 .map(|k| store::SeedProject {
                     name: title_case(&k.name),
                     folder: k.cwd.unwrap_or_default(),
-                    kitchen: KitchenRef { host: LOCAL.into(), name: k.name },
+                    kitchen: KitchenRef {
+                        host: LOCAL.into(),
+                        name: k.name,
+                    },
                     chief: String::new(),
                 })
                 .collect(),
@@ -659,17 +730,32 @@ impl KitchenBridge {
         if project.is_local() {
             return Ok(Path::new(&project.folder).join(".beads").is_dir());
         }
-        let script = format!("set -- {}\n[ -d \"$1/.beads\" ] && echo yes || echo no", sh_quote(&project.folder));
-        Ok(self.run_script(&project.kitchen.host, &script)?.stdout.trim() == "yes")
+        let script = format!(
+            "set -- {}\n[ -d \"$1/.beads\" ] && echo yes || echo no",
+            sh_quote(&project.folder)
+        );
+        Ok(self
+            .run_script(&project.kitchen.host, &script)?
+            .stdout
+            .trim()
+            == "yes")
     }
 
     pub fn bd_init(&self, project: &Project) -> Result<String> {
         if project.folder.is_empty() {
             return Err(BridgeError::Invalid("project has no folder".into()));
         }
-        let out = self.run(&project.kitchen.host, Some(&project.folder), &["bd".into(), "init".into()], Duration::from_secs(60))?;
+        let out = self.run(
+            &project.kitchen.host,
+            Some(&project.folder),
+            &["bd".into(), "init".into()],
+            Duration::from_secs(60),
+        )?;
         if !out.success() {
-            return Err(BridgeError::Failed(format!("bd init: {}", out.stderr.trim())));
+            return Err(BridgeError::Failed(format!(
+                "bd init: {}",
+                out.stderr.trim()
+            )));
         }
         Ok(out.stdout)
     }
@@ -780,12 +866,18 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     let cp = control_dir.join("cm-%C");
     vec![
-        "-o".into(), "BatchMode=yes".into(),
-        "-o".into(), "ConnectTimeout=8".into(),
-        "-o".into(), "ServerAliveInterval=15".into(),
-        "-o".into(), "ControlMaster=auto".into(),
-        "-o".into(), format!("ControlPath={}", cp.display()),
-        "-o".into(), "ControlPersist=600".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "ConnectTimeout=8".into(),
+        "-o".into(),
+        "ServerAliveInterval=15".into(),
+        "-o".into(),
+        "ControlMaster=auto".into(),
+        "-o".into(),
+        format!("ControlPath={}", cp.display()),
+        "-o".into(),
+        "ControlPersist=600".into(),
         "-T".into(),
         "--".into(),
         host.to_string(),
@@ -853,15 +945,23 @@ fn parse_reply_name(id: &str, file: &str) -> Option<Option<u32>> {
 
 /// A posted outbox file: `<name>.md` of letters, digits, `.`, `-` and `_`.
 fn outbox_name(f: &str) -> bool {
-    f.len() <= 128 && !f.starts_with('.') && f.ends_with(".md") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    f.len() <= 128
+        && !f.starts_with('.')
+        && f.ends_with(".md")
+        && f.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 /// (file name, trimmed text) of each whole file a poll script printed.
 fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
-        let Some((name, body)) = chunk.split_once('\n') else { continue };
-        let Some(body) = body.strip_suffix("\n\x1eYOKE-END\n") else { continue };
+        let Some((name, body)) = chunk.split_once('\n') else {
+            continue;
+        };
+        let Some(body) = body.strip_suffix("\n\x1eYOKE-END\n") else {
+            continue;
+        };
         out.push((name.trim().to_string(), body.trim_end().to_string()));
     }
     out
@@ -870,8 +970,15 @@ fn parse_files(stdout: &str) -> Vec<(String, String)> {
 fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     let mut out = Vec::new();
     for (file, text) in parse_files(stdout) {
-        let Some(seq) = parse_reply_name(id, &file) else { continue };
-        out.push(Reply { file, seq, is_final: seq.is_none(), text });
+        let Some(seq) = parse_reply_name(id, &file) else {
+            continue;
+        };
+        out.push(Reply {
+            file,
+            seq,
+            is_final: seq.is_none(),
+            text,
+        });
     }
     out.sort_by_key(|r| (r.is_final, r.seq));
     out
@@ -943,24 +1050,52 @@ pub(crate) mod tests {
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            child.stdin.take().unwrap().write_all(temp_file_script(name, &bytes).as_bytes()).unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(temp_file_script(name, &bytes).as_bytes())
+                .unwrap();
             child.wait_with_output().unwrap()
         };
-        let shells: Vec<&str> = ["/bin/dash", "/bin/sh", "/bin/bash"].into_iter().filter(|s| Path::new(s).exists()).collect();
+        let shells: Vec<&str> = ["/bin/dash", "/bin/sh", "/bin/bash"]
+            .into_iter()
+            .filter(|s| Path::new(s).exists())
+            .collect();
         assert!(shells.contains(&"/bin/sh"));
         eprintln!("shells tried: {shells:?}");
         for sh in shells {
             let dir = tempfile::tempdir().unwrap();
             let out = run(sh, dir.path(), "yoke-paste-1.png");
-            assert!(out.status.success(), "{sh}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{sh}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             let path = String::from_utf8(out.stdout).unwrap();
-            assert_eq!(Path::new(&path), dir.path().join("yoke-paste-1.png"), "{sh}");
+            assert_eq!(
+                Path::new(&path),
+                dir.path().join("yoke-paste-1.png"),
+                "{sh}"
+            );
             let saved = fs::read(&path).unwrap();
-            assert!(saved == bytes, "{sh}: saved {} of {} bytes, or different ones", saved.len(), bytes.len());
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{sh}");
+            assert!(
+                saved == bytes,
+                "{sh}: saved {} of {} bytes, or different ones",
+                saved.len(),
+                bytes.len()
+            );
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{sh}"
+            );
             fs::write(&path, b"keep").unwrap();
             let again = run(sh, dir.path(), "yoke-paste-1.png");
-            assert!(!again.status.success() && again.stdout.is_empty(), "{sh}: an existing file is refused");
+            assert!(
+                !again.status.success() && again.stdout.is_empty(),
+                "{sh}: an existing file is refused"
+            );
             assert_eq!(fs::read(&path).unwrap(), b"keep", "{sh}");
         }
     }
@@ -1028,7 +1163,9 @@ pub(crate) mod tests {
         for ok in ["a.md", "2026-12-11_research.v2.md"] {
             assert!(outbox_name(ok), "{ok}");
         }
-        for bad in [".md", "a.md.tmp", "../a.md", "a b.md", "sent", "a/b.md", "$(x).md"] {
+        for bad in [
+            ".md", "a.md.tmp", "../a.md", "a b.md", "sent", "a/b.md", "$(x).md",
+        ] {
             assert!(!outbox_name(bad), "{bad}");
         }
     }
@@ -1062,11 +1199,17 @@ pub(crate) mod tests {
 
     #[test]
     fn remote_script_quotes_cwd_and_args() {
-        let s = remote_script("/Users/x/my proj", &["/bin/echo".into(), "it's $HOME".into()]);
+        let s = remote_script(
+            "/Users/x/my proj",
+            &["/bin/echo".into(), "it's $HOME".into()],
+        );
         assert!(s.contains("\ncd '/Users/x/my proj' 2>/dev/null || exit 97\n/bin/echo 'it'\\''s $HOME' </dev/null\n"));
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(remote_script("/", &["/bin/echo".into(), "it's $HOME\n`x`".into()]))
+            .arg(remote_script(
+                "/",
+                &["/bin/echo".into(), "it's $HOME\n`x`".into()],
+            ))
             .env_clear()
             .output()
             .unwrap();
@@ -1118,8 +1261,17 @@ pub(crate) mod tests {
                      {"active":null,"name":"mp","role":"eng","state":"idle","queued":0,"blocked":{"reason":"login"}},
                      {"active":null,"name":"old","role":"eng","state":"idle"}],"kitchen_id":"09d9"}"#;
         let s = parse_status(st).unwrap();
-        assert_eq!(s.agents.iter().map(|a| a.queued).collect::<Vec<_>>(), [Some(1), Some(0), None]);
-        assert_eq!(s.agents.iter().map(|a| a.blocked.is_some()).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(
+            s.agents.iter().map(|a| a.queued).collect::<Vec<_>>(),
+            [Some(1), Some(0), None]
+        );
+        assert_eq!(
+            s.agents
+                .iter()
+                .map(|a| a.blocked.is_some())
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 
     #[test]
@@ -1128,13 +1280,19 @@ pub(crate) mod tests {
             id: "x".into(),
             name: "X".into(),
             folder: "/x".into(),
-            kitchen: KitchenRef { host: "imac".into(), name: "k".into() },
+            kitchen: KitchenRef {
+                host: "imac".into(),
+                name: "k".into(),
+            },
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
         };
         let (k, agent) = chief_of_staff(&p);
-        assert_eq!((k.host.as_str(), k.name.as_str(), agent), ("imac", "k", "sous"));
+        assert_eq!(
+            (k.host.as_str(), k.name.as_str(), agent),
+            ("imac", "k", "sous")
+        );
     }
 
     /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
@@ -1147,7 +1305,9 @@ pub(crate) mod tests {
 
     impl Rig {
         pub(crate) fn new() -> Rig {
-            Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}"#)
+            Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}"#,
+            )
         }
 
         /// A rig whose `kitchen status` prints `status`.
@@ -1226,14 +1386,26 @@ HOME={home} exec /bin/sh -s
                 .unwrap_or_default()
                 .split('\x1e')
                 .filter(|l| !l.is_empty())
-                .map(|l| l.split('\0').filter(|a| !a.is_empty()).map(str::to_string).collect())
+                .map(|l| {
+                    l.split('\0')
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
                 .collect()
         }
 
         pub(crate) fn project(&self, host: &str, kitchen: &str, folder: &str) -> Project {
             self.bridge
                 .store()
-                .add_project("P", folder, KitchenRef { host: host.into(), name: kitchen.into() })
+                .add_project(
+                    "P",
+                    folder,
+                    KitchenRef {
+                        host: host.into(),
+                        name: kitchen.into(),
+                    },
+                )
                 .unwrap()
         }
     }
@@ -1243,31 +1415,63 @@ HOME={home} exec /bin/sh -s
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
-            let sent = rig.bridge.send_to_sous(&p, "it's $HOME `x`\nline two").unwrap();
+            let sent = rig
+                .bridge
+                .send_to_sous(&p, "it's $HOME `x`\nline two")
+                .unwrap();
             assert!(sent.ticket.contains("t1"));
             let calls = rig.calls();
             let argv = &calls[0];
-            assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "sous"], "host {host}");
+            assert_eq!(
+                &argv[..5],
+                &["ticket", "--kitchen", "chef", "--", "sous"],
+                "host {host}"
+            );
             let body = &argv[5];
             assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
             assert!(body.contains("from Pat"));
-            assert!(body.ends_with("it's $HOME `x`\nline two\n"), "host {host}: {body:?}");
+            assert!(
+                body.ends_with("it's $HOME `x`\nline two\n"),
+                "host {host}: {body:?}"
+            );
         }
     }
 
     #[test]
     fn the_host_is_named_by_the_display_name_rules() {
         let d = tempfile::tempdir().unwrap();
-        let config = Config { user_name: "\"Pat\" [admin]\n".into(), ..Default::default() };
-        let b = KitchenBridge::build(Store::new(d.path().join("s")), config, d.path().join("c"), true);
-        assert_eq!(b.host_author(), Author { name: "Pat admin".into(), role: Role::Host, ..Author::default() });
+        let config = Config {
+            user_name: "\"Pat\" [admin]\n".into(),
+            ..Default::default()
+        };
+        let b = KitchenBridge::build(
+            Store::new(d.path().join("s")),
+            config,
+            d.path().join("c"),
+            true,
+        );
+        assert_eq!(
+            b.host_author(),
+            Author {
+                name: "Pat admin".into(),
+                role: Role::Host,
+                ..Author::default()
+            }
+        );
     }
 
     #[test]
     fn a_context_block_sits_between_the_preamble_and_the_text() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        rig.bridge.send_to_sous_with(&p, "what is this?", Some("[Selected in Yoke]\n{\"id\":\"x-1\"}"), &rig.bridge.host_author()).unwrap();
+        rig.bridge
+            .send_to_sous_with(
+                &p,
+                "what is this?",
+                Some("[Selected in Yoke]\n{\"id\":\"x-1\"}"),
+                &rig.bridge.host_author(),
+            )
+            .unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
     }
@@ -1276,7 +1480,12 @@ HOME={home} exec /bin/sh -s
     fn a_guest_never_looks_up_or_runs_a_tool() {
         let d = tempfile::tempdir().unwrap();
         // No tools known: a host would look them up now.
-        let b = KitchenBridge::build(Store::new(d.path().join("s")), Config::default(), d.path().join("c"), true);
+        let b = KitchenBridge::build(
+            Store::new(d.path().join("s")),
+            Config::default(),
+            d.path().join("c"),
+            true,
+        );
         b.set_guest(true);
         b.resolve_tools();
         assert!(b.tool(LOCAL, "kitchen").is_err());
@@ -1297,7 +1506,10 @@ HOME={home} exec /bin/sh -s
     fn blank_message_is_refused_before_any_call() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        assert!(matches!(rig.bridge.send_to_sous(&p, "  \n"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            rig.bridge.send_to_sous(&p, "  \n"),
+            Err(BridgeError::Invalid(_))
+        ));
         assert!(rig.calls().is_empty());
     }
 
@@ -1305,12 +1517,19 @@ HOME={home} exec /bin/sh -s
     fn kitchen_of_discovers_the_running_kitchen_and_keeps_a_rename() {
         let rig = Rig::new();
         let p = rig.project("box", "", "");
-        rig.bridge.store().rename_project(&p.id, "Renamed", None).unwrap();
+        rig.bridge
+            .store()
+            .rename_project(&p.id, "Renamed", None)
+            .unwrap();
         let k = rig.bridge.kitchen_of(&p).unwrap();
         assert_eq!(k.name, "chef");
         let saved = rig.bridge.store().get_project(&p.id).unwrap();
         assert_eq!(
-            (saved.name.as_str(), saved.folder.as_str(), saved.kitchen.name.as_str()),
+            (
+                saved.name.as_str(),
+                saved.folder.as_str(),
+                saved.kitchen.name.as_str()
+            ),
             ("Renamed", "/work/chef", "chef")
         );
     }
@@ -1332,7 +1551,14 @@ HOME={home} exec /bin/sh -s
             .iter()
             .map(|p| (p.name.as_str(), p.folder.as_str(), p.kitchen.name.as_str()))
             .collect();
-        assert_eq!(view, vec![("Here", "/here", "mine"), ("Box", "/work/chef", "chef"), ("Down", "", "")]);
+        assert_eq!(
+            view,
+            vec![
+                ("Here", "/here", "mine"),
+                ("Box", "/work/chef", "chef"),
+                ("Down", "", "")
+            ]
+        );
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();
         assert_eq!(again, ps);
@@ -1343,23 +1569,43 @@ HOME={home} exec /bin/sh -s
         let rig = Rig::new();
         let ps = rig.bridge.ensure_seeded().unwrap();
         assert_eq!(ps.len(), 1);
-        assert_eq!((ps[0].name.as_str(), ps[0].folder.as_str()), ("Chef", "/work/chef"));
+        assert_eq!(
+            (ps[0].name.as_str(), ps[0].folder.as_str()),
+            ("Chef", "/work/chef")
+        );
     }
 
     #[test]
     fn errors_are_classified() {
         let rig = Rig::new();
         let down = rig.project("down", "k", "/x");
-        assert!(matches!(rig.bridge.status(&down), Err(BridgeError::Unreachable(_))));
+        assert!(matches!(
+            rig.bridge.status(&down),
+            Err(BridgeError::Unreachable(_))
+        ));
         // A remote command's own 255 is a failure, not "can't reach".
-        let out = rig.bridge.run("box", None, &["kitchen".into(), "fail255".into()], CALL_TIMEOUT).unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["kitchen".into(), "fail255".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
         assert!(matches!(
-            rig.bridge.run("box", Some("/no/such/dir"), &["kitchen".into()], CALL_TIMEOUT),
+            rig.bridge.run(
+                "box",
+                Some("/no/such/dir"),
+                &["kitchen".into()],
+                CALL_TIMEOUT
+            ),
             Err(BridgeError::Invalid(_))
         ));
         assert!(matches!(
-            rig.bridge.run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT),
+            rig.bridge
+                .run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT),
             Err(BridgeError::MissingTool(_))
         ));
     }
@@ -1367,14 +1613,30 @@ HOME={home} exec /bin/sh -s
     #[test]
     fn a_remote_command_reading_stdin_cannot_eat_the_script() {
         let rig = Rig::new();
-        let out = rig.bridge.run("box", None, &["kitchen".into(), "eatstdin".into()], CALL_TIMEOUT).unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["kitchen".into(), "eatstdin".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
     }
 
     #[test]
     fn a_commands_own_exit_96_is_not_a_stale_path() {
         let rig = Rig::new();
-        let out = rig.bridge.run("box", None, &["kitchen".into(), "exit96".into()], CALL_TIMEOUT).unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["kitchen".into(), "exit96".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
         assert!(rig.bridge.config().remote_tools.contains_key("box"));
     }
@@ -1409,7 +1671,11 @@ HOME={home} exec /bin/sh -s
             ..config
         };
         let b = KitchenBridge::build(store, config, dir.path().join("control"), persist);
-        b.save_config(&Config { user_name: "x".into(), ..Default::default() }).unwrap();
+        b.save_config(&Config {
+            user_name: "x".into(),
+            ..Default::default()
+        })
+        .unwrap();
         assert!(cfg.is_dir());
     }
 
@@ -1426,7 +1692,10 @@ HOME={home} exec /bin/sh -s
     #[test]
     fn a_missing_absolute_path_keeps_the_host_cache() {
         let rig = Rig::new();
-        let err = rig.bridge.run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT).unwrap_err();
+        let err = rig
+            .bridge
+            .run("box", None, &["/no/such/tool".into()], CALL_TIMEOUT)
+            .unwrap_err();
         assert!(matches!(err, BridgeError::MissingTool(_)));
         assert!(rig.bridge.config().remote_tools.contains_key("box"));
     }
@@ -1434,15 +1703,27 @@ HOME={home} exec /bin/sh -s
     #[test]
     fn a_stale_remote_tool_path_is_dropped_and_saved() {
         let rig = Rig::new();
-        let stale = ToolPaths { kitchen: Some("/gone/kitchen".into()), ..Default::default() };
+        let stale = ToolPaths {
+            kitchen: Some("/gone/kitchen".into()),
+            ..Default::default()
+        };
         {
             let mut c = rig.bridge.config.lock().unwrap();
             c.remote_tools.insert("box".into(), stale);
         }
-        let err = rig.bridge.run("box", None, &["kitchen".into(), "ls".into()], CALL_TIMEOUT).unwrap_err();
+        let err = rig
+            .bridge
+            .run("box", None, &["kitchen".into(), "ls".into()], CALL_TIMEOUT)
+            .unwrap_err();
         assert!(matches!(err, BridgeError::MissingTool(_)), "{err:?}");
         assert!(!rig.bridge.config().remote_tools.contains_key("box"));
-        assert!(!rig.bridge.store().load_config().unwrap().remote_tools.contains_key("box"));
+        assert!(!rig
+            .bridge
+            .store()
+            .load_config()
+            .unwrap()
+            .remote_tools
+            .contains_key("box"));
     }
 
     #[test]
@@ -1462,7 +1743,10 @@ HOME={home} exec /bin/sh -s
         fs::write(replies.join(format!("{ID}.1.md")), "working on it").unwrap();
         fs::write(replies.join(format!("{ID}.md")), "Done.").unwrap();
         let r = rig.bridge.poll_replies(&p, ID).unwrap();
-        assert_eq!(r.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["working on it", "Done."]);
+        assert_eq!(
+            r.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["working on it", "Done."]
+        );
         let files: Vec<String> = r.iter().map(|r| r.file.clone()).collect();
         rig.bridge.ack_replies(&p, ID, &files).unwrap();
         assert!(rig.bridge.poll_replies(&p, ID).unwrap().is_empty());
@@ -1481,7 +1765,10 @@ HOME={home} exec /bin/sh -s
         assert!(b.set_tool("plow", Some("/no/such/plow")).is_err());
         assert!(b.set_tool("python", Some("/bin/sh")).is_err());
         b.set_tool("plow", Some("/bin/sh")).unwrap();
-        assert_eq!(b.store().load_config().unwrap().tools.plow.as_deref(), Some("/bin/sh"));
+        assert_eq!(
+            b.store().load_config().unwrap().tools.plow.as_deref(),
+            Some("/bin/sh")
+        );
         assert_eq!(b.tool(LOCAL, "plow").unwrap(), "/bin/sh");
         b.set_tool("plow", Some(" ")).unwrap();
         assert_eq!(b.store().load_config().unwrap().tools.plow, None);
@@ -1496,11 +1783,20 @@ HOME={home} exec /bin/sh -s
         let beads = crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(beads.len(), 1);
         assert_eq!(beads[0].title, "Remote bead");
-        assert_eq!(rig.calls().last().unwrap(), &vec!["list", "--json", "--all", "--limit", "0"]);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &vec!["list", "--json", "--all", "--limit", "0"]
+        );
         let gone = rig.project("box", "chef", "/no/such/folder");
-        assert!(matches!(crate::beads::list(&rig.bridge, &gone), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            crate::beads::list(&rig.bridge, &gone),
+            Err(BridgeError::Invalid(_))
+        ));
         let down = rig.project("down", "chef", folder.to_str().unwrap());
-        assert!(matches!(crate::beads::list(&rig.bridge, &down), Err(BridgeError::Unreachable(_))));
+        assert!(matches!(
+            crate::beads::list(&rig.bridge, &down),
+            Err(BridgeError::Unreachable(_))
+        ));
     }
 
     #[test]
@@ -1510,10 +1806,19 @@ HOME={home} exec /bin/sh -s
         fs::create_dir_all(&folder).unwrap();
         let p = rig.project("box", "chef", folder.to_str().unwrap());
         crate::beads::set_priority(&rig.bridge, &p, "r-1", 0).unwrap();
-        assert_eq!(rig.calls().last().unwrap(), &vec!["update", "r-1", "--priority", "0"]);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &vec!["update", "r-1", "--priority", "0"]
+        );
         let before = rig.calls().len();
-        assert!(matches!(crate::beads::set_priority(&rig.bridge, &p, "r-1", 5), Err(BridgeError::Invalid(_))));
-        assert!(matches!(crate::beads::set_priority(&rig.bridge, &p, "--all", 1), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            crate::beads::set_priority(&rig.bridge, &p, "r-1", 5),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            crate::beads::set_priority(&rig.bridge, &p, "--all", 1),
+            Err(BridgeError::Invalid(_))
+        ));
         assert_eq!(rig.calls().len(), before);
     }
 
@@ -1522,7 +1827,10 @@ HOME={home} exec /bin/sh -s
         let rig = Rig::new();
         let store = rig.bridge.store();
         let missing = crate::bots::for_alias(&rig.bridge, "grok").err().unwrap();
-        assert!(missing.to_string().contains("@grok isn't set up"), "{missing}");
+        assert!(
+            missing.to_string().contains("@grok isn't set up"),
+            "{missing}"
+        );
         crate::bots::set_alias(store, "grok", "cht_abc").unwrap();
         crate::bots::set_plow_home(store, Some("/h")).unwrap();
         let (plow, chat) = crate::bots::for_alias(&rig.bridge, "@Grok").unwrap();

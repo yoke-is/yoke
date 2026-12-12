@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use yoke_lib::voice::{capture, engine, model, permission};
 
 fn root() -> std::path::PathBuf {
-    std::env::var("YOKE_MODEL_DIR").map(Into::into).unwrap_or_else(|_| model::default_root())
+    std::env::var("YOKE_MODEL_DIR")
+        .map(Into::into)
+        .unwrap_or_else(|_| model::default_root())
 }
 
 fn line(t0: Instant, kind: &str, body: serde_json::Value) {
@@ -31,7 +33,9 @@ fn sink(t0: Instant) -> engine::Sink {
     })
 }
 
-fn prepare(t0: Instant) -> Result<(model::ModelPaths, Arc<yoke_lib::voice::transcribe::Decoder>), String> {
+fn prepare(
+    t0: Instant,
+) -> Result<(model::ModelPaths, Arc<yoke_lib::voice::transcribe::Decoder>), String> {
     let last = std::sync::Mutex::new((model::Stage::Download, 0u64));
     let progress = |p: model::Progress| {
         let mut l = last.lock().unwrap();
@@ -39,10 +43,18 @@ fn prepare(t0: Instant) -> Result<(model::ModelPaths, Arc<yoke_lib::voice::trans
         let step = (p.total / 20).max(1);
         if l.0 != p.stage || p.done / step != l.1 / step || p.done == p.total {
             *l = (p.stage, p.done);
-            line(t0, "model-progress", serde_json::json!({ "stage": p.stage.as_str(), "done": p.done, "total": p.total }));
+            line(
+                t0,
+                "model-progress",
+                serde_json::json!({ "stage": p.stage.as_str(), "done": p.done, "total": p.total }),
+            );
         }
     };
-    line(t0, "prepare", serde_json::json!({ "root": root(), "ready": model::is_ready(&root()) }));
+    line(
+        t0,
+        "prepare",
+        serde_json::json!({ "root": root(), "ready": model::is_ready(&root()) }),
+    );
     let r = engine::prepare(&root(), &progress)?;
     line(t0, "prepared", serde_json::json!({}));
     Ok(r)

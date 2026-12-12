@@ -33,7 +33,9 @@ pub fn set_alias(store: &Store, project: &str, cook: &str, alias: &str) -> Resul
     check_cook(cook)?;
     let alias = alias.trim();
     if alias.chars().count() > 40 || alias.contains('\n') {
-        return Err(BridgeError::Invalid("A name is one line of at most 40 characters.".into()));
+        return Err(BridgeError::Invalid(
+            "A name is one line of at most 40 characters.".into(),
+        ));
     }
     let _g = store.lock();
     let mut a = load_aliases(store)?;
@@ -93,7 +95,12 @@ pub struct Brief {
 
 /// Cook names are kitchen's: letters, digits, `-` and `_`.
 fn check_cook(name: &str) -> Result<()> {
-    if !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         Ok(())
     } else {
         Err(BridgeError::Invalid(format!("bad agent name: {name:?}")))
@@ -126,7 +133,9 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
         return Err(BridgeError::Invalid("Nothing to type.".into()));
     }
     if text.contains(['\n', '\r']) || text.chars().count() > MAX_LINE {
-        return Err(BridgeError::Invalid(format!("Type one line of at most {MAX_LINE} characters.")));
+        return Err(BridgeError::Invalid(format!(
+            "Type one line of at most {MAX_LINE} characters."
+        )));
     }
     let k = b.kitchen_of(project)?;
     // No retry: a failed call may still have typed, and a second try would
@@ -136,14 +145,32 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
         return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
-    b.kitchen_call(&k.host, &k.name, &["type", &format!("--expect={expect}"), "--", cook, text])?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &["type", &format!("--expect={expect}"), "--", cook, text],
+    )?;
     let typed = tail(text, EXPECT_CHARS);
     // The line is in the agent's input now; an Enter that fails is reported
     // as such, not as a failure to type (which would invite typing it again).
-    Ok(match b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"]) {
-        Ok(_) => Typed { sent: true, detail: None, kind: None },
-        Err(e) => Typed { sent: false, detail: Some(e.to_string()), kind: Some(error_kind(&e)) },
-    })
+    Ok(
+        match b.kitchen_call(
+            &k.host,
+            &k.name,
+            &["press", &format!("--expect={typed}"), "--", cook, "Enter"],
+        ) {
+            Ok(_) => Typed {
+                sent: true,
+                detail: None,
+                kind: None,
+            },
+            Err(e) => Typed {
+                sent: false,
+                detail: Some(e.to_string()),
+                kind: Some(error_kind(&e)),
+            },
+        },
+    )
 }
 
 /// `kitchen clock-out` a cook, working or not. `warned`: the human was told
@@ -153,10 +180,23 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this kitchen."))),
-        Some(a) if a.role == "sous" => return Err(BridgeError::Invalid("The Concierge can't be retired.".into())),
-        Some(a) if !warned && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) => {
-            return Err(BridgeError::Invalid(format!("{cook} has work now: look again before retiring it.")))
+        None => {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} isn't in this kitchen."
+            )))
+        }
+        Some(a) if a.role == "sous" => {
+            return Err(BridgeError::Invalid(
+                "The Concierge can't be retired.".into(),
+            ))
+        }
+        Some(a)
+            if !warned
+                && (a.state == "busy" || a.active.is_some() || a.queued.unwrap_or(0) > 0) =>
+        {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} has work now: look again before retiring it."
+            )))
         }
         Some(_) => {}
     }
@@ -170,21 +210,36 @@ const MAX_IMAGE: usize = 20 << 20;
 
 /// Save a pasted image (base64) on the host `cook` runs on and return its
 /// path: Claude Code reads an image whose path is in a prompt.
-pub fn save_image(b: &KitchenBridge, project: &Project, cook: &str, data: &str, ext: &str) -> Result<String> {
+pub fn save_image(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    data: &str,
+    ext: &str,
+) -> Result<String> {
     use base64::Engine;
     check_cook(cook)?;
     let ext = ext.to_ascii_lowercase();
     if !["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str()) {
-        return Err(BridgeError::Invalid(format!("Can't paste a .{ext} image: PNG, JPEG, GIF or WebP.")));
+        return Err(BridgeError::Invalid(format!(
+            "Can't paste a .{ext} image: PNG, JPEG, GIF or WebP."
+        )));
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.trim())
         .map_err(|_| BridgeError::Invalid("The pasted image didn't come through whole.".into()))?;
     if bytes.is_empty() || bytes.len() > MAX_IMAGE {
-        return Err(BridgeError::Invalid(format!("A pasted image is at most {} MB.", MAX_IMAGE >> 20)));
+        return Err(BridgeError::Invalid(format!(
+            "A pasted image is at most {} MB.",
+            MAX_IMAGE >> 20
+        )));
     }
     let k = b.kitchen_of(project)?;
-    b.put_temp_file(&k.host, &format!("yoke-paste-{}.{ext}", ulid::Ulid::new()), &bytes)
+    b.put_temp_file(
+        &k.host,
+        &format!("yoke-paste-{}.{ext}", ulid::Ulid::new()),
+        &bytes,
+    )
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
@@ -198,21 +253,32 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
         return Err(BridgeError::Invalid("No typed line to finish.".into()));
     }
     let k = b.kitchen_of(project)?;
-    b.kitchen_call(&k.host, &k.name, &["press", &format!("--expect={typed}"), "--", cook, "Enter"])?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &["press", &format!("--expect={typed}"), "--", cook, "Enter"],
+    )?;
     Ok(())
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
 /// status lines do), else the last non-blank line; at most `EXPECT_CHARS`.
 fn expectation(lines: &[String], cook: &str) -> Option<String> {
-    let nonblank: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let nonblank: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
     let line = nonblank
         .iter()
         .rev()
         .find(|l| l.contains(cook) && l.chars().any(|c| c.is_alphanumeric() && !cook.contains(c)))
         .or_else(|| nonblank.last())?;
     // Keep the part around the cook's name: borders and counters at the ends move.
-    let start = line.find(cook).map(|i| line[..i].char_indices().rev().nth(8).map_or(0, |(j, _)| j)).unwrap_or(0);
+    let start = line
+        .find(cook)
+        .map(|i| line[..i].char_indices().rev().nth(8).map_or(0, |(j, _)| j))
+        .unwrap_or(0);
     let s: String = line[start..].chars().take(EXPECT_CHARS).collect();
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
@@ -220,7 +286,11 @@ fn expectation(lines: &[String], cook: &str) -> Option<String> {
 
 fn tail(s: &str, n: usize) -> String {
     let count = s.chars().count();
-    s.chars().skip(count.saturating_sub(n)).collect::<String>().trim().to_string()
+    s.chars()
+        .skip(count.saturating_sub(n))
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn parse_screen(stdout: &str) -> Result<Screen> {
@@ -229,7 +299,11 @@ fn parse_screen(stdout: &str) -> Result<Screen> {
 
 /// First line, or first sentence when the line is long, at most `SUMMARY_CHARS`.
 pub fn summarize(text: &str) -> String {
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     let line = &short_paths(first);
     let line = line.as_str();
     let line = match line.find(". ") {
@@ -291,7 +365,8 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
         #[serde(default)]
         reports: Vec<Report>,
     }
-    let f: Full = serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+    let f: Full = serde_json::from_str(stdout)
+        .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
     let mut brief = Brief::default();
     for a in &f.agents {
         if let Some(id) = &a.agent.active {
@@ -302,12 +377,17 @@ fn parse_brief(stdout: &str) -> Result<Brief> {
     }
     let mut latest: BTreeMap<&str, &Report> = BTreeMap::new();
     for r in &f.reports {
-        if latest.get(r.cook.as_str()).is_none_or(|l| r.received_at >= l.received_at) {
+        if latest
+            .get(r.cook.as_str())
+            .is_none_or(|l| r.received_at >= l.received_at)
+        {
             latest.insert(&r.cook, r);
         }
     }
     for (cook, r) in latest {
-        brief.last_reports.insert(cook.to_string(), summarize(&r.text));
+        brief
+            .last_reports
+            .insert(cook.to_string(), summarize(&r.text));
     }
     Ok(brief)
 }
@@ -332,14 +412,24 @@ mod tests {
             "  ⏵⏵ auto mode on · esc to interrupt · ← 4 agents",
             "",
         ]);
-        assert_eq!(expectation(&screen, "drag").as_deref(), Some("yoke/drag | eng | 9991bf07"));
-        assert_eq!(expectation(&lines(&["a", "last line", "  "]), "x").as_deref(), Some("last line"));
+        assert_eq!(
+            expectation(&screen, "drag").as_deref(),
+            Some("yoke/drag | eng | 9991bf07")
+        );
+        assert_eq!(
+            expectation(&lines(&["a", "last line", "  "]), "x").as_deref(),
+            Some("last line")
+        );
         assert_eq!(expectation(&lines(&["", "  "]), "x"), None);
     }
 
     #[test]
     fn expectation_is_short_and_keeps_the_name() {
-        let long = format!("{} yoke/drag | eng | 9991bf07 {}", "a".repeat(60), "b".repeat(60));
+        let long = format!(
+            "{} yoke/drag | eng | 9991bf07 {}",
+            "a".repeat(60),
+            "b".repeat(60)
+        );
         let e = expectation(&[long], "drag").unwrap();
         assert!(e.chars().count() <= EXPECT_CHARS);
         assert!(e.contains("drag"), "{e}");
@@ -347,13 +437,22 @@ mod tests {
 
     #[test]
     fn summaries_cut_long_text_at_a_sentence_or_word() {
-        assert_eq!(summarize("\n  Fix the login page\nmore"), "Fix the login page");
-        assert_eq!(summarize("Implement Chunk 7 from /Users/x/docs/spec.md (read it)"), "Implement Chunk 7 from spec.md (read it)");
+        assert_eq!(
+            summarize("\n  Fix the login page\nmore"),
+            "Fix the login page"
+        );
+        assert_eq!(
+            summarize("Implement Chunk 7 from /Users/x/docs/spec.md (read it)"),
+            "Implement Chunk 7 from spec.md (read it)"
+        );
         assert_eq!(summarize("Look at /tmp and /a/b/"), "Look at /tmp and b");
         let long = format!("Implement Chunk 7 from the spec. {}", "word ".repeat(40));
         assert_eq!(summarize(&long), "Implement Chunk 7 from the spec");
         let s = summarize(&"word ".repeat(40));
-        assert!(s.ends_with('…') && s.chars().count() <= SUMMARY_CHARS, "{s}");
+        assert!(
+            s.ends_with('…') && s.chars().count() <= SUMMARY_CHARS,
+            "{s}"
+        );
     }
 
     #[test]
@@ -403,16 +502,39 @@ mod tests {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
-            assert!(type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ").unwrap().sent);
+            assert!(
+                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ")
+                    .unwrap()
+                    .sent
+            );
             let calls = rig.calls();
             assert_eq!(calls.len(), 3, "host {host}: {calls:?}");
             assert_eq!(&calls[0], &["peek", "--kitchen", "chef", "--", "eng1"]);
             assert_eq!(
                 &calls[1],
-                &["type", "--kitchen", "chef", "--expect=k/eng1 | eng | t1", "--", "eng1", "it's $HOME `x`"],
+                &[
+                    "type",
+                    "--kitchen",
+                    "chef",
+                    "--expect=k/eng1 | eng | t1",
+                    "--",
+                    "eng1",
+                    "it's $HOME `x`"
+                ],
                 "host {host}"
             );
-            assert_eq!(&calls[2], &["press", "--kitchen", "chef", "--expect=it's $HOME `x`", "--", "eng1", "Enter"]);
+            assert_eq!(
+                &calls[2],
+                &[
+                    "press",
+                    "--kitchen",
+                    "chef",
+                    "--expect=it's $HOME `x`",
+                    "--",
+                    "eng1",
+                    "Enter"
+                ]
+            );
         }
     }
 
@@ -421,9 +543,15 @@ mod tests {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for bad in ["  ", "one\ntwo"] {
-            assert!(matches!(type_line(&rig.bridge, &p, "eng1", bad), Err(BridgeError::Invalid(_))));
+            assert!(matches!(
+                type_line(&rig.bridge, &p, "eng1", bad),
+                Err(BridgeError::Invalid(_))
+            ));
         }
-        assert!(matches!(type_line(&rig.bridge, &p, "../x", "hi"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            type_line(&rig.bridge, &p, "../x", "hi"),
+            Err(BridgeError::Invalid(_))
+        ));
         assert!(rig.calls().is_empty());
     }
 
@@ -457,9 +585,23 @@ mod tests {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
         press_enter(&rig.bridge, &p, "eng1", " -v please ").unwrap();
-        assert_eq!(&rig.calls()[0], &["press", "--kitchen", "chef", "--expect=-v please", "--", "eng1", "Enter"]);
+        assert_eq!(
+            &rig.calls()[0],
+            &[
+                "press",
+                "--kitchen",
+                "chef",
+                "--expect=-v please",
+                "--",
+                "eng1",
+                "Enter"
+            ]
+        );
         assert!(press_enter(&rig.bridge, &p, "eng1", "FAILPRESS").is_err());
-        assert!(matches!(press_enter(&rig.bridge, &p, "eng1", "  "), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            press_enter(&rig.bridge, &p, "eng1", "  "),
+            Err(BridgeError::Invalid(_))
+        ));
         assert_eq!(rig.calls().len(), 2);
     }
 
@@ -467,7 +609,10 @@ mod tests {
     fn type_line_refuses_an_empty_screen() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        assert!(matches!(type_line(&rig.bridge, &p, "blank", "hi"), Err(BridgeError::Failed(_))));
+        assert!(matches!(
+            type_line(&rig.bridge, &p, "blank", "hi"),
+            Err(BridgeError::Failed(_))
+        ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
 
@@ -477,22 +622,45 @@ mod tests {
         let p = rig.project("box", "chef", "/work/chef");
         // The Concierge: refused whether or not the warning was confirmed.
         for warned in [false, true] {
-            assert!(matches!(clock_out(&rig.bridge, &p, "sous", warned), Err(BridgeError::Invalid(_))));
+            assert!(matches!(
+                clock_out(&rig.bridge, &p, "sous", warned),
+                Err(BridgeError::Invalid(_))
+            ));
         }
-        assert!(matches!(clock_out(&rig.bridge, &p, "ghost", true), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "ghost", true),
+            Err(BridgeError::Invalid(_))
+        ));
         assert!(rig.calls().iter().all(|c| c[0] == "status"));
-        let rig = Rig::with_status(r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"},{"name":"eng3","role":"eng","state":"idle","active":null,"queued":2}]}"#);
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","active":"t9"},{"name":"eng3","role":"eng","state":"idle","active":null,"queued":2}]}"#,
+        );
         let p = rig.project("box", "chef", "/work/chef");
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
-        assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", "eng1"]);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["clock-out", "--kitchen", "chef", "--", "eng1"]
+        );
         // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
-        assert!(matches!(clock_out(&rig.bridge, &p, "eng2", false), Err(BridgeError::Invalid(_))));
-        assert!(matches!(clock_out(&rig.bridge, &p, "eng3", false), Err(BridgeError::Invalid(_))));
-        assert_eq!(rig.calls().iter().filter(|c| c[0] == "clock-out").count(), 1);
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "eng2", false),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            clock_out(&rig.bridge, &p, "eng3", false),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "clock-out").count(),
+            1
+        );
         // With it: retired.
         for cook in ["eng2", "eng3"] {
             clock_out(&rig.bridge, &p, cook, true).unwrap();
-            assert_eq!(rig.calls().last().unwrap(), &["clock-out", "--kitchen", "chef", "--", cook]);
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &["clock-out", "--kitchen", "chef", "--", cook]
+            );
         }
     }
 
@@ -505,14 +673,23 @@ mod tests {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             let path = save_image(&rig.bridge, &p, "eng1", &data, "PNG").unwrap();
-            assert!(path.contains("/yoke-paste-") && path.ends_with(".png"), "{path}");
+            assert!(
+                path.contains("/yoke-paste-") && path.ends_with(".png"),
+                "{path}"
+            );
             assert_eq!(std::fs::read(&path).unwrap(), png, "host {host}");
             std::fs::remove_file(&path).unwrap();
         }
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        assert!(matches!(save_image(&rig.bridge, &p, "eng1", &data, "exe"), Err(BridgeError::Invalid(_))));
-        assert!(matches!(save_image(&rig.bridge, &p, "eng1", "not base64!", "png"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            save_image(&rig.bridge, &p, "eng1", &data, "exe"),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            save_image(&rig.bridge, &p, "eng1", "not base64!", "png"),
+            Err(BridgeError::Invalid(_))
+        ));
     }
 
     #[test]
@@ -521,7 +698,13 @@ mod tests {
         let p = rig.project("box", "chef", "/work/chef");
         let s = peek(&rig.bridge, &p, "eng1", true).unwrap();
         assert_eq!(s.state, "busy");
-        assert_eq!(s.lines.last().map(String::as_str), Some("  k/eng1 | eng | t1"));
-        assert_eq!(&rig.calls()[0], &["peek", "--kitchen", "chef", "--full", "--", "eng1"]);
+        assert_eq!(
+            s.lines.last().map(String::as_str),
+            Some("  k/eng1 | eng | t1")
+        );
+        assert_eq!(
+            &rig.calls()[0],
+            &["peek", "--kitchen", "chef", "--full", "--", "eng1"]
+        );
     }
 }

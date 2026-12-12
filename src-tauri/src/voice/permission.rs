@@ -115,7 +115,9 @@ mod platform {
         });
         // SAFETY: immortal framework constant + a block AVFoundation retains for the request.
         unsafe {
-            let Some(media_type) = AVMediaTypeAudio else { return };
+            let Some(media_type) = AVMediaTypeAudio else {
+                return;
+            };
             AVCaptureDevice::requestAccessForMediaType_completionHandler(media_type, &handler);
         }
         let _ = rx.recv_timeout(Duration::from_secs(120));
@@ -163,7 +165,10 @@ mod tests {
         assert_eq!(decide(MicAuth::Authorized), MicGate::Proceed);
         assert_eq!(decide(MicAuth::NotDetermined), MicGate::Request);
         assert_eq!(decide(MicAuth::Denied), MicGate::Blocked(DENIED_ERROR));
-        assert_eq!(decide(MicAuth::Restricted), MicGate::Blocked(RESTRICTED_ERROR));
+        assert_eq!(
+            decide(MicAuth::Restricted),
+            MicGate::Blocked(RESTRICTED_ERROR)
+        );
     }
 
     #[test]

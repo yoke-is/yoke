@@ -10,8 +10,8 @@
 
 use super::model::{self, ModelPaths};
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, SileroVadModelConfig, VadModelConfig,
-    VoiceActivityDetector,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
 };
 use std::sync::{Arc, Mutex};
 
@@ -92,7 +92,10 @@ pub(crate) fn cached_or_build<T, E>(
 }
 
 pub fn decoder_loaded() -> bool {
-    DECODER_CACHE.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    DECODER_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some()
 }
 
 fn load_decoder(m: &ModelPaths) -> Result<Arc<Decoder>, String> {
@@ -107,9 +110,12 @@ fn load_decoder(m: &ModelPaths) -> Result<Arc<Decoder>, String> {
     rc.model_config.tokens = Some(m.tokens.to_string_lossy().into_owned());
     rc.model_config.provider = Some("cpu".into());
     rc.model_config.num_threads = 2;
-    let recognizer = OfflineRecognizer::create(&rc)
-        .ok_or_else(|| "failed to create the speech recognizer (check the model files)".to_string())?;
-    Ok(Arc::new(Decoder { recognizer: Mutex::new(recognizer) }))
+    let recognizer = OfflineRecognizer::create(&rc).ok_or_else(|| {
+        "failed to create the speech recognizer (check the model files)".to_string()
+    })?;
+    Ok(Arc::new(Decoder {
+        recognizer: Mutex::new(recognizer),
+    }))
 }
 
 /// The process-wide decoder, loading it on first use. Callers hold the engine's model lock
@@ -143,9 +149,13 @@ impl VadSession {
             provider: Some("cpu".into()),
             ..Default::default()
         };
-        let vad = VoiceActivityDetector::create(&cfg, 30.0)
-            .ok_or_else(|| "failed to create the voice activity detector (check silero_vad.onnx)".to_string())?;
-        Ok(Self { vad, window: WindowBuffer::default() })
+        let vad = VoiceActivityDetector::create(&cfg, 30.0).ok_or_else(|| {
+            "failed to create the voice activity detector (check silero_vad.onnx)".to_string()
+        })?;
+        Ok(Self {
+            vad,
+            window: WindowBuffer::default(),
+        })
     }
 
     /// Whether Silero hears speech right now (flips within a window of onset).
@@ -231,9 +241,13 @@ mod tests {
         let m = model::model_paths(dir.path());
         std::fs::create_dir_all(m.encoder.parent().unwrap()).unwrap();
         std::fs::write(&m.encoder, b"short").unwrap();
-        let Err(err) = load_decoder(&m) else { panic!("a truncated encoder must not reach sherpa-onnx") };
+        let Err(err) = load_decoder(&m) else {
+            panic!("a truncated encoder must not reach sherpa-onnx")
+        };
         assert!(err.contains("encoder.int8.onnx"), "{err}");
-        let Err(err) = VadSession::new(&m) else { panic!("a truncated model must not reach sherpa-onnx") };
+        let Err(err) = VadSession::new(&m) else {
+            panic!("a truncated model must not reach sherpa-onnx")
+        };
         assert!(err.contains("encoder.int8.onnx"), "{err}");
     }
 }

@@ -3,7 +3,7 @@
 .board-view {
   --b-rule: #e5e3dd;
   --b-muted: #55534b;
-  --b-faint: #8c8a82;
+  --b-faint: #6b6962;
   position: relative;
   display: flex;
   flex-direction: column;
