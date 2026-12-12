@@ -118,6 +118,18 @@ describe("terminal drawer", () => {
     expect(t.focused).toBe(before + 1);
   });
 
+  it("gives the shell the drawer's size when it changed while the shell was starting", async () => {
+    let started = (_: number) => {};
+    call.mockImplementationOnce(() => new Promise((r) => (started = r)));
+    td.toggleTerminal(here as never);
+    await flush();
+    FakeTerminal.made[0].cols = 120;
+    FakeTerminal.made[0].rows = 30;
+    started(9);
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "terminal_resize")).toEqual([["terminal_resize", { id: 9, cols: 120, rows: 30 }]]);
+  });
+
   it("hides on a second click and shows the same shell again on a third", async () => {
     const icon = td.terminalIcon(() => here as never);
     icon.click();

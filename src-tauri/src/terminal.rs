@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -71,8 +71,12 @@ struct Session {
     pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
-    exited: Arc<AtomicBool>,
+    exited: Reaped,
 }
+
+/// Whether the shell has exited. Its pid is reaped only while this is held and after it is
+/// set, so a signal sent under it with it unset can't reach a process that reused the pid.
+type Reaped = Arc<Mutex<bool>>;
 
 pub struct Terminals {
     shell: Shell,
@@ -128,8 +132,10 @@ impl Terminals {
             .map_err(|e| format!("couldn't write to the terminal: {e}"))?;
         let pid = child.process_id();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let exited = Arc::new(AtomicBool::new(false));
-        let done = Arc::clone(&exited);
+        let exited: Reaped = Arc::new(Mutex::new(false));
+        let reaped = Arc::clone(&exited);
+        let (read_done, read_ended) = std::sync::mpsc::channel::<()>();
+        let out = Arc::clone(&sink);
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let mut pending = Vec::new();
@@ -139,13 +145,25 @@ impl Terminals {
                     Ok(n) => {
                         let data = decode(&mut pending, &buf[..n]);
                         if !data.is_empty() {
-                            sink(Event::Output { id, data });
+                            out(Event::Output { id, data });
                         }
                     }
                 }
             }
-            let code = child.wait().ok().map(|s| s.exit_code());
-            done.store(true, Ordering::SeqCst);
+            let _ = read_done.send(());
+        });
+        // Apart from the reader, so a read error can't hold back the exit.
+        std::thread::spawn(move || {
+            if let Some(p) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) {
+                wait_unreaped(p);
+            }
+            let code = {
+                let mut gone = reaped.lock().unwrap();
+                *gone = true;
+                child.wait().ok().map(|s| s.exit_code())
+            };
+            // What the shell printed last arrives before the word that it ended.
+            let _ = read_ended.recv_timeout(Duration::from_millis(500));
             sink(Event::Exit { id, code });
         });
         self.sessions.lock().unwrap().insert(
@@ -224,8 +242,51 @@ impl Terminals {
     }
 }
 
-/// Closing the terminal hangs up on the shell, which passes the hangup to its jobs. A shell
-/// that ignores it is killed after GRACE, unless it has left (so a reused pid is never hit).
+/// Block until process `pid` has exited, leaving it unreaped.
+fn wait_unreaped(pid: libc::pid_t) {
+    loop {
+        // SAFETY: waitid writes only into `info`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
+    }
+}
+
+/// Whether process group `job` is still a job of the shell's session (so not a reused id).
+fn job_alive(shell: libc::pid_t, job: Option<libc::pid_t>) -> Option<libc::pid_t> {
+    // SAFETY: getsid only reads.
+    job.filter(|&g| g > 0 && g != shell && unsafe { libc::getsid(g) } == shell)
+}
+
+/// Send `sig` to the shell, unless it has been reaped, and to the job in front in its terminal
+/// while that is still the shell's. Whether either was still there to signal.
+fn signal(exited: &Reaped, shell: libc::pid_t, job: Option<libc::pid_t>, sig: libc::c_int) -> bool {
+    let mut any = false;
+    if let Some(g) = job_alive(shell, job) {
+        // SAFETY: a plain signal to a group of this shell's session.
+        unsafe { libc::killpg(g, sig) };
+        any = true;
+    }
+    let gone = exited.lock().unwrap();
+    if !*gone {
+        // SAFETY: the shell is unreaped, so `shell` is still this session's.
+        unsafe { libc::kill(shell, sig) };
+        any = true;
+    }
+    any
+}
+
+/// Closing a tab hangs up on the shell and on what runs in front of it, as closing a Terminal
+/// window does. Whatever ignores the hangup is killed after GRACE.
 fn hang_up(s: Session) {
     let Session {
         pid,
@@ -234,26 +295,26 @@ fn hang_up(s: Session) {
         exited,
         ..
     } = s;
+    let job = master.process_group_leader();
     drop(writer);
     drop(master);
-    let Some(pid) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) else {
+    let Some(shell) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) else {
         return;
     };
-    // SAFETY: plain signal sends to the shell this session started.
-    unsafe { libc::kill(pid, libc::SIGHUP) };
+    if !signal(&exited, shell, job, libc::SIGHUP) {
+        return;
+    }
     std::thread::spawn(move || {
         let step = Duration::from_millis(50);
         let mut waited = Duration::ZERO;
         while waited < GRACE {
-            if exited.load(Ordering::SeqCst) {
+            if *exited.lock().unwrap() && job_alive(shell, job).is_none() {
                 return;
             }
             std::thread::sleep(step);
             waited += step;
         }
-        if !exited.load(Ordering::SeqCst) {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        signal(&exited, shell, job, libc::SIGKILL);
     });
 }
 
@@ -458,8 +519,9 @@ mod tests {
     fn a_folder_that_isnt_there_starts_at_home() {
         let t = sh();
         let (id, mut seen) = open(&t, "main", Path::new("/no/such/folder/here"));
-        t.write(id, "echo at:$(pwd)\n").unwrap();
-        let home = std::env::var("HOME").unwrap();
+        t.write(id, "echo at:$(pwd -P)\n").unwrap();
+        let home = std::fs::canonicalize(std::env::var("HOME").unwrap()).unwrap();
+        let home = home.display();
         assert!(
             seen.until(|s| s.text.contains(&format!("at:{home}"))),
             "{:?}",
@@ -552,6 +614,29 @@ mod tests {
         assert!(
             gone_within(shell, GRACE + Duration::from_secs(5)),
             "shell {shell} survived"
+        );
+    }
+
+    #[test]
+    fn a_job_in_front_that_ignores_the_hangup_is_killed_too() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        t.write(
+            id,
+            "sh -c 'trap \"\" HUP; echo job\"\"=$$; exec sleep 600'\n",
+        )
+        .unwrap();
+        let job = number_after(&mut seen, "job=");
+        std::thread::sleep(Duration::from_millis(200));
+        t.close(id);
+        std::thread::sleep(GRACE / 2);
+        assert!(
+            alive(job),
+            "ended before the grace period: the test proves nothing"
+        );
+        assert!(
+            gone_within(job, GRACE + Duration::from_secs(5)),
+            "job {job} survived"
         );
     }
 
