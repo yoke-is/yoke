@@ -14,36 +14,54 @@ npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms* and yoke.is/join/*
 ```
 
+## Identity (Clerk)
+
+Every route but the join page takes a Clerk OAuth access token, as
+`Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
+its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
+`iss` = `CLERK_ISSUER`, `aud` = `CLERK_AUDIENCE` and the header `typ: at+jwt`,
+and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
+that user is a member of the room's org and caches the answer (role, name,
+email) for 5 minutes. A room belongs to one org. Its **host** is the person who
+created it, and no one else: an org admin who didn't create the room is an
+ordinary member of it.
+
+If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
+that are already authenticated stay open.
+
 ## HTTP
 
-All bodies are JSON. `<room>` is 32 hex characters. Host-only routes take
-`Authorization: Bearer <hostToken>`; a guest token gets 403, no or a bad token 401.
+All bodies are JSON. `<room>` is 32 hex characters. A missing or invalid token
+gets 401, a non-member of the room's org 403 `not_member`, a member who isn't the
+host 403 `host_only` on host routes, and Clerk being unreachable 503.
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms` | anyone (rate-limited per IP) | 201 `{room, hostToken}` |
+| `POST /api/rooms` `{org}` | any member of `org` (rate-limited per IP) | 201 `{room, org}`; the caller is the host |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
-| `POST /api/rooms/<room>/redeem` `{invite, name}` | anyone with the secret | 201 `{member, token, name}`; 403 used or unknown, 410 expired, 400 bad name |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, admitted, created, online}]}` |
-| `POST /api/rooms/<room>/members/<id>/admit` | host | 204 |
-| `DELETE /api/rooms/<room>/members/<id>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online}]}` |
+| `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
+| `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 
-A name is 1–40 characters after trimming, with no line breaks, control
-characters or brackets (`[]{}<>()`). Tokens and invite secrets are stored as
-SHA-256 hashes only.
+Member ids are Clerk user ids. Names and emails come from Clerk, never from a
+client; the app still cleans a name before showing it. Invite secrets are
+stored as SHA-256 hashes; access tokens are not stored.
 
 Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
 page hands it to the app as `yoke://join/<room>#k=…&i=…`.
 
 ## WebSocket `GET /api/rooms/<room>/ws`
 
-1. Within 5 s, send `{"type":"auth","token":"…","since":<lastSeq>}`; otherwise
-   (or with a bad token) the socket closes with 4001.
+1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`.
+   The token's user must be the host or a member who redeemed an invite, and
+   still in the room's org. Close codes: 4001 no auth in time, a bad token, or
+   not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","seq"}`,
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
-   The relay sets `from` to the socket's member id (`"host"` for the host) and
+   The relay sets `from` to the socket's Clerk user id (the host's too) and
    `seq`, whatever the frame said, and forwards
    `{"v":1,"seq","from","type","body"}`.
 
@@ -63,11 +81,10 @@ the host reads `GET /members` once for anyone it missed. The relay has no
 room key, so this frame is plain, and the details sit beside an empty body:
 
 ```json
-{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"m_0123456789abcdef","name":"Ada"}
+{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"user_2abcDEF","name":"Ada Lovelace","email":"ada@example.com"}
 ```
 
-`name` is the name the guest gave when redeeming (checked as above), and
-nothing more. A client can't send a `member` frame (`bad_type`), and `"relay"`
+`name` and `email` are Clerk's, from the membership lookup. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
@@ -80,3 +97,7 @@ The backlog keeps the last 500 frames or 24 hours, whichever is smaller.
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
+
+A socket also closes with 4002 when its access token's `exp` passes (reconnect
+with a fresh token), and with 4004 when its cached membership expires and Clerk
+says the person has left the org.
