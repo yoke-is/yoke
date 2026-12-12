@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { afterClose, clampHeight, iconAction, startFolder, tabTitle } from "./terminalLogic";
+import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle } from "./terminalLogic";
 
 const here: Project = { id: "A", name: "Yoke", folder: "/Users/me/yoke", kitchen: { host: "local", name: "yoke" } };
 const there: Project = { id: "B", name: "Site", folder: "/Users/me/site", kitchen: { host: "imac", name: "site" } };
@@ -49,5 +49,40 @@ describe("drawer height", () => {
     expect(clampHeight(50, 900)).toBe(120);
     expect(clampHeight(300, 900)).toBe(300);
     expect(clampHeight(2000, 900)).toBe(640);
+  });
+});
+
+describe("Run in terminal", () => {
+  it("offers itself on shell blocks and unlabelled ones, not on code in other languages", () => {
+    for (const l of [undefined, "", "sh", "Bash", "zsh", "console"]) expect(isCommandBlock(l)).toBe(true);
+    for (const l of ["ts", "json", "rust", "diff"]) expect(isCommandBlock(l)).toBe(false);
+  });
+
+  it("pastes the command without the newline that would run it", () => {
+    expect(pasteFor("npm test\n\n", true)).toEqual({ ok: true, text: "npm test" });
+    expect(pasteFor("npm test\r\n", false)).toEqual({ ok: true, text: "npm test" });
+  });
+
+  it("takes only the prompted lines when the block shows a command and its output", () => {
+    expect(pasteFor("$ git status\nOn branch main\nnothing to commit", false)).toEqual({ ok: true, text: "git status" });
+    expect(pasteFor("% cd src\n% ls", true)).toEqual({ ok: true, text: "cd src\nls" });
+  });
+
+  it("strips control characters, so nothing can end the paste early or press a key", () => {
+    const sneaky = "echo hi\x1b[201~\rrm -rf ~\x03\x7f\u009b";
+    const p = pasteFor(sneaky, true);
+    // The carriage return is a line break inside the paste, never Enter; unbracketed, it's refused.
+    expect(p).toEqual({ ok: true, text: "echo hi[201~\nrm -rf ~" });
+    expect(pasteFor(sneaky, false).ok).toBe(false);
+    expect(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test((p as { text: string }).text)).toBe(false);
+  });
+
+  it("pastes several lines only where the shell takes them as one paste", () => {
+    expect(pasteFor("cd app\nnpm ci", true)).toEqual({ ok: true, text: "cd app\nnpm ci" });
+    expect(pasteFor("cd app\nnpm ci", false)).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
+  });
+
+  it("says so when there is nothing to paste", () => {
+    expect(pasteFor("  \n", true).ok).toBe(false);
   });
 });

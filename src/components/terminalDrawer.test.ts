@@ -33,6 +33,11 @@ class FakeTerminal {
     this.data.push(f);
   }
   onResize() {}
+  modes = { bracketedPasteMode: false };
+  pasted: string[] = [];
+  paste(t: string) {
+    this.pasted.push(t);
+  }
   focused = 0;
   focus() {
     this.focused++;
@@ -237,6 +242,72 @@ describe("terminal drawer", () => {
     } finally {
       window.removeEventListener("keydown", heard);
     }
+  });
+
+  describe("Run in terminal", () => {
+    const run = async (block: string) => {
+      const r = td.runInTerminal(here as never, block);
+      await flush();
+      return r;
+    };
+
+    it("opens the project's terminal, waits for its prompt, and pastes the command without Enter", async () => {
+      const r = await run("$ npm test\n> passing\n");
+      expect(await r).toEqual({ ok: true, text: "npm test" });
+      const t = FakeTerminal.made[0];
+      expect(t.pasted).toEqual(["npm test"]);
+      // The person presses Return; nothing typed into the shell does.
+      expect(writes().some((w) => /[\r\n]/.test(w.data))).toBe(false);
+      expect(t.focused).toBeGreaterThan(0);
+      expect(document.querySelector(".term-drawer")).not.toBeNull();
+    });
+
+    it("waits until the shell has printed its prompt before pasting", async () => {
+      call.mockImplementation(async (cmd: string) => (cmd === "terminal_open" ? 21 : null));
+      const r = td.runInTerminal(here as never, "ls");
+      await new Promise((res) => setTimeout(res, 400));
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      emitTerm!({ payload: { kind: "output", id: 21, data: "% " } });
+      expect(await r).toEqual({ ok: true, text: "ls" });
+      expect(FakeTerminal.made[0].pasted).toEqual(["ls"]);
+    });
+
+    it("pastes into the project's open terminal rather than opening another", async () => {
+      td.toggleTerminal(here as never);
+      await flush();
+      await (await run("pwd"));
+      expect(opened()).toHaveLength(1);
+      expect(FakeTerminal.made[0].pasted).toEqual(["pwd"]);
+    });
+
+    it("pastes several lines only when the shell takes them as one paste", async () => {
+      expect(await (await run("cd app\nnpm ci"))).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      expect(document.querySelector(".term-note")!.textContent).toBe("Not pasted. Your shell would run each line at once. Copy it instead.");
+      FakeTerminal.made[0].modes.bracketedPasteMode = true;
+      expect((await (await run("cd app\nnpm ci"))).ok).toBe(true);
+      expect(FakeTerminal.made[0].pasted).toEqual(["cd app\nnpm ci"]);
+      expect(document.querySelector(".term-note")!.textContent).toBe("Pasted. Press Return to run it.");
+      // Typing clears it.
+      FakeTerminal.made[0].type("x");
+      expect(document.querySelector(".term-note")!.textContent).toBe("");
+    });
+
+    it("is a button beside shell blocks, and the drawer says what it did", async () => {
+      const action = td.runAction(here as never)!;
+      expect(action("{}", "json")).toBeNull();
+      const b = action("npm test", "sh")!;
+      document.body.append(b);
+      b.click();
+      for (let i = 0; i < 20 && !FakeTerminal.made[0]?.pasted.length; i++) await new Promise((res) => setTimeout(res, 50));
+      expect(document.querySelector(".term-note")!.textContent).toBe("Pasted. Press Return to run it.");
+      expect(FakeTerminal.made[0].pasted).toEqual(["npm test"]);
+    });
+
+    it("isn't offered in a guest's window", () => {
+      app.state.role = "guest";
+      expect(td.runAction(here as never)).toBeUndefined();
+    });
   });
 
   it("isn't offered to a guest, whose window can't start a shell on the host", async () => {
