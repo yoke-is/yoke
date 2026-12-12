@@ -1,0 +1,35 @@
+// A message's "More" menu: open its text in the Grok or Codex desktop app.
+import { Ellipsis } from "lucide";
+import { call } from "../app";
+import { button, h } from "../dom";
+import { openInApp, type DesktopApp } from "../openInApp";
+import { icon } from "./icons";
+import { toast } from "./toast";
+
+const MENU_NAME: Record<DesktopApp, string> = { grok: "Grok", codex: "Codex" };
+const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };
+
+/** Open `app` with `text`, telling the user what happened. */
+export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, text, deps);
+
+export function msgMenu(text: () => string): HTMLElement {
+  const item = (app: DesktopApp) => button(`Open in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
+  const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
+  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"))) as HTMLDetailsElement;
+  const close = () => (menu.open = false);
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && menu.open) {
+      e.stopPropagation();
+      close();
+      summary.focus();
+    }
+  });
+  return menu;
+}
+
+// One menu open at a time; a click anywhere else closes it.
+document.addEventListener("click", (e) => {
+  for (const m of document.querySelectorAll<HTMLDetailsElement>("details.msg-menu[open]")) {
+    if (!(e.target instanceof Node && m.contains(e.target))) m.open = false;
+  }
+});

@@ -111,3 +111,41 @@ describe("Run in terminal on a reply's command blocks", () => {
     expect(blocks[0].querySelector(".code-run")!.getAttribute("aria-label")).toBe("Run in terminal (pastes it; you press Return)");
   });
 });
+
+describe("a message's More menu", () => {
+  it("opens the message, or the reply, in Grok or Codex", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "ship it?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "a.md", seq: null, is_final: true, text: "Yes, **today**." },
+    ]);
+    app.call.mockClear();
+    app.call.mockImplementation((async () => ({ prefilled: true })) as never);
+    const view = chatView(p as never);
+    document.body.append(view);
+    try {
+      const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
+      expect(menus.length).toBe(2);
+      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open in Grok", "Open in Codex"]);
+      menus[0].open = true;
+      menus[0].querySelector<HTMLButtonElement>("button")!.click();
+      expect(menus[0].open).toBe(false);
+      menus[1].querySelectorAll<HTMLButtonElement>("button")[1].click();
+      const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
+      await vi.waitFor(() => expect(opened()).toHaveLength(2));
+      expect(opened()).toEqual([
+        ["open_in_app", { app: "grok", text: "ship it?" }],
+        ["open_in_app", { app: "codex", text: "Yes, **today**." }],
+      ]);
+      // A click elsewhere closes an open menu.
+      menus[1].open = true;
+      document.body.click();
+      expect(menus[1].open).toBe(false);
+    } finally {
+      view.remove();
+      app.call.mockReset();
+    }
+  });
+});
