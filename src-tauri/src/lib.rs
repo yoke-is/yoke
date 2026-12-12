@@ -545,6 +545,7 @@ struct SettingsView {
     bots: bots::BotSettings,
     tools: store::ToolPaths,
     auto_update: bool,
+    guidelines: String,
 }
 
 #[tauri::command]
@@ -555,9 +556,15 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
+            guidelines: b.store().guidelines()?,
         })
     })
     .await
+}
+
+#[tauri::command]
+async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
 }
 
 #[tauri::command]
@@ -933,6 +940,7 @@ pub fn run() {
             bead_write,
             open_url,
             get_settings,
+            set_guidelines,
             set_bot_alias,
             remove_bot_alias,
             set_plow_home,
