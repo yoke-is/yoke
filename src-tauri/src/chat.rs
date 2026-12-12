@@ -353,15 +353,18 @@ impl Threads {
         }
         let _done = Done(&self.cancelling, key);
         let events = self.load(thread)?;
-        let Some((to, text, at, role)) = events.iter().find_map(|e| match e {
+        let Some((to, text, at, role, to_cook)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 text,
                 at,
                 author,
+                cook,
                 ..
-            } if id == message => Some((to.clone(), text.clone(), *at, author.role)),
+            } if id == message => {
+                Some((to.clone(), text.clone(), *at, author.role, cook.is_some()))
+            }
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -371,6 +374,12 @@ impl Threads {
         if role != Role::Host {
             return Err(BridgeError::Invalid(
                 "only the host's own messages can be cancelled".into(),
+            ));
+        }
+        // A kitchen notice goes only to a sous; a cook has no way to hear it yet.
+        if to_cook {
+            return Err(BridgeError::Invalid(
+                "a message to a cook can't be cancelled yet".into(),
             ));
         }
         if !open_messages(&events, now_ms())
@@ -959,13 +968,19 @@ mod tests {
                 role,
                 ..Author::default()
             },
+            cook: None,
         };
         let now = now_ms();
+        let mut to_cook = msg("01COOK", now, Role::Host);
+        if let Event::Sent { cook, .. } = &mut to_cook {
+            *cook = Some("eng1".into());
+        }
         t.append(
             &p.id,
             &[
                 msg("01GUEST", now, Role::Guest),
                 msg("01OLD", now - POLL_FOR_MS, Role::Host),
+                to_cook,
             ],
         )
         .unwrap();
@@ -980,6 +995,7 @@ mod tests {
             "{}",
             err("01OLD")
         );
+        assert!(err("01COOK").contains("to a cook"), "{}", err("01COOK"));
         assert!(rig.calls().is_empty());
     }
 
@@ -1000,6 +1016,7 @@ mod tests {
                 label: "AD".into(),
                 context: None,
                 author: Author::default(),
+                cook: None,
             }],
         )
         .unwrap();
