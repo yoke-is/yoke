@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluate, parseWaivers, readRange } from "./release-gate.mjs";
+import { checkChangelogPage, evaluate, parseWaivers, readRange } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -60,7 +60,7 @@ describe("evaluate", () => {
   it("skips the Features check until the page exists", () => {
     const r = evaluate({ ...base, featuresExists: false, featuresCommits: [] });
     expect(r.blocked).toBe(false);
-    expect(r.report).toMatch(/Features page: not on yoke-site yet, not checked/);
+    expect(r.report).toMatch(/Features page: NOT CHECKED/);
   });
 
   it("has nothing to ask of a release with only chores and the version bump", () => {
@@ -89,5 +89,13 @@ describe("readRange", () => {
       { sha: "a".repeat(40), subject: "Board: drag (#42)", files: ["src/board.ts", "src/x.ts"] },
       { sha: "b".repeat(40), subject: "CI: cache", files: [".github/ci.yml"] },
     ]);
+  });
+});
+
+describe("checkChangelogPage", () => {
+  it("passes a page with entries and refuses one whose markup the gate can't read", () => {
+    expect(checkChangelogPage(page("a".repeat(40)))).toContain("aaaaaaa");
+    expect(() => checkChangelogPage("<html><p>No entries yet.</p></html>")).toThrow(/format this gate reads/);
+    expect(() => checkChangelogPage('<article class="entry" data-sha="aaaaaaa">')).toThrow(/format this gate reads/);
   });
 });
