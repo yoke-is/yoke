@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-sparkle
 // at the repository root. "Sparkle" is a trademark of its owners; Yoke does not use it.
 // Modified for Yoke: comments rewritten; the thresholds are 3 s and 10 s instead of 2/4/7/30 s;
-// a draft ending in . ? or ! is `high` whatever precedes the mark.
+// a draft ending in . ? or ! is `high` even when a splice comes before the mark.
 
 // How finished does this dictated sentence SOUND? The confidence tier behind Speak's countdown.
 //
@@ -190,12 +190,14 @@ export function confidence(transcript: string): Confidence {
   const hasTerminal = TERMINAL_PUNCTUATION.test(trimmed);
   const endsWithQuestionMark = /[?？]$/.test(trimmed);
 
-  // A sentence mark at the end settles it, ahead of every keep-waiting rule below: a splice or a
-  // dangling word before the mark costs a finished thought 10 s, a cut-off one only 3 s. An
-  // ellipsis is a trail-off, not a mark.
-  if (hasTerminal && !MID_CLAUSE_PUNCTUATION.test(trimmed)) return "high";
+  // A sentence mark at the end outweighs a splice earlier in the text: the last sentence is
+  // finished. Not when a dangling word or a filler sits right before the mark ("…, and.",
+  // "… um."): transcribers put stops at pauses, and that tail is still unfinished. An ellipsis is
+  // a trail-off, not a mark.
+  const tailDangles = TRAILING_CONJUNCTIONS.has(last) || TRAILING_FILLERS.has(last);
+  if (hasTerminal && !MID_CLAUSE_PUNCTUATION.test(trimmed) && !tailDangles) return "high";
 
-  // verylow: mid-clause or spliced.
+  // verylow: mid-clause (even with a stop on the end, "let's deploy it, and.") or spliced.
   if (endsMidClause(trimmed)) return "verylow";
 
   // An unclosed question: it opened like one and never got its mark.

@@ -383,8 +383,10 @@ describe("a draft the user typed into waits at least the normal rung, unless it 
     }
   });
 
-  it("waits the 10 s rung for a typed draft still mid-sentence", () => {
-    expect(remainingMs(noteHandEdit(counting("ship the memo and", 0)), 0)).toBe(10_000);
+  it("waits the 10 s rung for a typed draft still mid-sentence, mark or not", () => {
+    for (const text of ["ship the memo and", "ship the memo, and.", "ship the memo, um."]) {
+      expect(remainingMs(noteHandEdit(counting(text, 0)), 0)).toBe(10_000);
+    }
   });
 
   it("never shortens a longer threshold", () => {
