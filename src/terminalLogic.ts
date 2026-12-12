@@ -92,13 +92,15 @@ function commandLines(lines: string[]): string[] {
  */
 export function pasteFor(block: string, bracketed: boolean): Paste {
   const lines = block.replace(/\r\n?/g, "\n").split("\n");
-  const text = commandLines(lines)
+  const clean = commandLines(lines)
     .join("\n")
     // C0 controls but tab and newline, DEL, C1 controls, and format characters (bidi, zero-width).
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, "");
+  // The end first, so a one-line command with a trailing newline is seen as one line.
+  const text = trimEnd(clean)
     .replace(/^\s*\n/, "")
     .replace(/^[ \t]+(?=[^\n]*$)/, "");
-  return checked(trimEnd(text), bracketed);
+  return checked(text, bracketed);
 }
 
 /** Without trailing blanks, but keeping one space or tab that a backslash escapes (`a\ `). */
