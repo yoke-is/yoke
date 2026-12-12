@@ -53,18 +53,43 @@ const MIN_AGREEMENT_SAMPLES: usize = SAMPLE_RATE as usize * 2;
 
 const CANT_MAKE: &str = "Yoke couldn't make a voiceprint from that recording. Try again.";
 
-/// The lowest cosine between a window of 2 s or more and the rest of the recording (the weighted
-/// sum of the other windows): a second voice shows as a window unlike the others. None when no
-/// window has others to compare with.
-fn least_agreement(embeddings: &[(Vec<f32>, f32)], sum: &[f32]) -> Option<f32> {
-    embeddings
-        .iter()
-        .filter(|(_, n)| *n as usize >= MIN_AGREEMENT_SAMPLES)
-        .filter_map(|(e, n)| {
-            let rest: Vec<f32> = sum.iter().zip(e).map(|(s, x)| s - x * n).collect();
-            usable(&rest).then(|| cosine(e, &rest))
+/// The lowest cosine between a window and the rest of the recording (the weighted sum of the
+/// other windows): a second voice shows as a window unlike the others. Windows of 2 s or more
+/// are checked, or every window when none is that long. None when there is only one window.
+fn least_agreement(embeddings: &[(Vec<f32>, f32)]) -> Option<f32> {
+    let long = |n: f32| n as usize >= MIN_AGREEMENT_SAMPLES;
+    let any_long = embeddings.iter().any(|(_, n)| long(*n));
+    let dim = embeddings.first()?.0.len();
+    (0..embeddings.len())
+        .filter(|&i| !any_long || long(embeddings[i].1))
+        .filter_map(|i| {
+            let others: Vec<(Vec<f32>, f32)> = embeddings
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, w)| w.clone())
+                .collect();
+            let rest = weighted_sum(&others, dim);
+            usable(&rest).then(|| cosine(&embeddings[i].0, &rest))
         })
         .reduce(f32::min)
+}
+
+/// The unit embeddings of an enrollment's windows, each with its length in samples; windows that
+/// fail to embed, or embed to something unusable or of another size, are left out.
+fn window_embeddings(
+    segments: &[Vec<f32>],
+    embed: impl Fn(&[f32]) -> Option<Vec<f32>>,
+) -> Vec<(Vec<f32>, f32)> {
+    let mut embeddings: Vec<(Vec<f32>, f32)> = enroll_windows(segments)
+        .into_iter()
+        .filter_map(|w| embed(w).map(|e| (e, w.len() as f32)))
+        .filter(|(e, _)| usable(e))
+        .map(|(e, n)| (normalized(e), n))
+        .collect();
+    let dim = embeddings.first().map_or(0, |(e, _)| e.len());
+    embeddings.retain(|(e, _)| e.len() == dim);
+    embeddings
 }
 
 fn weighted_sum(embeddings: &[(Vec<f32>, f32)], dim: usize) -> Vec<f32> {
@@ -229,28 +254,19 @@ pub fn voiceprint_from(
             ENROLL_SPEECH_SAMPLES / SAMPLE_RATE as usize
         ));
     }
-    // Unit embeddings, each weighted by its window's length: a short tail says less.
-    let mut embeddings: Vec<(Vec<f32>, f32)> = windows
-        .into_iter()
-        .filter_map(|w| embed(w).map(|e| (e, w.len() as f32)))
-        .filter(|(e, _)| usable(e))
-        .map(|(e, n)| (normalized(e), n))
-        .collect();
-    let dim = embeddings.first().map_or(0, |(e, _)| e.len());
-    embeddings.retain(|(e, _)| e.len() == dim);
+    // Each window weighs by its length: a short tail says less.
+    let embeddings = window_embeddings(segments, embed);
     let weight: f32 = embeddings.iter().map(|(_, n)| n).sum();
     if (weight as usize) < ENROLL_SPEECH_SAMPLES {
         return Err(CANT_MAKE.into());
     }
-    let sum = weighted_sum(&embeddings, dim);
-    if least_agreement(&embeddings, &sum).is_some_and(|a| a < MIN_WINDOW_AGREEMENT) {
+    if least_agreement(&embeddings).is_some_and(|a| a < MIN_WINDOW_AGREEMENT) {
         return Err(
             "That recording didn't sound like one voice throughout. Record again where only you are talking."
                 .into(),
         );
     }
-    let mean = sum;
-    let embedding = normalized(mean);
+    let embedding = normalized(weighted_sum(&embeddings, embeddings[0].0.len()));
     Ok(Voiceprint {
         model: MODEL.name.into(),
         enrolled_at,
@@ -489,6 +505,31 @@ mod tests {
     }
 
     #[test]
+    fn each_long_window_is_checked_against_the_rest_and_short_ones_cannot_veto() {
+        let w = |c: f32, secs: f32| (at(c), secs * SAMPLE_RATE as f32);
+        // Three 6 s windows, one another voice: refused.
+        assert!(
+            least_agreement(&[w(1.0, 6.0), w(0.95, 6.0), w(0.2, 6.0)]).unwrap()
+                < MIN_WINDOW_AGREEMENT
+        );
+        // The same odd voice in a 1.5 s tail among long windows isn't judged on its own.
+        assert!(
+            least_agreement(&[w(1.0, 6.0), w(0.95, 6.0), w(0.2, 1.5)]).unwrap()
+                >= MIN_WINDOW_AGREEMENT
+        );
+        // All windows short: every one is checked, so the odd one is caught.
+        let short: Vec<_> = [1.0, 0.95, 0.97, 0.99, 1.0, 0.2]
+            .iter()
+            .map(|c| w(*c, 1.5))
+            .collect();
+        assert!(least_agreement(&short).unwrap() < MIN_WINDOW_AGREEMENT);
+        // Two windows: each is the other's rest.
+        assert!((least_agreement(&[w(1.0, 6.0), w(0.3, 6.0)]).unwrap() - 0.3).abs() < 1e-5);
+        // One window has nothing to be compared with.
+        assert_eq!(least_agreement(&[w(1.0, 6.0)]), None);
+    }
+
+    #[test]
     fn speech_that_fails_to_embed_does_not_count_towards_the_eight_seconds() {
         let segs = vec![vec![1.0; MAX_JUDGE_SAMPLES], vec![0.0; MAX_JUDGE_SAMPLES]];
         let one = |s: &[f32]| (s[0] > 0.5).then(|| at(1.0));
@@ -583,15 +624,8 @@ mod tests {
         // Enrollment is one recording: a clip with enough speech makes a print, and two speakers'
         // clips together are refused. A segment that changes speaker midway blends inside one
         // window and is not caught; that is counted and printed, not asserted.
-        let agreement = |segs: &[Vec<f32>]| -> Option<f32> {
-            let mut e: Vec<(Vec<f32>, f32)> = enroll_windows(segs)
-                .into_iter()
-                .filter_map(|w| ex.embed(w).map(|v| (v, w.len() as f32)))
-                .collect();
-            e.retain(|(v, _)| usable(v));
-            let sum = weighted_sum(&e, e.first()?.0.len());
-            least_agreement(&e, &sum)
-        };
+        let agreement =
+            |segs: &[Vec<f32>]| least_agreement(&window_embeddings(segs, |w| ex.embed(w)));
         let enough = |c: &[Vec<f32>]| {
             enroll_windows(c).iter().map(|w| w.len()).sum::<usize>() >= ENROLL_SPEECH_SAMPLES
         };
@@ -620,7 +654,7 @@ mod tests {
                 if enough(&mixed) {
                     diff_max = diff_max.max(agreement(&mixed).unwrap_or(-1.0));
                     if voiceprint_from(&mixed, |w| ex.embed(w), 0).is_ok() {
-                        bad.push(format!("{} with {} was accepted", b.1, a.1));
+                        bad.push(format!("{} with {} was accepted", a.1, b.1));
                     }
                 }
                 if enough(&spliced) {

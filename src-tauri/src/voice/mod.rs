@@ -652,13 +652,29 @@ mod tests {
     }
 
     #[test]
-    fn a_listening_session_hears_quiet_only_while_enrolling() {
+    fn quiet_replaces_the_frame_with_near_silence() {
         let said = vec![0.3, -0.2, 0.1];
         assert_eq!(quiet_if(false, said.clone()), said);
         let heard = quiet_if(true, said);
         assert_eq!(heard, vec![ENROLLING_QUIET; 3]);
         // Not exact zeros: the meter would call the mic dead.
         assert!(heard.iter().all(|s| *s != 0.0));
+    }
+
+    #[test]
+    fn a_listening_session_hears_quiet_only_while_enrolling() {
+        // The lock every recording takes: no other test sets the flag meanwhile.
+        let _one = ENROLL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let said = vec![0.3, -0.2, 0.1];
+        assert_eq!(heard_while_listening(said.clone()), said);
+        {
+            let _e = Enrolling::start();
+            assert_eq!(
+                heard_while_listening(said.clone()),
+                vec![ENROLLING_QUIET; 3]
+            );
+        }
+        assert_eq!(heard_while_listening(said.clone()), said);
     }
 
     #[test]
@@ -689,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_second_recording_is_refused_while_one_runs() {
-        let _one = ENROLL_LOCK.lock().unwrap();
+        let _one = ENROLL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Err(e) = enroll() else {
             panic!("a second recording must not start")
         };
