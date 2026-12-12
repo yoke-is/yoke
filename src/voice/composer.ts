@@ -111,7 +111,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
   };
 
+  const inFront = () => !document.hidden && document.hasFocus();
   const controller = new VoiceController({
+    inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
     prefs: opts.prefs ?? localPrefs,
@@ -216,11 +218,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if (controller.view().problem) void controller.refreshStatus();
   };
   const onBlur = () => controller.setBackground(true);
-  const onVisibility = () => document.hidden && controller.setBackground(true);
+  const onVisibility = () => controller.setBackground(!inFront());
   window.addEventListener("focus", onFocus);
   window.addEventListener("blur", onBlur);
   document.addEventListener("visibilitychange", onVisibility);
-  controller.setBackground(!document.hasFocus());
+  controller.setBackground(!inFront());
   const ticker = window.setInterval(() => controller.tick(), 100);
 
   render(controller.view());

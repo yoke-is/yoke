@@ -40,6 +40,8 @@ pub enum OtherEvent {
     Error { message: String },
     /// The screen locked or the Mac is going to sleep: Speak closes the mic until focus returns.
     Paused { reason: &'static str },
+    /// The Mac woke or unlocked: Speak listens again if the window is still in front.
+    Resumed,
 }
 
 struct Session {
@@ -240,16 +242,21 @@ fn voice_log(app: AppHandle, kind: String, data: std::collections::BTreeMap<Stri
     timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
 }
 
-/// Report a screen lock and an imminent sleep to the UI for as long as the app runs.
+/// Report a screen lock, an imminent sleep, and the wake or unlock after, to the UI for as long
+/// as the app runs.
 #[cfg(target_os = "macos")]
 pub fn watch_lock_and_sleep(app: AppHandle) {
     use block2::RcBlock;
-    use objc2_app_kit::{NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceWillSleepNotification};
+    use objc2_app_kit::{
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+        NSWorkspaceWillSleepNotification,
+    };
     use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSString};
     use std::ptr::NonNull;
-    let observe = |center: &NSNotificationCenter, name: &NSNotificationName, reason: &'static str| {
+    let observe = |center: &NSNotificationCenter, name: &NSNotificationName, reason: Option<&'static str>| {
         let app = app.clone();
-        let block = RcBlock::new(move |_: NonNull<NSNotification>| emit(&app, UiEvent::Other(OtherEvent::Paused { reason })));
+        let ev = move || UiEvent::Other(reason.map_or(OtherEvent::Resumed, |reason| OtherEvent::Paused { reason }));
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| emit(&app, ev()));
         // SAFETY: no object filter; with no queue the block runs on the posting thread, and it
         // only emits an event, which is thread-safe. The observer is kept for the app's life.
         std::mem::forget(unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) });
@@ -257,10 +264,14 @@ pub fn watch_lock_and_sleep(app: AppHandle) {
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit's notification names are immutable statics.
     unsafe {
-        observe(&workspace, NSWorkspaceWillSleepNotification, "sleep");
-        observe(&workspace, NSWorkspaceScreensDidSleepNotification, "sleep");
+        observe(&workspace, NSWorkspaceWillSleepNotification, Some("sleep"));
+        observe(&workspace, NSWorkspaceScreensDidSleepNotification, Some("sleep"));
+        observe(&workspace, NSWorkspaceDidWakeNotification, None);
+        observe(&workspace, NSWorkspaceScreensDidWakeNotification, None);
     }
-    observe(&NSDistributedNotificationCenter::defaultCenter(), &NSString::from_str("com.apple.screenIsLocked"), "lock");
+    let distributed = NSDistributedNotificationCenter::defaultCenter();
+    observe(&distributed, &NSString::from_str("com.apple.screenIsLocked"), Some("lock"));
+    observe(&distributed, &NSString::from_str("com.apple.screenIsUnlocked"), None);
 }
 
 pub fn state() -> Arc<VoiceState> {
@@ -282,5 +293,7 @@ mod tests {
             let json = serde_json::to_value(UiEvent::Other(OtherEvent::Paused { reason })).unwrap();
             assert_eq!(json, serde_json::json!({ "type": "paused", "reason": reason }));
         }
+        let json = serde_json::to_value(UiEvent::Other(OtherEvent::Resumed)).unwrap();
+        assert_eq!(json, serde_json::json!({ "type": "resumed" }));
     }
 }

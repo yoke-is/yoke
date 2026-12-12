@@ -88,6 +88,8 @@ export interface ControllerOptions {
   onDraftReplaced?: (draft: string) => void;
   now?: () => number;
   prefs?: Prefs;
+  /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
+  inFront?: () => boolean;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -196,7 +198,7 @@ export class VoiceController {
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
-    this.o = { now: () => Date.now(), ...opts };
+    this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
       mode: MODES.includes(mode) ? mode : "send",
@@ -251,11 +253,19 @@ export class VoiceController {
   // ---- user actions ----
 
   /** Speak listens only while Yoke is in front: in the background the mic is closed, not just
-   *  ignored, and the countdown waits. Push to talk needs a key held in Yoke, so it's unaffected. */
+   *  ignored, and nothing sends (see `tick`). Back in front, a running countdown or a spoken
+   *  "send it" starts its wait over. Push to talk needs a key held in Yoke, so it's unaffected. */
   setBackground(background: boolean): void {
     if (this.s.background === background) return;
     this.s.background = background;
-    this.armTimer();
+    const now = this.o.now();
+    if (!background) {
+      this.timer = resumeCountdown(pauseCountdown(this.timer, now), now);
+      if (this.command) this.command.at = now;
+    } else if (this.s.starting) {
+      // Cancels a start still loading the model, before it opens the mic.
+      void this.o.backend.stop().catch(() => {});
+    }
     this.changed();
     void this.syncMic();
   }
@@ -426,7 +436,7 @@ export class VoiceController {
   /** Advance the countdown; the composer calls this every 100 ms. */
   tick(): void {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
-    if (this.sending || this.handingOff) return;
+    if (this.sending || this.handingOff || this.s.background) return;
     const now = this.o.now();
     if (this.command?.at != null && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
       this.s.draft = this.s.draft.slice(0, this.s.draft.length - this.command.cut).replace(/[\s,;:]+$/, "");
@@ -530,6 +540,9 @@ export class VoiceController {
         break;
       case "paused":
         this.setBackground(true);
+        break;
+      case "resumed":
+        this.setBackground(!this.o.inFront());
         break;
       case "model-progress":
         this.s.model = { stage: e.stage, fraction: e.total > 0 ? Math.min(1, e.done / e.total) : null };
@@ -728,7 +741,7 @@ export class VoiceController {
   }
 
   private armTimer(): void {
-    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted && !this.s.background;
+    const on = this.s.mode === "speak" && this.s.autoSend && !this.s.muted;
     this.timer = setArmed(this.timer, on);
     this.updateCountdown();
   }
