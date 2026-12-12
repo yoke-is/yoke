@@ -93,27 +93,40 @@ describe("agents panel", () => {
     }
   });
 
-  it("reads the bead list again for each new brief, even after a failed read", async () => {
+  it("reads the bead list again for new tickets, even after a failed read, and not for the same ones", async () => {
     const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list" && (c[1] as { id: string }).id === "fresh").length;
     call.mockImplementation(async (cmd: unknown) => {
       if (cmd === "beads_list") throw { kind: "failed", message: "bd: locked" };
       return null;
     });
+    const { agents } = await import("../agents");
+    const { chat } = await import("../chat");
+    const { agentsPanel } = await import("./agentsPanel");
+    const q = { ...p, id: "fresh" };
+    // Ids already asked for: only the brief's reads count here.
+    chat.beadIds.set("fresh", new Set());
+    app.state.status.set("fresh", app.state.status.get("p"));
     try {
-      const { agents } = await import("../agents");
-      const q = { ...p, id: "fresh" };
-      app.state.status.set("fresh", app.state.status.get("p"));
-      agents.briefs.set("fresh", { tickets: {}, last_reports: {} });
-      (await import("./agentsPanel")).agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBeGreaterThan(0));
-      const before = lists();
-      (await import("./agentsPanel")).agentsPanel(q as never);
-      expect(lists()).toBe(before);
-      agents.briefs.set("fresh", { tickets: { t1: "yoke-1: new" }, last_reports: {} });
-      (await import("./agentsPanel")).agentsPanel(q as never);
-      await vi.waitFor(() => expect(lists()).toBe(before + 1));
+      const brief = (t: Record<string, string>) => agents.briefs.set("fresh", { tickets: t, last_reports: {} });
+      brief({ t1: "yoke-1: one" });
+      agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBe(1));
+      // A refreshed brief with the same tickets.
+      brief({ t1: "yoke-1: one" });
+      agentsPanel(q as never);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lists()).toBe(1);
+      // The first read failed; new tickets read again.
+      brief({ t1: "yoke-1: one", t2: "yoke-2: two" });
+      agentsPanel(q as never);
+      await vi.waitFor(() => expect(lists()).toBe(2));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lists()).toBe(2);
     } finally {
       call.mockImplementation(async () => null);
+      agents.briefs.delete("fresh");
+      chat.beadIds.delete("fresh");
+      app.state.status.delete("fresh");
     }
   });
 
