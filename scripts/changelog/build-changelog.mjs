@@ -92,15 +92,17 @@ const LEAKS = [
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
   [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
-// Bead ids look like words (yoke-dqq, yoke-app), so the screen holds an entry only for an id that appears
-// in its own batch's commit text, which is the only place the model could have read one.
-const BEAD_ID = /\b(?:yoke|bd)-[a-z0-9]{2,5}(?:\.\d+)*\b/gi;
-export const beadIds = (batch) => new Set(batch.flatMap((c) => `${c.subject}\n${c.body}`.match(BEAD_ID) ?? []).map((id) => id.toLowerCase()));
-export function leak(entry, ids = new Set()) {
+// Bead ids can look like words (yoke-dqq, yoke-app). One with a digit or a child number is held wherever
+// it came from; one of letters only is held when it appears in what the batch's prompt showed the model.
+const BEAD_ID = /\b(?:yoke|bd)-[a-z0-9]{2,8}(?:\.\d+)*\b/gi;
+const SURE_BEAD_ID = /\b(?:yoke|bd)-(?:[a-z0-9]{2,8}\.\d+|(?=[a-z]*\d)(?=[0-9]*[a-z])[a-z0-9]{3,8})\b/i;
+export const beadIds = (batch) => new Set(batch.flatMap((c) => `${c.subject}\n${c.body}\n${c.files.join("\n")}`.match(BEAD_ID) ?? []).map((id) => id.toLowerCase()));
+export function leak(entry, ids) {
   const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
   const found = LEAKS.find(([re]) => re.test(text))?.[1];
   if (found) return found;
-  return (text.match(BEAD_ID) ?? []).some((id) => ids.has(id.toLowerCase())) ? "a bead id" : null;
+  if (SURE_BEAD_ID.test(text) || (text.match(BEAD_ID) ?? []).some((id) => ids.has(id.toLowerCase()))) return "a bead id";
+  return null;
 }
 
 // The model's reply as entries for yoke.is and commits it judged not user-facing. A reply item that
