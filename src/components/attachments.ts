@@ -27,8 +27,9 @@ export function messageFor(id: string, text: string): { message: string; sent: A
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
 export function sentWith(id: string, sent: Attachment[]) {
-  files.set(id, attached(id).filter((f) => !sent.includes(f)));
-  notes.delete(id);
+  const left = attached(id).filter((f) => !sent.includes(f));
+  if (left.length) files.set(id, left);
+  else files.delete(id);
 }
 
 export function dropAttachments(keep: Set<string>) {
@@ -48,7 +49,10 @@ async function add(p: Project, path: string) {
 }
 
 export async function attachFile(p: Project) {
-  notes.delete(p.id);
+  if (notes.get(p.id)?.kind === "error") {
+    notes.delete(p.id);
+    render();
+  }
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
   for (const path of paths) await add(p, path);
@@ -72,14 +76,12 @@ async function capture(p: Project) {
   notes.delete(p.id);
   try {
     const path = await call<string | null>("screenshot_take");
-    // Without the permission macOS hands back the wallpaper, not what was on screen.
-    if (path && (await call<string>("screenshot_access").catch(() => "unavailable")) === "not_granted") {
-      notes.set(p.id, { kind: "denied", text: DENIED });
-      render();
-    } else if (path) await add(p, path);
+    if (path) await add(p, path);
     else render();
   } catch (e) {
-    notes.set(p.id, { kind: "error", text: `Couldn't take a screenshot: ${(e as UiError).message}` });
+    const err = e as UiError;
+    // Without the permission macOS hands back the desktop picture; the backend threw it away.
+    notes.set(p.id, err.kind === "denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: `Couldn't take a screenshot: ${err.message}` });
     render();
   }
 }

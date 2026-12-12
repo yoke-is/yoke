@@ -7,6 +7,7 @@ use crate::exec::{self, Spec};
 use crate::store::Project;
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -56,9 +57,10 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             "Only a file can be attached, not a folder.".into(),
         ));
     }
-    if file.to_string_lossy().chars().any(char::is_control) {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if file.to_string_lossy().chars().any(breaks) {
         return Err(BridgeError::Invalid(
-            "Can't attach a file whose name has a line break or other control character.".into(),
+            "Can't attach a file whose path has a line break or other control character.".into(),
         ));
     }
     let name = file
@@ -72,25 +74,23 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             name,
         });
     }
-    if meta.len() > MAX_REMOTE {
-        return Err(BridgeError::Invalid(format!(
+    let too_big = || {
+        BridgeError::Invalid(format!(
             "{name} is too big to send to {}: at most {} MB.",
             project.kitchen.host,
             MAX_REMOTE >> 20
-        )));
+        ))
+    };
+    if meta.len() > MAX_REMOTE {
+        return Err(too_big());
     }
     // Bounded by the read itself, so a file that grows after the size check can't get past it.
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(
-        &mut std::io::Read::take(fs::File::open(file)?, MAX_REMOTE + 1),
-        &mut bytes,
-    )?;
+    fs::File::open(file)?
+        .take(MAX_REMOTE + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_REMOTE {
-        return Err(BridgeError::Invalid(format!(
-            "{name} is too big to send to {}: at most {} MB.",
-            project.kitchen.host,
-            MAX_REMOTE >> 20
-        )));
+        return Err(too_big());
     }
     let k = b.kitchen_of(project)?;
     let path = b.put_temp_file(
@@ -134,10 +134,30 @@ fn shots_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Shot {
+    Taken(PathBuf),
+    Cancelled,
+    /// macOS gave back only the desktop picture: Yoke lacks Screen Recording. Nothing is kept.
+    Blank,
+}
+
 /// Let the person drag out a region of the screen (Esc cancels) and save it as a PNG.
-/// The path of the picture, or None when they cancelled.
-pub fn take_screenshot() -> Result<Option<PathBuf>> {
-    take_with(Path::new("/usr/sbin/screencapture"), &shots_dir()?)
+pub fn take_screenshot() -> Result<Shot> {
+    let shot = take_with(Path::new("/usr/sbin/screencapture"), &shots_dir()?)?;
+    Ok(judge(shot, screen_access()))
+}
+
+/// What a capture amounts to, given whether Yoke may capture the screen once it's done.
+fn judge(shot: Option<PathBuf>, access: &str) -> Shot {
+    match shot {
+        None => Shot::Cancelled,
+        Some(path) if access == "not_granted" => {
+            let _ = fs::remove_file(&path);
+            Shot::Blank
+        }
+        Some(path) => Shot::Taken(path),
+    }
 }
 
 fn take_with(program: &Path, dir: &Path) -> Result<Option<PathBuf>> {
@@ -249,6 +269,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("could not create image"), "{e}");
+    }
+
+    #[test]
+    fn a_shot_taken_without_screen_recording_is_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.png");
+        fs::write(&p, "PNG").unwrap();
+        assert_eq!(judge(Some(p.clone()), "not_granted"), Shot::Blank);
+        assert!(!p.exists());
+        fs::write(&p, "PNG").unwrap();
+        assert_eq!(judge(Some(p.clone()), "granted"), Shot::Taken(p.clone()));
+        assert!(p.exists());
+        assert_eq!(judge(None, "not_granted"), Shot::Cancelled);
     }
 
     #[test]
