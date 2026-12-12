@@ -7,9 +7,10 @@
 //
 //   node scripts/changelog/build-changelog.mjs [--limit 40] [--backfill] [--check]
 //
-// Env: ANTHROPIC_API_KEY (the model), CHANGELOG_TOKEN (yoke.is's /api/changelog), CHANGELOG_URL (default
-// https://yoke.is). CHANGELOG_LLM=claude-cli uses the logged-in `claude` CLI instead of the API key, for a
-// local backfill. Entries for commits more than 3 days old are stored as already emailed, so history
+// The model runs through headless Claude Code (`claude -p`) on a Claude subscription, not an API key:
+// in CI from CLAUDE_CODE_OAUTH_TOKEN (minted with `claude setup-token`), locally from the CLI's own login.
+// Env: CHANGELOG_TOKEN (yoke.is's /api/changelog), CHANGELOG_URL (default https://yoke.is), CLAUDE_BIN
+// (default `claude`). Entries for commits more than 3 days old are stored as already emailed, so history
 // never reaches subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
 
@@ -136,53 +137,42 @@ export function partition(text, batch) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The Messages API, tried up to 3 times on a rate limit, an overload, a server error or a dropped
-// connection, waiting as long as Retry-After asks (at most 2 minutes).
-export async function callApi(batch, { fetch: f = fetch, wait = sleep, key = process.env.ANTHROPIC_API_KEY } = {}) {
-  const body = JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] });
-  for (let attempt = 1; ; attempt++) {
-    let res;
-    try {
-      res = await f("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body,
-        signal: AbortSignal.timeout(120_000),
-      });
-    } catch (err) {
-      // fetch reports a network failure as a TypeError; a bad header value is one too, and is retried
-      // twice before it fails, which costs time but no tokens.
-      const dropped = err instanceof TypeError || err?.name === "TimeoutError" || err?.name === "AbortError";
-      if (!dropped || attempt >= 3) throw err;
-      await wait(15_000 * attempt);
-      continue;
-    }
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-      const after = Number(res.headers.get("retry-after"));
-      await res.body?.cancel();
-      await wait(Number.isFinite(after) && after > 0 ? Math.min(after, 120) * 1000 : 15_000 * attempt);
-      continue;
-    }
-    if (!res.ok) throw new Error(`Anthropic API: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-    const reply = await res.json();
-    return reply.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-  }
-}
-
-// A local backfill on the logged-in Claude Code CLI: no tools, settings or MCP, in an empty folder so no
-// CLAUDE.md shapes the copy, and with API-key variables removed so the CLI's own login is what's used.
+// Headless Claude Code with no tools, settings or MCP, in an empty folder so no CLAUDE.md shapes the copy.
+// API-key variables are removed so the subscription (CLAUDE_CODE_OAUTH_TOKEN, or the CLI's own login) is
+// what's billed, and yoke.is's token never reaches the model's process.
 let cliDir;
-function callCli(batch) {
+function runCli(batch) {
   cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
   const env = { ...process.env };
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
   const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
   { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
-  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}`);
-  const out = JSON.parse(res.stdout);
-  if (out.is_error) throw new Error(`claude: ${String(out.result).slice(0, 200)}`);
+  // With --output-format json the CLI reports most failures (an expired token, a usage limit) as the JSON's
+  // result, so that is quoted when there is one, else whatever it printed.
+  let out = null;
+  try { out = JSON.parse(res.stdout); } catch {}
+  const said = `${out?.result ?? res.stdout ?? ""} ${res.stderr ?? ""}`.trim().slice(0, 300);
+  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}${said ? `: ${said}` : ""}`);
+  if (!out) throw new Error(`claude: output isn't JSON: ${said}`);
+  if (out.is_error) throw new Error(`claude: ${said}`);
   return String(out.result);
+}
+
+// Failures a retry minutes later can't fix: a bad or expired token, or a usage limit that resets in hours.
+const LASTING = /\b401\b|authenticat|oauth|usage limit|hit your limit/i;
+
+// A subscription has rate limits and brief outages, so a failed call is tried up to 3 times, unless it
+// failed for a lasting reason.
+export async function callCli(batch, { wait = sleep } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return runCli(batch);
+    } catch (err) {
+      if (attempt >= 3 || LASTING.test(err.message)) throw err;
+      await wait(15_000 * attempt);
+    }
+  }
 }
 
 const site = () => (process.env.CHANGELOG_URL || "https://yoke.is").replace(/\/$/, "");
@@ -264,10 +254,8 @@ async function main() {
   const raw = i > 0 ? process.argv[i + 1] : "40";
   const limit = Number(raw);
   if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit needs a whole number above 0, not ${raw === undefined ? "nothing" : JSON.stringify(raw)}`);
-  const viaCli = process.env.CHANGELOG_LLM === "claude-cli";
   const check = process.argv.includes("--check");
   if (!process.env.CHANGELOG_TOKEN) throw new Error("CHANGELOG_TOKEN is not set");
-  if (!viaCli && !check && !process.env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set");
   const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 });
   const known = await knownShas();
   const all = readCommits(git);
@@ -284,7 +272,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = viaCli ? async (batch) => callCli(batch) : (batch) => callApi(batch);
+  const llm = (batch) => callCli(batch);
   const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
