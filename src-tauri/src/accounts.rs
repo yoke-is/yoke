@@ -1,8 +1,10 @@
 //! Subscription accounts: each is a folder the Claude Code or Codex CLI keeps its own login in
 //! (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`). Yoke stores only the folder path and reads non-secret
 //! files: who the folder is logged in as (`.claude.json`'s `oauthAccount`) and plan usage, which the
-//! CLIs themselves report — Claude Code to its status line (copied to `yoke-usage.json` by a tap),
-//! Codex into its session logs. Credentials, keychain items and `auth.json`'s contents are never read.
+//! CLIs themselves report. Claude Code reports to its status line, which kitchen shows per cook in
+//! `kitchen status`; for Claude sessions outside kitchen an opt-in tap copies it to
+//! `yoke-usage.json`. Codex reports into its session logs. Credentials, keychain items and
+//! `auth.json`'s contents are never read.
 
 use crate::store::{home, new_id, read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,55 @@ pub struct Meter {
     pub plan: Option<String>,
     /// Unix seconds of the CLI's last report.
     pub as_of: i64,
+    /// Where the reading came from: `kitchen` (its cooks, read just now), `status line` (the tap)
+    /// or `codex log`.
+    pub source: &'static str,
+}
+
+/// Claude Code's status-line windows, by key and the name the meter shows.
+const CLAUDE_WINDOWS: [(&str, &str); 2] = [("five_hour", "5h"), ("seven_day", "7d")];
+
+fn claude_window(v: &Value, name: &str) -> Option<Window> {
+    Some(Window {
+        name: name.to_string(),
+        used_percent: v["used_percentage"].as_f64()?,
+        resets_at: v["resets_at"].as_i64()?,
+    })
+}
+
+/// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings. A
+/// cook with no account runs on this Mac's own login. Every cook on one account reports the same
+/// account-wide windows, each at its own last reply; use only grows within a window, so a
+/// window's newest reading is the one with the latest reset and, among those, the most use.
+pub fn kitchen_meter(
+    readings: &[(Option<String>, Value)],
+    acc: &Account,
+    now: i64,
+) -> Option<Meter> {
+    let mine = |r: &Option<String>| match r {
+        None => acc.dir.is_empty(),
+        Some(id) => *id == acc.id,
+    };
+    let windows: Vec<Window> = CLAUDE_WINDOWS
+        .iter()
+        .filter_map(|(key, name)| {
+            readings
+                .iter()
+                .filter(|(r, _)| mine(r))
+                .filter_map(|(_, limits)| claude_window(&limits[key], name))
+                .max_by(|a, b| {
+                    (a.resets_at, a.used_percent)
+                        .partial_cmp(&(b.resets_at, b.used_percent))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        })
+        .collect();
+    (acc.provider == "claude" && !windows.is_empty()).then_some(Meter {
+        windows,
+        plan: None,
+        as_of: now,
+        source: "kitchen",
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,21 +200,15 @@ fn mtime(p: &Path) -> i64 {
 /// The status-line JSON's `rate_limits` (`five_hour`, `seven_day`).
 pub fn claude_meter(path: &Path) -> Option<Meter> {
     let v: Value = read_json(path).ok()??;
-    let windows: Vec<Window> = [("five_hour", "5h"), ("seven_day", "7d")]
+    let windows: Vec<Window> = CLAUDE_WINDOWS
         .iter()
-        .filter_map(|(k, name)| {
-            let w = &v["rate_limits"][k];
-            Some(Window {
-                name: name.to_string(),
-                used_percent: w["used_percentage"].as_f64()?,
-                resets_at: w["resets_at"].as_i64()?,
-            })
-        })
+        .filter_map(|(k, name)| claude_window(&v["rate_limits"][k], name))
         .collect();
     (!windows.is_empty()).then(|| Meter {
         windows,
         plan: None,
         as_of: mtime(path),
+        source: "status line",
     })
 }
 
@@ -229,6 +274,7 @@ fn codex_meter_in(file: &Path) -> Option<Meter> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 as_of: mtime(file),
+                source: "codex log",
             })
         })
 }
@@ -308,9 +354,10 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
     write_json(&path, &s)
 }
 
-/// Every account with what its folder says now. Records the first email seen and clears a
-/// finished pending login.
-pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
+/// Every account with what its folder says now, and for Claude the usage its kitchen cooks
+/// report (`readings`, from `Bridge::cook_usage`), else the opt-in tap's. Records the first email
+/// seen and clears a finished pending login.
+pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<Vec<AccountView>> {
     let _g = store.lock();
     let mut a = load(store)?;
     a.expire_pending();
@@ -323,7 +370,7 @@ pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
             (
                 e.clone(),
                 e.is_some(),
-                claude_meter(&dir.join(USAGE)),
+                kitchen_meter(readings, acc, now_secs()).or_else(|| claude_meter(&dir.join(USAGE))),
                 tap_installed(&dir),
             )
         } else {
@@ -507,6 +554,85 @@ mod tests {
         (d, s)
     }
 
+    fn account(id: &str, dir: &str) -> Account {
+        Account {
+            id: id.into(),
+            provider: "claude".into(),
+            label: id.into(),
+            dir: dir.into(),
+            expected_email: None,
+        }
+    }
+
+    #[test]
+    fn kitchen_meter_takes_each_windows_newest_reading_for_the_account() {
+        let r = |account: Option<&str>, five: (f64, i64), seven: (f64, i64)| {
+            (
+                account.map(str::to_string),
+                serde_json::json!({
+                    "five_hour": {"used_percentage": five.0, "resets_at": five.1},
+                    "seven_day": {"used_percentage": seven.0, "resets_at": seven.1},
+                }),
+            )
+        };
+        let readings = [
+            // Two cooks on this Mac's login: one replied before the 5h window reset, one after.
+            r(None, (90.0, 1_000), (40.0, 9_000)),
+            r(None, (5.0, 2_000), (41.0, 9_000)),
+            r(Some("work"), (70.0, 2_000), (10.0, 9_000)),
+            r(Some("other"), (99.0, 2_000), (99.0, 9_000)),
+        ];
+        let windows = |acc: &Account| {
+            let m = kitchen_meter(&readings, acc, 50).unwrap();
+            assert_eq!((m.source, m.as_of), ("kitchen", 50));
+            m.windows
+                .iter()
+                .map(|w| (w.name.clone(), w.used_percent, w.resets_at))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            windows(&account("claude-default", "")),
+            vec![("5h".into(), 5.0, 2_000), ("7d".into(), 41.0, 9_000)]
+        );
+        assert_eq!(
+            windows(&account("work", "/a/work")),
+            vec![("5h".into(), 70.0, 2_000), ("7d".into(), 10.0, 9_000)]
+        );
+        assert!(kitchen_meter(&readings, &account("idle", "/a/idle"), 50).is_none());
+        let codex = Account {
+            provider: "codex".into(),
+            ..account("codex-default", "")
+        };
+        assert!(kitchen_meter(&readings, &codex, 50).is_none());
+    }
+
+    #[test]
+    fn list_prefers_kitchen_readings_over_the_tap() {
+        let (_d, s) = store();
+        let (a, _) = add(&s, "claude", "Work").unwrap();
+        std::fs::write(
+            Path::new(&a.dir).join(USAGE),
+            r#"{"rate_limits":{"five_hour":{"used_percentage":5,"resets_at":2000000000}}}"#,
+        )
+        .unwrap();
+        let meter = |readings: &[(Option<String>, Value)]| {
+            let v = list(&s, readings).unwrap();
+            let m = v
+                .into_iter()
+                .find(|v| v.account.id == a.id)
+                .unwrap()
+                .meter
+                .unwrap();
+            (m.source, m.windows[0].used_percent)
+        };
+        assert_eq!(meter(&[]), ("status line", 5.0));
+        let cook = (
+            Some(a.id.clone()),
+            serde_json::json!({"five_hour": {"used_percentage": 60, "resets_at": 2000000000}}),
+        );
+        assert_eq!(meter(&[cook]), ("kitchen", 60.0));
+    }
+
     #[test]
     fn claude_meter_reads_status_line_rate_limits() {
         let d = tempfile::tempdir().unwrap();
@@ -640,13 +766,13 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         assert_eq!(command(), Value::from(tap_command(dir)));
         let kept: Value =
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark", "other settings are kept");
         let current = std::fs::read(&settings).unwrap();
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         assert_eq!(
             std::fs::read(&settings).unwrap(),
             current,
@@ -656,7 +782,7 @@ mod tests {
         let custom = format!("my-wrapper {}", dir.join(USAGE).display());
         let theirs = serde_json::json!({"statusLine": {"command": custom}});
         std::fs::write(&settings, theirs.to_string()).unwrap();
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         assert_eq!(
             command(),
             Value::from(custom),
@@ -668,7 +794,7 @@ mod tests {
         std::fs::write(&real, first.to_string()).unwrap();
         std::fs::remove_file(&settings).unwrap();
         std::os::unix::fs::symlink(&real, &settings).unwrap();
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         assert!(settings
             .symlink_metadata()
             .unwrap()
@@ -682,7 +808,7 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"mine"}}"#,
         )
         .unwrap();
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         assert_eq!(command(), Value::from("mine"));
     }
 
@@ -702,7 +828,7 @@ mod tests {
             .unwrap()
         };
         cfg("me@example.com");
-        let v = list(&s)
+        let v = list(&s, &[])
             .unwrap()
             .into_iter()
             .find(|v| v.account.id == a.id)
@@ -714,7 +840,7 @@ mod tests {
         assert_eq!(v.account.expected_email.as_deref(), Some("me@example.com"));
         add(&s, "codex", "Other").expect("the first login finished");
         cfg("someone@else.com");
-        let v = list(&s)
+        let v = list(&s, &[])
             .unwrap()
             .into_iter()
             .find(|v| v.account.id == a.id)
@@ -747,7 +873,7 @@ mod tests {
             Err(io::Error::other("no Terminal"))
         });
         assert_eq!(err.unwrap_err().to_string(), "no Terminal");
-        assert!(list(&s)
+        assert!(list(&s, &[])
             .unwrap()
             .iter()
             .all(|v| v.account.label != "Work" && !v.pending));
@@ -766,7 +892,7 @@ mod tests {
         let mut a = load(&s).unwrap();
         a.pending_at = Some(now_secs() - PENDING_SECS - 1);
         write_json(&s.dir().join(FILE), &a).unwrap();
-        assert!(list(&s).unwrap().iter().all(|v| !v.pending));
+        assert!(list(&s, &[]).unwrap().iter().all(|v| !v.pending));
         add(&s, "codex", "Other").expect("the old login expired");
     }
 
@@ -782,10 +908,10 @@ mod tests {
             .unwrap()
         };
         cfg("me@example.com");
-        list(&s).unwrap();
+        list(&s, &[]).unwrap();
         cfg("someone@else.com");
         let warned = |s: &Store| {
-            list(s)
+            list(s, &[])
                 .unwrap()
                 .into_iter()
                 .find(|v| v.account.id == a.id)
