@@ -52,11 +52,12 @@ pub fn mark_seen(dir: &Path, version: &str) {
 /// The notes to show for `current`: at launch (`again` false) only if it differs from the last
 /// version seen; from the version label (`again` true) always. A fresh install (nothing seen and
 /// no projects yet) records its version and shows nothing; so does a version with no notes.
+/// A failed lookup records nothing, so the next launch asks again.
 pub fn pending(
     dir: &Path,
     current: &str,
     again: bool,
-    fetch: impl FnOnce(&str) -> Option<String>,
+    fetch: impl FnOnce(&str) -> Result<Option<String>, String>,
 ) -> Option<WhatsNew> {
     let s = load(dir);
     if !again {
@@ -69,11 +70,17 @@ pub fn pending(
         }
     }
     let saved = s.saved.filter(|w| w.version == current).map(|w| w.notes);
-    let notes = saved
-        .or_else(|| fetch(current))
+    let found = match saved {
+        Some(n) => Ok(Some(n)),
+        None => fetch(current),
+    };
+    let looked = found.is_ok();
+    let notes = found
+        .ok()
+        .flatten()
         .map(|n| highlights(&n))
         .filter(|n| !n.trim().is_empty());
-    if notes.is_none() && !again {
+    if notes.is_none() && looked && !again {
         mark_seen(dir, current);
     }
     notes.map(|notes| WhatsNew {
@@ -98,13 +105,19 @@ pub fn highlights(body: &str) -> String {
         .to_string()
 }
 
-fn github_body(version: &str) -> Option<String> {
+/// The GitHub release body: none when there is no such release, an error when GitHub
+/// couldn't say (offline, rate-limited).
+fn github_body(version: &str) -> Result<Option<String>, String> {
     let url = format!("https://api.github.com/repos/yoke-is/yoke/releases/tags/v{version}");
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(15))
         .build();
-    let release: serde_json::Value = agent.get(&url).call().ok()?.into_json().ok()?;
-    release["body"].as_str().map(str::to_string)
+    let release: serde_json::Value = match agent.get(&url).call() {
+        Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(release["body"].as_str().map(str::to_string))
 }
 
 #[tauri::command]
@@ -130,8 +143,8 @@ mod tests {
 
     const BODY: &str =
         "Intro.\n\n## What's new in v0.2.0\n\n- **Faster.** Much.\n\n## Download\n\nGet it.";
-    fn none(_: &str) -> Option<String> {
-        None
+    fn none(_: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     fn upgraded() -> tempfile::TempDir {
@@ -168,7 +181,7 @@ mod tests {
             })
         );
         assert!(
-            pending(d.path(), "0.2.0", false, |_| None).is_some(),
+            pending(d.path(), "0.2.0", false, none).is_some(),
             "not dismissed yet: shown again"
         );
         mark_seen(d.path(), "0.2.0");
@@ -180,7 +193,7 @@ mod tests {
         let d = upgraded();
         save(d.path(), "0.1.5", Some("old notes"));
         let shown = pending(d.path(), "0.3.0", false, |v| {
-            (v == "0.3.0").then(|| BODY.to_string())
+            Ok((v == "0.3.0").then(|| BODY.to_string()))
         });
         assert_eq!(shown.map(|w| w.notes), Some("- **Faster.** Much.".into()));
     }
@@ -190,6 +203,16 @@ mod tests {
         let d = upgraded();
         assert_eq!(pending(d.path(), "0.2.0", false, none), None);
         assert_eq!(load(d.path()).seen.as_deref(), Some("0.2.0"));
+    }
+
+    #[test]
+    fn a_failed_lookup_shows_nothing_and_asks_again_next_launch() {
+        let d = upgraded();
+        let offline = |_: &str| Err("offline".to_string());
+        assert_eq!(pending(d.path(), "0.2.0", false, offline), None);
+        assert_eq!(load(d.path()).seen.as_deref(), Some("0.1.0"));
+        let shown = pending(d.path(), "0.2.0", false, |_| Ok(Some(BODY.into())));
+        assert_eq!(shown.map(|w| w.notes), Some("- **Faster.** Much.".into()));
     }
 
     #[test]
