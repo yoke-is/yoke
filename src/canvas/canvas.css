@@ -13,3 +13,7 @@
   display: inline-flex; align-items: center; padding: 2px 10px; font-size: 16px;
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
 }
+.board-view .canvas-panel .canvas-status .discard {
+  margin-left: 6px; padding: 2px 8px; font: inherit; color: var(--ink);
+  background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
+}

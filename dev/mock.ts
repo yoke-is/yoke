@@ -302,11 +302,11 @@ mockIPC(async (cmd, args) => {
       const had = localStorage.getItem(CANVAS_KEY + a.bead) !== null;
       if (a.empty && !had) return "skipped";
       localStorage.setItem(CANVAS_KEY + a.bead, String(a.scene));
-      if (had) return "updated";
+      if ((args as { linked?: boolean }).linked) return "updated";
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       if (b) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
       comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
-      return "created";
+      return "linked";
     }
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));

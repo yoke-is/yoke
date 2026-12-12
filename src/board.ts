@@ -129,7 +129,8 @@ class Board {
   stop() {
     this.stopped = true;
     window.clearInterval(this.timer);
-    void this.closeCanvas();
+    // The board is going away: save what it can, and drop the canvas whatever the answer.
+    void this.closeCanvas(true);
   }
 
   async refresh() {
@@ -160,7 +161,8 @@ class Board {
   }
 
   async open(id: string) {
-    if (this.canvas?.bead !== id) void this.closeCanvas();
+    if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
+    if (this.canvas?.bead !== id) this.opening = null;
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -267,8 +269,8 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
-  private close() {
-    void this.closeCanvas();
+  private async close() {
+    if (!(await this.closeCanvas())) return;
     this.detail = null;
     this.draft = "";
     this.render();
@@ -276,29 +278,40 @@ class Board {
 
   /** Open the card's canvas over the board's right side. */
   private openCanvas(id: string) {
-    if (this.canvas?.bead === id && this.opening === null) return;
-    void this.closeCanvas();
+    if (this.canvas?.bead === id || this.opening) return;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => this.close());
+    close.addEventListener("click", () => void this.close());
     const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
+    const linked = (this.beads ?? []).some((b) => b.id === id && b.labels.includes("canvas"));
     const opening = (this.opening = {});
     // A canvas just closed may still be saving: its file is read once that save lands.
-    void Promise.all([import("./canvas/panel"), this.closing]).then(([{ CanvasPanel }]) => {
-      if (this.opening !== opening || this.stopped) return;
-      this.opening = null;
-      this.canvas = new CanvasPanel(id, this.project.id, this.call, head, () => this.reread());
-      this.el.append(this.canvas.el);
-      void this.canvas.start();
-    });
+    Promise.all([import("./canvas/panel"), this.closing])
+      .then(([{ CanvasPanel }]) => {
+        if (this.opening !== opening || this.stopped) return;
+        this.opening = null;
+        const panel = new CanvasPanel(id, this.project.id, this.call, head, linked, () => this.reread(), () => void this.closeCanvas(true));
+        this.canvas = panel;
+        this.el.append(panel.el);
+        void panel.start();
+      })
+      .catch((e) => {
+        if (this.opening !== opening) return;
+        this.opening = null;
+        this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
+      });
   }
 
-  /** Back to the card's details; the canvas saves what's unsaved first. */
-  private async closeCanvas() {
+  /** Back to the card's details. The canvas saves first; if it can't, it stays open
+   *  saying why, and this answers false, unless `discard` drops the unsaved edit. */
+  private async closeCanvas(discard = false): Promise<boolean> {
     this.opening = null;
     const c = this.canvas;
-    this.canvas = null;
-    if (c) this.closing = Promise.all([this.closing, c.close()]).then(() => {});
-    await this.closing;
+    if (!c) return true;
+    const closed = c.close(discard);
+    this.closing = Promise.all([this.closing, closed]).then(() => {});
+    if (!(await closed)) return false;
+    if (this.canvas === c) this.canvas = null;
+    return true;
   }
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {

@@ -1,9 +1,12 @@
 // Saving a canvas: edits are written a second after they stop, one write at a
-// time, and a failed write is tried again with the next edit or on close.
+// time, and a failed write is tried again: with the next edit, on close, or
+// after a few seconds.
 import type { CanvasScene } from "./adapter";
 
 /** How long after the last edit a canvas is written. */
 export const SAVE_DELAY_MS = 1000;
+/** How long after a failed write it is tried again. */
+export const RETRY_MS = 5000;
 
 /** Epics and tasks carry a canvas. */
 export function hasCanvas(issueType: string): boolean {
@@ -21,7 +24,13 @@ export class SaveQueue {
     private readonly write: (scene: CanvasScene) => Promise<void>,
     private readonly onState: (s: SaveState) => void = () => {},
     private readonly delay = SAVE_DELAY_MS,
+    private readonly retry = RETRY_MS,
   ) {}
+
+  /** An edit that hasn't been written, or whose write failed. */
+  get unsaved(): boolean {
+    return this.next !== null;
+  }
 
   /** An edit: written once edits pause for `delay`. */
   push(scene: CanvasScene) {
@@ -45,6 +54,8 @@ export class SaveQueue {
         // Keep it unless a newer edit has replaced it, so the next flush tries again.
         this.next ??= scene;
         this.onState({ kind: "failed", message: errorText(e) });
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => void this.flush(), this.retry);
       }
     });
     return this.running;
