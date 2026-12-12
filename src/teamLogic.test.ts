@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { confirmText, offerText, sharer, undoHint, type ProjectAction } from "./teamLogic";
+import { confirmText, offerText, projectsKey, sharer, undoHint, type ProjectAction } from "./teamLogic";
 
 const p = (id: string, name: string, kitchen: string, folder = `/p/${id}`): Project => ({ id, name, folder, kitchen: { host: "local", name: kitchen } });
 const all = [p("y", "Yoke", "yoke"), p("d", "DROdio", "yoke", "/Users/me/Projects/drodio-website"), p("s", "Site", "site")];
@@ -22,5 +22,14 @@ describe("own team words", () => {
     const own: ProjectAction = { id: "a", at: 0, project: "d", kind: "own_team", summary: "", before: { host: "local", name: "yoke" }, after: { host: "local", name: "drodio-website" }, undone: false };
     expect(undoHint(own, all)).toBe("Undo moves it back to Yoke's Concierge. The new one keeps running.");
     expect(undoHint({ ...own, kind: "added", before: undefined }, all)).toBe("Undo removes it from Yoke. Its folder, Concierge and beads stay.");
+  });
+});
+
+describe("projectsKey", () => {
+  it("changes when a project's kitchen changes or a project comes or goes, not on a rename", () => {
+    const k = projectsKey(all);
+    expect(projectsKey(all.map((x) => ({ ...x, name: `${x.name}!` })))).toBe(k);
+    expect(projectsKey(all.map((x) => (x.id === "d" ? { ...x, kitchen: { host: "local", name: "drodio" } } : x)))).not.toBe(k);
+    expect(projectsKey(all.slice(1))).not.toBe(k);
   });
 });
