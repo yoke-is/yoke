@@ -172,9 +172,6 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover { background: var(--side-sel); }
 .msg .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .bead-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #cfccc4; }
-.bead-pill .dot.col-in_progress { background: var(--amber); }
-.bead-pill .dot.col-blocked { background: var(--bad); }
-.bead-pill .dot.col-done { background: var(--ink); }
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
