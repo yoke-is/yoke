@@ -114,13 +114,13 @@ Done when: tests with a fake relay show that `send` lands as a host ticket with 
 ### Chunk 3: Push sender
 Implements: D6, D7
 Interfaces: consumes chunk 1's device registry and `notify` frames · produces APNs alerts with `{room, seq}` and generic text
-Done when: a real push reaches a TestFlight build through APNs directly (HTTP/2 from the Worker is already proven, D7); vitest with the push endpoint mocked shows that the JWT is signed with the .p8 and cached under 60 minutes, a 410 response removes the device, and no frame type other than `notify` triggers a push. Budget about 200 net LOC including tests.
+Done when (a real push reaching a TestFlight build is a known limit here, checked under Chunk 4 once DROdio's Apple steps are done; HTTP/2 from the Worker is already proven, D7): vitest with the push endpoint mocked shows that the JWT is signed with the .p8 and cached under 60 minutes, a 410 response removes the device, and no frame type other than `notify` triggers a push. Budget about 200 net LOC including tests.
 
 ### Chunk 4: iOS shell, sign-in and pairing
 Implements: A2, §2 sign-in, D2 (phone side), §4 steps that CI can do
 Depends on: §4 steps 1–5 and 9 by DROdio
 Interfaces: produces the iOS target, the mobile shell (Projects, Waiting and Settings tabs), Swift plugins for ASWebAuthenticationSession and APNs registration, QR pairing, the Keychain store, the relay connection with backlog catch-up on foreground, and a CI workflow that builds, signs and uploads to TestFlight
-Done when: a TestFlight build installs on DROdio's phone; it signs in with Clerk, scans the Mac's QR code and shows "Connected to <Mac>"; a phone signed in as another user sees the mismatch state; backgrounding and returning catches up by `seq`; tokens live only in the Keychain (a test or grep). Screenshots in the evidence folder (`evidence/ios/`). Budget about 700 net LOC including tests.
+Done when: a TestFlight build installs on DROdio's phone; a host `notify` shows the push alert on it (Chunk 3's live check); it signs in with Clerk, scans the Mac's QR code and shows "Connected to <Mac>"; a phone signed in as another user sees the mismatch state; backgrounding and returning catches up by `seq`; tokens live only in the Keychain (a test or grep). Screenshots in the evidence folder (`evidence/ios/`). Budget about 700 net LOC including tests.
 
 ### Chunk 5: Projects, chat and board
 Implements: §3 items 1–3
