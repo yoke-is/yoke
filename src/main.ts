@@ -22,6 +22,7 @@ import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionL
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle } from "./components/panes";
+import { loadPerson, signInOverlay } from "./signin";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -29,7 +30,7 @@ let inSettings = false;
 function render() {
   if (state.role === "fresh") {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    keepingFocus(() => root.replaceChildren(welcome(start)));
+    keepingFocus(() => root.replaceChildren(...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
   }
   if (state.setup) {
@@ -70,7 +71,7 @@ function render() {
   dropScrollers(ids);
   const focused = document.activeElement;
   root.replaceChildren(
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
 }
@@ -108,6 +109,7 @@ async function boot() {
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates();
+  void loadPerson();
   watchRelay();
   setInterval(tickClocks, 1000);
 }

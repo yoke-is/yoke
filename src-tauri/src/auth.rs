@@ -49,21 +49,33 @@ impl Config {
         Config::from_sources(|k| std::env::var(k).ok(), &file)
     }
 
-    fn from_sources(env: impl Fn(&str) -> Option<String>, file: &Path) -> Result<Config, AuthError> {
+    fn from_sources(
+        env: impl Fn(&str) -> Option<String>,
+        file: &Path,
+    ) -> Result<Config, AuthError> {
         let cfg = match (env("YOKE_CLERK_ISSUER"), env("YOKE_CLERK_CLIENT_ID")) {
             (Some(issuer), Some(client_id)) => Config { issuer, client_id },
             _ => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
-                    AuthError::NotConfigured(format!("set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write {}", file.display()))
+                    AuthError::NotConfigured(format!(
+                        "set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write {}",
+                        file.display()
+                    ))
                 })?;
-                serde_json::from_str(&text).map_err(|e| AuthError::NotConfigured(format!("{}: {e}", file.display())))?
+                serde_json::from_str(&text)
+                    .map_err(|e| AuthError::NotConfigured(format!("{}: {e}", file.display())))?
             }
         };
         let issuer = cfg.issuer.trim_end_matches('/').to_string();
         if !issuer.starts_with("https://") && !issuer.starts_with("http://127.0.0.1:") {
-            return Err(AuthError::NotConfigured("the issuer must be an https URL".into()));
+            return Err(AuthError::NotConfigured(
+                "the issuer must be an https URL".into(),
+            ));
         }
-        Ok(Config { issuer, client_id: cfg.client_id })
+        Ok(Config {
+            issuer,
+            client_id: cfg.client_id,
+        })
     }
 }
 
@@ -83,14 +95,31 @@ pub struct Keychain {
 impl Keychain {
     fn security(&self, args: &[&str], stdin: Option<&str>) -> Result<exec::Output, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        exec::run(Spec { program: "/usr/bin/security", args: &args, cwd: Path::new("/"), path: "/usr/bin:/bin", stdin, timeout: Duration::from_secs(10) })
-            .map_err(|e| format!("Keychain: {e}"))
+        exec::run(Spec {
+            program: "/usr/bin/security",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin,
+            timeout: Duration::from_secs(10),
+        })
+        .map_err(|e| format!("Keychain: {e}"))
     }
 }
 
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        let out = self.security(&["find-generic-password", "-s", &self.service, "-a", "refresh", "-w"], None)?;
+        let out = self.security(
+            &[
+                "find-generic-password",
+                "-s",
+                &self.service,
+                "-a",
+                "refresh",
+                "-w",
+            ],
+            None,
+        )?;
         match out.code {
             Some(0) => Ok(Some(out.stdout.trim_end_matches('\n').to_string())),
             Some(44) => Ok(None),
@@ -98,10 +127,17 @@ impl Vault for Keychain {
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
-        if token.is_empty() || token.chars().any(|c| c == '"' || c == '\\' || c.is_whitespace() || c.is_control()) {
+        if token.is_empty()
+            || token
+                .chars()
+                .any(|c| c == '"' || c == '\\' || c.is_whitespace() || c.is_control())
+        {
             return Err("the refresh token has characters the Keychain command can't take".into());
         }
-        let cmd = format!("add-generic-password -U -s \"{}\" -a refresh -w \"{token}\"\n", self.service);
+        let cmd = format!(
+            "add-generic-password -U -s \"{}\" -a refresh -w \"{token}\"\n",
+            self.service
+        );
         self.security(&["-i"], Some(&cmd))?;
         match self.get()? {
             Some(t) if t == token => Ok(()),
@@ -109,7 +145,19 @@ impl Vault for Keychain {
         }
     }
     fn clear(&self) -> Result<(), String> {
-        match self.security(&["delete-generic-password", "-s", &self.service, "-a", "refresh"], None)?.code {
+        match self
+            .security(
+                &[
+                    "delete-generic-password",
+                    "-s",
+                    &self.service,
+                    "-a",
+                    "refresh",
+                ],
+                None,
+            )?
+            .code
+        {
             Some(0) | Some(44) => Ok(()),
             c => Err(format!("Keychain delete failed (exit {c:?})")),
         }
@@ -147,17 +195,33 @@ pub struct Auth {
 
 impl Auth {
     pub fn new(cfg: Config, vault: Box<dyn Vault>) -> Auth {
-        let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).redirects(0).build();
-        Auth { cfg, vault, http, access: None, person: None }
+        let http = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build();
+        Auth {
+            cfg,
+            vault,
+            http,
+            access: None,
+            person: None,
+        }
     }
 
     /// Browser sign-in: `open` shows the authorize URL; gives up after `wait`.
-    pub fn sign_in(&mut self, open: impl FnOnce(&str) -> Result<(), String>, wait: Duration) -> Result<Person, AuthError> {
+    pub fn sign_in(
+        &mut self,
+        open: impl FnOnce(&str) -> Result<(), String>,
+        wait: Duration,
+    ) -> Result<Person, AuthError> {
         let grant = authorize(&self.cfg, open, wait)?;
         self.exchange(grant)
     }
 
-    fn exchange(&mut self, (code, verifier, redirect): (String, String, String)) -> Result<Person, AuthError> {
+    fn exchange(
+        &mut self,
+        (code, verifier, redirect): (String, String, String),
+    ) -> Result<Person, AuthError> {
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
@@ -178,8 +242,16 @@ impl Auth {
                 return Ok(a.token.clone());
             }
         }
-        let refresh = self.vault.get().map_err(AuthError::Failed)?.ok_or(AuthError::SignedOut)?;
-        let form = [("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("client_id", self.cfg.client_id.as_str())];
+        let refresh = self
+            .vault
+            .get()
+            .map_err(AuthError::Failed)?
+            .ok_or(AuthError::SignedOut)?;
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+            ("client_id", self.cfg.client_id.as_str()),
+        ];
         match self.token_call(&form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
@@ -198,14 +270,33 @@ impl Auth {
                 t => t?,
             };
             #[derive(Deserialize)]
-            struct Info { sub: String, name: Option<String>, given_name: Option<String>, family_name: Option<String>, email: Option<String> }
-            let info: Info = self.http.get(&format!("{}/oauth/userinfo", self.cfg.issuer))
+            struct Info {
+                sub: String,
+                name: Option<String>,
+                given_name: Option<String>,
+                family_name: Option<String>,
+                email: Option<String>,
+            }
+            let info: Info = self
+                .http
+                .get(&format!("{}/oauth/userinfo", self.cfg.issuer))
                 .set("Authorization", &format!("Bearer {token}"))
-                .call().map_err(why)?
-                .into_json().map_err(|_| AuthError::Failed("unreadable profile".into()))?;
-            let parts = [info.given_name, info.family_name].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                .call()
+                .map_err(why)?
+                .into_json()
+                .map_err(|_| AuthError::Failed("unreadable profile".into()))?;
+            let parts = [info.given_name, info.family_name]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
             let name = info.name.filter(|n| !n.trim().is_empty()).unwrap_or(parts);
-            self.person = Some(Person { user_id: info.sub, name, email: info.email.unwrap_or_default(), org: org_claim(&token) });
+            self.person = Some(Person {
+                user_id: info.sub,
+                name,
+                email: info.email.unwrap_or_default(),
+                org: org_claim(&token),
+            });
         }
         Ok(self.person.clone())
     }
@@ -213,9 +304,16 @@ impl Auth {
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         let revoked = match self.vault.get().map_err(AuthError::Failed)? {
-            Some(rt) => self.http.post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
-                .send_form(&[("token", rt.as_str()), ("token_type_hint", "refresh_token"), ("client_id", self.cfg.client_id.as_str())])
-                .map(|_| ()).map_err(why),
+            Some(rt) => self
+                .http
+                .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
+                .send_form(&[
+                    ("token", rt.as_str()),
+                    ("token_type_hint", "refresh_token"),
+                    ("client_id", self.cfg.client_id.as_str()),
+                ])
+                .map(|_| ())
+                .map_err(why),
             None => Ok(()),
         };
         self.forget()?;
@@ -229,8 +327,12 @@ impl Auth {
     }
 
     fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        self.http.post(&format!("{}/oauth/token", self.cfg.issuer)).send_form(form).map_err(why)?
-            .into_json().map_err(|_| AuthError::Failed("unreadable token response".into()))
+        self.http
+            .post(&format!("{}/oauth/token", self.cfg.issuer))
+            .send_form(form)
+            .map_err(why)?
+            .into_json()
+            .map_err(|_| AuthError::Failed("unreadable token response".into()))
     }
 
     fn adopt(&mut self, t: TokenResponse) -> Result<String, AuthError> {
@@ -239,7 +341,10 @@ impl Auth {
         }
         let life = t.expires_in.unwrap_or(3600);
         let renew_at = Instant::now() + Duration::from_secs(life - life.min(300).min(life / 2));
-        self.access = Some(Access { token: t.access_token.clone(), renew_at });
+        self.access = Some(Access {
+            token: t.access_token.clone(),
+            renew_at,
+        });
         Ok(t.access_token)
     }
 }
@@ -248,14 +353,22 @@ impl Auth {
 fn why(e: ureq::Error) -> AuthError {
     match e {
         ureq::Error::Status(code, resp) => {
-            let err = resp.into_json::<serde_json::Value>().ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect::<String>()));
+            let err = resp.into_json::<serde_json::Value>().ok().and_then(|v| {
+                v.get("error").and_then(|e| e.as_str()).map(|s| {
+                    s.chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .take(40)
+                        .collect::<String>()
+                })
+            });
             match err {
                 Some(e) if code < 500 => AuthError::Refused(e),
                 _ => AuthError::Failed(format!("Clerk answered {code}")),
             }
         }
-        ureq::Error::Transport(t) => AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind())),
+        ureq::Error::Transport(t) => {
+            AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind()))
+        }
     }
 }
 
@@ -277,19 +390,28 @@ fn challenge(verifier: &str) -> String {
 }
 
 fn enc(s: &str) -> String {
-    s.bytes().map(|b| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-        _ => format!("%{b:02X}"),
-    }).collect()
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 fn dec(s: &str) -> String {
     let b = s.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
-        let hex = b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
         match (b[i], hex) {
-            (b'%', Some(v)) => { out.push(v); i += 2; }
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 2;
+            }
             (b'+', _) => out.push(b' '),
             (c, _) => out.push(c),
         }
@@ -299,9 +421,17 @@ fn dec(s: &str) -> String {
 }
 
 /// Open the browser on Clerk and wait for the one callback: `(code, verifier, redirect_uri)`.
-fn authorize(cfg: &Config, open: impl FnOnce(&str) -> Result<(), String>, wait: Duration) -> Result<(String, String, String), AuthError> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
-    let port = listener.local_addr().map_err(|e| AuthError::Failed(e.to_string()))?.port();
+fn authorize(
+    cfg: &Config,
+    open: impl FnOnce(&str) -> Result<(), String>,
+    wait: Duration,
+) -> Result<(String, String, String), AuthError> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| AuthError::Failed(e.to_string()))?
+        .port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let (verifier, state) = (random_b64(32), random_b64(16));
     let url = format!(
@@ -314,7 +444,8 @@ fn authorize(cfg: &Config, open: impl FnOnce(&str) -> Result<(), String>, wait: 
 }
 
 fn await_callback(l: &TcpListener, state: &str, deadline: Instant) -> Result<String, AuthError> {
-    l.set_nonblocking(true).map_err(|e| AuthError::Failed(e.to_string()))?;
+    l.set_nonblocking(true)
+        .map_err(|e| AuthError::Failed(e.to_string()))?;
     loop {
         let mut stream = match l.accept() {
             Ok((s, _)) => s,
@@ -322,7 +453,11 @@ fn await_callback(l: &TcpListener, state: &str, deadline: Instant) -> Result<Str
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(AuthError::Failed("timed out waiting for the browser".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(AuthError::Failed(
+                    "timed out waiting for the browser".into(),
+                ))
+            }
             Err(e) => return Err(AuthError::Failed(e.to_string())),
         };
         let _ = stream.set_nonblocking(false);
@@ -339,17 +474,35 @@ fn await_callback(l: &TcpListener, state: &str, deadline: Instant) -> Result<Str
             reply("404 Not Found", "Not found.");
             continue;
         }
-        let param = |k: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(n, _)| *n == k).map(|(_, v)| dec(v));
+        let param = |k: &str| {
+            query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| dec(v))
+        };
         if param("state").as_deref() != Some(state) {
-            reply("400 Bad Request", "This sign-in didn't start in this copy of Yoke. Start again from Yoke.");
+            reply(
+                "400 Bad Request",
+                "This sign-in didn't start in this copy of Yoke. Start again from Yoke.",
+            );
             return Err(AuthError::Refused("state mismatch".into()));
         }
         if let Some(code) = param("code").filter(|c| !c.is_empty()) {
             reply("200 OK", "Signed in to Yoke. You can close this tab.");
             return Ok(code);
         }
-        reply("400 Bad Request", "Sign-in didn't finish. Go back to Yoke to try again.");
-        return Err(AuthError::Refused(param("error").unwrap_or_else(|| "no code".into()).chars().take(60).collect()));
+        reply(
+            "400 Bad Request",
+            "Sign-in didn't finish. Go back to Yoke to try again.",
+        );
+        return Err(AuthError::Refused(
+            param("error")
+                .unwrap_or_else(|| "no code".into())
+                .chars()
+                .take(60)
+                .collect(),
+        ));
     }
 }
 
@@ -358,7 +511,12 @@ static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
     let mut guard = AUTH.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        *guard = Some(Auth::new(Config::load()?, Box::new(Keychain { service: "is.yoke.app.clerk".into() })));
+        *guard = Some(Auth::new(
+            Config::load()?,
+            Box::new(Keychain {
+                service: "is.yoke.app.clerk".into(),
+            }),
+        ));
     }
     f(guard.as_mut().expect("set above"))
 }
@@ -366,7 +524,11 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
 /// Sign in through the system browser; the lock is not held while the browser is open.
 pub fn sign_in() -> Result<Person, AuthError> {
     let cfg = with(|a| Ok(a.cfg.clone()))?;
-    let grant = authorize(&cfg, |u| crate::links::open(u).map_err(|e| e.to_string()), Duration::from_secs(300))?;
+    let grant = authorize(
+        &cfg,
+        |u| crate::links::open(u).map_err(|e| e.to_string()),
+        Duration::from_secs(300),
+    )?;
     with(|a| a.exchange(grant))
 }
 
@@ -394,7 +556,10 @@ mod tests {
     /// A stand-in Clerk: answers each request with `answer(path, body)` and records it.
     fn fake_clerk(answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> (Config, Seen) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let cfg = Config { issuer: format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()), client_id: "client_yoke".into() };
+        let cfg = Config {
+            issuer: format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()),
+            client_id: "client_yoke".into(),
+        };
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -405,12 +570,19 @@ mod tests {
                 loop {
                     let mut h = String::new();
                     r.read_line(&mut h).unwrap();
-                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { len = v.trim().parse().unwrap(); }
-                    if h.trim().is_empty() { break; }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if h.trim().is_empty() {
+                        break;
+                    }
                 }
                 let mut body = vec![0; len];
                 r.read_exact(&mut body).unwrap();
-                let (path, body) = (head.split_whitespace().nth(1).unwrap().to_string(), String::from_utf8(body).unwrap());
+                let (path, body) = (
+                    head.split_whitespace().nth(1).unwrap().to_string(),
+                    String::from_utf8(body).unwrap(),
+                );
                 let (code, out) = answer(&path, &body);
                 log.lock().unwrap().push((path, body));
                 let _ = write!(r.get_mut(), "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
@@ -420,25 +592,45 @@ mod tests {
     }
 
     fn clerk_ok() -> (Config, Seen) {
-        let at = format!("h.{}.s", B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#));
-        fake_clerk(move |path, body| match path {
+        let at = format!(
+            "h.{}.s",
+            B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#)
+        );
+        fake_clerk(move |path, body| {
+            match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
             "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@zight.com"}"#.into()),
             _ => (200, "{}".into()),
+        }
         })
     }
 
     #[derive(Clone, Default)]
     struct Mem(Arc<Mutex<Option<String>>>);
     impl Vault for Mem {
-        fn get(&self) -> Result<Option<String>, String> { Ok(self.0.lock().unwrap().clone()) }
-        fn set(&self, t: &str) -> Result<(), String> { *self.0.lock().unwrap() = Some(t.into()); Ok(()) }
-        fn clear(&self) -> Result<(), String> { *self.0.lock().unwrap() = None; Ok(()) }
+        fn get(&self) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn set(&self, t: &str) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(t.into());
+            Ok(())
+        }
+        fn clear(&self) -> Result<(), String> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
     }
 
     fn param(url: &str, k: &str) -> String {
-        url.split_once('?').unwrap().1.split('&').filter_map(|kv| kv.split_once('=')).find(|(n, _)| *n == k).map(|(_, v)| dec(v)).unwrap()
+        url.split_once('?')
+            .unwrap()
+            .1
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| dec(v))
+            .unwrap()
     }
 
     /// The browser following Clerk's redirect: returns the loopback's status line.
@@ -457,7 +649,10 @@ mod tests {
     #[test]
     fn pkce_is_s256_and_state_is_fresh() {
         // RFC 7636 appendix B.
-        assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
         assert_eq!(random_b64(32).len(), 43);
         assert_ne!(random_b64(16), random_b64(16));
     }
@@ -468,25 +663,52 @@ mod tests {
         let vault = Mem::default();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let (mut browser, mut redirect) = (None, String::new());
-        let person = auth.sign_in(|url| {
-            assert_eq!(param(url, "code_challenge_method"), "S256");
-            assert_eq!(param(url, "client_id"), "client_yoke");
-            assert_eq!(param(url, "scope"), SCOPES);
-            redirect = param(url, "redirect_uri");
-            assert!(redirect.starts_with("http://127.0.0.1:") && !redirect.starts_with("http://127.0.0.1:0/"));
-            let chal = param(url, "code_challenge");
-            browser = Some((chal, browse(format!("{redirect}?code=c-1&state={}", param(url, "state")))));
-            Ok(())
-        }, Duration::from_secs(5)).unwrap();
-        assert_eq!(person, Person { user_id: "user_1".into(), name: "Jane Doe".into(), email: "jane@zight.com".into(), org: Some("org_9".into()) });
+        let person = auth
+            .sign_in(
+                |url| {
+                    assert_eq!(param(url, "code_challenge_method"), "S256");
+                    assert_eq!(param(url, "client_id"), "client_yoke");
+                    assert_eq!(param(url, "scope"), SCOPES);
+                    redirect = param(url, "redirect_uri");
+                    assert!(
+                        redirect.starts_with("http://127.0.0.1:")
+                            && !redirect.starts_with("http://127.0.0.1:0/")
+                    );
+                    let chal = param(url, "code_challenge");
+                    browser = Some((
+                        chal,
+                        browse(format!("{redirect}?code=c-1&state={}", param(url, "state"))),
+                    ));
+                    Ok(())
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(
+            person,
+            Person {
+                user_id: "user_1".into(),
+                name: "Jane Doe".into(),
+                email: "jane@zight.com".into(),
+                org: Some("org_9".into())
+            }
+        );
         let (chal, browser) = browser.unwrap();
         assert_eq!(browser.join().unwrap(), "HTTP/1.1 200 OK");
         let exchange = seen.lock().unwrap()[0].1.clone();
         assert!(exchange.contains("code=c-1"));
-        assert_eq!(challenge(&dec(exchange.split("code_verifier=").nth(1).unwrap())), chal);
+        assert_eq!(
+            challenge(&dec(exchange.split("code_verifier=").nth(1).unwrap())),
+            chal
+        );
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
         // The listener is gone once its one callback is taken.
-        assert!(TcpStream::connect(redirect.trim_start_matches("http://").trim_end_matches("/callback")).is_err());
+        assert!(TcpStream::connect(
+            redirect
+                .trim_start_matches("http://")
+                .trim_end_matches("/callback")
+        )
+        .is_err());
     }
 
     #[test]
@@ -495,10 +717,18 @@ mod tests {
         let vault = Mem::default();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let mut browser = None;
-        let err = auth.sign_in(|url| {
-            browser = Some(browse(format!("{}?code=c-1&state=forged", param(url, "redirect_uri"))));
-            Ok(())
-        }, Duration::from_secs(5)).unwrap_err();
+        let err = auth
+            .sign_in(
+                |url| {
+                    browser = Some(browse(format!(
+                        "{}?code=c-1&state=forged",
+                        param(url, "redirect_uri")
+                    )));
+                    Ok(())
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
         assert_eq!(err, AuthError::Refused("state mismatch".into()));
         assert_eq!(browser.unwrap().join().unwrap(), "HTTP/1.1 400 Bad Request");
         assert!(seen.lock().unwrap().is_empty(), "no code exchange");
@@ -516,7 +746,10 @@ mod tests {
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-2"));
         let calls = seen.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert!(calls[0].1.contains("grant_type=refresh_token") && calls[0].1.contains("refresh_token=rt-1"));
+        assert!(
+            calls[0].1.contains("grant_type=refresh_token")
+                && calls[0].1.contains("refresh_token=rt-1")
+        );
     }
 
     #[test]
@@ -549,7 +782,12 @@ mod tests {
 
     #[test]
     fn errors_never_carry_a_token() {
-        let (cfg, _) = fake_clerk(|_, _| (500, r#"{"error":"rt-secret-echo","refresh_token":"rt-secret"}"#.into()));
+        let (cfg, _) = fake_clerk(|_, _| {
+            (
+                500,
+                r#"{"error":"rt-secret-echo","refresh_token":"rt-secret"}"#.into(),
+            )
+        });
         let vault = Mem::default();
         vault.set("rt-secret").unwrap();
         let err = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
@@ -566,12 +804,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clerk.json");
         let none = |_: &str| None;
-        assert!(matches!(Config::from_sources(none, &file), Err(AuthError::NotConfigured(_))));
-        std::fs::write(&file, r#"{"issuer":"https://clerk.yoke.is/","client_id":"from_file"}"#).unwrap();
-        assert_eq!(Config::from_sources(none, &file).unwrap(), Config { issuer: "https://clerk.yoke.is".into(), client_id: "from_file".into() });
-        let env = |k: &str| Some(if k == "YOKE_CLERK_ISSUER" { "https://dev.clerk.accounts.dev".into() } else { "from_env".into() });
-        assert_eq!(Config::from_sources(env, &file).unwrap().client_id, "from_env");
-        let plain = |k: &str| Some(if k == "YOKE_CLERK_ISSUER" { "http://clerk.example".into() } else { "x".into() });
+        assert!(matches!(
+            Config::from_sources(none, &file),
+            Err(AuthError::NotConfigured(_))
+        ));
+        std::fs::write(
+            &file,
+            r#"{"issuer":"https://clerk.yoke.is/","client_id":"from_file"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Config::from_sources(none, &file).unwrap(),
+            Config {
+                issuer: "https://clerk.yoke.is".into(),
+                client_id: "from_file".into()
+            }
+        );
+        let env = |k: &str| {
+            Some(if k == "YOKE_CLERK_ISSUER" {
+                "https://dev.clerk.accounts.dev".into()
+            } else {
+                "from_env".into()
+            })
+        };
+        assert_eq!(
+            Config::from_sources(env, &file).unwrap().client_id,
+            "from_env"
+        );
+        let plain = |k: &str| {
+            Some(if k == "YOKE_CLERK_ISSUER" {
+                "http://clerk.example".into()
+            } else {
+                "x".into()
+            })
+        };
         assert!(Config::from_sources(plain, &file).is_err());
     }
 
@@ -579,7 +845,9 @@ mod tests {
     #[test]
     #[ignore = "touches the real login Keychain"]
     fn keychain_round_trip() {
-        let k = Keychain { service: "is.yoke.app.clerk.test".into() };
+        let k = Keychain {
+            service: "is.yoke.app.clerk.test".into(),
+        };
         k.set("rt_A-1.b~c").unwrap();
         assert_eq!(k.get().unwrap().as_deref(), Some("rt_A-1.b~c"));
         k.clear().unwrap();

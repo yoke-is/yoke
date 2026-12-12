@@ -52,6 +52,9 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
+const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "Zight hackathon" };
+let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
+
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
@@ -171,6 +174,17 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd.startsWith("agent_") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
+    // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
+    case "auth_person":
+      return person;
+    case "auth_sign_in":
+      await new Promise((r) => setTimeout(r, 1000));
+      return (person = MOCK_PERSON);
+    case "auth_sign_out":
+      return (person = null);
+    case "auth_cancel_sign_in":
+    case "auth_manage_team":
+      return null;
     case "app_mode":
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
     case "relay_up":

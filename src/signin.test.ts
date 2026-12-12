@@ -1,0 +1,135 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+vi.mock("./app", () => app);
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
+vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
+vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+
+const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./signin");
+const { roomFacts } = await import("./room");
+const { welcome } = await import("./guest");
+
+const ANA = { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: "Zight hackathon" };
+const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
+const calls = () => app.call.mock.calls.map((c) => c[0]);
+const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** The backend: signed out until `auth_sign_in`, with a room `p1` when `room` is set. */
+function backend(room: unknown = null) {
+  let who: typeof ANA | null = null;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "auth_person") return who;
+    if (cmd === "auth_sign_in") return (who = ANA);
+    if (cmd === "auth_sign_out") return (who = null);
+    if (cmd === "room_view") return room;
+    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    if (cmd === "room_invite") return "https://yoke.is/join/r#k=x";
+    if (cmd === "guest_join") return { room: "r", member: "user_1", name: "Ana Lee", outbox: [] };
+    return null;
+  });
+}
+
+/** Sign in from the step on screen, as the person would. */
+async function signInFromStep(heading: string) {
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe(heading);
+  click(step, "Sign in");
+  await settle();
+  expect(signInOverlay()).toBeNull();
+}
+
+beforeEach(async () => {
+  app.call.mockReset();
+  resetSignIn();
+  backend();
+  await loadPerson();
+});
+
+describe("sign-in", () => {
+  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Host on this Mac");
+    await settle();
+    expect(calls()).toContain("choose_host");
+    expect(signInOverlay()).toBeNull();
+    expect(personChip()).toBeNull();
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("puts Sign in before Create room, then creates it", async () => {
+    await loadRoom(null);
+    click(roomFacts(project), "Invite someone to this project");
+    expect(calls()).not.toContain("room_create");
+    await signInFromStep("Sign in to create a room");
+    expect(calls()).toContain("room_create");
+  });
+
+  it("puts Sign in before Invite, then copies the link", async () => {
+    const copy = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
+    click(roomFacts({ ...project, id: "p2" }), "Copy invite link");
+    expect(calls()).not.toContain("room_invite");
+    await signInFromStep("Sign in to invite people");
+    expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
+  });
+
+  it("puts Sign in before Join, then joins under the Clerk name", async () => {
+    const form = welcome(() => {}).querySelector("form")!;
+    form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+    expect(form.querySelector("input[name=name]")).toBeNull();
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(calls()).not.toContain("guest_join");
+    await signInFromStep("Sign in to join this room");
+    expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
+  });
+
+  it("Cancel closes the step, stops the browser wait, and runs nothing", async () => {
+    let finish!: (e: unknown) => void;
+    await loadRoom(null, "p3");
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (finish = no)) : Promise.resolve(null)));
+    click(roomFacts({ ...project, id: "p3" }), "Invite someone to this project");
+    click(signInOverlay()!, "Sign in");
+    expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
+    click(signInOverlay()!, "Cancel");
+    expect(calls()).toContain("auth_cancel_sign_in");
+    finish({ kind: "cancelled", message: "Sign-in was cancelled" });
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("room_create");
+  });
+
+  it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
+    await signInFrom();
+    const chip = personChip()!;
+    expect(chip.textContent).toBe("Ana LeeZight hackathon");
+    click(chip, "Ana LeeZight hackathon");
+    click(personChip()!, "Manage team");
+    expect(calls()).toContain("auth_manage_team");
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(calls()).toContain("auth_sign_out");
+    expect(personChip()).toBeNull();
+    // Signed out again: the next Create room asks first.
+    await loadRoom(null, "p4");
+    click(roomFacts({ ...project, id: "p4" }), "Invite someone to this project");
+    expect(signInOverlay()).not.toBeNull();
+  });
+});
+
+/** Let the room controls read the project's room before they're clicked. */
+async function loadRoom(room: unknown, id = "p1") {
+  backend(room);
+  roomFacts({ ...project, id });
+  await settle();
+}
+
+async function signInFrom() {
+  await loadRoom(null, "p5");
+  click(roomFacts({ ...project, id: "p5" }), "Invite someone to this project");
+  await signInFromStep("Sign in to create a room");
+}
