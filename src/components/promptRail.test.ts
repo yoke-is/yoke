@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
-import { ago, currentPrompt, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
 
 describe("dot placement", () => {
   it("places each prompt by its share of the thread, on a rail the view's height", () => {
@@ -46,6 +46,27 @@ describe("dot placement", () => {
   });
 });
 
+describe("line length", () => {
+  it("grows with the text, from the shortest line to the longest", () => {
+    expect(lineLength(0)).toBe(4);
+    expect(lineLength(1)).toBeGreaterThan(4);
+    const lens = [10, 40, 200, 800, 2000].map((n) => lineLength(n));
+    for (let i = 1; i < lens.length; i++) expect(lens[i]).toBeGreaterThan(lens[i - 1]);
+    expect(lens[lens.length - 1]).toBe(20);
+  });
+
+  it("caps a huge message at the longest line", () => {
+    expect(lineLength(50_000)).toBe(20);
+  });
+
+  it("on a log scale, keeps short prompts apart and one huge one from dwarfing them", () => {
+    // A 40-character prompt draws past half the longest line, not a sliver of it.
+    expect(lineLength(40)).toBeGreaterThan(11);
+    // Ten times the text draws well under twice the tick.
+    expect(lineLength(400)).toBeLessThan(1.5 * lineLength(40));
+  });
+});
+
 describe("the rail", () => {
   let thread: HTMLElement;
   let prompts: RailPrompt[];
@@ -86,6 +107,60 @@ describe("the rail", () => {
     thread.scrollTop = 20_000;
     thread.dispatchEvent(new Event("scroll"));
     expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+  });
+
+  it("draws a tick per dot as long as its longest prompt, and no snippet labels", () => {
+    prompts[0].text = "x".repeat(2000);
+    prompts[1].text = "";
+    prompts[2].text = "x".repeat(40);
+    prompts[3].text = "x".repeat(40);
+    const rail = mount();
+    const lines = rail.querySelectorAll<HTMLElement>(".rail-line i");
+    // Prompts 0–1 share the first dot, 2–3 the second.
+    expect(lines[0].title).toBe("2 prompts");
+    expect(lines[1].title).toBe("2 prompts");
+    expect(lines[1].style.top).toBe("8px");
+    expect(lines[0].style.getPropertyValue("--len")).toBe("20px");
+    expect(lines[1].style.getPropertyValue("--len")).toBe(`${lineLength(40)}px`);
+    expect(rail.querySelector(".rail-labels")).toBeNull();
+  });
+
+  it("darkens the line under the pointer, and only that one", () => {
+    const rail = mount();
+    pointer(rail, "pointermove", 105);
+    const hot = rail.querySelectorAll<HTMLElement>(".rail-line i.hot");
+    expect(hot.length).toBe(1);
+    expect(hot[0].style.top).toBe("104px");
+    pointer(rail, "pointermove", 200);
+    expect(rail.querySelectorAll(".rail-line i.hot").length).toBe(1);
+    expect(rail.querySelector<HTMLElement>(".rail-line i.hot")!.style.top).toBe("200px");
+    rail.dispatchEvent(new PointerEvent("pointerleave"));
+    expect(rail.querySelector(".rail-line i.hot")).toBeNull();
+  });
+
+  it("after a redraw under the pointer, darkens the tick now nearest it", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    pointer(r.el, "pointermove", 100);
+    // Only the second half is shown now: its first tick, at 200 px, is nearest 100 px.
+    r.update(prompts.slice(50));
+    r.layout();
+    const hot = r.el.querySelectorAll<HTMLElement>(".rail-line i.hot");
+    expect(hot.length).toBe(1);
+    expect(hot[0].style.top).toBe("200px");
+    expect(r.el.querySelector(".rail-card")!.textContent).toContain("prompt 50");
+  });
+
+  it("a redraw after the pointer leaves shows no card and no darkened tick", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    r.layout();
+    pointer(r.el, "pointermove", 100);
+    r.el.dispatchEvent(new PointerEvent("pointerleave"));
+    r.layout();
+    expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+    expect(r.el.querySelector(".rail-line i.hot")).toBeNull();
   });
 
   it("jumps to the prompt nearest a click", () => {
