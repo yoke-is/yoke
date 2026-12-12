@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
-import { ago, currentPrompt, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
 
 describe("dot placement", () => {
   it("places each prompt by its share of the thread, on a rail the view's height", () => {
@@ -46,6 +46,27 @@ describe("dot placement", () => {
   });
 });
 
+describe("line length", () => {
+  it("grows with the text, from the shortest line to the longest", () => {
+    expect(lineLength(0)).toBe(4);
+    expect(lineLength(1)).toBeGreaterThan(4);
+    const lens = [10, 40, 200, 800, 2000].map((n) => lineLength(n));
+    for (let i = 1; i < lens.length; i++) expect(lens[i]).toBeGreaterThan(lens[i - 1]);
+    expect(lens[lens.length - 1]).toBe(20);
+  });
+
+  it("caps a huge message at the longest line", () => {
+    expect(lineLength(50_000)).toBe(20);
+  });
+
+  it("on a log scale, keeps short prompts apart and one huge one from dwarfing them", () => {
+    // A 40-character prompt draws past half the longest line, not a sliver of it.
+    expect(lineLength(40)).toBeGreaterThan(11);
+    // Ten times the text draws well under twice the tick.
+    expect(lineLength(400)).toBeLessThan(1.5 * lineLength(40));
+  });
+});
+
 describe("the rail", () => {
   let thread: HTMLElement;
   let prompts: RailPrompt[];
@@ -86,6 +107,30 @@ describe("the rail", () => {
     thread.scrollTop = 20_000;
     thread.dispatchEvent(new Event("scroll"));
     expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+  });
+
+  it("draws a line per dot sized by its prompts' text, and no snippet labels", () => {
+    prompts[0].text = "x".repeat(2000);
+    prompts[1].text = "";
+    prompts[2].text = "hi";
+    const rail = mount();
+    const lines = rail.querySelectorAll<HTMLElement>(".rail-line i");
+    expect(lines[0].style.width).toBe("20px");
+    expect(lines[1].style.width).toBe(`${lineLength(2 + prompts[3].text.length)}px`);
+    expect(rail.querySelector(".rail-labels")).toBeNull();
+  });
+
+  it("darkens the line under the pointer, and only that one", () => {
+    const rail = mount();
+    pointer(rail, "pointermove", 105);
+    const hot = rail.querySelectorAll<HTMLElement>(".rail-line i.hot");
+    expect(hot.length).toBe(1);
+    expect(hot[0].style.top).toBe("104px");
+    pointer(rail, "pointermove", 200);
+    expect(rail.querySelectorAll(".rail-line i.hot").length).toBe(1);
+    expect(rail.querySelector<HTMLElement>(".rail-line i.hot")!.style.top).toBe("200px");
+    rail.dispatchEvent(new PointerEvent("pointerleave"));
+    expect(rail.querySelector(".rail-line i.hot")).toBeNull();
   });
 
   it("jumps to the prompt nearest a click", () => {
