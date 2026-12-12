@@ -43,6 +43,14 @@ describe("selection popover", () => {
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
 
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
+      { type: "reply", id: "m2", at: at + 1, file: "m2.md", seq: null, is_final: true, text: "Looks like a bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->" },
+    ]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pop.el.textContent).toContain("Looks like a bug.");
+    expect(pop.el.innerHTML).not.toContain("yoke:ticket");
+
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
   });

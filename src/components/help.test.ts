@@ -150,11 +150,20 @@ describe("@help in chat", () => {
 });
 
 describe("ticket blocks", () => {
-  it("are read only at the end of a reply, and need a subject and a summary", async () => {
+  it("are hidden in any shape: followed by more text, on one line, or never closed", async () => {
+    const { ticketIn, withoutTicket } = await import("../help");
+    const trailing = "Worth a ticket.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->\n\nAnything else?";
+    expect(withoutTicket(trailing)).toBe("Worth a ticket.\n\nAnything else?");
+    expect(ticketIn(trailing)).toEqual({ subject: "Offline", summary: "shows offline" });
+    expect(withoutTicket("Worth a ticket. <!-- yoke:ticket subject: Offline summary: shows offline -->")).toBe("Worth a ticket.");
+    expect(withoutTicket("Worth a ticket.\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline")).toBe("Worth a ticket.");
+    expect(ticketIn("Worth a ticket.\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline")).toEqual({ subject: "Offline", summary: "shows offline" });
+  });
+
+  it("need a subject and a summary, and the reply shows without them", async () => {
     const { ticketIn, withoutTicket, continueHelp } = await import("../help");
     expect(ticketIn(TICKET_REPLY)).toEqual({ subject: "Kitchen unreachable after update", summary: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help." });
     expect(ticketIn("<!-- yoke:ticket\nsubject: x\n-->")).toBeNull();
-    expect(ticketIn("<!-- yoke:ticket\nsubject: x\nsummary: y\n-->\nmore text")).toBeNull();
     expect(withoutTicket(TICKET_REPLY)).toBe("Yoke can't reach the kitchen; that's a bug on our side.");
     expect(continueHelp("@AP hi", [{ id: "h", at: 1, text: "@help", to: "", label: "@help", replies: [], answered: true, bot: "help", author: { name: "", role: "host" } }])).toBe("@AP hi");
   });
