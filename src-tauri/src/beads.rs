@@ -121,7 +121,11 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut args = match w {
         Write::Title { title } if !title.trim().is_empty() => {
-            s(&["update", id, "--title", title.trim()])
+            vec![
+                "update".into(),
+                id.into(),
+                format!("--title={}", title.trim()),
+            ]
         }
         Write::Comment { text } if !text.trim().is_empty() => {
             s(&["comment", id, "--", text.trim()])
@@ -379,7 +383,7 @@ mod tests {
                 title: " New name ".into()
             })
             .unwrap(),
-            "update yoke-5si.6 --title New name --actor Pat"
+            "update yoke-5si.6 --title=New name --actor Pat"
         );
         // A comment's text may start with a dash: it comes after `--`.
         assert_eq!(
@@ -399,6 +403,11 @@ mod tests {
             })
             .unwrap(),
             "update yoke-5si.6 --status open --actor Pat"
+        );
+        // A title may start with a dash: it rides in the same argument as its flag.
+        assert_eq!(
+            write_args("yoke-5si.6", &Write::Title { title: "-x".into() }, "Pat").unwrap(),
+            ["update", "yoke-5si.6", "--title=-x", "--actor", "Pat"]
         );
         assert!(w(Write::Status {
             status: "--json".into()
