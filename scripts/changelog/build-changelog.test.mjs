@@ -191,6 +191,7 @@ fs.writeFileSync(count, String(n + 1));
 if (mode === "auth") { process.stdout.write(JSON.stringify({ is_error: true, result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1); }
 if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 529 Overloaded"); process.exit(1); }
 if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
+if (mode === "limit") { process.stdout.write(JSON.stringify({ is_error: true, result: process.env.FAKE_SAYS })); process.exit(0); }
 if (mode === "garbled") { process.stdout.write("not json"); process.exit(0); }
 process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
 `);
@@ -233,6 +234,13 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
       const waits = [];
       await withEnv({ FAKE_MODE: mode, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(said));
       expect(waits, mode).toEqual([15000, 30000]);
+    }
+  });
+  it("doesn't retry a usage limit, which resets in hours", async () => {
+    for (const says of ["Claude AI usage limit reached|1765600000", "You've hit your limit · resets 3pm (America/Los_Angeles)"]) {
+      const waits = [];
+      await withEnv({ FAKE_MODE: "limit", FAKE_SAYS: says, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(says));
+      expect(waits, says).toEqual([]);
     }
   });
   it("doesn't retry a rejected token, and quotes the CLI's reason", async () => {
