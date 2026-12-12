@@ -37,7 +37,8 @@ function pillProblems(body: string, { sizeOnly = false } = {}): string[] {
   for (const v of radius.split(/\s+/)) {
     const n = parseFloat(v);
     if (v.endsWith("%")) {
-      if (!sizeOnly && n >= 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
+      if (n > 50) problems.push(`${v} is pill-sized`);
+      else if (!sizeOnly && n === 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
     } else if (v.endsWith("em") && !v.endsWith("rem")) {
       if (n > MAX_EM) problems.push(`${v} is pill-sized`);
     } else if (v.endsWith("px") || v.endsWith("rem") || /^\d+(\.\d+)?$/.test(v)) {
@@ -53,10 +54,11 @@ function pillProblems(body: string, { sizeOnly = false } = {}): string[] {
 /**
  * Pill radii written outside a stylesheet: inline styles, style objects, class names. Only literal values
  * are read, and only for size: without the element's width and height a 50% can't be told from a circle.
+ * rounded-full is always refused (use a 50% in CSS for a circle).
  */
 function inlineProblems(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["'`]?([^;"'`},]+)|rounded-full/gi)) {
+  for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["'`]?([^;"'`},\n]+)|rounded-full/gi)) {
     if (!m[1]) { out.push("rounded-full"); continue; }
     const value = m[1].trim().split(/\s*\/\//)[0];
     for (const p of pillProblems(`border-radius: ${value}`, { sizeOnly: true })) out.push(`${m[0].trim()} → ${p}`);
@@ -94,6 +96,7 @@ describe("no pill radii", () => {
     expect(pillProblems("width: 8px; height: 8px; border-radius: 50%;")).toEqual([]);
     expect(pillProblems("height: 6px; border-radius: 3px;")).toEqual([]);
     expect(pillProblems("border-radius: 999")).toEqual(["999 is pill-sized"]);
+    expect(pillProblems("padding: 3px 7px; border-radius: 4px;")).toEqual([]);
   });
 
   it("reads inline styles, style objects and class names for size only", () => {
@@ -103,6 +106,7 @@ describe("no pill radii", () => {
     expect(inlineProblems(`<span class="rounded-full">`)).toEqual(["rounded-full"]);
     expect(inlineProblems(`{ borderRadius: 4 }`)).toEqual([]);
     expect(inlineProblems(`<i style="width:8px;height:8px;border-radius:50%">`)).toEqual([]);
-    expect(pillProblems("padding: 3px 7px; border-radius: 4px;")).toEqual([]);
+    expect(inlineProblems(`{ borderRadius: "999%" }`)).toEqual([`borderRadius: "999% → 999% is pill-sized`]);
+    expect(inlineProblems("`border-radius: 4px\n  z-index: 100`")).toEqual([]);
   });
 });
