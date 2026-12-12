@@ -24,13 +24,17 @@ called() { [ -e "$tmp/calls" ] && echo checked || echo skipped; }
 expect() { # name want got
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; failures=$((failures + 1)); fi
 }
-reset() { g checkout -q main 2>/dev/null || g checkout -q master; g reset -q --hard "$(git -C "$r" rev-parse origin/main)"; g clean -qfd; rm -f "$tmp/fail"; }
+reset() { rm -f "$r/.git/stop-cargo-check.ok"; g checkout -q main 2>/dev/null || g checkout -q master; g reset -q --hard "$(git -C "$r" rev-parse origin/main)"; g clean -qfd; rm -f "$tmp/fail"; }
 
 run '{}'; expect "nothing changed: stops without checking" "0 skipped" "$? $(called)"
 
 echo '// edit' >> "$r/src-tauri/src/main.rs"
 run '{}'; expect "uncommitted Rust change that checks clean stops" "0 checked" "$? $(called)"
-expect "check runs in src-tauri with CI's default features" "$r/src-tauri check --quiet --features dev-tools,update-e2e" "$(cat "$tmp/calls")"
+expect "check runs in src-tauri with the features CI's test job passes" "$r/src-tauri check --quiet --features dev-tools,update-e2e" "$(cat "$tmp/calls")"
+
+run '{}'; expect "same state after a pass is not checked again" "0 skipped" "$? $(called)"
+echo '// more' >> "$r/src-tauri/src/main.rs"
+run '{}'; expect "a further Rust edit is checked again" "0 checked" "$? $(called)"
 
 g commit -qam rust
 run '{}'; expect "committed Rust change is still checked" "0 checked" "$? $(called)"
@@ -47,6 +51,7 @@ run '{}'; expect "change outside src-tauri is skipped" "0 skipped" "$? $(called)
 reset; echo '// edit' >> "$r/src-tauri/src/main.rs"; touch "$tmp/fail"
 run '{"stop_hook_active":false}'; expect "failed check sends the agent back" 2 $?
 grep -q E0425 "$tmp/err"; expect "failure output reaches the agent" 0 $?
+run '{}'; expect "a failed state is checked again on the next turn" 2 $?
 run '{"stop_hook_active": true}'; expect "second stop after a failure is let through" 0 $?
 run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works without jq" 0 $?
 
