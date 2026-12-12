@@ -1,0 +1,94 @@
+# Yoke
+
+Yoke is the open-source multiplayer harness: a team of people and a swarm of agents working together from a Mac. Swarm scale, human focus. The scarce resource is human attention, not compute. Every change should spend less of it.
+
+<!-- Maintainers: keep this file under 150 lines. Add a line only when an agent makes the same mistake twice; prune every 6 months. Claude Code reads it through CLAUDE.md's @AGENTS.md import; Codex and Gemini read it directly. Review rules live in REVIEW.md, build details in README.md. -->
+
+## Commands
+- Install: `npm ci` (needs Rust stable, Node 20+)
+- UI without the backend: `npm run dev`, then open `http://localhost:1420/dev/mock.html` (headless browser for agents)
+- UI build (typecheck + bundle): `npm run build`
+- UI tests: `npm test`
+- Rust tests: `cd src-tauri && cargo test --features dev-tools,update-e2e`
+- Format: `cd src-tauri && cargo fmt --check`
+- Lint: `cd src-tauri && cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
+- Voice code: the same test and clippy lines with `--features voice,dev-tools`
+- Release-script tests: `bash scripts/tests/<name>.test.sh` (CI runs every file in `scripts/tests/`)
+- Changelog script tests: `npx vitest run scripts/changelog`
+- Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
+- Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
+
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed.
+
+## Definition of done
+A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
+- Rust change: cargo test, fmt and clippy, as above
+- UI logic change: `npm run build` and `npm test`
+- UI visual change: open it in the mock page in a headless browser, take a screenshot, and describe what you saw
+- Anything calling kitchen, bd or ssh: run `yoke-roundtrip` against a local kitchen, if you have one
+- A bug fix comes with a test that fails without the fix
+
+## How we work
+- Brainstorm, plan, test first, implement, review.
+- Maintainers track work in beads (`bd`); start with `bd ready`. Turn an approved plan into bd issues with dependencies before writing code. Bugs found off-plan become new issues, not drive-by fixes. Cite the bd ID in the commit body, never in a PR title or body: those feed the public changelog.
+- One agent per worktree. One file, one owner: don't edit a file claimed by another active issue; add a bd dependency instead.
+- Review in a fresh context, preferably from a different vendor (Codex or Gemini reviewing Claude's diff, or the reverse). Fix High findings, then land. Don't loop on Lows. Where roborev runs, triage every finding: fix it, or close it with a written reason.
+- Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).
+
+## Before you ask a person (Yoke's ladder applies to you too)
+1. Look it up: this file, README.md, REVIEW.md, docs/, `bd show`, `bd search`, git log. A question the repo could answer costs a person a round trip.
+2. Ask another agent: a subagent or a cross-vendor reviewer.
+3. If the choice is reversible and in scope, take the safe default, list it under "Decisions I made" in your report, and keep going.
+4. Only then ask: two lines of context, your recommendation, and numbered options so the answer is one key.
+
+Irreversible steps always ask: pushing to main, force-pushing, deleting data or branches, running migrations, deploying the relay or the site, publishing a release, sending anything off this machine, spending money, changing the license.
+
+## Product invariants (the five promises are code, not copy)
+- Irreversible steps always ask.
+- Every question to a person arrives with context, a recommendation, and a one-key answer.
+- Anything done on a person's behalf is logged and undoable. A new action ships with its log entry and its undo in the same PR.
+- One key stops everything: every agent, schedule and connection. Anything long-running must honor the global stop.
+- A person's data stays on their Mac in plain files they can read (`~/Library/Application Support/is.yoke.app/`, `~/.yoke/`). What leaves the Mac is listed below, and nothing else does.
+
+## What leaves the Mac, and how
+- **Sign-in:** Clerk, via OAuth with PKCE in the system browser (`src-tauri/src/auth.rs`). The refresh token lives in the macOS Keychain, the access token only in memory. Nothing prints a token, and no error carries one.
+- **Rooms:** the relay is a Cloudflare Worker with one Durable Object per room (`relay-staging.yoke.is` until it is reviewed for yoke.is; `YOKE_RELAY` overrides). It carries sealed frames only (`src-tauri/src/seal.rs`): the room key travels in the invite link's fragment and never reaches the relay. The relay never talks to kitchen.
+- **Report a problem:** a ticket to yoke.is/support, with diagnostics the person sees before sending.
+- **Updates:** the app checks this repo's GitHub releases (`latest.json`). The changelog is built in CI, not in the app.
+- No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
+
+## Hard boundaries
+- Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Yoke doesn't start, nudge or revive agents itself, and it doesn't call model APIs.
+- API-key agents (xAI's Grok, models through OpenRouter) are planned as kitchen cooks too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
+- Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the kitchen boundary.
+- Before building a feature, ask whether frontier models or the vendors' own apps will ship it natively within a year. If yes, flag it in the plan instead of building it.
+
+## Honesty in the UI
+- Everything the user sees must be true. A blocked agent never shows green. "Queued" and "done" are different states with different words. Counts match everywhere.
+- Never hide something a person must act on (no "+N more" over actionable rows).
+- A setting the user picks stays picked. The app never quietly reverts it.
+- User-facing copy is code. Never claim something the code doesn't do. No terminals, branch names or raw errors on a user-facing surface.
+
+## Design
+- Calm interface: still at rest, colour only for status, no emoji. Amber `#FFB200` is the only accent, for marks and fills, never text; ink is `#15140F`. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
+- No fully rounded pills: buttons, inputs, chips, badges and switches use a small 4-8px radius; only true circles (dots, avatars, a switch's knob) use 50% (`src/radius.test.ts`).
+- Voice in, text out. Voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Don't add spoken replies or a wake word.
+- When a feature is cut, delete it. No dead flags, no default-off code.
+
+## Conventions the code won't tell you
+- The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
+- A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
+- Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
+- Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
+- Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
+- License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
+
+## Ending a task: the report
+Every task ends with a report in this shape:
+
+STATUS: DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
+Summary: 1-3 sentences on what changed and why
+Evidence: commands run and their results
+Beads: IDs opened, closed or updated
+Decisions I made: reversible defaults taken without asking
+Concerns: what a reviewer should look at first

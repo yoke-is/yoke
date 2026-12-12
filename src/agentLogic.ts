@@ -1,6 +1,7 @@
 // Pure logic for agent rows, the live view and the sidebar status light.
 // No DOM, no Tauri.
 
+import type { Bead } from "./boardLogic";
 import type { AgentState, Project } from "./logic";
 
 /** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
@@ -83,21 +84,23 @@ export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
 export interface Kind {
   key: KindKey;
   label: string;
+  /** Two letters drawn in place of a product logo, as on Add agent's tiles. */
+  mono: string;
 }
 
-const KINDS: Record<KindKey, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini",
-  antigravity: "Antigravity",
-  grok: "Grok",
+export const KINDS: Record<KindKey, { label: string; mono: string }> = {
+  claude: { label: "Claude Code", mono: "Cl" },
+  codex: { label: "Codex", mono: "Cx" },
+  gemini: { label: "Gemini", mono: "Ge" },
+  antigravity: { label: "Antigravity", mono: "Ag" },
+  grok: { label: "Grok", mono: "Gr" },
 };
 
 /** What runs an agent, from kitchen's `backend`; null when unknown. */
 export function kindOf(backend: string | null | undefined): Kind | null {
   const b = (backend ?? "").trim().toLowerCase();
   const key = (Object.keys(KINDS) as KindKey[]).find((k) => b === k || b.startsWith(`${k}-`) || b.startsWith(`${k} `));
-  return key ? { key, label: KINDS[key] } : null;
+  return key ? { key, ...KINDS[key] } : null;
 }
 
 /** The name the human gave a cook in Yoke, else its kitchen name. */
@@ -110,6 +113,40 @@ export function workingLine(a: AgentState, tickets: Record<string, string> | und
   if (a.state !== "busy") return "";
   if (!a.active) return "Working";
   return `Working on ${tickets?.[a.active] || a.active}`;
+}
+
+/** A bead id the board knows, at the very start of a ticket ("yoke-131: …"); null otherwise. */
+export function leadingBead(text: string | undefined, known: ReadonlySet<string>): string | null {
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])/.exec(text ?? "");
+  return m && known.has(m[1]) ? m[1] : null;
+}
+
+/**
+ * The bead an agent is on: the one its active ticket starts with, else the
+ * in-progress bead assigned to it by name (`claims`: assignee → bead id).
+ */
+export function taskBead(
+  a: Pick<AgentState, "name" | "active">,
+  tickets: Record<string, string> | undefined,
+  known: ReadonlySet<string>,
+  claims: ReadonlyMap<string, string> | undefined,
+): string | null {
+  return (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+}
+
+/** Assignee → the in-progress bead they touched last. */
+export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updated_at">[]): Map<string, string> {
+  const last = new Map<string, { id: string; at: number }>();
+  for (const b of beads) {
+    if (b.status !== "in_progress" || !b.assignee) continue;
+    const parsed = Date.parse(b.updated_at ?? "");
+    const at = Number.isNaN(parsed) ? -Infinity : parsed;
+    const seen = last.get(b.assignee);
+    // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
+    // a missing or unreadable time counts as oldest.
+    if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
+  }
+  return new Map([...last].map(([who, b]) => [who, b.id]));
 }
 
 /** Busy agents' ticket ids that have no summary yet. */
@@ -224,17 +261,41 @@ export interface Light {
   why: string;
 }
 
+/** What a project's light knows besides its kitchen's agents. */
+export interface LightFacts {
+  /** Tasks in the project's board's Blocked column. */
+  blockedTasks?: number;
+  /** The kitchen's name, and the other projects that share it: its agents can't be told apart by project. */
+  kitchen?: string;
+  sharedWith?: string[];
+}
+
 /**
- * A project's light, from its agents. Red: its kitchen can't be reached, or an
- * agent is blocked. Green: an agent is working. Gray: none is. Null when there
- * is nothing to judge by yet.
+ * A project's light. Red: its kitchen can't be reached, its board has blocked tasks, or an
+ * agent in its kitchen is blocked. Green: an agent is working. Gray: none is. Null when
+ * there is nothing to judge by yet.
  */
-export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null): Light | null {
+export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null, facts: LightFacts = {}): Light | null {
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
-  if (!agents) return null;
-  const count = (n: number, what: string) => (n === 1 ? `1 agent is ${what}` : `${n} agents are ${what}`);
+  const tasks = facts.blockedTasks ?? 0;
+  const blockedTasks = tasks ? (tasks === 1 ? "1 task is blocked" : `${tasks} tasks are blocked`) : null;
+  if (!agents) return blockedTasks ? { color: "red", why: blockedTasks } : null;
+  // A kitchen shared by several projects: say whose agents these are.
+  const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} kitchen, which this project shares with ${andList(facts.sharedWith)}` : "";
+  const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const blocked = agents.filter((a) => agentTone(a) === "blocked").length;
-  if (blocked) return { color: "red", why: count(blocked, "blocked") };
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  return working ? { color: "green", why: count(working, "working") } : { color: "gray", why: "No agent is working" };
+  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  if (blockedTasks) return { color: "red", why: `${blockedTasks}; ${line[0].toLowerCase()}${line.slice(1)}` };
+  return { color: blocked ? "red" : working ? "green" : "gray", why: line };
+}
+
+function andList(xs: string[]): string {
+  return xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+}
+
+/** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
+export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string }[] {
+  const agents = st && typeof st === "object" && "agents" in st ? (st as { agents: AgentState[] }).agents : [];
+  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases) }));
 }
