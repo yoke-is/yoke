@@ -9,15 +9,25 @@ type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
 interface Seat { role: string; first: string; last: string; email: string }
-const clerk = { down: false, calls: 0, orgs: new Map<string, Map<string, Seat>>() };
+const clerk = {
+  down: false,
+  garbled: false,
+  calls: 0,
+  /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
+  gate: null as Promise<void> | null,
+  orgs: new Map<string, Map<string, Seat>>(),
+};
 const realFetch = globalThis.fetch;
 beforeEach(() => {
-  clerk.down = false;
+  clerk.down = clerk.garbled = false;
+  clerk.gate = null;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
+    if (clerk.gate) await clerk.gate;
     if (clerk.down) throw new TypeError("network down");
+    if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
     if (auth !== "Bearer sk_test_not_a_real_key") return new Response("{}", { status: 401 });
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
@@ -148,11 +158,26 @@ async function authed(room: string, token: string, since?: number): Promise<Clie
   return { ...c, hello };
 }
 
-/** Makes every cached membership in the room older than its TTL. */
-async function ageCache(room: string) {
+/** Makes cached memberships in the room (all, or one user's) older than their TTL. */
+async function ageCache(room: string, user?: string) {
   await runInDurableObject(stub(room), (_: Room, state) => {
-    state.storage.sql.exec("UPDATE people SET checked = ?", Date.now() - MEMBER_TTL_MS - 1);
+    state.storage.sql.exec("UPDATE people SET checked = ? WHERE ?2 IS NULL OR id = ?2", Date.now() - MEMBER_TTL_MS - 1, user ?? null);
   });
+}
+
+/** Holds Clerk lookups until the returned function is called. */
+function holdClerk(): () => void {
+  let release!: () => void;
+  clerk.gate = new Promise((r) => (release = r));
+  return () => {
+    clerk.gate = null;
+    release();
+  };
+}
+
+async function until(cond: () => boolean) {
+  for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+  expect(cond()).toBe(true);
 }
 
 describe("rooms", () => {
@@ -355,6 +380,56 @@ describe("membership", () => {
     expect(await late.closed).toBe(4013);
     host.send({ type: "event", body: "still open" });
     expect((await gc.next()).body).toBe("still open");
+  });
+
+  it("a revoke that lands while auth waits on Clerk still keeps the member out", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await ageCache(r.room, g.member);
+    const release = holdClerk();
+    const before = clerk.calls;
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: g.token });
+    await until(() => clerk.calls > before);
+    clerk.gate = null; // the host's own lookup is cached; only the guest's is held
+    expect((await call(`/api/rooms/${r.room}/members/${g.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    release();
+    expect(await c.closed).toBe(4001);
+  });
+
+  it("two people redeeming one invite at once: only one gets in", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    const [a, b] = [await token(seat(r.org, "Ann")), await token(seat(r.org, "Bob"))];
+    const release = holdClerk();
+    const before = clerk.calls;
+    const both = Promise.all([redeem(r.room, secret, a), redeem(r.room, secret, b)]);
+    await until(() => clerk.calls >= before + 2);
+    release();
+    expect((await both).map((res) => res.status).sort()).toEqual([201, 403]);
+  });
+
+  it("a garbled answer from Clerk counts as Clerk being unreachable", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    clerk.garbled = true;
+    expect((await redeem(r.room, secret, await token(seat(r.org)))).status).toBe(503);
+  });
+
+  it("the alarm never reschedules itself into the past for sockets it is already closing", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await authed(r.room, g.token);
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      // Revoke, then run the alarm before the client has answered the close.
+      const res = await relay.fetch(
+        new Request(`https://room/members/${g.member}`, { method: "DELETE", headers: { authorization: `Bearer ${r.hostToken}` } }),
+      );
+      expect(res.status).toBe(204);
+      await relay.alarm();
+      const at = await state.storage.getAlarm();
+      expect(at === null || at > Date.now()).toBe(true);
+    });
   });
 
   it("closes a socket when its access token expires", async () => {
