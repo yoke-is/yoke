@@ -7,7 +7,7 @@ import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
-import { dropComposers } from "./components/composer";
+import { composerShown, dropComposers } from "./components/composer";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { stopBoard } from "./board";
@@ -77,6 +77,7 @@ function render() {
   );
   if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
   noteSeen(chat.threads.keys());
+  composerShown();
 }
 
 logUiErrors();
