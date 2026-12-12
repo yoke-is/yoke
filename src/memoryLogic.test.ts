@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadRefs, categoryOf, headline, graphOf, memoryItems, sourceOf, type Moment } from "./memoryLogic";
+import { beadFinder, categoryOf, headline, graphOf, memoryItems, sourceOf, type Moment } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -31,11 +31,11 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
 
   it("finds only bead ids this project has, once each", () => {
     const known = new Set(["srch-44", "srch-42.1"]);
-    expect(beadRefs("Raise srch-44 now; srch-44 again, and srch-42.1 and srch-99 and e-mail", known)).toEqual(["srch-44", "srch-42.1"]);
+    expect(beadFinder(known)("Raise srch-44 now; srch-44 again, and srch-42.1 and srch-99 and e-mail")).toEqual(["srch-44", "srch-42.1"]);
     // Ids with more than one hyphen, in any case; not a prefix of a longer id.
     const ids = new Set(["my-app-3f2", "srch-42.1"]);
-    expect(beadRefs("Ship MY-APP-3F2 today", ids)).toEqual(["my-app-3f2"]);
-    expect(beadRefs("see my-app-3f2x and srch-42.12", ids)).toEqual([]);
+    expect(beadFinder(ids)("Ship MY-APP-3F2 today")).toEqual(["my-app-3f2"]);
+    expect(beadFinder(ids)("see my-app-3f2x and srch-42.12")).toEqual([]);
   });
 
   it("filters by who said it and orders the timeline newest first", () => {

@@ -59,8 +59,6 @@ export function beadFinder(known: Set<string>): (text: string) => string[] {
   return (text) => [...new Set([...text.matchAll(re)].map((m) => byLower.get(m[2].toLowerCase())!))];
 }
 
-export const beadRefs = (text: string, known: Set<string>) => beadFinder(known)(text);
-
 /** Sparkle's title without the "Name · " it starts with (the view credits the speaker itself), else the words said. */
 export function headline(m: Moment): string {
   const t = m.title?.trim();
