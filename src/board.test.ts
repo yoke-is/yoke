@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
@@ -733,6 +733,11 @@ describe("whose agent has a card", () => {
     expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
   });
 
+  it("takes bd's assignee for the owner whatever its case", async () => {
+    const el = await draw(() => new Map([["demo-3", [{ agent: "Builder", owner: { name: "drodio", this_mac: true } }]]]));
+    expect(el.querySelector('[data-bead-id="demo-3"] .assignee')).toBeNull();
+  });
+
   it("keeps a person assigned in bd beside an agent that isn't theirs", async () => {
     const el = await draw(() => new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]));
     expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent");
@@ -746,7 +751,7 @@ describe("whose agent has a card", () => {
       const el = await draw(() => now);
       expect(el.querySelector(".worker")).toBeNull();
       now = new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]);
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(POLL_MS + 1);
       await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent"));
     } finally {
       vi.useRealTimers();

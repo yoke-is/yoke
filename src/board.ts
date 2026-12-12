@@ -808,7 +808,8 @@ class Board {
   private assignee(b: Bead): HTMLElement[] {
     const on = this.onCards.get(b.id) ?? [];
     const line = on.length ? workerLine(on) : "";
-    const owned = on.some((w) => w.owner?.name.trim() === b.assignee?.trim());
+    const same = (a: string | null | undefined) => a?.trim().toLowerCase() ?? "";
+    const owned = !!b.assignee && on.some((w) => same(w.owner?.name) === same(b.assignee));
     return [
       line ? h("span", { class: "worker", title: line }, line) : null,
       b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
