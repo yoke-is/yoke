@@ -9,6 +9,7 @@
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
 //          the end of an utterance sends at once. Auto-send off disables the countdown.
 import {
+  AUTO_SEND_STALE_MS,
   evaluate,
   initialState,
   noteHandEdit,
@@ -51,6 +52,8 @@ export interface VoiceView {
   problem: VoiceError | null;
   model: ModelProgress | null;
   muted: boolean;
+  /** Speak is paused: the window lost focus, or the screen locked or the Mac went to sleep. */
+  background: boolean;
   starting: boolean;
   listening: boolean;
   speaking: boolean;
@@ -63,8 +66,8 @@ export interface VoiceView {
   /** Words still being spoken, shown under the draft (not editable, not sent) until the pause
    *  commits them to the draft. */
   interim: string;
-  /** The draft was handed back by a failed send: a pause won't send it, only Send or more
-   *  speech will. */
+  /** A pause won't send this draft, because a send failed and handed it back or the user was
+   *  away a long time; only Send or more speech will. */
   pauseWontSend: boolean;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
@@ -86,6 +89,8 @@ export interface ControllerOptions {
   onDraftReplaced?: (draft: string) => void;
   now?: () => number;
   prefs?: Prefs;
+  /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
+  inFront?: () => boolean;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -194,7 +199,7 @@ export class VoiceController {
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
-    this.o = { now: () => Date.now(), ...opts };
+    this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
       mode: MODES.includes(mode) ? mode : "send",
@@ -205,6 +210,7 @@ export class VoiceController {
       problem: null,
       model: null,
       muted: false,
+      background: false,
       starting: false,
       listening: false,
       speaking: false,
@@ -246,6 +252,37 @@ export class VoiceController {
   }
 
   // ---- user actions ----
+
+  /** Speak listens only while Yoke is in front and the screen is unlocked: otherwise the mic
+   *  is closed, not just ignored, and nothing sends (see `tick`). Back after a short absence, a
+   *  held countdown or spoken "send it" starts its wait over; after a long one (a sleep, say)
+   *  it is dropped and the draft waits for Send. Push to talk needs a key held in Yoke. */
+  setBackground(background: boolean): void {
+    background ||= this.locked;
+    if (this.s.background === background) return;
+    this.s.background = background;
+    const now = this.o.now();
+    if (background) {
+      this.awaySince = now;
+      this.timer = pauseCountdown(this.timer, now);
+      // Cancels a start still loading the model, before it opens the mic.
+      if (this.s.starting) void this.o.backend.stop().catch(() => {});
+    } else if (now - (this.awaySince ?? now) > AUTO_SEND_STALE_MS) {
+      this.command = null;
+      this.timer = setArmed(this.timer, false);
+      this.armTimer();
+      // Until new words, not even a wordless noise starts a countdown on it.
+      if (this.s.draft.trim()) this.s.pauseWontSend = true;
+    } else {
+      this.timer = resumeCountdown(this.timer, now);
+      if (this.command) this.command.at = now;
+    }
+    this.updateCountdown();
+    this.changed();
+    void this.syncMic();
+  }
+  private locked = false;
+  private awaySince: number | null = null;
 
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
@@ -413,7 +450,7 @@ export class VoiceController {
   /** Advance the countdown; the composer calls this every 100 ms. */
   tick(): void {
     // Hold a countdown that ends mid-send (it fires once the send settles) or mid-hand-off.
-    if (this.sending || this.handingOff) return;
+    if (this.sending || this.handingOff || this.s.background) return;
     const now = this.o.now();
     if (this.command?.at != null && now - this.command.at >= SEND_COMMAND_WAIT_MS) {
       this.s.draft = this.s.draft.slice(0, this.s.draft.length - this.command.cut).replace(/[\s,;:]+$/, "");
@@ -501,7 +538,8 @@ export class VoiceController {
           this.log("send-command");
           this.command = { cut: this.s.draft.length - command.length, at: now };
         } else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && tooShortToAutoSend(this.s.draft)) this.log("arm-skipped-short");
-        // Words handed back by a failed send wait for Send unless speech has added to them since.
+        // Words handed back by a failed send, or left from before a long absence, wait for Send
+        // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
@@ -514,6 +552,14 @@ export class VoiceController {
         break;
       case "warning":
         this.s.problem = { kind: e.kind, message: e.message };
+        break;
+      case "paused":
+        if (e.reason === "lock") this.locked = true;
+        this.setBackground(true);
+        break;
+      case "resumed":
+        if (e.reason === "unlock") this.locked = false;
+        this.setBackground(!this.o.inFront());
         break;
       case "model-progress":
         this.s.model = { stage: e.stage, fraction: e.total > 0 ? Math.min(1, e.done / e.total) : null };
@@ -571,7 +617,7 @@ export class VoiceController {
 
   private wantMic(): boolean {
     if (this.destroyed || !this.s.available || this.s.micFailed) return false;
-    if (this.s.mode === "speak") return !this.s.muted;
+    if (this.s.mode === "speak") return !this.s.muted && !this.s.background;
     if (this.s.mode === "ptt") return this.s.pttHeld;
     return false;
   }
@@ -727,7 +773,9 @@ export class VoiceController {
     const now = this.o.now();
     const left = remainingMs(this.timer, now);
     const since = this.command ? now - (this.command.at ?? now) : 0;
-    const next = this.command
+    const next = this.s.background
+      ? null
+      : this.command
       ? { remainingMs: Math.max(0, SEND_COMMAND_WAIT_MS - since), fraction: Math.max(0, 1 - since / SEND_COMMAND_WAIT_MS), paused: false }
       : Number.isFinite(left)
         ? { remainingMs: left, fraction: remainingFraction(this.timer, now), paused: this.timer.pausedAt !== null }
@@ -735,7 +783,7 @@ export class VoiceController {
     const prev = this.s.countdown;
     this.s.countdown = next;
     if (!prev && next) this.log("countdown-arm", { ms: Math.round(next.remainingMs) });
-    else if (prev && !next && this.timer.phase !== "disarmed" && !this.sending) this.log("countdown-cancel");
+    else if (prev && !next && this.timer.phase !== "disarmed" && !this.sending && !this.s.background) this.log("countdown-cancel");
     if (!prev || !next) return prev !== next;
     return (
       prev.paused !== next.paused ||
