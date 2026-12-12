@@ -13,6 +13,7 @@ import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread"
 import { selectionTagLine } from "./drag/tag";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
+import { signedIn, signedInPerson } from "./signin";
 
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };
@@ -35,15 +36,14 @@ let hostError: string | null = null;
 let hosting = false;
 let busy = false;
 // Built once, so a render (the version label, an update check) keeps what was typed.
-let fields: { name: HTMLInputElement; link: HTMLTextAreaElement } | null = null;
+let fields: { link: HTMLTextAreaElement } | null = null;
 
 /** First launch: host projects on this Mac, or join someone's room. */
 export function welcome(start: () => void): HTMLElement {
   fields ??= {
-    name: h("input", { name: "name", placeholder: "Your name, as the host will see it", maxlength: "40" }),
     link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" }),
   };
-  const { name, link } = fields;
+  const { link } = fields;
   const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
   join.disabled = busy;
   const form = h(
@@ -51,19 +51,18 @@ export function welcome(start: () => void): HTMLElement {
     { class: "add-form" },
     h("h2", {}, "Join with a link"),
     h("p", { class: "note" }, "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
-    h("label", {}, "Name", name),
     h("label", {}, "Invite link", link),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  // The host sees the name from the guest's Clerk account; the guest doesn't type one.
+  const joinRoom = async () => {
     if (busy) return;
     busy = true;
     joinError = null;
     render();
     try {
-      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: name.value }));
+      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: signedInPerson()?.name ?? "" }));
       start();
     } catch (e) {
       joinError = (e as UiError).message;
@@ -71,6 +70,10 @@ export function welcome(start: () => void): HTMLElement {
       busy = false;
       render();
     }
+  };
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    signedIn("join this room", () => void joinRoom());
   });
   const host = async () => {
     if (hosting) return;
