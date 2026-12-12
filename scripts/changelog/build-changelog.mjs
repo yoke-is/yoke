@@ -26,6 +26,8 @@ const SCAN = 600;
 const CHECK_GRACE_MS = 2 * 60 * 60 * 1000;
 // A commit older than this when first written up is history, not news: stored as already emailed.
 const NEWS_MS = 3 * 24 * 60 * 60 * 1000;
+// At most this many entries are emailed from one run (newest first); the rest are stored as history.
+const NEWS_PER_RUN = 10;
 
 // The areas yoke.is knows (src/changelog-taxonomy.js there); it drops any other slug.
 export const CATEGORIES = ["chat", "voice", "board", "agents", "help", "accounts", "setup", "updates", "teams", "design", "performance", "security"];
@@ -84,10 +86,10 @@ const LEAKS = [
   [/[\w.+-]+@[\w-]+\.[\w.]+/, "an email address"],
   [/\b(sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][\w-]{8,}/i, "a key"],
   [/\b[0-9a-f]{16,}\b/i, "a long hex string"],
-  [/[A-Za-z0-9+/]{32,}={0,2}/, "a long token"],
+  [/(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
-  [/\b(yoke|bd)-[a-z0-9]{2,4}(\.\d+)*\b/i, "a bead id"],
+  [/\b(yoke|bd)-[a-z0-9]{3}(\.\d+)*\b/, "a bead id"],
 ];
 export function leak(entry) {
   const text = [entry.title, entry.summary, ...entry.bullets].join("\n");
@@ -118,20 +120,35 @@ export function partition(text, batch) {
   return { entries, skipped, held };
 }
 
-async function callApi(batch, attempt = 1) {
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] }),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-    await new Promise((r) => setTimeout(r, 15_000 * attempt));
-    return callApi(batch, attempt + 1);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The Messages API, tried up to 3 times on a rate limit, an overload, a server error or a dropped
+// connection, waiting as long as Retry-After asks (at most 2 minutes).
+export async function callApi(batch, { fetch: f = fetch, wait = sleep, key = process.env.ANTHROPIC_API_KEY } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await f("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({ model: MODEL, max_tokens: 4096, temperature: 0.4, system: SYSTEM, messages: [{ role: "user", content: prompt(batch) }] }),
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      await wait(15_000 * attempt);
+      continue;
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      const after = Number(res.headers.get("retry-after"));
+      await res.body?.cancel();
+      await wait(Number.isFinite(after) && after > 0 ? Math.min(after, 120) * 1000 : 15_000 * attempt);
+      continue;
+    }
+    if (!res.ok) throw new Error(`Anthropic API: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    const body = await res.json();
+    return body.content.filter((b) => b.type === "text").map((b) => b.text).join("");
   }
-  if (!res.ok) throw new Error(`Anthropic API: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-  const body = await res.json();
-  return body.content.filter((b) => b.type === "text").map((b) => b.text).join("");
 }
 
 // A local backfill on the logged-in Claude Code CLI: no tools, settings or MCP, in an empty folder so no
@@ -188,7 +205,7 @@ export const lateCommits = (fresh, now = Date.now()) => fresh.filter((c) => now 
 // One sync run over the commits yoke.is doesn't have. Chores are skipped without a model call; the rest
 // go to `llm` in batches. An entry for a commit older than NEWS_MS (or any, on a backfill) is stored as
 // already emailed. Returns what was stored, and whether every model batch failed.
-export async function sync({ fresh, llm, post, limit, backfill = false, now = Date.now(), log = console.log }) {
+export async function sync({ fresh, llm, post, limit, backfill = false, now = Date.now(), log = console.log, warn = (m) => console.log(`::warning::${m}`) }) {
   const chores = fresh.map((c) => [c, choreReason(c)]).filter(([, r]) => r);
   const todo = fresh.filter((c) => !choreReason(c)).slice(0, limit);
   log(`${fresh.length} new commits: ${chores.length} chores, ${todo.length} to curate (limit ${limit}).`);
@@ -199,6 +216,7 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
     batches++;
     try {
       const r = partition(await llm(batch), batch);
+      for (const h of r.held) warn(`${h.sha.slice(0, 10)} held back: its entry contained ${h.why}; written again next run.`);
       entries.push(...r.entries);
       skipped.push(...r.skipped);
       const unnamed = batch.length - r.entries.length - r.skipped.length - r.held.length;
@@ -210,8 +228,10 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
       log(`  batch ${batches} failed, tried again next run: ${err.message}`);
     }
   }
-  const history = (e) => backfill || now - Date.parse(e.shippedAt) > NEWS_MS;
-  const news = entries.filter((e) => !history(e)), old = entries.filter(history);
+  // An entry with no readable date is history: the safe side is not to email it.
+  const recent = (e) => now - Date.parse(e.shippedAt) <= NEWS_MS;
+  const news = backfill ? [] : entries.filter(recent).sort((x, y) => Date.parse(y.shippedAt) - Date.parse(x.shippedAt)).slice(0, NEWS_PER_RUN);
+  const old = entries.filter((e) => !news.includes(e));
   let inserted = 0;
   for (const part of chunks(old, skipped)) inserted += await post({ ...part, backfill: true });
   for (const part of chunks(news, [])) inserted += await post({ ...part, backfill: false });
@@ -220,9 +240,10 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
 }
 
 async function main() {
-  const arg = (name, def) => { const i = process.argv.indexOf(name); return i > 0 && i + 1 < process.argv.length ? process.argv[i + 1] : def; };
-  const limit = Number(arg("--limit", "40"));
-  if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit must be a whole number above 0, not ${arg("--limit")}`);
+  const i = process.argv.indexOf("--limit");
+  const raw = i > 0 ? process.argv[i + 1] : "40";
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error(`--limit needs a whole number above 0, not ${raw === undefined ? "nothing" : JSON.stringify(raw)}`);
   const viaCli = process.env.CHANGELOG_LLM === "claude-cli";
   const check = process.argv.includes("--check");
   if (!process.env.CHANGELOG_TOKEN) throw new Error("CHANGELOG_TOKEN is not set");
@@ -243,7 +264,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = viaCli ? async (batch) => callCli(batch) : callApi;
+  const llm = viaCli ? async (batch) => callCli(batch) : (batch) => callApi(batch);
   const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
