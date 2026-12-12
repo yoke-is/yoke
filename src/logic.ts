@@ -14,6 +14,8 @@ export interface Project {
   chief?: string;
   /** The sidebar's second line; the kitchen's place when unset. */
   subtitle?: string;
+  /** The human's choice to show it as a remote agent (true) or a project (false). */
+  remote_agent?: boolean;
 }
 
 export interface AgentState {
@@ -65,6 +67,19 @@ export function validateNewProject(f: NewProjectForm): string[] {
 export function isRemote(host: string): boolean {
   const h = host.trim();
   return h !== "" && h !== LOCAL;
+}
+
+/** A Plow agent's home folder: …/Plow/agents/<name>. */
+const PLOW_HOME = /\/Plow\/agents\/[^/]+\/?$/;
+
+/**
+ * Another Mac's agent, to talk to rather than a repo to work in: shown under
+ * Remote in every agents panel, not in Projects. Only a remote project can be
+ * one; unless the human chose, one whose folder is a Plow agent's home is.
+ */
+export function isRemoteAgent(p: Project): boolean {
+  if (!isRemote(p.kitchen.host)) return false;
+  return p.remote_agent ?? PLOW_HOME.test(p.folder);
 }
 
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
