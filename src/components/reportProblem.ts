@@ -1,0 +1,113 @@
+// "Report a problem": a ticket to yoke.is/support. The diagnostics box shows the exact text that will be
+// sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
+import { call, render } from "../app";
+import { button, h } from "../dom";
+
+type Preview = { version: string; os: string; diagnostics: string };
+type State = { el: HTMLElement; preview: Preview | null; sending: boolean; url: string | null; error: string };
+
+const EMAIL_KEY = "yoke.report.email";
+const ERRORS: Record<string, string> = {
+  invalid_email: "That doesn't look like a complete email address.",
+  subject_and_message_required: "Add a subject and say what happened.",
+  message_too_long: "That message is too long (8,000 characters at most).",
+  rate_limited: "Too many reports just now. Wait a minute and try again.",
+  network: "Couldn't reach yoke.is. Check your connection and try again.",
+};
+const errorText = (e: unknown) => {
+  const kind = e && typeof e === "object" && "kind" in e ? String((e as { kind: unknown }).kind) : "";
+  return ERRORS[kind] ?? "That didn't go through. Please try again in a few minutes.";
+};
+
+let state: State | null = null;
+
+export function openReport() {
+  if (state) return;
+  const s: State = { el: build(), preview: null, sending: false, url: null, error: "" };
+  state = s;
+  render();
+  // Results from a dialog that was closed (and maybe reopened) since are dropped.
+  void call<Preview>("report_preview").then(
+    (p) => state === s && ((s.preview = p), draw()),
+    () => state === s && ((s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
+  );
+}
+
+function close() {
+  state = null;
+  render();
+}
+
+const field = (label: string, input: HTMLElement) => h("label", { class: "field" }, label, input);
+
+function build(): HTMLElement {
+  const email = h("input", { name: "email", type: "email", autocomplete: "email", maxlength: "254" });
+  email.value = localStorage.getItem(EMAIL_KEY) ?? "";
+  const subject = h("input", { name: "subject", maxlength: "200" });
+  const message = h("textarea", { name: "message", rows: "5", maxlength: "8000" });
+  const include = h("input", { type: "checkbox", name: "include" });
+  include.checked = true;
+  include.addEventListener("change", () => draw());
+  const scrim = h(
+    "div",
+    { class: "whats-new-scrim" },
+    h(
+      "form",
+      { class: "whats-new report", role: "dialog", "aria-modal": "true", "aria-label": "Report a problem" },
+      h("h2", {}, "Report a problem"),
+      h("p", { class: "help" }, "A person at Yoke reads every report and replies by email."),
+      field("Your email", email),
+      field("Subject", subject),
+      field("What happened?", message),
+      h("label", { class: "check" }, include, "Include diagnostics"),
+      h("pre", { class: "diagnostics", "aria-label": "Diagnostics that will be sent" }),
+      h("p", { class: "status", role: "status" }),
+      h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
+    ),
+  );
+  scrim.addEventListener("click", (e) => e.target === scrim && close());
+  const form = scrim.querySelector("form")!;
+  form.addEventListener("submit", (e) => (e.preventDefault(), void send(email.value.trim(), subject.value, message.value, include.checked)));
+  return scrim;
+}
+
+function draw() {
+  if (!state) return;
+  const { el, preview, sending, url, error } = state;
+  const include = el.querySelector<HTMLInputElement>("input[name=include]")!;
+  const pre = el.querySelector("pre")!;
+  // Besides the form, this box is everything sent: the version always, the rest only when ticked.
+  pre.textContent = !preview ? "Collecting…" : include.checked ? preview.diagnostics : `Yoke ${preview.version} (no diagnostics)`;
+  el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled = sending || !!url;
+  const status = el.querySelector(".status")!;
+  status.className = `status${error ? " error" : ""}`;
+  status.replaceChildren(
+    url ? h("span", {}, "Sent. We'll reply by email and on ", button("your ticket's page", () => void call("open_url", { url }), "link"), ".") : error || (sending ? "Sending…" : ""),
+  );
+}
+
+async function send(email: string, subject: string, message: string, include: boolean) {
+  const s = state;
+  if (!s || s.sending) return;
+  s.sending = true;
+  s.error = "";
+  draw();
+  const diagnostics = include && s.preview ? s.preview.diagnostics : null;
+  try {
+    const url = await call<string>("report_send", { report: { email, subject, message, diagnostics } });
+    localStorage.setItem(EMAIL_KEY, email);
+    s.url = url;
+  } catch (e) {
+    s.error = errorText(e);
+  }
+  s.sending = false;
+  if (state === s) draw();
+}
+
+document.addEventListener("keydown", (e) => e.key === "Escape" && state && close());
+
+export function reportModal(): HTMLElement | null {
+  if (!state) return null;
+  draw();
+  return state.el;
+}
