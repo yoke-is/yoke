@@ -33,8 +33,26 @@ pub fn is_help(text: &str) -> bool {
         && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
 }
 
-/// The full ticket text for message `id` to project `project` from `author`.
-pub fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
+/// How the host's guidelines (`Store::guidelines`) sit in the preamble.
+const GUIDELINES: &str =
+    "- Standing guidelines from the person who runs this Yoke, for how to work and
+  reply; this message's own words win where they differ:
+";
+
+#[cfg(test)]
+fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
+    render_with(id, project, author, "", text)
+}
+
+/// The full ticket text for message `id` to project `project` from `author`, with the
+/// host's guidelines (blank: none) in the preamble.
+pub fn render_with(
+    id: &str,
+    project: &str,
+    author: &Author,
+    guidelines: &str,
+    text: &str,
+) -> String {
     let name = display_name(&author.name);
     let guest = author.role == Role::Guest;
     let user = match (guest, name.is_empty()) {
@@ -45,14 +63,28 @@ pub fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
     };
     let guest = if guest { GUEST } else { "" };
     let help = if is_help(text) { HELP } else { "" };
-    // Substitute the message last so its text can't be re-expanded.
-    TEMPLATE
+    let guidelines = match guidelines.trim() {
+        "" => String::new(),
+        g => {
+            let lines: Vec<String> = g
+                .lines()
+                .map(|l| format!("  {l}").trim_end().to_string())
+                .collect();
+            format!("{GUIDELINES}{}\n", lines.join("\n"))
+        }
+    };
+    // Free text goes in after the placeholders are filled, so it can't be re-expanded.
+    let (head, tail) = TEMPLATE
+        .split_once("{{text}}")
+        .expect("template has {{text}}");
+    let head = head
         .replace("{{guest}}", guest)
         .replace("{{help}}", help)
         .replace("{{id}}", id)
         .replace("{{project}}", project)
         .replace("{{user}}", &user)
-        .replace("{{text}}", text.trim_end())
+        .replace("{{guidelines}}", &guidelines);
+    format!("{head}{}{tail}", text.trim_end())
 }
 
 /// The message text with a selection's context block ahead of it, as the
@@ -110,6 +142,24 @@ mod tests {
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+    }
+
+    #[test]
+    fn guidelines_go_inside_the_preamble_and_are_not_expanded() {
+        let g = "  Lead with what needs me.\n\nNo {{id}} tables.\n";
+        let t = render_with("01J", "P", &host("Pat"), g, "hi");
+        let (preamble, message) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(preamble.contains("Standing guidelines"));
+        assert!(
+            preamble.contains("\n  Lead with what needs me.\n\n  No {{id}} tables.\n"),
+            "{t}"
+        );
+        assert_eq!(message, ". Message follows.]\n\nhi\n");
+        assert_eq!(
+            render_with("01J", "P", &host("Pat"), " \n", "hi"),
+            render("01J", "P", &host("Pat"), "hi")
+        );
+        assert!(!render("01J", "P", &host("Pat"), "hi").contains("Standing guidelines"));
     }
 
     #[test]

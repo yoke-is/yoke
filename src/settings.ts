@@ -20,6 +20,7 @@ interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
   auto_update: boolean;
+  guidelines: string;
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -83,6 +84,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
+  const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
+  let guidelinesLoaded = false;
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -118,6 +121,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   function draw() {
     const d = data;
     const aliases = d ? Object.entries(d.bots.aliases) : [];
+    if (d && !guidelinesLoaded) {
+      guidelines.value = d.guidelines;
+      guidelinesLoaded = true;
+    }
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
       homeLoaded = true;
@@ -152,6 +159,14 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Guidelines"),
+        h("p", { class: "help" }, "How you like your Concierges to work and reply. Yoke adds these to every message you send from this Mac."),
+        guidelines,
+        h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
+      ),
       accounts,
       h(
         "section",
