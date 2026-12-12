@@ -77,9 +77,11 @@ impl VaultCache {
         // The answer lock isn't held while `op` waits on the user: forget() never blocks.
         let found = look();
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        // A forget() during the lookup wins: its key was refused, or a new one was saved.
-        if last.0 == gen {
-            last.1 = found.clone().ok();
+        // A forget() during the lookup wins: its key was refused, or a new one was saved. Only
+        // the cache write is skipped; this caller still gets what the lookup found.
+        // An unanswered lookup keeps what was known before.
+        if let (true, Ok(v)) = (last.0 == gen, &found) {
+            last.1 = Some(v.clone());
         }
         found.ok().flatten()
     }
