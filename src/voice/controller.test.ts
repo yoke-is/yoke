@@ -158,9 +158,9 @@ describe("Speak mode", () => {
     expect(c.view().countdown).toMatchObject({ paused: true });
     advance(200);
     expect(c.view().countdown).toMatchObject({ paused: false });
-    // Hand-edited: the 2 s full-stop wait is floored at 4 s, counted from the restart.
-    expect(c.view().countdown!.remainingMs).toBeGreaterThan(3_800);
-    advance(3_700);
+    // Hand-edited: the 3 s full-stop wait is floored at the 10 s rung, counted from the restart.
+    expect(c.view().countdown!.remainingMs).toBeGreaterThan(9_800);
+    advance(9_700);
     expect(sent).toEqual([]);
     advance(400);
     expect(sent).toEqual(["Ship it. Actually wait, ship the memo."]);
@@ -184,7 +184,7 @@ describe("Speak mode", () => {
     await flush();
     fb.emit({ type: "partial", text: "Ship the memo." });
     fb.emit({ type: "speech-end" });
-    advance(2_100);
+    advance(3_100);
     expect(sent).toEqual(["Ship the memo."]);
   });
 
@@ -200,13 +200,13 @@ describe("Speak mode", () => {
     expect(sent).toEqual([]);
     expect(c.view().countdown).toMatchObject({ paused: true });
     advance(200);
-    // Not hand-edited, so the full-stop wait stays 2 s.
-    expect(c.view().countdown!.remainingMs).toBeLessThanOrEqual(2_000);
-    advance(2_100);
+    // Not hand-edited, so the full-stop wait stays 3 s.
+    expect(c.view().countdown!.remainingMs).toBeLessThanOrEqual(3_000);
+    advance(3_100);
     expect(sent).toEqual(["Ship the memo."]);
   });
 
-  it("typing into an idle box starts no countdown; the next pause sends with the 4 s floor", async () => {
+  it("typing into an idle box starts no countdown; the next pause sends with the 10 s floor", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     c.typed("Ship the memo.");
     advance(60_000);
@@ -214,7 +214,7 @@ describe("Speak mode", () => {
     expect(c.view().countdown).toBeNull();
     fb.emit({ type: "partial", text: "Today." });
     fb.emit({ type: "speech-end" });
-    advance(3_800);
+    advance(9_800);
     expect(sent).toEqual([]);
     advance(300);
     expect(sent).toEqual(["Ship the memo. Today."]);
@@ -224,9 +224,9 @@ describe("Speak mode", () => {
     const { fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship the memo and" });
     fb.emit({ type: "speech-end" });
-    advance(20_000);
+    advance(9_900);
     expect(sent).toEqual([]);
-    advance(11_000);
+    advance(200);
     expect(sent).toEqual(["Ship the memo and"]);
   });
 
@@ -311,22 +311,23 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual(["Okay. Ship the memo."]);
   });
 
-  it("shows the countdown in the listening bar and says how to send", async () => {
+  it("shows the countdown in the listening bar with no hint beside it", async () => {
     const { c, fb, advance } = await setup("speak");
-    expect(barState(c.view()).hint).toBe("pause to send");
+    expect(barState(c.view()).hint).toBe("");
     fb.emit({ type: "partial", text: "Ship the memo." });
     fb.emit({ type: "speech-end" });
     const counting = barState(c.view());
-    expect(counting).toMatchObject({ tone: "counting", hint: "talk or type to wait" });
+    expect(counting.tone).toBe("counting");
+    expect(counting.hint).toBeUndefined();
     expect(counting.caption).toMatch(/^Sending in \d s$/);
     advance(1_000);
     expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
   });
 
-  it("after typing, a pause still sends", async () => {
+  it("after typing, the bar shows no hint", async () => {
     const { c } = await setup("speak");
     c.typed("Ship the memo today");
-    expect(barState(c.view()).hint).toBe("pause to send");
+    expect(barState(c.view()).hint).toBe("");
   });
 
   it("says press Send for words a failed send handed back", async () => {

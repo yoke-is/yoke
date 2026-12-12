@@ -92,16 +92,28 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(live()).toBe("");
   });
 
-  it("a pause after typing counts down at least 4 s, paused while typing goes on", async () => {
+  it("a pause after typing counts down at least 10 s, paused while typing goes on", async () => {
     const { vc, emit } = await mount();
     const text = vc.el.querySelector("textarea")!;
     text.value = "Ship the memo.";
     text.dispatchEvent(new Event("input"));
     emit({ type: "speech-end" });
     expect(vc.controller.view().countdown).toMatchObject({ paused: true });
-    expect(vc.controller.view().countdown!.remainingMs).toBeGreaterThanOrEqual(4_000);
+    expect(vc.controller.view().countdown!.remainingMs).toBeGreaterThanOrEqual(10_000);
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
     expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+  });
+
+  it("shows one countdown, in the bar, with no hint beside it", async () => {
+    const { vc, emit } = await mount();
+    const hint = () => vc.el.querySelector(".vc-hint")!.textContent;
+    expect(hint()).toBe("");
+    emit({ type: "partial", text: "What should we ship next?" });
+    emit({ type: "speech-end" });
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Sending in 3 s");
+    expect(hint()).toBe("");
+    expect(vc.el.querySelector(".vc-row")!.textContent).not.toMatch(/Sending/);
+    expect(vc.el.querySelector(".vc-countdown, .vc-ring")).toBeNull();
   });
 
   it("a click, a caret key or select-all in the box pauses a running countdown", async () => {
