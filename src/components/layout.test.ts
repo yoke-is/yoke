@@ -5,6 +5,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
+let started: unknown = null;
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
@@ -15,6 +16,13 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "list_plow_chats") {
     if (chatList instanceof Error) throw { kind: "failed", message: chatList.message };
     return chatList;
+  }
+  if (cmd === "start_plow_chat") {
+    if (started instanceof Error) throw { kind: "invalid", message: started.message };
+    // Like plow, list the new chat from now on.
+    const list = chatList as { state: string; chats?: unknown[] };
+    if (list.state === "ready") chatList = { ...list, chats: [...list.chats!, (started as { chat: unknown }).chat] };
+    return started;
   }
   if (cmd === "room_view") return null;
   if (cmd === "agent_hire") {
@@ -307,7 +315,7 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("list_plow_chats");
     expect(d.textContent).toContain("Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name.");
     expect(d.textContent).not.toMatch(/uid|plow chat list/i);
-    expect(d.querySelector("input")).toBeNull();
+    expect(d.querySelector(".bots input")).toBeNull();
     const rows = [...d.querySelectorAll<HTMLElement>(".chat-picks .pick")];
     expect(rows.map((r) => [r.textContent, (r as HTMLButtonElement).disabled])).toEqual([["GrokYou, GrokAdded as @grok", true], ["Codex BotYou, CodexAdd", false]]);
     rows[0].click();
@@ -443,10 +451,38 @@ describe("toolbar", () => {
     chatList = list;
     const { d } = await openAddAgent();
     expect(d.querySelector(".chat-picks")).toBeNull();
-    expect(d.querySelector("[role=status]")!.textContent).toContain(words);
+    expect(d.querySelector(".bots [role=status]")!.textContent).toContain(words);
     chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }] };
     withText(d, "Try again")!.click();
     await vi.waitFor(() => expect(d.querySelectorAll(".chat-picks .pick").length).toBe(1));
+  });
+
+  it.each([
+    ["an agent: added under its name", "agent", "Added @atlas. Type @atlas in any chat to talk to Atlas.", true],
+    ["a person: texted but not added", "people", "Plow texted +1 415 555 0100, but Plow doesn't know it as an agent, so Yoke didn't add it.", false],
+  ])("starts a chat from the Plow agent tile with %s", async (_, kind, note, adds) => {
+    started = { chat: { uid: "cht_new", name: "Atlas", members: ["You", "Atlas"], kind, people: kind === "people" ? ["Atlas"] : [] }, created: true };
+    const { d } = await openAddAgent();
+    const form = d.querySelector<HTMLFormElement>("form.start-chat")!;
+    expect(form.textContent).toContain("Your Plow agent texts it: “Hi! This chat connects you to Yoke. Requests for you will come here.”");
+    (byLabel(d, "Agent's number or email") as HTMLInputElement).value = "+1 415 555 0100";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(form.querySelector("[role=status]")!.textContent).toContain(note));
+    expect(call).toHaveBeenCalledWith("start_plow_chat", { handle: "+1 415 555 0100", text: "Hi! This chat connects you to Yoke. Requests for you will come here." });
+    expect(call.mock.calls.some(([c]) => c === "set_bot_alias")).toBe(adds);
+    if (adds) await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@atlasAtlasRemove"));
+  });
+
+  it("says why a chat couldn't start, and texts nothing more", async () => {
+    started = new Error("a number needs its country code, like +1 415 555 0100");
+    const { d } = await openAddAgent();
+    const form = d.querySelector<HTMLFormElement>("form.start-chat")!;
+    (byLabel(d, "Agent's number or email") as HTMLInputElement).value = "415 555 0100";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(form.querySelector("[role=status]")!.textContent).toBe("a number needs its country code, like +1 415 555 0100"));
+    expect(call.mock.calls.filter(([c]) => c === "start_plow_chat").length).toBe(1);
+    expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
+    expect(form.querySelector("button")!.disabled).toBe(false);
   });
 
   it("keeps a manual chat ID behind a link that says where to find it; Escape or a click outside closes", async () => {
@@ -457,7 +493,7 @@ describe("toolbar", () => {
     expect(d.querySelector(".manual code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
     (byLabel(d, "Name") as HTMLInputElement).value = "grok";
     (byLabel(d, "Chat ID") as HTMLInputElement).value = "cht_1";
-    d.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    d.querySelector(".manual form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokRemove"));
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
     esc();
