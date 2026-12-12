@@ -7,6 +7,7 @@ import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { voiceprintSection } from "./voiceprint";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -93,6 +94,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
+  const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -227,6 +229,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      yourVoice,
       h(
         "section",
         {},

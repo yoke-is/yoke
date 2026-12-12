@@ -16,10 +16,13 @@
     "countdown-fire",
     "countdown-stale",
     "ptt-release",
-    "ptt-held-short"
+    "ptt-held-short",
+    "held-not-you",
+    "held-claimed"
   ],
   "fields": [
     "words",
-    "ms"
+    "ms",
+    "score"
   ]
 }
