@@ -101,6 +101,17 @@ describe("agents panel", () => {
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
   });
 
+  it("keeps the hover actions off a row while its name is being edited, so they can't cover the box", async () => {
+    const el = await panel();
+    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
+    const editing = (await panel()).querySelector("form.agent-rename")!.closest<HTMLElement>(".agent")!;
+    expect(editing.querySelector(".who form.agent-rename")).toBeTruthy();
+    expect(editing.querySelector(".hover-acts")).toBeNull();
+    editing.querySelector<HTMLInputElement>("form.agent-rename input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await Promise.resolve();
+    expect(row(await panel(), "rev").querySelector(".hover-acts")).toBeTruthy();
+  });
+
   it("renames the Concierge from its row, as the project's Concierge", async () => {
     app.state.projects = [p];
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_chief" ? { ...p, chief: "AD" } : null));
