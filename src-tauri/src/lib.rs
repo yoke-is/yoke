@@ -100,6 +100,7 @@ const GUEST_SAFE: &[&str] = &[
     "chat_history",
     "chat_send",
     "chat_poll",
+    "chat_outbox",
     "agent_aliases",
     // This Mac's own window, settings, logs, updates and dictation.
     "chat_record",
