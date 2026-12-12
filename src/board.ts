@@ -607,9 +607,19 @@ class Board {
     return panel;
   }
 
+  /** The open panel's mentions as last drawn, so a new chat message naming the bead redraws it. */
+  private drawnMentions = "";
+
+  /** The chat changed: redraw the open panel if its "Mentioned in chat" did. */
+  chatChanged() {
+    if (!this.detail || !this.links) return;
+    if (JSON.stringify(this.links.mentions(this.detail.id)) !== this.drawnMentions) this.render();
+  }
+
   /** Every chat message that names the bead, newest first; a click shows it in the chat. None: no section. */
   private mentionList(id: string): HTMLElement | null {
     const all = this.links?.mentions(id) ?? [];
+    this.drawnMentions = JSON.stringify(all);
     if (!all.length) return null;
     const list = h("details", { class: "chat-refs" }, h("summary", {}, `Mentioned in chat (${all.length})`));
     list.open = this.mentionsOpen;
@@ -715,7 +725,7 @@ export function boardView(project: Project, call: Call, room = false, tell?: Tel
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links);
     current.start();
-  }
+  } else current.chatChanged();
   return current.el;
 }
 

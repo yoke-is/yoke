@@ -43,11 +43,13 @@ export function snippet(text: string, id: string): string {
     .replace(/^\s*[-+]\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
-  const at = Math.max(0, flat.indexOf(id));
+  // The whole id, not the front of a longer one (yoke-7k2 inside yoke-7k2.4).
+  const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const at = Math.max(0, flat.search(new RegExp(`(?<![\\w.-])${esc}(?![\\w-]|\\.\\d)`)));
   let start = Math.max(0, at - BEFORE);
   let end = Math.min(flat.length, at + id.length + AFTER);
-  // Whole words at the cut ends.
-  if (start > 0) start = flat.indexOf(" ", start) + 1 || start;
+  // Whole words at the cut ends, never past the id.
+  if (start > 0) start = Math.min(at, flat.indexOf(" ", start) + 1 || start);
   if (end < flat.length) end = flat.lastIndexOf(" ", end) > at + id.length ? flat.lastIndexOf(" ", end) : end;
   return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
 }

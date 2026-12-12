@@ -28,7 +28,8 @@ export function boardView(p: Project): HTMLElement {
     noticeLine(),
     note,
     beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
-      mentions: (id) => mentionsOf(threadTurns(p.id), id, chat.viewer, conciergeName(p)),
+      // The board keeps these from its first render: read the project as it is now.
+      mentions: (id) => mentionsOf(threadTurns(p.id), id, chat.viewer, conciergeName(state.projects.find((x) => x.id === p.id) ?? p)),
       jump: (key) => jumpToMessage(p.id, key),
     }),
   );
