@@ -291,3 +291,21 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   }
   return false;
 }
+
+// A message this short, or a bare approval or thanks, asks for no new work.
+const MIN_ASK_WORDS = 4;
+const BARE_OK = /^(yes|yep|yeah|ok|okay|sure|please|do it|go|go ahead|go for it|ship it|merge it|approved?|lgtm|sounds good|perfect|great|thanks|thank you)\b[\s\w,!.]*$/i;
+
+/**
+ * Whether an answered message to a Concierge looks like an ask that was never filed: none of
+ * its replies names a bead, known or new. Questions, short messages and bare approvals don't
+ * count, nor do room conversation and replies still coming.
+ */
+export function notFiled(t: Turn, known: Iterable<string>): boolean {
+  if (!t.answered || t.bot) return false;
+  const text = t.text.trim();
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (words < MIN_ASK_WORDS || text.endsWith("?") || (words <= 8 && BARE_OK.test(text))) return false;
+  const ids = [...known];
+  return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
+}
