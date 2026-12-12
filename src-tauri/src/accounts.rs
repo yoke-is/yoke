@@ -92,26 +92,35 @@ fn claude_window(v: &Value, name: &str) -> Option<Window> {
     })
 }
 
-/// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings. A
-/// cook with no account runs on this Mac's own login. Every cook on one account reports the same
-/// account-wide windows, each at its own last reply; use only grows within a window, so a
+/// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings, with
+/// the opt-in tap's `rate_limits` (`tap`) as one more reading once a cook has reported. A cook with
+/// no account runs on this Mac's own login. Every reading of one account holds the same
+/// account-wide windows, each as of its own last reply; use only grows within a window, so a
 /// window's newest reading is the one with the latest reset and, among those, the most use.
 pub fn kitchen_meter(
     readings: &[(Option<String>, Value)],
+    tap: Option<&Value>,
     acc: &Account,
     now: i64,
 ) -> Option<Meter> {
-    let mine = |r: &Option<String>| match r {
-        None => acc.dir.is_empty(),
-        Some(id) => *id == acc.id,
-    };
+    let mine: Vec<&Value> = readings
+        .iter()
+        .filter(|(r, _)| match r {
+            None => acc.dir.is_empty(),
+            Some(id) => *id == acc.id,
+        })
+        .map(|(_, limits)| limits)
+        .collect();
+    if mine.is_empty() {
+        return None;
+    }
     let windows: Vec<Window> = CLAUDE_WINDOWS
         .iter()
         .filter_map(|(key, name)| {
-            readings
-                .iter()
-                .filter(|(r, _)| mine(r))
-                .filter_map(|(_, limits)| claude_window(&limits[key], name))
+            mine.iter()
+                .copied()
+                .chain(tap)
+                .filter_map(|limits| claude_window(&limits[key], name))
                 .max_by(|a, b| {
                     (a.resets_at, a.used_percent)
                         .partial_cmp(&(b.resets_at, b.used_percent))
@@ -370,7 +379,17 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             (
                 e.clone(),
                 e.is_some(),
-                kitchen_meter(readings, acc, now_secs()).or_else(|| claude_meter(&dir.join(USAGE))),
+                kitchen_meter(
+                    readings,
+                    read_json::<Value>(&dir.join(USAGE))
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        .map(|t| &t["rate_limits"]),
+                    acc,
+                    now_secs(),
+                )
+                .or_else(|| claude_meter(&dir.join(USAGE))),
                 tap_installed(&dir),
             )
         } else {
@@ -583,7 +602,7 @@ mod tests {
             r(Some("other"), (99.0, 2_000), (99.0, 9_000)),
         ];
         let windows = |acc: &Account| {
-            let m = kitchen_meter(&readings, acc, 50).unwrap();
+            let m = kitchen_meter(&readings, None, acc, 50).unwrap();
             assert_eq!((m.source, m.as_of), ("kitchen", 50));
             m.windows
                 .iter()
@@ -598,12 +617,12 @@ mod tests {
             windows(&account("work", "/a/work")),
             vec![("5h".into(), 70.0, 2_000), ("7d".into(), 10.0, 9_000)]
         );
-        assert!(kitchen_meter(&readings, &account("idle", "/a/idle"), 50).is_none());
+        assert!(kitchen_meter(&readings, None, &account("idle", "/a/idle"), 50).is_none());
         let codex = Account {
             provider: "codex".into(),
             ..account("codex-default", "")
         };
-        assert!(kitchen_meter(&readings, &codex, 50).is_none());
+        assert!(kitchen_meter(&readings, None, &codex, 50).is_none());
     }
 
     #[test]
@@ -630,7 +649,27 @@ mod tests {
             Some(a.id.clone()),
             serde_json::json!({"five_hour": {"used_percentage": 60, "resets_at": 2000000000}}),
         );
-        assert_eq!(meter(&[cook]), ("kitchen", 60.0));
+        assert_eq!(meter(std::slice::from_ref(&cook)), ("kitchen", 60.0));
+        // A newer 5h window in the tap, and a 7d window only the tap has, both count.
+        std::fs::write(
+            Path::new(&a.dir).join(USAGE),
+            r#"{"rate_limits":{"five_hour":{"used_percentage":3,"resets_at":2000018000},
+                "seven_day":{"used_percentage":30,"resets_at":2000500000}}}"#,
+        )
+        .unwrap();
+        let v = list(&s, &[cook]).unwrap();
+        let m = v
+            .into_iter()
+            .find(|v| v.account.id == a.id)
+            .unwrap()
+            .meter
+            .unwrap();
+        let windows: Vec<_> = m
+            .windows
+            .iter()
+            .map(|w| (w.used_percent, w.resets_at))
+            .collect();
+        assert_eq!(windows, vec![(3.0, 2000018000), (30.0, 2000500000)]);
     }
 
     #[test]
