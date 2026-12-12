@@ -122,7 +122,12 @@ export async function sendMessage(p: Project, text: string, context?: string): P
     t = route(text, p, state.projects, chat.bots, cooks);
   }
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
-  if (t.kind === "cook") return sendTo(p, t.project, text, context, t.cook);
+  if (t.kind === "cook") {
+    if (text.trim().toLowerCase() !== `@${t.cook.toLowerCase()}`) return sendTo(p, t.project, text, context, t.cook);
+    chat.sendError.set(p.id, `Say something after @${t.cook}.`);
+    render();
+    return false;
+  }
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);

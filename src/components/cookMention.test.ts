@@ -55,6 +55,11 @@ describe("@ a cook", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix the flaky test", cook: "codex-1" });
     await m.sendMessage(p as never, "ask @codex-1 how it's going");
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask @codex-1 how it's going" });
+    // Nothing to say: nothing sent.
+    const sends = call.mock.calls.filter(([c]) => c === "chat_send").length;
+    expect(await m.sendMessage(p as never, "  @codex-1 ")).toBe(false);
+    expect(m.chat.sendError.get("p")).toBe("Say something after @codex-1.");
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").length).toBe(sends);
     // The Concierge is reached by its own name, never as a cook.
     await m.sendMessage(p as never, "@sous hi");
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@sous hi" });
@@ -92,7 +97,7 @@ describe("@ a cook", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
   });
 
-  it("offers this project's cooks, not the Concierge, when typing @", async () => {
+  it("offers this project's cooks, not the Concierge, when a message starts with @", async () => {
     await load();
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
@@ -105,6 +110,11 @@ describe("@ a cook", () => {
     expect(rows).toEqual(["@codex-1 Builder, agent here", "@claude-1 Agent here"]);
     text.value = "@s";
     text.selectionStart = text.selectionEnd = 2;
+    text.dispatchEvent(new Event("input"));
+    expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual([]);
+    // Partway through, a cook's name wouldn't reach the cook, so it isn't offered there.
+    text.value = "ask @c";
+    text.selectionStart = text.selectionEnd = 6;
     text.dispatchEvent(new Event("input"));
     expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual([]);
   });
