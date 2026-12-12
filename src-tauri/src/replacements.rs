@@ -112,19 +112,20 @@ impl Matcher {
                 escaped.join(r"\s+")
             })
             .collect();
-        // Each row is anchored, and tried only at a start `any` found.
-        let rows: Vec<(regex::Regex, String)> = bodies
+        // Each row is anchored, and tried only at a start `any` found. A row that won't compile
+        // is left out of both, so it can't turn off the others.
+        let (rows, kept): (Vec<_>, Vec<_>) = bodies
             .iter()
             .zip(&live)
             .filter_map(|(body, (_, write))| {
-                Some((build(&format!("^(?:{body})"))?, write.to_string()))
+                let re = build(&format!("^(?:{body})"))?;
+                Some(((re, write.to_string()), format!("(?:{body})")))
             })
-            .collect();
+            .unzip();
         let any = if rows.is_empty() {
             None
         } else {
-            let all: Vec<_> = bodies.iter().map(|b| format!("(?:{b})")).collect();
-            build(&all.join("|"))
+            build(&kept.join("|"))
         };
         Matcher { any, rows }
     }
