@@ -1,5 +1,6 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
+import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
 import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -168,17 +169,21 @@ function waitingLine(lead: string, since: number, problem: string | null): HTMLE
 /** Reply text as Markdown, with the project's bead ids as chips that open the card. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  const blocks = markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text) : r.text)));
+  const columns = chat.beadColumns.get(p.id);
+  const blocks = markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)));
   // A code block gets its own copy button, kept outside the <pre> so it doesn't scroll away.
   return blocks.map((b) => (b.tagName === "PRE" ? h("div", { class: "code-block" }, b, copyButton(() => b.textContent ?? "", "Copy code")) : b));
 }
 
-function beadChip(id: string): HTMLElement {
+/** A bead pill with its column's status dot; clicking it opens the card on the board. */
+export function beadChip(id: string, column?: Column): HTMLElement {
   const open = () => {
     setView("board");
     void openBead(id);
   };
-  return withContext(button(id, open, "chip"), controlContext(`Open bead ${id} on the board`));
+  const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${STATUS_COLOR[column]}` } : {}) }), id], open, "chip bead-pill");
+  if (column) pill.title = `${columnTitle(column)} · open on the board`;
+  return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

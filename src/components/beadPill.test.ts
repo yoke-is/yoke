@@ -1,0 +1,31 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+const openBead = vi.fn();
+vi.mock("../board", () => ({ openBead }));
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+
+describe("bead pills in a reply", () => {
+  it("shows a known id (dotted child ids too) as a pill with its status dot that opens the card; unknown ids stay text", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.beadIds.set("p", new Set(["yoke-1v8", "yoke-1v8.4"]));
+    chat.beadColumns.set("p", new Map([["yoke-1v8", "backlog"], ["yoke-1v8.4", "in_progress"]]));
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "yoke-1v8.4 is underway (epic yoke-1v8); yoke-zzz isn't a bead." },
+    ] as never);
+    const el = chatView(p as never);
+    const pills = [...el.querySelectorAll<HTMLButtonElement>(".bead-pill")];
+    expect(pills.map((b) => b.textContent)).toEqual(["yoke-1v8.4", "yoke-1v8"]);
+    expect(pills[0].querySelector(".dot")?.classList).toContain("col-in_progress");
+    expect(el.textContent).toContain("yoke-zzz isn't a bead.");
+    pills[0].click();
+    expect(app.setView).toHaveBeenCalledWith("board");
+    expect(openBead).toHaveBeenCalledWith("yoke-1v8.4");
+  });
+});

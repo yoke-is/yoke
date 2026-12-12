@@ -1,17 +1,16 @@
-// Drag to chat: press and drag anywhere in the window to draw a dotted box;
-// on release, a chat popover opens about what the box covers. A press that
-// moves no more than DRAG_PX is an ordinary click. Text fields and the
-// composer keep their own text selection, and so does anything with ⌥ held
-// (to copy a reply). Esc or a click outside cancels.
+// Drag to chat: press on empty space (the arrow cursor) and drag to draw a
+// dotted box; on release, a chat popover opens about what the box covers. A
+// press that moves no more than DRAG_PX is an ordinary click. A press on text
+// (the I-beam) selects text, and one on something draggable (a board card, a
+// pane edge: the grab hand) drags it; with ⌥ held, drag-to-ask starts anywhere
+// but in text fields and the composer. Esc or a click outside cancels.
 import "./drag.css";
 import { selectedProject, state } from "../app";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import { openPopover, type Popover } from "./popover";
-import { contextBlock, isDrag, mayStartDrag, pick, rectOf, type Point, type Rect } from "./selection";
+import { contextBlock, isDrag, mayStartDrag, pick, pressOnText, rectOf, startsAsk, type Point, type Rect } from "./selection";
 
-/** Presses here are left alone: typing and selecting text, and the popover itself. */
-const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .pane-handle";
 
 /** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
 export function collect(sel: Rect): YokeContext[] {
@@ -87,7 +86,8 @@ export function installDragToChat(): void {
       // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       if (popover && !target?.closest(".yk-pop")) dismiss();
-      if (!mayStartDrag(e) || !target || target.closest(OWN_GESTURES) || !selectedProject()) return;
+      if (!mayStartDrag(e) || !target || !selectedProject()) return;
+      if (!startsAsk(target, e.altKey, !e.altKey && pressOnText(target, e.clientX, e.clientY))) return;
       start = { x: e.clientX, y: e.clientY };
     },
     true,
@@ -99,11 +99,6 @@ export function installDragToChat(): void {
       if (!start) return;
       const at = { x: e.clientX, y: e.clientY };
       if (!box) {
-        // ⌥ pressed after the button, before the box shows: still a text selection.
-        if (e.altKey) {
-          start = null;
-          return;
-        }
         if (!isDrag(start, at)) return;
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
         document.body.append(box);

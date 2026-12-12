@@ -220,3 +220,34 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   }
   return found;
 }
+
+/** The bead status a drop on each column sets. */
+export const DROP_STATUS: Record<Column, string> = { backlog: "open", blocked: "blocked", in_progress: "in_progress", done: "closed" };
+
+export function columnTitle(c: Column): string {
+  return COLUMNS.find((x) => x.key === c)!.title;
+}
+
+const name = (b: Bead) => `${b.id} “${b.title || b.id}”`;
+
+/** The Concierge's ticket for a card dropped on `to`: it tells whichever agent holds the bead. */
+export function moveTicket(b: Bead, to: Column, reason = ""): string {
+  const why = reason.trim() ? ` Reason: ${reason.trim()}` : "";
+  const ask: Record<Column, string> = {
+    backlog: "Tell whichever agent holds it to stop work on it.",
+    blocked: `Tell whichever agent holds it to stop.${why}`,
+    in_progress: "Start it, or have the agent that holds it resume.",
+    done: "It's closed. Tell whichever agent holds it to stop.",
+  };
+  return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
+}
+
+/** The bead comment a move leaves. */
+export function moveComment(to: Column, actor: string, reason = ""): string {
+  return `Moved to ${columnTitle(to)} by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}`;
+}
+
+/** The Concierge's ticket for a comment posted on a card. */
+export function commentTicket(b: Bead, actor: string, text: string): string {
+  return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
+}
