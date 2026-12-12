@@ -105,6 +105,8 @@ class Board {
   /** Rank batches run one after another; how many are queued or running. */
   private rankQueue: Promise<unknown> = Promise.resolve();
   private rankBatches = 0;
+  /** A batch failed: the ones queued behind it are dropped until the queue is empty. */
+  private rankFailed = false;
 
   constructor(
     readonly project: Project,
@@ -547,8 +549,9 @@ class Board {
   }
 
   /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
-   *  moves land in order. A batch that fails partway puts back what it wrote. Once none is
-   *  left, the board reads what bd has. */
+   *  moves land in order. A batch that fails partway puts back what it wrote (the failed write
+   *  too: it may have landed), and batches queued behind it are dropped, since they assumed it
+   *  landed. Once none is left, the board reads what bd has. */
   private writeRanks(writes: RankWrite[]): Promise<boolean> {
     const before = new Map((this.beads ?? []).map((b) => [b.id, b.rank ?? null]));
     for (const w of writes) this.pendingRanks.set(w.id, w.rank);
@@ -556,20 +559,27 @@ class Board {
     this.render();
     this.rankBatches += 1;
     const run = async () => {
-      const done: RankWrite[] = [];
-      for (const w of writes) {
-        if ((await this.write(w.id, { kind: "rank", rank: w.rank })) === null) {
-          for (const u of undoRankWrites(done, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
+      if (this.rankFailed) return false;
+      const tried: RankWrite[] = [];
+      try {
+        for (const w of writes) {
+          tried.push(w);
+          if ((await this.write(w.id, { kind: "rank", rank: w.rank })) !== null) continue;
+          this.rankFailed = true;
+          for (const u of undoRankWrites(tried, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
           return false;
         }
-        done.push(w);
+        return true;
+      } catch {
+        this.rankFailed = true;
+        return false;
       }
-      return true;
     };
     const result = this.rankQueue.then(run);
     this.rankQueue = result.finally(() => {
       this.rankBatches -= 1;
       if (this.rankBatches > 0) return;
+      this.rankFailed = false;
       this.pendingRanks.clear();
       this.reread();
     });

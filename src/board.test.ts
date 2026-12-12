@@ -536,7 +536,8 @@ describe("epic rank", () => {
     store[0].status = "closed";
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(el.querySelector('[data-epic="e-x"] .rank')).toBeNull());
-    expect(order(el)).toEqual(["undefined e-x", "#1 e-a", "#2 e-b"]);
+    expect(el.querySelector('[data-epic="e-a"] .rank')!.textContent).toBe("#1");
+    expect(el.querySelector('[data-epic="e-b"] .rank')!.textContent).toBe("#2");
   });
 
   it("leaves the order alone when the drag is cancelled", async () => {
@@ -580,14 +581,21 @@ describe("epic rank", () => {
     expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]);
     await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]));
     expect(log).toEqual(["e-c=1", "e-a=2", "e-b=3", "e-a=1", "e-c=2"]);
-    // Moving e-b up: its write lands, e-a's fails, so e-b's is put back; nothing is left half done.
+    // Moving e-b up: its write lands, e-a's fails, so both are put back; the move queued
+    // behind it assumed it landed and is dropped. Nothing is left half done.
     log.length = 0;
     failOn = "e-a=2";
     pick("e-b", 0);
+    pick("e-c", 0);
     await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
     await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
-    expect(log).toEqual(["e-b=1", "e-b=3"]);
+    expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
     expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);
+    // The queue isn't stuck: the next move is stored.
+    failOn = "";
+    log.length = 0;
+    pick("e-b", 0);
+    await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=2", "e-b=1", "e-c=3"]));
   });
 
   it("is shown but can't be changed in a guest's room, and a closed epic has none", async () => {
