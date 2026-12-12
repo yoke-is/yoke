@@ -65,6 +65,17 @@ export function ensureBeadIds(projectId: string) {
 }
 
 const loadingBeads = new Set<string>();
+/** Projects whose bead list has been read at least once. */
+const beadsRead = new Set<string>();
+
+export function beadsLoading(projectId: string): boolean {
+  return loadingBeads.has(projectId);
+}
+
+/** The project's bead ids were read and no read is running now. */
+export function beadsSettled(projectId: string): boolean {
+  return beadsRead.has(projectId) && !loadingBeads.has(projectId);
+}
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
@@ -80,6 +91,7 @@ export async function loadBeadIds(projectId: string) {
     const byId = new Map(beads.map((b) => [b.id, b]));
     chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
     chat.beadClaims.set(projectId, claimsOf(beads));
+    beadsRead.add(projectId);
     render();
   } catch {
     /* no beads (yet): replies show plain ids */

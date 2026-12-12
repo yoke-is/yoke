@@ -235,6 +235,9 @@ describe("an agent's task bead", () => {
     // Sentence punctuation after the id.
     expect(leadingBead("yoke-131. Build the panel", known)).toBe("yoke-131");
     expect(leadingBead("yoke-131.2.", known)).toBe("yoke-131.2");
+    // A file name or dotted word isn't an id.
+    expect(leadingBead("yoke-131.md has the plan", known)).toBeNull();
+    expect(leadingBead("yoke-131.foo", known)).toBeNull();
   });
 
   it("takes the ticket's bead first, else the in-progress bead claimed under the agent's name", () => {
@@ -262,7 +265,9 @@ describe("an agent's task bead", () => {
       b("a-8", "in_progress", "rev", "2026-12-12T10:30:00Z"),
       b("a-10", "in_progress", "tie", "2026-12-12T10:00:00Z"),
       b("a-09", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-11", "in_progress", "odd", "not a time"),
+      b("a-12", "in_progress", "odd", "2026-01-01T00:00:00Z"),
     ]);
-    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"]]);
+    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
   });
 });

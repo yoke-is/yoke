@@ -93,12 +93,35 @@ describe("agents panel", () => {
     }
   });
 
+  it("reads the bead list once on first view, and again for each new brief after that", async () => {
+    let release = () => {};
+    const lists = () => call.mock.calls.filter((c) => c[0] === "beads_list").length;
+    call.mockImplementation(async (cmd: unknown) => (cmd === "beads_list" ? new Promise((r) => (release = () => r([]))) : null));
+    try {
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: {}, last_reports: {} });
+      await panel();
+      await panel();
+      expect(lists()).toBe(1);
+      release();
+      await vi.waitFor(async () => expect((await import("../chat")).beadsSettled("p")).toBe(true));
+      await panel();
+      expect(lists()).toBe(1);
+      agents.briefs.set("p", { tickets: { t1: "yoke-1: new" }, last_reports: {} });
+      await panel();
+      expect(lists()).toBe(2);
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
+
   it("keeps a ticket's words after its bead id, whatever separates them", async () => {
     const { ticketWords } = await import("./agentsPanel");
     expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
     expect(ticketWords("yoke-131 — Build it", "yoke-131")).toBe("Build it");
     expect(ticketWords("yoke-131. Build it", "yoke-131")).toBe("Build it");
     expect(ticketWords("yoke-131 - Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131.2. Build it", "yoke-131.2")).toBe("Build it");
     // A ticket that is only the id keeps it.
     expect(ticketWords("yoke-131:", "yoke-131")).toBe("yoke-131:");
   });
