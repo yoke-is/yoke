@@ -402,7 +402,7 @@ mockIPC(async (cmd, args) => {
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
       // Vite answers a missing file with its HTML page.
-      return r?.ok && r.headers.get("content-type")?.includes("json") ? r.json() : savedAccounts;
+      return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };

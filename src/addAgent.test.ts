@@ -135,6 +135,9 @@ describe("Add agent's account picker", () => {
     expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
     // Nothing known: this Mac's own login.
     expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
+    // This Mac's login unknown: stay on it rather than move to a known, busy account.
+    const busy = [acc("claude-default", "claude"), acc("busy", "claude", { meter: meter([95, 2000]) })];
+    expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
   });
 
   it("tells the person what each step of a sign-in needs from them", () => {

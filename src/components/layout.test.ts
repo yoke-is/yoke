@@ -8,6 +8,8 @@ let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
 let accounts: unknown = null;
+/** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
+let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
@@ -31,6 +33,9 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "room_view") return null;
   if (cmd === "accounts_list") return accounts;
+  if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
+  if (cmd === "account_signin_poll") return signinNext;
+  if (cmd === "account_signin_code" || cmd === "account_signin_cancel") return null;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -334,6 +339,50 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
   });
 
+  it("walks a Claude sign-in from link to saved account, and stops one left behind", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
+      start.click();
+      expect(start.disabled).toBe(true);
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toContain("Starting the Claude sign-in"));
+      signinNext = { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?x=1", code: null };
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(withText(d, "Open in browser")).toBeDefined());
+      withText(d, "Open in browser")!.click();
+      expect(call).toHaveBeenCalledWith("open_url", { url: "https://claude.com/cai/oauth/authorize?x=1" });
+      withText(d, "Send code")!.click();
+      expect(call.mock.calls.some(([c]) => c === "account_signin_code")).toBe(false);
+      (byLabel(d, "Code from the sign-in page") as HTMLInputElement).value = "abc#def";
+      // A poll with nothing new keeps the typed code.
+      vi.advanceTimersByTime(1000);
+      await flush();
+      expect((byLabel(d, "Code from the sign-in page") as HTMLInputElement).value).toBe("abc#def");
+      signinNext = { state: "saved", account: { id: "new", provider: "claude", label: "w@x.com" } };
+      accounts = [{ id: "new", provider: "claude", label: "w@x.com", dir: "/a/new", email: "w@x.com", logged_in: true, meter: null }];
+      withText(d, "Send code")!.click();
+      expect(call).toHaveBeenCalledWith("account_signin_code", { code: "abc#def" });
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toBe("Saved w@x.com. New agents can use it from now on."));
+      await vi.waitFor(() => expect((byLabel(d, "Account") as HTMLSelectElement).value).toBe("new"));
+      expect(start.disabled).toBe(false);
+
+      // Started again, then the dialog goes away: the sign-in is stopped.
+      signinNext = { state: "needs_name", provider: "claude" };
+      start.click();
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(byLabel(d, "Account name")).not.toBeNull());
+      d.remove();
+      vi.advanceTimersByTime(1000);
+      expect(call).toHaveBeenCalledWith("account_signin_cancel");
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
+  });
+
   it("starts Claude agents without a folder picker on another Mac", async () => {
     const remote = { ...p, kitchen: { host: "imac", name: "yoke" } };
     const { dialogOverlay, openDialog } = await import("./dialogs");
@@ -346,7 +395,8 @@ describe("toolbar", () => {
       expect(withText(d, "Choose…")).toBeUndefined();
       expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
       withText(d, "Add")!.click();
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "claude-default" }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+      expect(d.querySelector('[aria-label="Account"]')).toBeNull();
     } finally {
       app.selectedProject = () => p;
     }
