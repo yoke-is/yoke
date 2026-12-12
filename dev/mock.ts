@@ -80,7 +80,15 @@ const seed: Project[] = [
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
 // `?shared`: a second project run by the same kitchen as Yoke, with nothing blocked on its board.
+// Its own beads: none (its square is gray), `&drodio=working` (a task in progress: green) or
+// `&drodio=needs` (also a task labelled needs-you: amber).
 const SHARED = "01SEEDSHARED";
+const sharedBeads = (): unknown[] => {
+  const mode = params.get("drodio");
+  const working = { id: "dro-1", title: "Rewrite the About page", status: "in_progress", issue_type: "task", assignee: "eng1" };
+  const needs = { id: "dro-2", title: "Mint a deploy token for the site", status: "open", issue_type: "task", labels: ["needs-you"] };
+  return mode === "needs" ? [working, needs] : mode === "working" ? [working] : [];
+};
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
 const status: KitchenStatus = {
@@ -296,7 +304,7 @@ mockIPC(async (cmd, args) => {
     }
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
-      if (a.id === SHARED) return [];
+      if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
       return (await beads()).map((b) => {
         const x = b as Record<string, unknown>;
         return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
