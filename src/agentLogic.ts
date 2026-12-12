@@ -84,21 +84,23 @@ export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
 export interface Kind {
   key: KindKey;
   label: string;
+  /** Two letters drawn in place of a product logo, as on Add agent's tiles. */
+  mono: string;
 }
 
-const KINDS: Record<KindKey, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini",
-  antigravity: "Antigravity",
-  grok: "Grok",
+export const KINDS: Record<KindKey, { label: string; mono: string }> = {
+  claude: { label: "Claude Code", mono: "Cl" },
+  codex: { label: "Codex", mono: "Cx" },
+  gemini: { label: "Gemini", mono: "Ge" },
+  antigravity: { label: "Antigravity", mono: "Ag" },
+  grok: { label: "Grok", mono: "Gr" },
 };
 
 /** What runs an agent, from kitchen's `backend`; null when unknown. */
 export function kindOf(backend: string | null | undefined): Kind | null {
   const b = (backend ?? "").trim().toLowerCase();
   const key = (Object.keys(KINDS) as KindKey[]).find((k) => b === k || b.startsWith(`${k}-`) || b.startsWith(`${k} `));
-  return key ? { key, label: KINDS[key] } : null;
+  return key ? { key, ...KINDS[key] } : null;
 }
 
 /** The name the human gave a cook in Yoke, else its kitchen name. */
