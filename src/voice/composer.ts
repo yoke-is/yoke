@@ -9,7 +9,7 @@
 import "./voice.css";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { banner, barHeights, barState, countdownLabel, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, banner, barHeights, barState, countdownLabel, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 export interface VoiceComposerOptions {
@@ -153,10 +153,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
       // The selected voice mode carries the mic's state: amber live, red failed.
-      const live = m === "speak" || (m === "ptt" && v.pttHeld);
+      const paused = m === "speak" && v.background;
+      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? BACKGROUND : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -211,9 +212,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     onAbandon: () => controller.pttAbandon(),
   });
   const onFocus = () => {
+    controller.setBackground(false);
     if (controller.view().problem) void controller.refreshStatus();
   };
+  const onBlur = () => controller.setBackground(true);
+  const onVisibility = () => document.hidden && controller.setBackground(true);
   window.addEventListener("focus", onFocus);
+  window.addEventListener("blur", onBlur);
+  document.addEventListener("visibilitychange", onVisibility);
+  controller.setBackground(!document.hasFocus());
   const ticker = window.setInterval(() => controller.tick(), 100);
 
   render(controller.view());
@@ -230,6 +237,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     destroy() {
       window.clearInterval(ticker);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
       unbindPtt();
       controller.destroy();
       root.remove();

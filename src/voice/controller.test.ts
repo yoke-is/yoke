@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
-import { banner, barState } from "./present";
+import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
 /** A backend whose calls are recorded and whose start/stop can be held open. */
@@ -1077,5 +1077,55 @@ describe("one send at a time", () => {
       c.tick();
     }
     expect(sent).toEqual(["first", "second"]);
+  });
+});
+
+describe("Speak in the background", () => {
+  const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
+
+  it("closes the mic when Yoke loses focus and opens it again on focus", async () => {
+    const { c, fb } = await setup("speak");
+    expect(starts(fb.calls)).toBe(1);
+    c.setBackground(true);
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    expect(c.view().listening).toBe(false);
+    expect(barState(c.view()).caption).toBe(BACKGROUND);
+    c.setBackground(false);
+    await flush();
+    expect(starts(fb.calls)).toBe(2);
+    expect(c.view().listening).toBe(true);
+  });
+
+  it.each(["lock", "sleep"] as const)("closes the mic on a screen %s until focus returns", async (reason) => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "paused", reason });
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    expect(c.view().listening).toBe(false);
+    c.setBackground(false);
+    await flush();
+    expect(starts(fb.calls)).toBe(2);
+  });
+
+  it("holds the countdown while away: nothing is sent until Yoke is in front again", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.setBackground(true);
+    await flush();
+    fb.emit({ type: "final", text: "Ship it." });
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship it.");
+  });
+
+  it("leaves push to talk alone", async () => {
+    const { c, fb } = await setup("ptt");
+    c.setBackground(true);
+    c.pttDown();
+    await flush();
+    expect(fb.calls).toContain("start");
   });
 });
