@@ -13,8 +13,8 @@ export function hasCanvas(issueType: string): boolean {
   return issueType === "epic" || issueType === "task";
 }
 
-/** Errors that a retry of the same scene won't fix. */
-const PERMANENT = new Set(["invalid", "parse", "missing_tool"]);
+/** The error kind a retry of the same scene can't fix: the scene itself was refused. */
+const REFUSED = "invalid";
 
 export type SaveState = { kind: "saved" } | { kind: "saving" } | { kind: "failed"; message: string };
 
@@ -56,10 +56,11 @@ export class SaveQueue {
         await this.write(scene);
         if (!this.next) this.onState({ kind: "saved" });
       } catch (e) {
+        if (this.disposed) return;
         // Keep it unless a newer edit has replaced it, so the next flush tries again.
         this.next ??= scene;
         this.onState({ kind: "failed", message: errorText(e) });
-        if (PERMANENT.has(errorKind(e)) || this.disposed) return;
+        if (errorKind(e) === REFUSED) return;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.flush(), this.retry);
       }

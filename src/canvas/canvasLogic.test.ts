@@ -104,6 +104,30 @@ describe("SaveQueue's end", () => {
     expect(q.unsaved).toBe(true);
   });
 
+  it("tries again an error a later attempt can get past, such as bd's output not parsing", async () => {
+    vi.useFakeTimers();
+    const write = vi.fn().mockRejectedValueOnce({ kind: "parse", message: "bd json" }).mockResolvedValue(undefined);
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(q.unsaved).toBe(false);
+  });
+
+  it("drops a write that fails after it was disposed, and says nothing about it", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const states: SaveState[] = [];
+    const q = new SaveQueue(() => new Promise<void>((_, r) => (fail = r)), (s) => states.push(s));
+    q.push(scene("a"));
+    const done = q.flush();
+    await vi.waitFor(() => expect(states).toEqual([{ kind: "saving" }]));
+    q.dispose();
+    fail(new Error("offline"));
+    await done;
+    expect(q.unsaved).toBe(false);
+    expect(states).toEqual([{ kind: "saving" }]);
+  });
+
   it("writes nothing more once disposed, not even a retry already scheduled", async () => {
     vi.useFakeTimers();
     const write = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);

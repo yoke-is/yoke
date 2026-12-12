@@ -31,8 +31,10 @@ export class CanvasPanel {
   private closing: Promise<boolean> | null = null;
   /** Close even if the last save fails: set even while an earlier close is still saving. */
   private forcing = false;
-  /** A last save when the page is hidden or going away. Best effort: a webview being torn down may drop the call. */
-  private readonly leaving = () => {
+  /** A last save when the page goes away. Best effort: a webview being torn down may drop the call. */
+  private readonly leaving = () => void this.queue.flush();
+  /** And when it is hidden, which comes earlier when the app is put away. */
+  private readonly hidden = () => {
     if (document.visibilityState === "hidden") void this.queue.flush();
   };
 
@@ -56,7 +58,7 @@ export class CanvasPanel {
     });
     this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
-    document.addEventListener("visibilitychange", this.leaving);
+    document.addEventListener("visibilitychange", this.hidden);
   }
 
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
@@ -88,7 +90,7 @@ export class CanvasPanel {
       this.closed = true;
       this.queue.dispose();
       window.removeEventListener("pagehide", this.leaving);
-      document.removeEventListener("visibilitychange", this.leaving);
+      document.removeEventListener("visibilitychange", this.hidden);
       this.editor?.destroy();
       this.editor = null;
       this.el.remove();
