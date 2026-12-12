@@ -1,0 +1,57 @@
+// The agents panel's Remote group: other Macs' agents, shown in every project.
+// Opening one shows its chat, as selecting a project does.
+
+import { call, loadProjects, select, showNotice, state } from "../app";
+import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
+import { controlContext, withContext } from "../context";
+import { button, h } from "../dom";
+import { isRemote, isRemoteAgent, type Project, type UiError } from "../logic";
+import { kindIcon } from "./kindIcon";
+
+/** Remote agents other than `here`, under a Remote heading; null when there are none. */
+export function remoteGroup(here: Project): HTMLElement | null {
+  const remote = state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
+  if (!remote.length) return null;
+  const ul = h("ul", { class: "agents remote" });
+  for (const r of remote) ul.append(remoteRow(r));
+  return h("section", { class: "remote-group" }, h("h2", {}, "Remote"), ul);
+}
+
+function remoteRow(r: Project): HTMLElement {
+  const st = state.status.get(r.id);
+  const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  const kind = kindOf(sous?.backend);
+  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
+  mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${sous ? `, ${stateWord(sous)}` : ""}`);
+  const open = withContext(button(r.name, () => select(r.id), "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
+  open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
+  const host = state.role !== "guest";
+  return h(
+    "li",
+    { class: `agent ${sous ? agentTone(sous) : "idle"}` },
+    mark,
+    h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
+    host ? h("span", { class: "hover-acts" }, withContext(button("Show as a project", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`))) : null,
+  );
+}
+
+/** For a remote project: offer to show it under Remote instead; null otherwise. */
+export function makeRemoteAgent(p: Project): HTMLElement | null {
+  if (state.role === "guest" || !isRemote(p.kitchen.host) || isRemoteAgent(p)) return null;
+  return h(
+    "p",
+    { class: "note remote-switch" },
+    "Another Mac's agent rather than a repo? ",
+    withContext(button("Show it under Remote", () => void setRemoteAgent(p, true), "link"), controlContext(`Show ${p.name} as a remote agent, not a project`, p)),
+  );
+}
+
+async function setRemoteAgent(p: Project, agent: boolean) {
+  try {
+    await call("set_remote_agent", { id: p.id, agent });
+  } catch (e) {
+    showNotice(`Couldn't change ${p.name}: ${(e as UiError).message}`);
+  }
+  await loadProjects();
+}

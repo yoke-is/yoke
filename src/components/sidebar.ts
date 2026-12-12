@@ -2,7 +2,7 @@ import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
-import { kitchenLabel, type Project } from "../logic";
+import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { cachedForm } from "./forms";
 import { trashButton } from "./trash";
@@ -11,7 +11,8 @@ import { versionLabel } from "./versionLabel";
 export function sidebar(): HTMLElement {
   ensureLights();
   const list = h("ul", { class: "projects" });
-  for (const p of state.projects) {
+  // Other Macs' agents are listed under Remote in the agents panel instead.
+  for (const p of state.projects.filter((x) => !isRemoteAgent(x))) {
     const current = p.id === state.selected;
     const li = withContext(h("li", {}), projectContext(p, current));
     if (state.mode.kind === "rename" && state.mode.id === p.id) {

@@ -596,6 +596,7 @@ impl KitchenBridge {
                 kitchen: s.kitchen,
                 chief: s.chief,
                 subtitle: String::new(),
+                remote_agent: None,
             };
             // Best effort: an unreachable host keeps the project, unresolved.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
@@ -1066,6 +1067,7 @@ pub(crate) mod tests {
             kitchen: KitchenRef { host: "imac".into(), name: "k".into() },
             chief: String::new(),
             subtitle: String::new(),
+            remote_agent: None,
         };
         let (k, agent) = chief_of_staff(&p);
         assert_eq!((k.host.as_str(), k.name.as_str(), agent), ("imac", "k", "sous"));
