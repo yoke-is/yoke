@@ -1,0 +1,79 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const writeText = vi.fn(async (_t: string) => {});
+Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+const reply = "<!-- yoke:room-conversation -->\nRun this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->";
+
+async function view() {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "@help why is *this* offline?", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: reply },
+  ]);
+  return chatView(p as never);
+}
+
+async function copyFrom(btn: HTMLButtonElement) {
+  btn.click();
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+  return writeText.mock.lastCall![0];
+}
+
+describe("copy on hover", () => {
+  beforeEach(() => writeText.mockClear());
+  afterEach(() => vi.useRealTimers());
+
+  it("strips the hidden yoke markers from a reply's Markdown source", async () => {
+    const { copyableReply } = await import("./copyButton");
+    expect(copyableReply(reply)).toBe("Run this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.");
+    expect(copyableReply("plain")).toBe("plain");
+  });
+
+  it("copies the viewer's own message as typed", async () => {
+    const el = await view();
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me .bubble button.copy")!;
+    expect(btn.getAttribute("aria-label")).toBe("Copy message");
+    expect(await copyFrom(btn)).toBe("@help why is *this* offline?");
+  });
+
+  it("copies an agent's reply as Markdown, without its markers, from beside the timestamp", async () => {
+    const el = await view();
+    const btn = el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!;
+    expect(await copyFrom(btn)).toBe("Run this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.");
+  });
+
+  it("copies just the code from a code block's own button", async () => {
+    const el = await view();
+    const block = el.querySelector(".code-block")!;
+    expect(block.querySelector("pre")!.textContent).toBe("npm test");
+    const btn = block.querySelector<HTMLButtonElement>("button.copy")!;
+    expect(btn.getAttribute("aria-label")).toBe("Copy code");
+    expect(await copyFrom(btn)).toBe("npm test");
+  });
+
+  it("shows a check and 'Copied' for 1.5 s, then goes back", async () => {
+    const el = await view();
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me button.copy")!;
+    vi.useFakeTimers();
+    btn.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(btn.classList.contains("copied")).toBe(true);
+    expect(btn.getAttribute("aria-label")).toBe("Copied");
+    expect(btn.dataset.tip).toBe("Copied");
+    expect(btn.querySelector("path")!.getAttribute("d")).toBe("M20 6 9 17l-5-5");
+    vi.advanceTimersByTime(1499);
+    expect(btn.classList.contains("copied")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(btn.classList.contains("copied")).toBe(false);
+    expect(btn.getAttribute("aria-label")).toBe("Copy message");
+    expect(btn.querySelector("rect")).not.toBeNull();
+  });
+});
