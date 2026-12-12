@@ -93,27 +93,37 @@ impl Matcher {
                 .map_err(|e| eprintln!("yoke: a text replacement won't compile: {e}"))
                 .ok()
         };
-        let mut live: Vec<(String, &str)> = rows
+        let mut live: Vec<(Vec<&str>, &str)> = rows
             .iter()
             .map(|r| {
-                let words: Vec<_> = r.heard.split_whitespace().map(regex::escape).collect();
-                (words.join(r"\s+"), r.write.as_str())
+                (
+                    r.heard.split_whitespace().collect::<Vec<_>>(),
+                    r.write.as_str(),
+                )
             })
-            .filter(|(body, _)| !body.is_empty())
+            .filter(|(words, _)| !words.is_empty())
             .collect();
         // Longer phrases first: "Drew Dio" wins over "Drew" where both could match.
-        live.sort_by_key(|(body, _)| std::cmp::Reverse(body.chars().count()));
-        let rows: Vec<(regex::Regex, String)> = live
+        live.sort_by_key(|(words, _)| std::cmp::Reverse(words.join(" ").chars().count()));
+        let bodies: Vec<String> = live
             .iter()
-            .filter_map(|(body, write)| Some((build(body)?, write.to_string())))
+            .map(|(words, _)| {
+                let escaped: Vec<_> = words.iter().map(|w| regex::escape(w)).collect();
+                escaped.join(r"\s+")
+            })
+            .collect();
+        // Each row is anchored, and tried only at a start `any` found.
+        let rows: Vec<(regex::Regex, String)> = bodies
+            .iter()
+            .zip(&live)
+            .filter_map(|(body, (_, write))| {
+                Some((build(&format!("^(?:{body})"))?, write.to_string()))
+            })
             .collect();
         let any = if rows.is_empty() {
             None
         } else {
-            let all: Vec<_> = rows
-                .iter()
-                .map(|(re, _)| format!("(?:{})", re.as_str()))
-                .collect();
+            let all: Vec<_> = bodies.iter().map(|b| format!("(?:{b})")).collect();
             build(&all.join("|"))
         };
         Matcher { any, rows }
@@ -126,10 +136,8 @@ impl Matcher {
             return text.to_string();
         };
         let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        let whole = |m: regex::Match| {
-            m.end() > m.start()
-                && !word(text[..m.start()].chars().next_back())
-                && !word(text[m.end()..].chars().next())
+        let whole = |at: usize, end: usize| {
+            end > at && !word(text[..at].chars().next_back()) && !word(text[end..].chars().next())
         };
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
@@ -137,9 +145,8 @@ impl Matcher {
         while let Some(m) = any.find_at(text, from) {
             let at = m.start();
             let hit = self.rows.iter().find_map(|(re, write)| {
-                re.find_at(text, at)
-                    .filter(|m| m.start() == at && whole(*m))
-                    .map(|m| (m.end(), write))
+                let end = at + re.find(&text[at..])?.end();
+                whole(at, end).then_some((end, write))
             });
             match hit {
                 Some((end, write)) => {
@@ -273,6 +280,15 @@ mod tests {
         let t = rows(&[("Drew", "Andrew"), ("Drew Dio", "DROdio")]);
         assert_eq!(apply("Drew Dioxide", &t), "Andrew Dioxide");
         assert_eq!(apply("Drew Dio, yes", &t), "DROdio, yes");
+        let t = rows(&[
+            ("Drew", "Andrew"),
+            ("Drew Dio", "DROdio"),
+            ("Drew Dio Sr", "Senior"),
+        ]);
+        assert_eq!(
+            apply("DREW  dio srx and drew  DIOX", &t),
+            "DROdio srx and Andrew  DIOX"
+        );
     }
 
     #[test]
