@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod agents;
+pub mod attention;
 pub mod auth;
 pub mod beads;
 pub mod bots;
@@ -910,6 +911,8 @@ pub fn run() {
             auth_sign_in,
             auth_sign_out,
             auth_manage_team,
+            attention::set_badge,
+            attention::notify,
             list_projects,
             add_project,
             rename_project,
