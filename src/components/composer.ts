@@ -21,7 +21,8 @@ interface Choice {
   detail: string;
 }
 
-function choicesFor(query: string): Choice[] {
+/** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
+function choicesFor(query: string, leading: boolean): Choice[] {
   // A guest's messages all go to the room's sous; @-bots are the host's (D9).
   if (state.role === "guest") return [];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
@@ -29,7 +30,7 @@ function choicesFor(query: string): Choice[] {
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
   const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   // This project's cooks, as its agents panel lists them.
-  const cooks = current
+  const cooks = current && leading
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
   const bots = botSuggestions(query, chat.bots).map((s) =>
@@ -193,7 +194,7 @@ function build(): Built {
   }
   function suggest() {
     const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
-    choices = at ? choicesFor(at.query) : [];
+    choices = at ? choicesFor(at.query, !text.value.slice(0, at.start).trim()) : [];
     list.replaceChildren(
       ...choices.map((c) => {
         const li = h("li", { role: "option" }, h("b", {}, c.name), " ", h("span", {}, c.detail));
