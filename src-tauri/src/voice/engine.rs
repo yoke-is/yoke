@@ -8,6 +8,7 @@
 
 use super::dsp::rms_level;
 use super::model::{self, ModelPaths, Progress};
+use super::speaker::VoiceMatch;
 use super::transcribe::{self, Decoder, VadSession, SAMPLE_RATE};
 use serde::Serialize;
 use std::path::Path;
@@ -39,6 +40,10 @@ pub enum VoiceEvent {
     },
     Partial {
         text: String,
+        /// How the segment's voice scored against the owner's voiceprint; absent when there is
+        /// no voiceprint or the segment was too short to judge.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<VoiceMatch>,
     },
     /// The words of the segment still open, so far; replaced by the next interim or partial.
     Interim {
@@ -55,6 +60,9 @@ pub enum VoiceEvent {
 }
 
 pub type Sink = Arc<dyn Fn(VoiceEvent) + Send + Sync>;
+
+/// Scores a closed segment's voice (see [`super::speaker::check`]).
+pub type Checker = Arc<dyn Fn(&[f32]) -> Option<VoiceMatch> + Send + Sync>;
 
 /// Held across `model::ensure` and the decoder load, so a first-run download can never replace
 /// files while ONNX Runtime is opening them.
@@ -142,6 +150,16 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(paths: &ModelPaths, decoder: Arc<Decoder>, sink: Sink) -> Result<Self, String> {
+        Self::with_checker(paths, decoder, sink, None)
+    }
+
+    /// A pipeline whose segments with words are also scored by `checker`.
+    pub fn with_checker(
+        paths: &ModelPaths,
+        decoder: Arc<Decoder>,
+        sink: Sink,
+        checker: Option<Checker>,
+    ) -> Result<Self, String> {
         let vad = VadSession::new(paths)?;
         let (tx, rx) = mpsc::channel::<Job>();
         let worker_sink = sink.clone();
@@ -156,7 +174,11 @@ impl Pipeline {
                             Job::Segment(segment) => {
                                 let text = decoder.transcribe(&segment).trim().to_string();
                                 if !text.is_empty() {
-                                    worker_sink(VoiceEvent::Partial { text: text.clone() });
+                                    let voice = checker.as_ref().and_then(|c| c(&segment));
+                                    worker_sink(VoiceEvent::Partial {
+                                        text: text.clone(),
+                                        voice,
+                                    });
                                     texts.push(text);
                                 }
                                 worker_sink(VoiceEvent::SpeechEnd);
