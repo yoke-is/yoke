@@ -68,26 +68,36 @@ export function ago(ms: number): string {
 /** The rail of the thread on screen, for the keyboard. */
 let active: { thread: HTMLElement; step: (dir: 1 | -1) => void } | null = null;
 /** Each thread's current rail, told when it scrolls or resizes. */
-const onChange = new WeakMap<HTMLElement, () => void>();
+const onChange = new WeakMap<HTMLElement, { scroll: () => void; resize: () => void }>();
 
 document.addEventListener("keydown", (e) => {
   if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
   if (!active?.thread.isConnected) return;
-  // Multi-line text keeps Option+arrow for moving the caret.
+  // Text being typed keeps Option+arrow for moving the caret; an empty field has none to move.
   const t = e.target;
-  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement) && t.value.includes("\n")) return;
+  if (e.isComposing || (t instanceof HTMLElement && t.isContentEditable) || t instanceof HTMLSelectElement) return;
+  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement) && t.value) return;
   e.preventDefault();
   active.step(e.key === "ArrowUp" ? -1 : 1);
 });
 
-/** The rail for `thread`, which shows `prompts`; call `layout` once the thread is laid out. */
-export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HTMLElement; layout: () => void } {
+export interface Rail {
+  el: HTMLElement;
+  /** Measure the prompts and draw the dots; call once the thread is laid out. */
+  layout: () => void;
+  /** Show `next` instead, keeping any scrub in progress; then `layout`. */
+  update: (next: RailPrompt[]) => void;
+}
+
+/** The rail for `thread`, which shows `prompts`. */
+export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const line = h("div", { class: "rail-line" });
   const labels = h("div", { class: "rail-labels" });
   const card = h("div", { class: "rail-card" });
   card.hidden = true;
   const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, labels, line, card);
   let dots: Dot[] = [];
+  let dotEls: HTMLElement[] = [];
   let tops: number[] = [];
   let drag: { y0: number; moved: boolean } | null = null;
 
@@ -96,26 +106,30 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HT
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     dots = placeDots(tops, total, view);
-    const cur = currentPrompt(tops, thread.scrollTop, view, total);
     let labelled = -Infinity;
     const shown: HTMLElement[] = [];
-    line.replaceChildren(
-      ...dots.map((d) => {
-        const many = d.last > d.first;
-        const dot = h("i", { class: `${many ? "cluster" : ""}${cur >= d.first && cur <= d.last ? " cur" : ""}`.trim() });
-        dot.style.top = `${d.y}px`;
-        if (many) dot.title = `${d.last - d.first + 1} prompts`;
-        // A short label where there's room for one.
-        if (d.y - labelled >= 40) {
-          labelled = d.y;
-          const lab = h("span", {}, prompts[d.first].text.split("\n")[0].slice(0, 40));
-          lab.style.top = `${d.y}px`;
-          shown.push(lab);
-        }
-        return dot;
-      }),
-    );
+    dotEls = dots.map((d) => {
+      const many = d.last > d.first;
+      const dot = h("i", many ? { class: "cluster" } : {});
+      dot.style.top = `${d.y}px`;
+      if (many) dot.title = `${d.last - d.first + 1} prompts`;
+      // A short label where there's room for one.
+      if (d.y - labelled >= 40) {
+        labelled = d.y;
+        const lab = h("span", {}, prompts[d.first].text.split("\n")[0].slice(0, 40));
+        lab.style.top = `${d.y}px`;
+        shown.push(lab);
+      }
+      return dot;
+    });
+    line.replaceChildren(...dotEls);
     labels.replaceChildren(...shown);
+    mark();
+  };
+  // On scroll only the current dot changes: nothing is measured or redrawn.
+  const mark = () => {
+    const cur = currentPrompt(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight);
+    dots.forEach((d, i) => dotEls[i].classList.toggle("cur", cur >= d.first && cur <= d.last));
   };
 
   const yOf = (e: PointerEvent) => Math.max(0, Math.min(thread.clientHeight, e.clientY - el.getBoundingClientRect().top));
@@ -131,7 +145,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HT
   const jump = (i: number) => {
     if (i < 0) return;
     thread.scrollTop = tops[i] - PAD;
-    layout();
+    mark();
   };
 
   el.addEventListener("pointerdown", (e) => {
@@ -147,7 +161,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HT
     drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
     if (!drag.moved) return;
     thread.scrollTop = (y / thread.clientHeight) * thread.scrollHeight - PAD;
-    layout();
+    mark();
   });
   el.addEventListener("pointerup", (e) => {
     const click = drag && !drag.moved;
@@ -161,17 +175,34 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HT
     showCard(null);
   };
   el.addEventListener("pointercancel", cancel);
-  el.addEventListener("lostpointercapture", () => drag && cancel());
+  // A render moves the rail into a new box, which can drop the capture: take it back.
+  el.addEventListener("lostpointercapture", (e) => {
+    if (!drag) return;
+    try {
+      if (!el.isConnected) throw new Error("detached");
+      el.setPointerCapture?.(e.pointerId);
+    } catch {
+      cancel();
+    }
+  });
   el.addEventListener("pointerleave", () => drag || showCard(null));
 
   if (!onChange.has(thread)) {
-    thread.addEventListener("scroll", () => onChange.get(thread)?.());
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => onChange.get(thread)?.()).observe(thread);
+    thread.addEventListener("scroll", () => onChange.get(thread)?.scroll());
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => onChange.get(thread)?.resize()).observe(thread);
   }
-  onChange.set(thread, layout);
-  active = { thread, step: (dir) => {
-    layout();
-    jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
-  } };
-  return { el, layout };
+  // The thread's events and the keyboard go to this rail.
+  const claim = () => {
+    onChange.set(thread, { scroll: mark, resize: layout });
+    active = { thread, step: (dir) => {
+      layout();
+      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
+    } };
+  };
+  claim();
+  const update = (next: RailPrompt[]) => {
+    prompts = next;
+    claim();
+  };
+  return { el, layout, update };
 }

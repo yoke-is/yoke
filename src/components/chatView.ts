@@ -15,12 +15,12 @@ import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
-import { promptRail, type RailPrompt } from "./promptRail";
+import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
 
-// The thread's scroll box is kept per project: a render re-attaches it, and the
-// browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: boolean; mine: number }>();
+// The thread's scroll box and its prompt rail are kept per project: a render re-attaches
+// them, and the browser resets a detached box's scroll, so its position is put back after.
+const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -36,7 +36,8 @@ export function chatView(p: Project): HTMLElement {
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
-  const rail = promptRail(s.el, prompts);
+  const rail = s.rail;
+  rail.update(prompts);
   queueMicrotask(() => {
     s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
     rail.layout();
@@ -49,7 +50,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, top: 0, atBottom: true, mine: 0 };
+    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
