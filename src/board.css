@@ -89,3 +89,23 @@
 .board-view .drawer .comment .who b { color: var(--ink); }
 .board-view .drawer .comment p { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
+
+/* Priority pill (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
+.board-view .prio {
+  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 999px; white-space: nowrap;
+  font: 600 10.5px/1 system-ui, sans-serif; color: #fff; background: var(--pc); border: 1px solid var(--pc);
+}
+.board-view .prio.outline { background: #fff; color: var(--b-muted); border-color: #cfccc4; }
+.board-view .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint); border: 1px dashed #cfccc4; }
+.board-view .prio[role="button"] { cursor: pointer; }
+.board-view .prio[role="button"]:hover { filter: brightness(1.08); }
+.board-view .card .size { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--b-faint); }
+.board-view .prio-menu {
+  position: absolute; z-index: 5; display: flex; flex-direction: column; min-width: 140px; padding: 4px;
+  background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
+}
+.board-view .prio-menu button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border-radius: 5px; font-size: 12.5px; cursor: pointer; }
+.board-view .prio-menu button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--pc, #fff); box-shadow: inset 0 0 0 1px var(--pc, #a8a69f); }
+.board-view .prio-menu button:hover, .board-view .prio-menu button:focus-visible { background: #f1f0ec; }
+.board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
+.board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }

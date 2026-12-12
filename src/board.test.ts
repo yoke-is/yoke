@@ -130,3 +130,63 @@ describe("the board's layout", () => {
     el.remove();
   });
 });
+
+describe("priority and size on a card", () => {
+  const host: Project = { ...room, id: "h1", folder: "/work/p" };
+  const task = (id: string, over: Partial<Bead> = {}) => ({ ...beads[0], id, title: id, ...over });
+
+  it("shows a pill per priority: P0 red, P1 purple, P2 blue, P3 gray, P4 outlined", async () => {
+    const all = [0, 1, 2, 3, 4].map((p) => task(`p-${p}`, { priority: p }));
+    const el = boardView(room, vi.fn(async () => all) as never, true);
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(5));
+    const pills = [0, 1, 2, 3, 4].map((p) => el.querySelector<HTMLElement>(`[data-bead-id="p-${p}"] .prio`)!);
+    expect(pills.map((x) => [x.textContent, x.style.getPropertyValue("--pc"), x.classList.contains("outline")])).toEqual([
+      ["P0 Urgent", "var(--bad, #a61b1b)", false],
+      ["P1 High", "#7c3aed", false],
+      ["P2 Medium", "#2563eb", false],
+      ["P3 Low", "#8c8a82", false],
+      ["P4 Someday", "", true],
+    ]);
+    // A guest sees the pill but can't change it.
+    expect(pills[0].getAttribute("role")).toBeNull();
+  });
+
+  it("shows the size code from a size: label, and nothing without one", async () => {
+    const el = boardView(room, vi.fn(async () => [task("a", { labels: ["size:M"] }), task("b")]) as never, true);
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+    const a = el.querySelector('[data-bead-id="a"] .size')!;
+    expect([a.textContent, a.getAttribute("title")]).toEqual(["M", "Size M: up to a week"]);
+    expect(el.querySelector('[data-bead-id="b"] .size')).toBeNull();
+  });
+
+  it("changes the priority from the pill's menu with bd, without opening the card", async () => {
+    const list = [task("a", { priority: 2 })];
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : undefined));
+    const el = boardView(host, call as never);
+    await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
+    el.querySelector<HTMLElement>(".card .prio")!.click();
+    const items = [...el.querySelectorAll<HTMLElement>(".prio-menu [role=menuitemradio]")];
+    expect(items.map((i) => [i.textContent, i.getAttribute("aria-checked")])).toEqual([
+      ["P0 Urgent", "false"],
+      ["P1 High", "false"],
+      ["P2 Medium", "true"],
+      ["P3 Low", "false"],
+      ["P4 Someday", "false"],
+    ]);
+    items[0].click();
+    expect(el.querySelector(".prio-menu")).toBeNull();
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P0 Urgent");
+    expect(el.querySelector(".drawer")).toBeNull();
+    expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "h1", bead: "a", priority: 0 });
+  });
+
+  it("puts the priority back and says so when bd refuses", async () => {
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? [task("a", { priority: 2 })] : Promise.reject({ kind: "failed", message: "bd update: locked" })));
+    const el = boardView(host, call as never);
+    await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
+    el.querySelector<HTMLElement>(".card .prio")!.click();
+    el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
+    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: bd update: locked"));
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P2 Medium");
+  });
+});
