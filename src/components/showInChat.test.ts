@@ -12,7 +12,7 @@ describe("showing a message from a card", () => {
     vi.useFakeTimers();
     try {
       const { chat } = await import("../chat");
-      const { chatView, showInChat, SHOWN_MS } = await import("./chatView");
+      const { chatView, showInChat, SHOWN_MS, JUMP_MS } = await import("./chatView");
       app.state.projects = [p];
       chat.threads.set("p", [
         { type: "sent", id: "m1", at: 1, text: "is yoke-1 done?", to: "p", label: "AD" },
@@ -43,6 +43,28 @@ describe("showing a message from a card", () => {
       vi.advanceTimersByTime(SHOWN_MS / 2);
       expect(again.querySelector('[data-msg="m1#0"]')!.classList).not.toContain("shown");
       expect(chatView(p as never).querySelector(".shown")).toBeNull();
+
+      // Showing a message again while it's lit: the first one's timer doesn't put the new highlight out early.
+      showInChat("p", "m1");
+      chatView(p as never);
+      vi.advanceTimersByTime(SHOWN_MS / 2);
+      showInChat("p", "m1");
+      const lit = chatView(p as never);
+      vi.advanceTimersByTime(SHOWN_MS / 2);
+      expect(lit.querySelector('[data-msg="m1"]')!.classList).toContain("shown");
+      vi.advanceTimersByTime(SHOWN_MS);
+      await Promise.resolve();
+
+      // A message that isn't drawn in time is dropped, not jumped to on some later visit.
+      seen.length = 0;
+      showInChat("p", "m3");
+      chatView(p as never);
+      vi.advanceTimersByTime(JUMP_MS);
+      chat.threads.set("p", [...(chat.threads.get("p") as never[]), { type: "sent", id: "m3", at: 4, text: "late", to: "p", label: "AD" }] as never);
+      const later = chatView(p as never);
+      await Promise.resolve();
+      expect(seen).toEqual([]);
+      expect(later.querySelector(".shown")).toBeNull();
       spy.mockRestore();
     } finally {
       vi.useRealTimers();

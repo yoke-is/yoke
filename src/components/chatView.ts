@@ -26,7 +26,9 @@ import { Trash2 } from "lucide";
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string } | null = null;
+let jump: { project: string; key: string; until: number } | null = null;
+/** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
+export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
 let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
@@ -34,7 +36,7 @@ export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
 export function showInChat(project: string, key: string) {
-  jump = { project, key };
+  jump = { project, key, until: Date.now() + JUMP_MS };
   setView("chat");
 }
 
@@ -55,6 +57,7 @@ export function chatView(p: Project): HTMLElement {
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  if (jump && Date.now() >= jump.until) jump = null;
   const target = jump?.project === p.id ? msg(jump.key) : null;
   if (target) {
     shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };

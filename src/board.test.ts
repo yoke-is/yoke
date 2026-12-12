@@ -488,7 +488,10 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(toggle.textContent).toBe("Mentioned in chat (2)");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+    document.body.append(el);
     toggle.click();
+    expect(document.activeElement?.className).toBe("mentions-toggle");
+    el.remove();
     const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list button")];
     expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed demo-1 for the blue button.", "is demo-1 done?"]);
     expect(items[1].querySelector(".who b")?.textContent).toBe("Sam");

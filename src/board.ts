@@ -694,6 +694,8 @@ class Board {
     toggle.addEventListener("click", () => {
       this.mentionsOpen = !this.mentionsOpen;
       this.render();
+      // The drawer is rebuilt: keep the keyboard on the toggle.
+      this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
     });
     const list = this.mentionsOpen
       ? h(
