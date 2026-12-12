@@ -12,6 +12,7 @@ pub mod relay;
 pub mod room;
 pub mod rooms;
 pub mod seal;
+pub mod setup;
 pub mod store;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -33,6 +34,7 @@ const HOST_ONLY: &[&str] = &[
     "add_project", "rename_project", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
     "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
+    "setup_status", "setup_install", "setup_open",
 ];
 
 /// A guest's answers come from the joined room, never from tools.
@@ -187,6 +189,24 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
         return from_room(g.with(&id, |r| r.has_beads()));
     }
     blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
+}
+
+/// Host setup's steps and whether each is done.
+#[tauri::command]
+async fn setup_status(b: State<'_, Bridge>) -> R<Vec<setup::Step>> {
+    blocking(&b, move |b| Ok(setup::status(b))).await
+}
+
+/// Install one host setup step (or start Claude's sign-in).
+#[tauri::command]
+async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
+    blocking(&b, move |b| Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)).await
+}
+
+/// Start the sous in `folder` and add it as a project.
+#[tauri::command]
+async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
+    blocking(&b, move |b| Ok(setup::open(b, &folder)?)).await
 }
 
 #[tauri::command]
@@ -532,6 +552,9 @@ pub fn run() {
             room_act,
             app_mode,
             choose_host,
+            setup_status,
+            setup_install,
+            setup_open,
             guest_join,
             guest_view,
             guest_leave,

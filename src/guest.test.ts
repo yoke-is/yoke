@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const setup = vi.hoisted(() => ({ startSetup: vi.fn(), roleAtSetup: "", SETUP_PENDING: "yoke.setupPending" }));
+vi.mock("./setup", () => setup);
+setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.role));
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
 const { guestBanner, welcome } = await import("./guest");
 
@@ -44,5 +49,29 @@ describe("keepingFocus", () => {
     keepingFocus(() => b.replaceChildren(input));
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+  });
+});
+
+describe("choosing to host", () => {
+  it("is pending before the slow switch; a failure clears that and shows why; a retry opens the checklist as host", async () => {
+    const start = vi.fn();
+    const hostButton = () => [...welcome(start).querySelectorAll("button")].find((b) => /Host on this Mac|Setting up/.test(b.textContent ?? ""))!;
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "disk full" });
+    hostButton().click();
+    await vi.waitFor(() => expect(welcome(start).textContent).toContain("disk full"));
+    expect(stored.has("yoke.setupPending")).toBe(false);
+    expect(hostButton().disabled).toBe(false);
+
+    let done!: () => void;
+    app.call.mockReturnValueOnce(new Promise<void>((r) => (done = r)));
+    hostButton().click();
+    // Quitting now still resumes setup at the next launch.
+    expect(stored.get("yoke.setupPending")).toBe("1");
+    expect(welcome(start).textContent).not.toContain("disk full");
+    expect(hostButton().textContent).toBe("Setting up…");
+    expect(hostButton().disabled).toBe(true);
+    done();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect(setup.roleAtSetup).toBe("host"); // its first render is the checklist, not the welcome screen
   });
 });

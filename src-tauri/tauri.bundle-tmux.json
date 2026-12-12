@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/tmux"],
+    "resources": {
+      "../NOTICE-sparkle": "NOTICE-sparkle",
+      "../LICENSES/Apache-2.0.txt": "LICENSES/Apache-2.0.txt",
+      "../LICENSES/ISC-tmux.txt": "LICENSES/ISC-tmux.txt",
+      "../LICENSES/BSD-3-Clause-libevent.txt": "LICENSES/BSD-3-Clause-libevent.txt"
+    }
+  }
+}

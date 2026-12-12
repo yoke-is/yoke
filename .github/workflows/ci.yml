@@ -58,6 +58,9 @@ jobs:
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
+      - name: Build the bundled tmux
+        if: matrix.ui
+        run: scripts/build-tmux.sh
       # sherpa-onnx's build script reuses target/sherpa-onnx-prebuilt/<archive>/lib whenever
       # that folder exists, and a restored cache can hold it without the libraries.
       - name: Drop an incomplete cached sherpa-onnx download

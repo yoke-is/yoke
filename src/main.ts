@@ -1,7 +1,8 @@
 import { watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, welcome } from "./guest";
-import { h, keepingFocus } from "./dom";
+import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
+import { button, h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
@@ -28,6 +29,10 @@ function render() {
     keepingFocus(() => root.replaceChildren(welcome(start)));
     return;
   }
+  if (state.setup) {
+    root.replaceChildren(h("main", { class: "form-view welcome" }, setupView()));
+    return;
+  }
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
@@ -42,7 +47,14 @@ function render() {
   if (state.mode.kind === "settings") {
     main = h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
-  else if (!p) main = h("main", { class: "empty" }, h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"));
+  else if (!p)
+    main = h(
+      "main",
+      { class: "empty" },
+      h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"),
+      // The way back to installing tools and opening a first kitchen.
+      state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
+    );
   else if (state.view === "board") main = boardView(p);
   else {
     main = chatView(p);
@@ -81,10 +93,14 @@ async function boot() {
   if (m.mode === "guest" && m.room) becomeGuest(m.room);
   else state.role = m.mode === "guest" ? "fresh" : m.mode;
   window.addEventListener("focus", () => {
+    // Back from Claude's sign-in in Terminal.
+    if (state.setup) void refreshSetup();
     if (state.role !== "fresh" && state.selected && state.mode.kind === "view") refreshProject(state.selected);
   });
   if (state.role === "fresh") render();
   else start();
+  // A host that quit partway through setup gets the checklist again.
+  if (state.role === "host") void resumeSetup();
   void startUpdates();
   setInterval(tickClocks, 1000);
 }
