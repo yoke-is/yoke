@@ -588,7 +588,8 @@ class Board {
         t.blur();
       }
     });
-    t.addEventListener("blur", () => void this.rename(b, t.value));
+    // A re-render takes the field away mid-edit; only a real blur saves.
+    t.addEventListener("blur", () => t.isConnected && void this.rename(b, t.value));
     return t;
   }
 
