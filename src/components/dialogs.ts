@@ -98,6 +98,7 @@ function botsForm(): HTMLElement {
         done = true;
         renaming = "";
         draw();
+        [...box.querySelectorAll<HTMLElement>("button.alias")].find((b) => b.textContent === `@${alias}`)?.focus();
       }
     });
     // A field taken away with the dialog saves nothing.

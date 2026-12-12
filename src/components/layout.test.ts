@@ -243,12 +243,13 @@ describe("toolbar", () => {
     esc(field);
     expect(dialogOverlay()).toBe(d);
     expect(d.querySelector("input.rename")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("@a");
     field.dispatchEvent(new Event("blur"));
     await flush();
     expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
   });
 
-  it("a rename field closed with the dialog saves nothing", async () => {
+  it("a blur that comes once the dialog is gone saves nothing", async () => {
     bots = { a: "cht_a" };
     const { d, dialogOverlay } = await openAddAgent();
     document.body.append(d);
