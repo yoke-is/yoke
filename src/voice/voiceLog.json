@@ -13,7 +13,9 @@
     "countdown-arm",
     "countdown-cancel",
     "countdown-fire",
-    "countdown-stale"
+    "countdown-stale",
+    "ptt-release",
+    "ptt-held-short"
   ],
   "fields": [
     "words",

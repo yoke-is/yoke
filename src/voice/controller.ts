@@ -3,7 +3,8 @@
 //
 // Modes:
 // - send:  mic closed; Enter or the Send button sends.
-// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in.
+// - ptt:   mic closed at rest; held ⌘ opens it; release sends once the last words are in,
+//          unless the hold heard only filler or a single word (see `finishPtt`).
 // - speak: mic open; after you go quiet a countdown runs (scaled by how finished the sentence
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
@@ -161,6 +162,8 @@ export const LOG_EVENTS = [
   "countdown-cancel",
   "countdown-fire",
   "countdown-stale",
+  "ptt-release",
+  "ptt-held-short",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 export const LOG_FIELDS = ["words", "ms"] as const;
@@ -182,6 +185,9 @@ export class VoiceController {
   private syncing = false;
   private resync = false;
   private pttSendPending = false;
+  /** The hold in progress or last released: where its words begin in the draft, and when it
+   *  began and ended. */
+  private hold: { from: number; downAt: number; upAt: number | null } | null = null;
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -419,6 +425,7 @@ export class VoiceController {
     this.s.micFailed = false;
     this.s.pttHeld = true;
     this.pttSendPending = false;
+    this.hold = { from: this.s.draft.length, downAt: this.o.now(), upAt: null };
     void this.syncMic();
     this.changed();
   }
@@ -427,6 +434,7 @@ export class VoiceController {
     if (this.s.mode !== "ptt" || !this.s.pttHeld) return;
     this.s.pttHeld = false;
     this.pttSendPending = true;
+    if (this.hold) this.hold.upAt = this.o.now();
     void this.syncMic().then(() => this.finishPtt());
     this.changed();
   }
@@ -712,6 +720,17 @@ export class VoiceController {
     // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
     // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
     if (this.s.micFailed) return;
+    // Releasing ⌘ is also a shortcut's last keystroke, so a hold can catch a stray "mm-hmm" or
+    // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
+    // nothing still sends a typed draft.
+    const hold = this.hold;
+    this.hold = null;
+    const heard = hold ? this.s.draft.slice(Math.min(hold.from, this.s.draft.length)) : "";
+    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt });
+    if (heard.trim() && tooShortToAutoSend(heard)) {
+      this.log("ptt-held-short");
+      return;
+    }
     await this.doSend();
   }
 
