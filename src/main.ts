@@ -121,3 +121,4 @@ async function boot() {
 }
 
 void boot();
+// CI proof: UI-only change
