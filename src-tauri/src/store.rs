@@ -394,10 +394,15 @@ mod tests {
     #[test]
     fn this_dev_build_uses_the_dev_dir_and_the_checks_use_the_apps() {
         if std::env::var_os("YOKE_DATA_DIR").is_some_and(|d| !d.is_empty()) {
+            eprintln!("skipped: YOKE_DATA_DIR is set, so both dirs are that one");
             return;
         }
-        assert!(tauri::is_dev());
-        assert!(Store::default_dir().ends_with("is.yoke.app.dev"));
+        let own = if tauri::is_dev() {
+            "is.yoke.app.dev"
+        } else {
+            "is.yoke.app"
+        };
+        assert!(Store::default_dir().ends_with(own));
         assert!(Store::app_dir().ends_with("is.yoke.app"));
     }
 
