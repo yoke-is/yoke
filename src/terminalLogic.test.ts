@@ -80,6 +80,9 @@ describe("Run in terminal", () => {
     expect(pasteFor("touch a\\   ", false)).toEqual({ ok: true, text: "touch a\\ " });
     // Two backslashes escape each other, not the space.
     expect(pasteFor("echo a\\\\ ", false)).toEqual({ ok: true, text: "echo a\\\\" });
+    // Three: the first two escape each other, the third escapes the space (or tab).
+    expect(pasteFor("echo a\\\\\\ ", false)).toEqual({ ok: true, text: "echo a\\\\\\ " });
+    expect(pasteFor("echo a\\\t\t", true)).toEqual({ ok: true, text: "echo a\\\t" });
     // A trailing newline always goes.
     expect(pasteFor("$ foo \\\n\n", false)).toEqual({ ok: true, text: "foo \\" });
   });
@@ -105,6 +108,7 @@ describe("Run in terminal", () => {
 
   it("drops leading blank lines and indentation of a one-line command", () => {
     expect(pasteFor("  \n    npm test", false)).toEqual({ ok: true, text: "npm test" });
+    expect(pasteFor("  ls  \n", false)).toEqual({ ok: true, text: "ls" });
   });
 
   it("keeps a tab only where the shell takes it as typed, not as completion", () => {
