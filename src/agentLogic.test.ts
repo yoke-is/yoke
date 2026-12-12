@@ -165,11 +165,11 @@ describe("statusLight", () => {
 describe("agentTone", () => {
   const agent = (state: string, blocked: unknown = null) => ({ state, blocked });
 
-  it("is ok (green) working, idle (gray) waiting, and a problem (orange) otherwise", () => {
+  it("is ok (green) working, idle (gray) waiting, blocked (red) when blocked, and a problem (orange) otherwise", () => {
     expect(agentTone(agent("busy"))).toBe("ok");
     expect(agentTone(agent("idle"))).toBe("idle");
-    expect(agentTone(agent("busy", { reason: "permission prompt" }))).toBe("problem");
-    expect(agentTone(agent("idle", "waiting on a login"))).toBe("problem");
+    expect(agentTone(agent("busy", { reason: "permission prompt" }))).toBe("blocked");
+    expect(agentTone(agent("idle", "waiting on a login"))).toBe("blocked");
     expect(agentTone(agent("paused"))).toBe("problem");
     expect(agentTone(agent("dead"))).toBe("problem");
   });

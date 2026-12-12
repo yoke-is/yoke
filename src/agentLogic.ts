@@ -41,11 +41,11 @@ export function retireQuestion(name: string, a: Pick<AgentState, "state" | "acti
   return `Retire ${name} before it's done? ${list[0].toUpperCase()}${list.slice(1)}.`;
 }
 
-export type Tone = "ok" | "idle" | "problem";
+export type Tone = "ok" | "idle" | "blocked" | "problem";
 
-/** Green working, gray idle, orange for anything else kitchen reports (blocked, paused, gone). */
+/** Green working, gray idle, red blocked, orange for anything else kitchen reports (paused, gone). */
 export function agentTone(a: Pick<AgentState, "state" | "blocked">): Tone {
-  if (a.blocked) return "problem";
+  if (a.blocked) return "blocked";
   if (a.state === "busy") return "ok";
   return a.state === "idle" ? "idle" : "problem";
 }
