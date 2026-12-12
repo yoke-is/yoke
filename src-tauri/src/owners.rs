@@ -94,12 +94,15 @@ pub fn stamp(
             .iter()
             .any(|a| known.is_none_or(|k| !k.contains_key(&a.name)))
     };
-    // Writes replace the file whole, so reading it unlocked is safe.
+    // `write_json` writes a temp file and renames it, so an unlocked read sees
+    // a whole file.
     let mut all = load(store)?;
     if unknown(&all) {
         if let Some(who) = who() {
             let _g = store.lock();
             // Another call may have recorded some of them meanwhile: theirs stand.
+            // A cook retired while `who` was asked still gets an owner here; it
+            // lasts only until a cook of that name is hired or retired again.
             all = load(store)?;
             let names = all.projects.entry(project.to_string()).or_default();
             let since = now();
