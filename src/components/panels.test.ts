@@ -198,6 +198,50 @@ describe("agents panel", () => {
   });
 });
 
+describe("remote agents", () => {
+  const ph = { id: "ph", name: "Pool House iMac", folder: "/Users/drodio/Plow/agents/arcanist-pool-house-imac", kitchen: { host: "imac", name: "arcanist-pool-house-imac" }, chief: "AP" };
+  const repo = { id: "site", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } };
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    app.state.role = "host";
+    app.state.projects = [p, ph, repo];
+    app.state.status = new Map([
+      ["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }],
+      ["ph", { kitchen_id: "k2", agents: [{ name: "sous", role: "sous", state: "busy", active: null, backend: "claude" }] }],
+    ]) as never;
+  });
+
+  it("lists another Mac's Plow agent under Remote in the agents panel, not in Projects", async () => {
+    const { sidebar } = await import("./sidebar");
+    expect([...sidebar().querySelectorAll(".proj .name")].map((n) => n.textContent)).toEqual(["Yoke", "Site"]);
+    const { agentsPanel } = await import("./agentsPanel");
+    const group = agentsPanel(p as never).querySelector(".remote-group")!;
+    expect(group.querySelector("h2")!.textContent).toBe("Remote");
+    const r = group.querySelector(".agent")!;
+    expect([r.querySelector(".name")!.textContent, r.querySelector(".badge")!.textContent, r.querySelector(".now")!.textContent]).toEqual(["Pool House iMac", "remote", "AP · imac"]);
+    expect(r.classList.contains("ok")).toBe(true);
+    // Messaging works as before: it opens the agent's own chat.
+    click(r.querySelector("button.name"));
+    expect(app.select).toHaveBeenCalledWith("ph");
+    // Its own panel doesn't list it under Remote.
+    expect(agentsPanel(ph as never).querySelector(".remote-group")).toBeNull();
+  });
+
+  it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
+    click([...agentsPanel(p as never).querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
+    await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
+    expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
+    app.state.role = "guest";
+    expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
+    expect(agentsPanel(p as never).querySelector(".remote-group .hover-acts")).toBeNull();
+  });
+});
+
 describe("sidebar", () => {
   beforeEach(() => {
     vi.resetModules();

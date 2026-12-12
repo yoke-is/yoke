@@ -33,7 +33,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
 /// A guest's window never offers them, and here they are refused outright.
 const HOST_ONLY: &[&str] = &[
-    "add_project", "rename_project", "set_chief", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
+    "add_project", "rename_project", "set_chief", "set_remote_agent", "remove_project", "list_kitchens", "bd_init", "bead_show", "set_bot_alias", "remove_bot_alias",
     "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
     "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
     "setup_status", "setup_install", "setup_open",
@@ -161,6 +161,11 @@ async fn rename_project(b: State<'_, Bridge>, id: String, name: String, subtitle
 #[tauri::command]
 async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project> {
     blocking(&b, move |b| Ok(b.store().set_chief(&id, &chief)?)).await
+}
+
+#[tauri::command]
+async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
 }
 
 #[tauri::command]
@@ -530,6 +535,7 @@ pub fn run() {
             add_project,
             rename_project,
             set_chief,
+            set_remote_agent,
             remove_project,
             list_kitchens,
             kitchen_status,

@@ -4,6 +4,7 @@ import {
   beadsLabel,
   problemDetail,
   isUnreachable,
+  isRemoteAgent,
   kitchenLabel,
   orderAgents,
   toUiError,
@@ -27,6 +28,19 @@ describe("validateNewProject", () => {
   it("rejects relative folders and hosts with spaces", () => {
     expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);
     expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A host name has no spaces."]);
+  });
+});
+
+describe("isRemoteAgent", () => {
+  const p = (host: string, folder: string, remote_agent?: boolean): Project => ({ id: "1", name: "x", folder, kitchen: { host, name: "k" }, remote_agent });
+  it("is a remote project whose folder is a Plow agent's home, unless the human chose", () => {
+    expect(isRemoteAgent(p("imac", "/Users/drodio/Plow/agents/arcanist-pool-house-imac"))).toBe(true);
+    expect(isRemoteAgent(p("imac", "/Users/me/code/site"))).toBe(false);
+    expect(isRemoteAgent(p("imac", ""))).toBe(false);
+    expect(isRemoteAgent(p("local", "/Users/drodio/Plow/agents/yoke"))).toBe(false);
+    expect(isRemoteAgent(p("imac", "/Users/me/code/site", true))).toBe(true);
+    expect(isRemoteAgent(p("imac", "/Users/drodio/Plow/agents/ph", false))).toBe(false);
+    expect(isRemoteAgent(p("local", "/x", true))).toBe(false);
   });
 });
 
