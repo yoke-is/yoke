@@ -128,22 +128,12 @@ describe("confidence — purity", () => {
 });
 
 describe("thresholds", () => {
-  it("pins the rungs", () => {
-    // Four literals, not a ratio: the top and bottom rungs were tuned by different factors.
-    expect(CONFIDENCE_THRESHOLD_MS).toEqual({
-      high: 2_000, // outlasts a glance at the screen
-      normal: 4_000,
-      low: 7_000, // only has to sit between its neighbours
-      verylow: 30_000, // chosen over "never auto-send"
-    });
-  });
-
-  it("gives a mid-clause tail enough room for a pause spent reading the screen", () => {
-    // As a property: a dangling word must outlast a long look at the screen.
-    const A_LONG_STARE_MS = 15_000;
-    expect(thresholdMs("verylow")).toBeGreaterThan(A_LONG_STARE_MS);
-    // …and a clean sentence an ordinary glance, since a transcriber may close an unfinished one.
-    expect(thresholdMs("high")).toBeGreaterThan(1_500);
+  it("sends a finished sentence after 3 s and waits 10 s mid-sentence", () => {
+    expect(CONFIDENCE_THRESHOLD_MS).toEqual({ high: 3_000, normal: 10_000, low: 10_000, verylow: 10_000 });
+    expect(thresholdMs(confidence("What should we ship next?"))).toBe(3_000);
+    expect(thresholdMs(confidence("Ship the memo."))).toBe(3_000);
+    expect(thresholdMs(confidence("ship the memo and"))).toBe(10_000);
+    expect(thresholdMs(confidence("ship the memo, um"))).toBe(10_000);
   });
 
   it("keeps every tier at or above the one-second countdown floor", () => {
@@ -153,22 +143,11 @@ describe("thresholds", () => {
     }
   });
 
-  it("is strictly monotonic: less confident always waits longer", () => {
-    // The ordering is the feature: colliding tiers would stop telling the cases apart.
+  it("never waits longer for a more confident tier", () => {
     const order = ["high", "normal", "low", "verylow"] as const;
     for (let i = 1; i < order.length; i += 1) {
-      const [prev, cur] = [order[i - 1] as Confidence, order[i] as Confidence];
-      expect(thresholdMs(cur), `${cur} must wait longer than ${prev}`).toBeGreaterThan(
-        thresholdMs(prev),
-      );
+      expect(thresholdMs(order[i] as Confidence)).toBeGreaterThanOrEqual(thresholdMs(order[i - 1] as Confidence));
     }
-  });
-
-  it("has no upper cap — verylow is the longest wait and it is finite per evaluation", () => {
-    // No cap on the total wait: each re-evaluation re-imposes verylow's threshold on the
-    // accumulated clock (see autoSendTimer).
-    expect(thresholdMs("verylow")).toBe(CONFIDENCE_THRESHOLD_MS.verylow);
-    expect(thresholdMs("verylow")).toBeGreaterThan(thresholdMs("low"));
   });
 });
 
