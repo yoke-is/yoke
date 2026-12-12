@@ -5,8 +5,10 @@ name: Changelog sync
 # before any model call, so a push with nothing new is a fast no-op. New entries are emailed to
 # subscribers by yoke.is; a backfill (run by hand) is stored as already emailed.
 #
-# Secrets: ANTHROPIC_API_KEY (Claude Haiku) and CHANGELOG_TOKEN (yoke.is's /api/changelog). Without
-# either, the job says so and stops, green: the changelog stays off until both exist.
+# The model runs on a Claude subscription through headless Claude Code (`claude -p`), not an API key.
+# Secrets: CLAUDE_CODE_OAUTH_TOKEN (minted once with `claude setup-token`) and CHANGELOG_TOKEN (yoke.is's
+# /api/changelog). Without either, the job says so and stops, green: the changelog stays off until both
+# exist. A token that stops working fails the run red ("every batch failed"), and Changelog health too.
 on:
   push:
     branches: [main]
@@ -36,11 +38,11 @@ jobs:
       - name: Check secrets
         id: secrets
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
         run: |
           missing=""
-          [ -n "$ANTHROPIC_API_KEY" ] || missing="$missing ANTHROPIC_API_KEY"
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || missing="$missing CLAUDE_CODE_OAUTH_TOKEN"
           [ -n "$CHANGELOG_TOKEN" ] || missing="$missing CHANGELOG_TOKEN"
           if [ -n "$missing" ]; then
             echo "::notice::Changelog sync is off: repo secret(s)$missing not set."
@@ -56,10 +58,13 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         with:
           node-version: 22
+      - name: Install Claude Code
+        if: steps.secrets.outputs.ready == 'true'
+        run: npm install -g @anthropic-ai/claude-code@2.1.346
       - name: Write entries
         if: steps.secrets.outputs.ready == 'true'
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
           LIMIT: ${{ inputs.limit || '40' }}
           BACKFILL: ${{ inputs.backfill && '--backfill' || '' }}
