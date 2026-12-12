@@ -5,13 +5,15 @@ const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 
 type CpuUsage = { user: number; system: number };
-const { process } = globalThis as unknown as { process: { cpuUsage(since?: CpuUsage): CpuUsage } };
+const nodeProcess = (globalThis as unknown as { process: { cpuUsage(since?: CpuUsage): CpuUsage } }).process;
 /** CPU time this process spends in `run`, in ms. Wall-clock time also counts the time other
- *  processes hold the CPU, so it fails on a busy machine; CPU time only grows with our work. */
+ *  processes hold the CPU, so it fails on a busy machine; CPU time only grows with our work.
+ *  It covers the whole process (GC threads too), so budgets keep a wide margin; Vitest's default
+ *  forks pool gives each test file its own process, so other files' tests don't count. */
 function cpuMs(run: () => void): number {
-  const start = process.cpuUsage();
+  const start = nodeProcess.cpuUsage();
   run();
-  const used = process.cpuUsage(start);
+  const used = nodeProcess.cpuUsage(start);
   return (used.user + used.system) / 1000;
 }
 
