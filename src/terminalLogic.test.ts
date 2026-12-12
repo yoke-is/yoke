@@ -76,7 +76,7 @@ describe("Run in terminal", () => {
     expect(pasteFor("$ docker run \\\n    -p 80:80 img\nabc123", true)).toEqual({ ok: true, text: "docker run \\\n    -p 80:80 img" });
     expect(pasteFor("$ ls |\n  wc -l\n3", true)).toEqual({ ok: true, text: "ls |\n  wc -l" });
     // A backslash then a space escapes the space; it doesn't continue the line.
-    expect(pasteFor("$ touch a\\ \noutput", true)).toEqual({ ok: true, text: "touch a\\" });
+    expect(pasteFor("$ touch a\\ \noutput", true)).toEqual({ ok: true, text: "touch a\\ " });
   });
 
   it("strips control characters, so nothing can end the paste early or press a key", () => {
