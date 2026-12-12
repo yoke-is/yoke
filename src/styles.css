@@ -143,6 +143,16 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .msg.other { border-left: 2px solid var(--rule); padding-left: 14px; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
+.msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover { color: var(--ink); background: var(--side); }
+.msg:hover > .who .copy, .msg.me:hover .copy, .code-block:hover > .copy, .msg .copy:focus-visible, .msg .copy.copied { opacity: 1; }
+.msg .copy.copied { color: var(--ok); }
+.msg .copy:hover::after, .msg .copy.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+.msg.me .bubble { position: relative; }
+.msg.me .bubble .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.code-block { position: relative; max-width: 62ch; }
+.code-block > pre { max-width: none; }
+.code-block > .copy { position: absolute; top: 6px; right: 6px; background: var(--side); }
 .mention { font-weight: 600; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
