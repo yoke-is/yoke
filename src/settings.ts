@@ -98,6 +98,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   let replacements: Replacement[] | null = null;
   const replacementRows = h("tbody");
   const replacementTable = h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows);
+  replacementTable.hidden = true;
   // One save at a time, in order, so a quick edit then removal can't land out of order.
   let replacementSaves: Promise<void> = Promise.resolve();
   const saveReplacements = () => {
