@@ -120,7 +120,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   if (ticket) f.append(helpCard(p, t, ticket));
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
   const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
-  const unnamed = filed.filter((id) => !t.replies.some((r) => beadIdsIn(r.text, [id]).length));
+  const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
+  const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
     const columns = chat.beadColumns.get(t.to);
     f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, columns?.get(id))])));
