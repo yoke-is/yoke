@@ -1,24 +1,36 @@
 // The sidebar's project status lights: every project's agents, read every
-// LIGHT_MS while the window is visible (the chat view's own refresh only
-// covers the project on screen).
+// LIGHT_MS while the window is visible, and its board's blocked tasks, read every
+// BEADS_EVERY reads (the chat view's own refresh only covers the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
-import { isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { chat, loadBeadIds } from "./chat";
+import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export const LIGHT_MS = 15000;
+/** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
+export const BEADS_EVERY = 4;
+let reads = 0;
 
 /** Projects whose read is still out: a hung host skips only its own next read. */
 const reading = new Set<string>();
 
 export function lightOf(p: Project): Light | null {
+  const facts = { blockedTasks: chat.blocked.get(p.id) ?? 0, kitchen: p.kitchen.name, sharedWith: sharers(p) };
   const st = state.status.get(p.id);
-  if (!st || st === "loading") return null;
-  if ("kind" in st) return isUnreachable(st) ? statusLight(null, p.kitchen.host) : null;
-  return statusLight(st.agents, null);
+  if (!st || st === "loading" || ("kind" in st && !isUnreachable(st))) return statusLight(null, null, facts);
+  if ("kind" in st) return statusLight(null, p.kitchen.host);
+  return statusLight(st.agents, null, facts);
+}
+
+/** The other listed projects run by the same kitchen, by name. */
+function sharers(p: Project): string[] {
+  if (!p.kitchen.name) return [];
+  return state.projects.filter((x) => x.id !== p.id && !isRemoteAgent(x) && x.kitchen.host === p.kitchen.host && x.kitchen.name === p.kitchen.name).map((x) => x.name);
 }
 
 async function readAll() {
+  if (reads++ % BEADS_EVERY === 0) for (const p of state.projects) if (!isRemoteAgent(p)) void loadBeadIds(p.id);
   await Promise.allSettled(
     state.projects
       .filter((p) => !reading.has(p.id))
