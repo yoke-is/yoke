@@ -492,9 +492,11 @@ async fn chat_history(
     blocking(&b, move |_| Ok(t.load(&id)?)).await
 }
 
-/// Send `text` in project `id`'s thread to project `to`'s chief of staff,
-/// with `context` (what was selected in the window) ahead of it if given.
+/// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
+/// to `cook` in its kitchen, with `context` (what was selected in the window)
+/// ahead of it if given. A guest's message always goes to the room's sous.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn chat_send(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
@@ -503,6 +505,7 @@ async fn chat_send(
     to: String,
     text: String,
     context: Option<String>,
+    cook: Option<String>,
 ) -> R<Option<Event>> {
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if g.mode() != guest::Mode::Host {
@@ -515,10 +518,21 @@ async fn chat_send(
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
+        let to = b.store().get_project(&to)?;
+        if let Some(cook) = cook.as_deref().filter(|c| *c != "sous") {
+            return Ok(Some(t.send_to_cook(
+                b,
+                &id,
+                &to,
+                cook,
+                &text,
+                context.as_deref(),
+            )?));
+        }
         Ok(Some(t.send_with(
             b,
             &id,
-            &b.store().get_project(&to)?,
+            &to,
             &text,
             context.as_deref(),
             &b.host_author(),

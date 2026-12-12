@@ -238,3 +238,9 @@ export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | nu
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   return working ? { color: "green", why: count(working, "working") } : { color: "gray", why: "No agent is working" };
 }
+
+/** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
+export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string }[] {
+  const agents = st && typeof st === "object" && "agents" in st ? (st as { agents: AgentState[] }).agents : [];
+  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases) }));
+}
