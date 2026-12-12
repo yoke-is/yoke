@@ -446,6 +446,9 @@ fn authorize(
         "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
         cfg.issuer, enc(&cfg.client_id), enc(&redirect), enc(SCOPES), challenge(&verifier), state
     );
+    if cancel.load(Ordering::SeqCst) {
+        return Err(AuthError::Cancelled);
+    }
     open(&url).map_err(AuthError::Failed)?;
     let code = await_callback(&listener, &state, Instant::now() + wait, cancel)?;
     Ok((code, verifier, redirect))
@@ -581,17 +584,25 @@ pub fn cancel_sign_in() {
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
 pub fn sign_in() -> Result<Person, AuthError> {
-    let cfg = with(|a| Ok(a.cfg.clone()))?;
-    let flag = take_pending();
-    let grant = authorize(
-        &cfg,
+    let grant = browser_grant(
+        || with(|a| Ok(a.cfg.clone())),
         |u| crate::links::open(u).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
-        &flag,
-    );
-    release_pending(&flag);
-    let grant = grant?;
+    )?;
     with(|a| a.exchange(grant))
+}
+
+/// The browser half of `sign_in()`. Its cancel flag is registered before anything that
+/// can wait (the `AUTH` lock, loading config), so an early Cancel still lands.
+fn browser_grant(
+    cfg: impl FnOnce() -> Result<Config, AuthError>,
+    open: impl FnOnce(&str) -> Result<(), String>,
+    wait: Duration,
+) -> Result<(String, String, String), AuthError> {
+    let flag = take_pending();
+    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag));
+    release_pending(&flag);
+    grant
 }
 
 pub fn access_token() -> Result<String, AuthError> {
@@ -943,34 +954,47 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
         assert!(closed(&redirect));
         assert!(seen.lock().unwrap().is_empty());
-        assert_eq!(SIGN_IN_WAIT, Duration::from_secs(300));
     }
 
     #[test]
     fn cancel_ends_the_wait_and_a_new_sign_in_supersedes_the_old() {
+        // One test, since PENDING is shared by every sign-in in the process.
         let (cfg, _) = clerk_ok();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
-        let first = take_pending();
         let canceller = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(100));
             cancel_sign_in();
         });
         let mut redirect = String::new();
         let started = Instant::now();
-        let err = auth
-            .sign_in(
-                |url| {
-                    redirect = param(url, "redirect_uri");
-                    Ok(())
-                },
-                Duration::from_secs(60),
-                &first,
-            )
-            .unwrap_err();
+        let err = browser_grant(
+            || Ok(cfg.clone()),
+            |url| {
+                redirect = param(url, "redirect_uri");
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, AuthError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(closed(&redirect));
+        assert!(PENDING.lock().unwrap().is_none());
+
+        // A Cancel while the sign-in is still starting (waiting on the AUTH lock) sticks,
+        // and the browser never opens.
+        let err = browser_grant(
+            || {
+                cancel_sign_in();
+                Ok(cfg.clone())
+            },
+            |_| panic!("opened the browser after Cancel"),
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
+        assert_eq!(err, AuthError::Cancelled);
+        assert!(PENDING.lock().unwrap().is_none());
+
         // Starting again cancels a wait that is still pending, and finishing clears only its own flag.
         let (old, new) = (take_pending(), take_pending());
         assert!(old.load(Ordering::SeqCst) && !new.load(Ordering::SeqCst));

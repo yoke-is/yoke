@@ -148,8 +148,13 @@ async fn relay_up() -> bool {
 
 impl From<auth::AuthError> for UiError {
     fn from(e: auth::AuthError) -> Self {
+        let kind = if e == auth::AuthError::Cancelled {
+            "cancelled"
+        } else {
+            "auth"
+        };
         UiError {
-            kind: "auth".into(),
+            kind: kind.into(),
             message: e.to_string(),
         }
     }
