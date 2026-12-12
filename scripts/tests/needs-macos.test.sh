@@ -18,13 +18,19 @@ expect() { # want, then the changed paths
 
 expect false src/main.ts
 expect false src/agents.ts src/styles.css dev/mock.html docs/ci.md AGENTS.md
-expect false scripts/changelog/sync.ts
+expect false scripts/changelog/build-changelog.mjs
+expect false scripts/changelog/build-changelog.test.mjs src/main.ts
 expect false src/voice/voiceLog.ts
 expect false ""
 expect false my-src-tauri/notes.md
 expect true src-tauri/src/lib.rs
 expect true src/main.ts src-tauri/Cargo.lock
 expect true src-tauri/Cargo.toml
+expect true scripts/changelog/build-changelog.mjs scripts/notary.sh
+expect true scripts/changelog/old.mjs scripts/release-local.sh
+expect true crates/x/Cargo.toml
+expect true rust-toolchain
+expect true .github/actions/setup/action.yml
 expect true Cargo.toml
 expect true rust-toolchain.toml
 expect true .cargo/config.toml

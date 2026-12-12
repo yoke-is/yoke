@@ -5,14 +5,14 @@
 # Usage: git diff --name-only BASE...HEAD | scripts/ci/needs-macos.sh
 set -euo pipefail
 
-macos='^(src-tauri/|scripts/|\.github/workflows/|\.cargo/)'
+macos='^(src-tauri/|scripts/|\.github/|\.cargo/)'
 # Cargo manifests anywhere, and the toolchain pin.
 macos+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 # Read by the Rust build (include_str! in src-tauri/src/voice/timeline.rs).
 macos+='|^src/voice/voiceLog\.json$'
 # The Tauri CLI comes from here; the release-script tests run it, and it must match the Rust crate.
 macos+='|^package(-lock)?\.json$'
-# The changelog scripts are TypeScript tested by vitest, which the web job runs.
+# The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.
 ui_only='^scripts/changelog/'
 
 while IFS= read -r path; do
