@@ -65,7 +65,14 @@ describe("Run in terminal", () => {
 
   it("takes only the prompted lines when the block shows a command and its output", () => {
     expect(pasteFor("$ git status\nOn branch main\nnothing to commit", false)).toEqual({ ok: true, text: "git status" });
-    expect(pasteFor("% cd src\n% ls", true)).toEqual({ ok: true, text: "cd src\nls" });
+    expect(pasteFor("$ cd src\n$ ls", true)).toEqual({ ok: true, text: "cd src\nls" });
+    // Output that starts with % is output, not a prompt.
+    expect(pasteFor("$ curl -O https://x.io/a\n  % Total    % Received", false)).toEqual({ ok: true, text: "curl -O https://x.io/a" });
+  });
+
+  it("keeps a prompted command's continuation lines", () => {
+    expect(pasteFor("$ docker run \\\n    -p 80:80 img\nabc123", true)).toEqual({ ok: true, text: "docker run \\\n    -p 80:80 img" });
+    expect(pasteFor("$ ls |\n  wc -l\n3", true)).toEqual({ ok: true, text: "ls |\n  wc -l" });
   });
 
   it("strips control characters, so nothing can end the paste early or press a key", () => {
@@ -80,6 +87,19 @@ describe("Run in terminal", () => {
   it("pastes several lines only where the shell takes them as one paste", () => {
     expect(pasteFor("cd app\nnpm ci", true)).toEqual({ ok: true, text: "cd app\nnpm ci" });
     expect(pasteFor("cd app\nnpm ci", false)).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
+  });
+
+  it("strips invisible formatting, so what is pasted reads as what runs", () => {
+    expect(pasteFor("rm \u202efdp.exe\u202c x\u200b", true)).toEqual({ ok: true, text: "rm fdp.exe x" });
+  });
+
+  it("drops leading blank lines and indentation of a one-line command", () => {
+    expect(pasteFor("  \n    npm test", false)).toEqual({ ok: true, text: "npm test" });
+  });
+
+  it("keeps a tab only where the shell takes it as typed, not as completion", () => {
+    expect(pasteFor("printf 'a\tb'", true)).toEqual({ ok: true, text: "printf 'a\tb'" });
+    expect(pasteFor("printf 'a\tb'", false).ok).toBe(false);
   });
 
   it("says so when there is nothing to paste", () => {

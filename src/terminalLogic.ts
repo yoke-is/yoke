@@ -56,25 +56,45 @@ export function isCommandBlock(lang: string | undefined): boolean {
 
 export type Paste = { ok: true; text: string } | { ok: false; why: string };
 
+/** A line that goes on to the next one: ends in `\`, a pipe, `&&` or `||`. */
+const CONTINUES = /(\\|\||&&)\s*$/;
+
+/** The command lines of a block: those after a `$ ` prompt, with their continuation lines;
+ *  every line when no line has a prompt (then the block is the command). */
+function commandLines(lines: string[]): string[] {
+  if (!lines.some((l) => /^\s*\$ /.test(l))) return lines;
+  const out: string[] = [];
+  let going = false;
+  for (const l of lines) {
+    if (/^\s*\$ /.test(l)) {
+      out.push(l.replace(/^\s*\$ /, ""));
+      going = CONTINUES.test(l);
+    } else if (going) {
+      out.push(l);
+      going = CONTINUES.test(l);
+    }
+  }
+  return out;
+}
+
 /**
  * What "Run in terminal" puts at the prompt for a code block: the command only, never a key
- * that runs it. Lines shown with a `$ ` prompt are the commands (the rest is their output);
- * trailing newlines go; control characters go (an escape could end a bracketed paste early
- * and let a newline run what follows). A command of several lines is pasted only when the
- * shell takes a paste as one edit (bracketed paste); otherwise each line would run.
+ * that runs it. Lines shown with a `$ ` prompt are the commands (the rest is their output).
+ * Trailing newlines go, and so do control and invisible formatting characters (an escape
+ * could end a bracketed paste early; a direction override could make it read differently
+ * from what runs). Several lines, or a tab, are pasted only when the shell takes a paste as
+ * one edit (bracketed paste); otherwise each line would run, or the tab would complete.
  */
 export function pasteFor(block: string, bracketed: boolean): Paste {
   const lines = block.replace(/\r\n?/g, "\n").split("\n");
-  const prompted = lines.filter((l) => /^\s*[$%] /.test(l));
-  const picked = prompted.length ? prompted.map((l) => l.replace(/^\s*[$%] /, "")) : lines;
-  const text = picked
+  const text = commandLines(lines)
     .join("\n")
-    .replace(/\t/g, "  ")
-    // C0 controls but newline, DEL, and C1 controls.
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "")
+    // C0 controls but tab and newline, DEL, C1 controls, and format characters (bidi, zero-width).
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]|\p{Cf}/gu, "")
     .replace(/\s+$/, "")
-    .replace(/^\n+/, "");
+    .replace(/^\s*\n/, "")
+    .replace(/^[ \t]+(?=[^\n]*$)/, "");
   if (!text.trim()) return { ok: false, why: "There's no command in this block." };
-  if (text.includes("\n") && !bracketed) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
+  if (/[\n\t]/.test(text) && !bracketed) return { ok: false, why: "Your shell would run each line at once. Copy it instead." };
   return { ok: true, text };
 }

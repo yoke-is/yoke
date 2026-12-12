@@ -304,6 +304,39 @@ describe("terminal drawer", () => {
       expect(FakeTerminal.made[0].pasted).toEqual(["npm test"]);
     });
 
+    it("pastes once when clicked twice while the shell is starting", async () => {
+      const a = td.runInTerminal(here as never, "npm test");
+      const b = td.runInTerminal(here as never, "npm test");
+      await flush();
+      expect(await b).toEqual({ ok: false, why: "Already pasting." });
+      await a;
+      expect(FakeTerminal.made[0].pasted).toEqual(["npm test"]);
+      expect(opened()).toHaveLength(1);
+    });
+
+    it("says so when the shell couldn't start", async () => {
+      call.mockImplementation(async (cmd: string) => {
+        if (cmd === "terminal_open") throw { kind: "terminal", message: "no pty" };
+        return null;
+      });
+      expect((await (await run("ls"))).ok).toBe(false);
+      expect(document.querySelector(".term-note")!.textContent).toBe("Not pasted. The terminal isn't running. Open it and try again.");
+    });
+
+    it("shows the tab it pastes into when the person moved to another meanwhile", async () => {
+      call.mockImplementation(async (cmd: string) => (cmd === "terminal_open" ? nextId++ : null));
+      const r = td.runInTerminal(here as never, "ls");
+      await flush();
+      document.querySelector<HTMLButtonElement>(".term-new")!.click();
+      await flush();
+      const first = FakeTerminal.made[0];
+      first.write("% ");
+      emitTerm!({ payload: { kind: "output", id: nextId - 2, data: "% " } });
+      await r;
+      expect(first.pasted).toEqual(["ls"]);
+      expect(document.querySelector(".term-tab.on")!.textContent).toBe("Yoke");
+    });
+
     it("isn't offered in a guest's window", () => {
       app.state.role = "guest";
       expect(td.runAction(here as never)).toBeUndefined();
