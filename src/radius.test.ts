@@ -28,7 +28,7 @@ const decl = (body: string, prop: string) =>
  * property's first declaration in the rule, takes a circle to be equal width and height strings, and
  * only sees heights set in px, so a capsule sized by padding alone passes.
  */
-function pillProblems(body: string): string[] {
+function pillProblems(body: string, { sizeOnly = false } = {}): string[] {
   const radius = decl(body, "border-radius");
   if (!radius) return [];
   const width = decl(body, "width");
@@ -37,7 +37,7 @@ function pillProblems(body: string): string[] {
   for (const v of radius.split(/\s+/)) {
     const n = parseFloat(v);
     if (v.endsWith("%")) {
-      if (n >= 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
+      if (!sizeOnly && n >= 50 && !(width && width === height)) problems.push(`${v} on a non-circle`);
     } else if (v.endsWith("em") && !v.endsWith("rem")) {
       if (n > MAX_EM) problems.push(`${v} is pill-sized`);
     } else if (v.endsWith("px") || v.endsWith("rem") || /^\d+(\.\d+)?$/.test(v)) {
@@ -48,6 +48,20 @@ function pillProblems(body: string): string[] {
     }
   }
   return problems;
+}
+
+/**
+ * Pill radii written outside a stylesheet: inline styles, style objects, class names. Only literal values
+ * are read, and only for size: without the element's width and height a 50% can't be told from a circle.
+ */
+function inlineProblems(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["'`]?([^;"'`},]+)|rounded-full/gi)) {
+    if (!m[1]) { out.push("rounded-full"); continue; }
+    const value = m[1].trim().split(/\s*\/\//)[0];
+    for (const p of pillProblems(`border-radius: ${value}`, { sizeOnly: true })) out.push(`${m[0].trim()} → ${p}`);
+  }
+  return out;
 }
 
 describe("no pill radii", () => {
@@ -65,14 +79,10 @@ describe("no pill radii", () => {
   it("no pill radii in inline styles or markup either", () => {
     const exts = [".ts", ".js", ".html"];
     const sources = [...files(SRC, exts), ...files(join(SRC, "../dev"), exts)]
-      .filter((f) => !f.endsWith(".test.ts"));
+      .filter((f) => !/\.(test|spec)\.[tj]s$/.test(f));
     const bad: string[] = [];
     for (const f of sources) {
-      const text = readFileSync(f, "utf8");
-      for (const m of text.matchAll(/border-?radius["']?\s*[:=]\s*["'`]?([^;"'`},]+)|rounded-full/gi)) {
-        const problems = m[1] ? pillProblems(`border-radius: ${m[1].trim()}`) : ["rounded-full"];
-        for (const p of problems) bad.push(`${relative(SRC, f)}: ${m[0]} → ${p}`);
-      }
+      for (const p of inlineProblems(readFileSync(f, "utf8"))) bad.push(`${relative(SRC, f)}: ${p}`);
     }
     expect(bad).toEqual([]);
   });
@@ -84,6 +94,15 @@ describe("no pill radii", () => {
     expect(pillProblems("width: 8px; height: 8px; border-radius: 50%;")).toEqual([]);
     expect(pillProblems("height: 6px; border-radius: 3px;")).toEqual([]);
     expect(pillProblems("border-radius: 999")).toEqual(["999 is pill-sized"]);
+  });
+
+  it("reads inline styles, style objects and class names for size only", () => {
+    expect(inlineProblems(`el.style.borderRadius = "999px";`)).toEqual([`borderRadius = "999px → 999px is pill-sized`]);
+    expect(inlineProblems(`{ borderRadius: 999 } // pill`)).toEqual(["borderRadius: 999 → 999 is pill-sized"]);
+    expect(inlineProblems(`<i style="border-radius:18px">`)).toEqual(["border-radius:18px → 18px is pill-sized"]);
+    expect(inlineProblems(`<span class="rounded-full">`)).toEqual(["rounded-full"]);
+    expect(inlineProblems(`{ borderRadius: 4 }`)).toEqual([]);
+    expect(inlineProblems(`<i style="width:8px;height:8px;border-radius:50%">`)).toEqual([]);
     expect(pillProblems("padding: 3px 7px; border-radius: 4px;")).toEqual([]);
   });
 });
