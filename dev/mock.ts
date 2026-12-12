@@ -19,6 +19,8 @@ const silent = params.has("silent");
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
+const REPLACEMENTS_KEY = "yoke-mock-replacements";
+const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
 }
@@ -61,6 +63,7 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+  { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock" },
 ];
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -77,6 +80,9 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?shared`: a second project run by the same kitchen as Yoke, with nothing blocked on its board.
+const SHARED = "01SEEDSHARED";
+if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
@@ -222,7 +228,9 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: a.kitchen } };
+      // On this Mac the project gets its own kitchen, named after its folder.
+      const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
       return p;
     }
@@ -250,7 +258,9 @@ mockIPC(async (cmd, args) => {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
       const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend }));
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name)) };
+      // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
+      const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
@@ -289,6 +299,7 @@ mockIPC(async (cmd, args) => {
     }
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+      if (a.id === SHARED) return [];
       return (await beads()).map((b) => {
         const x = b as Record<string, unknown>;
         return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
@@ -378,7 +389,12 @@ mockIPC(async (cmd, args) => {
       return r?.ok ? r.json() : [];
     }
     case "get_settings":
-      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_replacements": {
+      const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
+      localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
+      return rows;
+    }
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;
@@ -389,6 +405,17 @@ mockIPC(async (cmd, args) => {
       b.aliases[alias] = a.chat;
       saveBots(b);
       return b;
+    }
+    case "start_plow_chat": {
+      // A handle with "person" in it answers as a person; anything else as an agent named for it.
+      await new Promise((r) => setTimeout(r, 400));
+      const handle = String(a.handle).trim();
+      if (!/^\+[1-9][\d ().-]{7,}$|^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(handle)) throw { kind: "invalid", message: "a number needs its country code, like +1 415 555 0100" };
+      const person = handle.includes("person");
+      const name = person ? "Dana" : handle.includes("@") ? handle.split("@")[0].replace(/^./, (c) => c.toUpperCase()) : "Atlas";
+      const chat = { uid: `cht_mock${mockChats.length}`, name, members: ["You", name], kind: person ? "people" : "agent", people: person ? [name] : [] };
+      mockChats.push(chat);
+      return { chat, created: true };
     }
     case "list_plow_chats":
       await new Promise((r) => setTimeout(r, 400));

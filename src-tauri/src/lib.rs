@@ -14,6 +14,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
+pub mod replacements;
 pub mod report;
 pub mod room;
 pub mod rooms;
@@ -61,6 +62,7 @@ const HOST_ONLY: &[&str] = &[
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
+    "start_plow_chat",
     "set_plow_home",
     "set_tool_path",
     "bot_send",
@@ -121,6 +123,7 @@ const GUEST_SAFE: &[&str] = &[
     "open_url",
     "get_settings",
     "set_guidelines",
+    "set_replacements",
     "set_auto_update",
     "app_version",
     "report_preview",
@@ -365,6 +368,10 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
+        // A project on this Mac always gets its own kitchen, so its own sous.
+        if host == store::LOCAL {
+            return Ok(setup::open_named(b, folder.trim(), &name)?);
+        }
         Ok(b.store().add_project(
             &name,
             folder.trim(),
@@ -687,17 +694,23 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    replacements: Vec<replacements::Replacement>,
+    /// Set when `replacements.json` couldn't be read and was moved aside to this file.
+    replacements_moved: Option<String>,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            replacements: table,
+            replacements_moved: moved.map(|p| p.display().to_string()),
         })
     })
     .await
@@ -706,6 +719,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_replacements(
+    b: State<'_, Bridge>,
+    rows: Vec<replacements::Replacement>,
+) -> R<Vec<replacements::Replacement>> {
+    blocking(&b, move |b| Ok(replacements::save(b.store().dir(), rows)?)).await
 }
 
 #[tauri::command]
@@ -726,6 +747,11 @@ async fn rename_bot_alias(b: State<'_, Bridge>, from: String, to: String) -> R<b
 #[tauri::command]
 async fn list_plow_chats(b: State<'_, Bridge>) -> R<bots::ChatList> {
     blocking(&b, |b| Ok(bots::chat_list(b)?)).await
+}
+
+#[tauri::command]
+async fn start_plow_chat(b: State<'_, Bridge>, handle: String, text: String) -> R<bots::Started> {
+    blocking(&b, move |b| Ok(bots::start_chat(b, &handle, &text)?)).await
 }
 
 #[tauri::command]
@@ -1146,10 +1172,12 @@ pub fn run() {
             open_url,
             get_settings,
             set_guidelines,
+            set_replacements,
             set_bot_alias,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
+            start_plow_chat,
             set_plow_home,
             set_tool_path,
             accounts_list,
