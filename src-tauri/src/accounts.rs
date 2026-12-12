@@ -600,6 +600,11 @@ pub fn accept(store: &Store, id: &str) -> io::Result<()> {
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
 /// put in the Keychain is deleted, and so is the account's entry in kitchen's `kitchen.json`.
 pub fn remove(store: &Store, id: &str) -> io::Result<()> {
+    remove_in(store, id, &crate::account_launch::kitchen_root())
+}
+
+/// [`remove`] with kitchen's root folder passed in.
+fn remove_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<()> {
     let _g = store.lock();
     let mut a = load(store)?;
     if a.accounts.iter().any(|x| x.id == id && x.dir.is_empty()) {
@@ -622,10 +627,7 @@ pub fn remove(store: &Store, id: &str) -> io::Result<()> {
         if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
             eprintln!("accounts: removing {id}'s agent routes: {e}");
         }
-        if let Err(e) = crate::account_launch::remove_kitchen_account(
-            &crate::account_launch::kitchen_root(),
-            id,
-        ) {
+        if let Err(e) = crate::account_launch::remove_kitchen_account(kitchen_root, id) {
             eprintln!("accounts: removing {id} from kitchen.json: {e}");
         }
         if acc.keychain {
@@ -1069,7 +1071,11 @@ mod tests {
         let instance = d.path().join("kitchens/k1");
         let launch = crate::account_launch::launcher_of(&s, &acc);
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&launch)).unwrap();
-        remove(&s, "01dir").unwrap();
+        let root = d.path().join("kroot");
+        crate::account_launch::set_kitchen_account(&root, "01dir", &launch).unwrap();
+        remove_in(&s, "01dir", &root).unwrap();
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert!(kj["accounts"].get("01dir").is_none());
         assert!(find(&s, "01dir").is_err());
         assert!(!instance.join("bin/claude").exists());
         assert!(!crate::account_launch::has_cook_accounts(&s));

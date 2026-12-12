@@ -402,13 +402,16 @@ fn hire_in(
         }
     } else if let Some(i) = &instance {
         // A cook by this name hired on an account before now runs on this Mac's login.
-        let _ = account_launch::set_cook_account(b.store(), i, name, None);
+        before = account_launch::set_cook_account(b.store(), i, name, None).unwrap_or_default();
     }
     args.extend(["--", name]);
     if let Err(e) = b.kitchen_call(&k.host, &k.name, &args) {
         // No cook started: its route goes back to what it was.
-        if let (Some(_), Some(i)) = (&account, &instance) {
-            let _ = account_launch::set_cook_account(b.store(), i, name, before.as_deref());
+        if let Some(i) = &instance {
+            if let Err(re) = account_launch::set_cook_account(b.store(), i, name, before.as_deref())
+            {
+                eprintln!("hire: putting back {name}'s route after a refused hire: {re}");
+            }
         }
         return Err(e);
     }
@@ -1122,9 +1125,14 @@ mod tests {
         assert!(std::fs::read_to_string(&shim)
             .unwrap()
             .contains("'failhire') set -- '/old-launcher' \"$real\""));
+        // The same without an account (signed in on this Mac now): the old route stays too.
+        std::fs::remove_file(rig.dir.path().join("signed-out")).unwrap();
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", None).is_err());
+        assert!(std::fs::read_to_string(&shim)
+            .unwrap()
+            .contains("'failhire') set -- '/old-launcher' \"$real\""));
         account_launch::set_cook_account(rig.bridge.store(), &instance, "failhire", None).unwrap();
         // The same name hired again on this Mac's login no longer goes through the account.
-        std::fs::remove_file(rig.dir.path().join("signed-out")).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng1", &folder, "claude", Some("claude-default")).unwrap(),
             Hire::Hired

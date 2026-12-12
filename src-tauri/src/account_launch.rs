@@ -369,12 +369,18 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
     // Every kitchen is pruned even if one's shim can't be rewritten; the first error is returned.
     let mut first = Ok(());
     for (instance, cooks) in all.iter_mut() {
-        let before = cooks.len();
-        cooks.retain(|_, argv| argv.as_slice() != launch);
-        if cooks.len() != before {
-            if let Err(e) = write_shim(Path::new(instance), cooks) {
-                first = first.and(Err(e));
-            }
+        let pruned: BTreeMap<String, Vec<String>> = cooks
+            .iter()
+            .filter(|(_, argv)| argv.as_slice() != launch)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if pruned.len() == cooks.len() {
+            continue;
+        }
+        // A kitchen whose shim can't be rewritten keeps its record, so a later try still sees it.
+        match write_shim(Path::new(instance), &pruned) {
+            Ok(()) => *cooks = pruned,
+            Err(e) => first = first.and(Err(e)),
         }
     }
     all.retain(|_, cooks| !cooks.is_empty());
@@ -616,7 +622,12 @@ mod tests {
         std::fs::write(one.join("bin/claude"), "#!/bin/sh\necho theirs\n").unwrap();
         assert!(forget_launcher(&s, &a).is_err());
         assert!(!two.join("bin/claude").exists());
-        assert!(!has_cook_accounts(&s));
+        // The kitchen that couldn't be rewritten is still on record for a later try.
+        let all: CookAccounts = read_json(&s.dir().join(COOK_ACCOUNTS)).unwrap().unwrap();
+        assert_eq!(
+            all.keys().collect::<Vec<_>>(),
+            [&one.to_string_lossy().into_owned()]
+        );
     }
 
     #[test]

@@ -208,9 +208,13 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
   let active = false;
   let timer: number | undefined;
   let polling = false;
+  /** Polls in a row that failed; past `MAX_MISSES` the sign-in shows as failed. */
+  let misses = 0;
+  const MAX_MISSES = 5;
   const me = {};
   const signIn = button(`Sign in to another ${backend === "claude" ? "Claude" : "ChatGPT"} account…`, () => begin(), "btn");
   const settle = () => {
+    if (signinOwner === me) signinOwner = null;
     active = false;
     signIn.disabled = false;
     window.clearInterval(timer);
@@ -223,8 +227,9 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
     let s: Signin;
     try {
       s = await call<Signin>(cmd, args);
+      if (transient) misses = 0;
     } catch (e) {
-      if (transient) return;
+      if (transient && ++misses < MAX_MISSES) return;
       s = { state: "failed", provider: backend, message: (e as UiError).message };
     }
     if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);
@@ -235,11 +240,9 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
     // is left alone.
     if (!panel.isConnected) {
       gen++;
+      const mine = signinOwner === me;
       settle();
-      if (signinOwner === me) {
-        signinOwner = null;
-        void call("account_signin_cancel").catch(() => {});
-      }
+      if (mine) void call("account_signin_cancel").catch(() => {});
       return;
     }
     // One poll at a time, so an older answer can't land after a newer one.
@@ -254,17 +257,21 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
     active = true;
     signIn.disabled = true;
     signinOwner = me;
+    misses = 0;
     shown = "";
-    // Polling starts once the backend has the session, and only for this sign-in.
+    // Polling starts once the backend has the session, and only for this sign-in; a dialog
+    // closed while it started stops it at once.
     void act("account_signin_start", { provider: backend }).then(() => {
-      if (mine === gen && active) timer = window.setInterval(poll, 1000);
+      if (mine !== gen || !active) return;
+      if (!panel.isConnected) return poll();
+      timer = window.setInterval(poll, 1000);
     });
   }
   const cancel = () => {
     gen++;
+    const mine = signinOwner === me;
     settle();
-    if (signinOwner === me) signinOwner = null;
-    void call("account_signin_cancel").catch(() => {});
+    if (mine) void call("account_signin_cancel").catch(() => {});
     shown = "";
     panel.replaceChildren();
   };
