@@ -18,6 +18,7 @@ import {
   moveComment,
   moveTicket,
   isNoBeads,
+  priorityCode,
   priorityLabel,
   sameBeads,
   sizeOf,
@@ -478,19 +479,16 @@ class Board {
     return el;
   }
 
-  /** The priority pill; on the host's board it opens the menu that changes it. */
+  /** The priority chiclet; on the host's board it opens the menu that changes it. */
   private pill(b: Bead): HTMLElement {
-    const color = PRIORITIES.find((x) => x.p === b.priority)?.color;
-    const pill = h(
-      "span",
-      { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" },
-      priorityLabel(b.priority) ?? "No priority",
-    );
+    const pill = chiclet(b.priority);
+    const label = priorityLabel(b.priority) ?? "No priority";
+    pill.title = label;
+    pill.setAttribute("aria-label", `Priority ${label}`);
     if (this.room) return pill;
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
-    pill.title = "Change priority";
     const open = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
@@ -512,8 +510,8 @@ class Board {
     return h(
       "div",
       { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
-      ...PRIORITIES.map(({ p, color }) => {
-        const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current), style: color ? `--pc: ${color}` : "" }, priorityLabel(p)!);
+      ...PRIORITIES.map(({ p, name }) => {
+        const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current) }, chiclet(p), ` ${name}`);
         item.addEventListener("click", () => this.setPriority(at.id, p));
         return item;
       }),
@@ -705,3 +703,9 @@ export function openBead(id: string) {
 }
 
 window.addEventListener("focus", () => current?.refresh());
+
+/** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
+function chiclet(p: number | null): HTMLElement {
+  const color = PRIORITIES.find((x) => x.p === p)?.color;
+  return h("span", { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" }, priorityCode(p) ?? "P–");
+}
