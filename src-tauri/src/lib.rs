@@ -737,7 +737,7 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 
 #[tauri::command]
 async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store())?)).await
+    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
