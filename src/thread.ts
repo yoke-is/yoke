@@ -372,7 +372,8 @@ const SNIPPET = 110;
 function snippetAround(text: string, id: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const runs = splitBeadIds(flat, new Set([id]));
-  const at = runs.slice(0, runs.findIndex((r) => r.bead)).reduce((n, r) => n + r.text.length, 0);
+  const first = runs.findIndex((r) => r.bead);
+  const at = first < 0 ? 0 : runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
   const start = Math.max(0, at - 40);
   const cut = flat.slice(start, start + SNIPPET);
   return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET < flat.length ? "…" : ""}`;
