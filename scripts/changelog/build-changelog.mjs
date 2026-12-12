@@ -148,22 +148,28 @@ function runCli(batch) {
   const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
   { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
-  // With --output-format json the CLI reports most failures (an expired token, a usage limit) in stdout's
-  // result, not stderr, so both are quoted.
-  const said = () => `${res.stdout ?? ""} ${res.stderr ?? ""}`.trim().slice(0, 300);
-  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}${said() ? `: ${said()}` : ""}`);
-  const out = JSON.parse(res.stdout);
-  if (out.is_error) throw new Error(`claude: ${String(out.result).slice(0, 300)}`);
+  // With --output-format json the CLI reports most failures (an expired token, a usage limit) as the JSON's
+  // result, so that is quoted when there is one, else whatever it printed.
+  let out = null;
+  try { out = JSON.parse(res.stdout); } catch {}
+  const said = `${out?.result ?? res.stdout ?? ""} ${res.stderr ?? ""}`.trim().slice(0, 300);
+  if (res.error || res.status !== 0) throw new Error(`claude: ${res.error?.message ?? `exit ${res.status}`}${said ? `: ${said}` : ""}`);
+  if (!out) throw new Error(`claude: output isn't JSON: ${said}`);
+  if (out.is_error) throw new Error(`claude: ${said}`);
   return String(out.result);
 }
 
-// A subscription has rate and usage limits and brief outages, so a failed call is tried up to 3 times.
+// Failures a retry minutes later can't fix: a bad or expired token, or a usage limit that resets in hours.
+const LASTING = /\b401\b|authenticat|oauth|usage limit/i;
+
+// A subscription has rate limits and brief outages, so a failed call is tried up to 3 times, unless it
+// failed for a lasting reason.
 export async function callCli(batch, { wait = sleep } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
       return runCli(batch);
     } catch (err) {
-      if (attempt >= 3) throw err;
+      if (attempt >= 3 || LASTING.test(err.message)) throw err;
       await wait(15_000 * attempt);
     }
   }
