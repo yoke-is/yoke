@@ -684,21 +684,22 @@ struct SettingsView {
     auto_update: bool,
     guidelines: String,
     replacements: Vec<replacements::Replacement>,
+    /// Set when `replacements.json` couldn't be read and was moved aside to this file.
+    replacements_moved: Option<String>,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
-            replacements: replacements::load(b.store().dir()).unwrap_or_else(|e| {
-                eprintln!("yoke: {}: {e}", replacements::FILE);
-                replacements::defaults()
-            }),
+            replacements: table,
+            replacements_moved: moved.map(|p| p.display().to_string()),
         })
     })
     .await

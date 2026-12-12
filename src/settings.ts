@@ -26,7 +26,9 @@ interface SettingsData {
   tools: ToolPaths;
   auto_update: boolean;
   guidelines: string;
-  replacements: Replacement[];
+  replacements?: Replacement[];
+  /** Where an unreadable replacements file was moved aside to. */
+  replacements_moved?: string | null;
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -95,9 +97,11 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
   const replacementRows = h("tbody");
+  // One save at a time, in order, so a quick edit then removal can't land out of order.
+  let replacementSaves: Promise<void> = Promise.resolve();
   const saveReplacements = () => {
-    const rows = (replacements ?? []).filter((r) => r.heard.trim());
-    save(() => call("set_replacements", { rows }), "Saved text replacements.");
+    const rows = (replacements ?? []).filter((r) => r.heard.trim()).map((r) => ({ ...r }));
+    replacementSaves = replacementSaves.then(() => save(() => call("set_replacements", { rows }), "Saved text replacements."));
   };
   const drawReplacements = () => {
     replacementRows.replaceChildren(
@@ -162,6 +166,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     if (d && replacements === null) {
       replacements = (d.replacements ?? []).map((r) => ({ ...r }));
       drawReplacements();
+      if (d.replacements_moved) status = `Couldn't read your text replacements, so Yoke set the file aside: ${d.replacements_moved}`;
     }
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
@@ -214,7 +219,11 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Text replacements"),
-        h("p", { class: "help" }, "Words the dictation keeps getting wrong. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization."),
+        h(
+          "p",
+          { class: "help" },
+          "Words the dictation keeps getting wrong, such as a name. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization: Heard \u201cDrodeo\u201d, Write \u201cDROdio\u201d.",
+        ),
         h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows),
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),

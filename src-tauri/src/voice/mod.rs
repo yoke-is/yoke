@@ -207,8 +207,8 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
     ));
     let sink: engine::Sink = Arc::new(move |ev| {
         if sink_live.load(Ordering::SeqCst) {
-            let mut table = replace.lock().unwrap_or_else(|e| e.into_inner());
-            emit(&sink_app, UiEvent::Voice(rewrite(ev, &mut table)))
+            let ev = rewrite(ev, &mut replace.lock().unwrap_or_else(|e| e.into_inner()));
+            emit(&sink_app, UiEvent::Voice(ev))
         }
     });
     let mut pipeline = Pipeline::new(&paths, decoder, sink).map_err(|m| err("model", m))?;
@@ -411,6 +411,20 @@ mod tests {
     #[test]
     fn transcriptions_reach_the_ui_with_the_replacements_applied() {
         let d = tempfile::tempdir().unwrap();
+        crate::replacements::save(
+            d.path(),
+            vec![
+                crate::replacements::Replacement {
+                    heard: "Drodeo".into(),
+                    write: "DROdio".into(),
+                },
+                crate::replacements::Replacement {
+                    heard: "Judeo".into(),
+                    write: "DROdio".into(),
+                },
+            ],
+        )
+        .unwrap();
         let mut table = crate::replacements::Live::new(d.path());
         let said = |t: &str| t.to_string();
         assert_eq!(
