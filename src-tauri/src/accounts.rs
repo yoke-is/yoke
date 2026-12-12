@@ -618,13 +618,16 @@ pub fn remove(store: &Store, id: &str) -> io::Result<()> {
     // The record is gone first, so a failed cleanup below can't leave an account that can't be
     // removed; what's left of it is only ever read for an account that exists.
     if let Some(acc) = gone.filter(|x| x.provider == "claude") {
-        if let Ok(launch) = crate::account_launch::launcher_for(store, &acc) {
-            let _ = crate::account_launch::forget_launcher(store, &launch);
+        let launch = crate::account_launch::launcher_of(store, &acc);
+        if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
+            eprintln!("accounts: removing {id}'s agent routes: {e}");
         }
-        let _ = crate::account_launch::remove_kitchen_account(
+        if let Err(e) = crate::account_launch::remove_kitchen_account(
             &crate::account_launch::kitchen_root(),
             id,
-        );
+        ) {
+            eprintln!("accounts: removing {id} from kitchen.json: {e}");
+        }
         if acc.keychain {
             crate::account_launch::delete_token(id);
         }
@@ -1047,6 +1050,29 @@ mod tests {
         assert!(warned(&s).is_some());
         accept(&s, &a.id).unwrap();
         assert_eq!(warned(&s), None);
+    }
+
+    #[test]
+    fn removing_an_account_takes_away_its_agent_routes_after_the_record() {
+        let (d, s) = store();
+        let dir = d.path().join("acc");
+        let acc = add_signed_in(
+            &s,
+            "01dir",
+            "claude",
+            "Work",
+            dir.to_str().unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+        let instance = d.path().join("kitchens/k1");
+        let launch = crate::account_launch::launcher_of(&s, &acc);
+        crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&launch)).unwrap();
+        remove(&s, "01dir").unwrap();
+        assert!(find(&s, "01dir").is_err());
+        assert!(!instance.join("bin/claude").exists());
+        assert!(!crate::account_launch::has_cook_accounts(&s));
     }
 
     #[test]
