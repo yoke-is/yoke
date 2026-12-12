@@ -36,7 +36,8 @@ type Bridge = Arc<KitchenBridge>;
 type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
-/// A guest's window never offers them, and `guest_may` refuses them: they aren't in GUEST_SAFE.
+/// A guest's window never offers them. Test-only: listing a command here protects nothing,
+/// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "add_project",
@@ -1119,8 +1120,13 @@ mod tests {
     /// Command names in a `generate_handler![…]` list in `src`, without their module paths.
     fn handled(src: &str) -> Vec<&str> {
         let list = &src[src.find("generate_handler![").expect("handler list") + 18..];
-        list[..list.find(']').unwrap()]
-            .split(',')
+        let list = &list[..list.find(']').unwrap()];
+        // An attribute or comment in the list would end it early and hide what follows.
+        assert!(
+            !list.contains('#') && !list.contains("//"),
+            "keep generate_handler! a plain list"
+        );
+        list.split(',')
             .map(|c| c.trim().rsplit("::").next().unwrap())
             .filter(|c| !c.is_empty())
             .collect()
