@@ -544,6 +544,24 @@ async fn chat_poll(
     blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
 }
 
+/// Post what the project's Concierge left in its outbox; returns the whole thread.
+#[tauri::command]
+async fn chat_outbox(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Polled> {
+    if g.mode() != guest::Mode::Host {
+        return from_room(g.with(&id, |r| Polled {
+            events: r.thread(),
+            errors: Vec::new(),
+        }));
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(t.outbox(b, &id)?)).await
+}
+
 #[tauri::command]
 async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
     if g.mode() != guest::Mode::Host {
@@ -1019,6 +1037,7 @@ pub fn run() {
             chat_history,
             chat_send,
             chat_poll,
+            chat_outbox,
             chat_record,
             beads_list,
             bead_show,

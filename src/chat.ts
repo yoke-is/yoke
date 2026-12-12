@@ -243,29 +243,34 @@ export function replaceThread(id: string, events: ChatEvent[]) {
   noteThread(id, events, chat.viewer);
 }
 
-async function poll(id: string) {
-  if (polling.has(id)) return;
-  polling.add(id);
+/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. */
+async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
+  const key = `${cmd}:${id}`;
+  if (polling.has(key)) return;
+  polling.add(key);
   try {
-    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>("chat_poll", { id });
+    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>(cmd, { id });
     const ids = new Set(turns(events).map((t) => t.id));
     const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
-    for (const m of ids) chat.pollError.delete(m);
-    for (const [m, why] of errors) chat.pollError.set(m, why);
+    // Only a reply poll knows whether a message's replies could be checked.
+    if (cmd === "chat_poll") {
+      for (const m of ids) chat.pollError.delete(m);
+      for (const [m, why] of errors) chat.pollError.set(m, why);
+    }
     countRoomConversations(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || before !== JSON.stringify(errors);
+    const changed = grew || (cmd === "chat_poll" && before !== JSON.stringify(errors));
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
     if (grew) void loadBeadIds(id);
     if (changed) render();
   } catch (e) {
-    for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
+    if (cmd === "chat_poll") for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render();
   } finally {
-    polling.delete(id);
+    polling.delete(key);
   }
 }
 
@@ -284,7 +289,7 @@ export function startPolling() {
     for (const id of chat.threads.keys()) if (open(id).length) void poll(id);
   }, POLL_MS);
   setInterval(() => {
-    for (const p of state.projects) void poll(p.id);
+    for (const p of state.projects) void poll(p.id, "chat_outbox");
   }, OUTBOX_MS);
   setInterval(() => {
     const targets = new Set<string>();
