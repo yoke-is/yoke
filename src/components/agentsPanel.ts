@@ -1,6 +1,6 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
-import { agents, autoRetire, type Brief, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
 import { chat, ensureBeadIds, loadBeadIds } from "../chat";
@@ -16,8 +16,8 @@ import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 
-/** The brief each project's bead ids were last read for. */
-const beadsReadFor = new Map<string, Brief>();
+/** The brief tickets each project's bead ids were last read for. */
+const beadsReadFor = new Map<string, string>();
 
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
@@ -29,11 +29,12 @@ export function agentsPanel(p: Project): HTMLElement {
     if (state.role !== "guest") {
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
-      // A new brief may start a ticket with a bead filed since the ids were read (or since a
-      // read now running began: loadBeadIds reads once more after it).
-      const brief = agents.briefs.get(p.id);
-      if (brief && beadsReadFor.get(p.id) !== brief) {
-        beadsReadFor.set(p.id, brief);
+      // New tickets may start with a bead filed since the ids were read (or since a read now
+      // running began: loadBeadIds reads once more after it). The same tickets read nothing.
+      const tickets = agents.briefs.get(p.id)?.tickets;
+      const key = tickets && JSON.stringify(tickets);
+      if (key && beadsReadFor.get(p.id) !== key) {
+        beadsReadFor.set(p.id, key);
         void loadBeadIds(p.id);
       }
     }
