@@ -25,6 +25,8 @@ export const chat = {
 };
 
 const POLL_MS = 4000;
+/** How often an idle project's thread is checked for posted messages. */
+const OUTBOX_MS = 15_000;
 /** The backend stops polling for an answer after a day; so does this. */
 const POLL_FOR_MS = 24 * 60 * 60 * 1000;
 const STATUS_MS = 20_000;
@@ -254,11 +256,15 @@ export function inWindow(t: Turn): boolean {
   return Date.now() - t.at < POLL_FOR_MS;
 }
 
-/** Poll every thread with an open message; keep the answering kitchens' state fresh. */
+/** Poll every thread with an open message, and every project's thread now and then for what
+ *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
     for (const id of chat.threads.keys()) if (open(id).length) void poll(id);
   }, POLL_MS);
+  setInterval(() => {
+    for (const p of state.projects) void poll(p.id);
+  }, OUTBOX_MS);
   setInterval(() => {
     const targets = new Set<string>();
     for (const id of chat.threads.keys()) for (const t of open(id)) targets.add(t.to);

@@ -127,6 +127,13 @@ pub struct Reply {
     pub text: String,
 }
 
+/// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Outgoing {
+    pub file: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sent {
     pub message_id: String,
@@ -486,7 +493,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
-        let body = preamble::render(&id, author, &preamble::with_context(context, text));
+        let body = preamble::render(&id, &project.id, author, &preamble::with_context(context, text));
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
             message_id: id,
@@ -517,6 +524,31 @@ impl KitchenBridge {
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!("moving replies: {}", out.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    /// Finished files in the project's outbox on the sous's machine, by name.
+    pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
+        check_id(&project.id)?;
+        let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        Ok(parse_files(&out.stdout).into_iter().filter(|(f, _)| outbox_name(f)).map(|(file, text)| Outgoing { file, text }).collect())
+    }
+
+    /// Move posted outbox files into its `sent/` folder.
+    pub fn ack_outbox(&self, project: &Project, files: &[String]) -> Result<()> {
+        check_id(&project.id)?;
+        if let Some(f) = files.iter().find(|f| !outbox_name(f)) {
+            return Err(BridgeError::Invalid(format!("not an outbox file: {f}")));
+        }
+        if files.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {} {}\n{OUTBOX_ACK_SCRIPT}", sh_quote(&project.id), sh_join(files));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!("moving outbox files: {}", out.stderr.trim())));
         }
         Ok(())
     }
@@ -669,6 +701,19 @@ mkdir -p "$d/shown" || exit 1
 for n; do mv -f "$d/$n" "$d/shown/$n" || exit 1; done
 "#;
 
+const OUTBOX_POLL_SCRIPT: &str = r#"for f in "$HOME/.yoke/outbox/$1"/*.md; do
+  [ -f "$f" ] || continue
+  printf '\036YOKE-FILE %s\n' "${f##*/}"
+  cat "$f"
+  printf '\n\036YOKE-END\n'
+done
+"#;
+
+const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
+mkdir -p "$d/sent" || exit 1
+for n; do mv -f "$d/$n" "$d/sent/$n" || exit 1; done
+"#;
+
 /// Config plus whether it may be saved: not when `config.json` exists but
 /// couldn't be read, so a passing problem can't wipe the user's settings.
 fn load_config(store: &Store) -> (Config, bool) {
@@ -806,18 +851,27 @@ fn parse_reply_name(id: &str, file: &str) -> Option<Option<u32>> {
     n.parse().ok().map(Some)
 }
 
-fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
+/// A posted outbox file: `<name>.md` of letters, digits, `.`, `-` and `_`.
+fn outbox_name(f: &str) -> bool {
+    f.len() <= 128 && !f.starts_with('.') && f.ends_with(".md") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// (file name, trimmed text) of each whole file a poll script printed.
+fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
         let Some((name, body)) = chunk.split_once('\n') else { continue };
         let Some(body) = body.strip_suffix("\n\x1eYOKE-END\n") else { continue };
-        let Some(seq) = parse_reply_name(id, name.trim()) else { continue };
-        out.push(Reply {
-            file: name.trim().to_string(),
-            seq,
-            is_final: seq.is_none(),
-            text: body.trim_end().to_string(),
-        });
+        out.push((name.trim().to_string(), body.trim_end().to_string()));
+    }
+    out
+}
+
+fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
+    let mut out = Vec::new();
+    for (file, text) in parse_files(stdout) {
+        let Some(seq) = parse_reply_name(id, &file) else { continue };
+        out.push(Reply { file, seq, is_final: seq.is_none(), text });
     }
     out.sort_by_key(|r| (r.is_final, r.seq));
     out
@@ -967,6 +1021,16 @@ pub(crate) mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "progress $HOME `x`");
         assert!(!r[0].is_final);
+    }
+
+    #[test]
+    fn outbox_names_are_plain_markdown_files() {
+        for ok in ["a.md", "2026-12-11_research.v2.md"] {
+            assert!(outbox_name(ok), "{ok}");
+        }
+        for bad in [".md", "a.md.tmp", "../a.md", "a b.md", "sent", "a/b.md", "$(x).md"] {
+            assert!(!outbox_name(bad), "{bad}");
+        }
     }
 
     #[test]

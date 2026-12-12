@@ -93,6 +93,12 @@ if (longThread && !thread(seed[0].id).length) {
   localStorage.setItem(threadKey(seed[0].id), JSON.stringify(events));
 }
 
+// `?posted`: the local project's Concierge posts unasked, as from its outbox.
+if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")) {
+  const text = "**Research finished:** the relay holds 500 frames or 24 h per room.\n\n- Guests away longer lose what scrolled out\n- Filed as yoke-r2x";
+  record(seed[0].id, { type: "posted", id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
+}
+
 function due(id: string): ChatEvent[] {
   const out = thread(id);
   if (silent) return out;
