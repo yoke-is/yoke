@@ -383,13 +383,18 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
     .map_err(|m| err("no-mic", m))?;
     let deadline = Instant::now() + ENROLL_TIMEOUT;
     let mut segments: Vec<Vec<f32>> = Vec::new();
-    let judged = |segs: &[Vec<f32>]| -> usize {
-        speaker::enroll_windows(segs).iter().map(|w| w.len()).sum()
-    };
-    while judged(&segments) < speaker::ENROLL_SPEECH_SAMPLES {
+    let mut judged = 0;
+    while judged < speaker::ENROLL_SPEECH_SAMPLES {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
-            Ok(frame) => segments.extend(vad.accept(&frame)),
+            Ok(frame) => {
+                let closed = vad.accept(&frame);
+                judged += speaker::enroll_windows(&closed)
+                    .iter()
+                    .map(|w| w.len())
+                    .sum::<usize>();
+                segments.extend(closed);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => break,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 capture.stop();

@@ -13,7 +13,7 @@ use super::transcribe::{cached_or_build, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +40,10 @@ pub const MIN_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize;
 
 /// Scored at most this much of a segment (its end), which bounds the work on a long segment.
 const MAX_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize * 6;
+
+/// How closely an enrollment's windows must agree: the length of the mean of their unit
+/// embeddings. Windows of one speaker (cosine 0.5 or more apart) give 0.7 or more.
+const MIN_AGREEMENT: f32 = 0.5;
 
 /// Speech needed for a voiceprint.
 pub const ENROLL_SPEECH_SAMPLES: usize = SAMPLE_RATE as usize * 8;
@@ -195,22 +199,33 @@ pub fn voiceprint_from(
             ENROLL_SPEECH_SAMPLES / SAMPLE_RATE as usize
         ));
     }
-    let embeddings: Vec<Vec<f32>> = windows
+    // Unit embeddings, each weighted by its window's length: a short tail says less.
+    let embeddings: Vec<(Vec<f32>, f32)> = windows
         .into_iter()
-        .filter_map(&embed)
-        .filter(|e| usable(e))
+        .filter_map(|w| embed(w).map(|e| (e, w.len() as f32)))
+        .filter(|(e, _)| usable(e))
+        .map(|(e, n)| (normalized(e), n))
         .collect();
-    let Some(dim) = embeddings.first().map(Vec::len) else {
+    let Some(dim) = embeddings.first().map(|(e, _)| e.len()) else {
         return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
     };
     let mut mean = vec![0.0; dim];
-    for e in embeddings.iter().filter(|e| e.len() == dim) {
-        mean.iter_mut().zip(e).for_each(|(m, x)| *m += x);
+    let mut weight = 0.0;
+    for (e, n) in embeddings.iter().filter(|(e, _)| e.len() == dim) {
+        mean.iter_mut().zip(e).for_each(|(m, x)| *m += x * n);
+        weight += n;
+    }
+    mean.iter_mut().for_each(|m| *m /= weight);
+    // The mean of unit vectors is short when they point different ways: more than one voice,
+    // or noise, in the recording.
+    let agreement = mean.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !agreement.is_finite() || agreement < MIN_AGREEMENT {
+        return Err(
+            "That recording didn't sound like one voice throughout. Record again where only you are talking."
+                .into(),
+        );
     }
     let embedding = normalized(mean);
-    if !usable(&embedding) {
-        return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
-    }
     Ok(Voiceprint {
         model: MODEL.name.into(),
         enrolled_at,
@@ -236,6 +251,9 @@ pub fn save(dir: &Path, vp: &Voiceprint) -> Result<(), String> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    // `mode` applies only to a new file; a tmp left by a crash keeps its own.
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| e.to_string())?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     drop(f);
@@ -267,7 +285,11 @@ pub fn set_current(vp: Option<Voiceprint>) {
 /// Score a closed segment against the current voiceprint: None when there is no voiceprint, the
 /// segment is too short to judge, or the model can't be used (speech then passes as before).
 pub fn check(dir: &Path, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
-    let vp = current(dir)?;
+    check_against(current(dir).as_deref(), models, segment)
+}
+
+fn check_against(vp: Option<&Voiceprint>, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
+    let vp = vp?;
     let part = judged_part(segment)?;
     let ex = match shared_extractor(models) {
         Ok(ex) => ex,
@@ -361,7 +383,18 @@ mod tests {
         };
         assert!(voiceprint_from(&segs, cancel, 0)
             .unwrap_err()
-            .contains("couldn't make a voiceprint"));
+            .contains("one voice"));
+        // Nearly opposite: a tiny mean is not blown up into a confident print.
+        let near = |s: &[f32]| {
+            Some(if s[0] > 0.5 {
+                vec![1.0, 0.01]
+            } else {
+                vec![-1.0, 0.0]
+            })
+        };
+        assert!(voiceprint_from(&segs, near, 0)
+            .unwrap_err()
+            .contains("one voice"));
         let nan = |_: &[f32]| Some(vec![f32::NAN, 1.0]);
         assert!(voiceprint_from(&segs, nan, 0).is_err());
         let d = tempfile::tempdir().unwrap();
@@ -380,27 +413,35 @@ mod tests {
     #[test]
     fn no_voiceprint_or_a_short_segment_is_not_judged() {
         let d = tempfile::tempdir().unwrap();
-        set_current(None);
-        assert_eq!(
-            check(d.path(), d.path(), &vec![0.1; MAX_JUDGE_SAMPLES]),
-            None
-        );
-        set_current(Some(Voiceprint {
+        let long = vec![0.1; MAX_JUDGE_SAMPLES];
+        assert_eq!(check_against(None, d.path(), &long), None);
+        let vp = Voiceprint {
             model: MODEL.name.into(),
             enrolled_at: 1,
             embedding: vec![1.0, 0.0],
-        }));
+        };
         // Too short: decided before the model is needed (there is none in this folder).
-        assert_eq!(
-            check(d.path(), d.path(), &vec![0.1; MIN_JUDGE_SAMPLES - 1]),
-            None
-        );
+        let short = vec![0.1; MIN_JUDGE_SAMPLES - 1];
+        assert_eq!(check_against(Some(&vp), d.path(), &short), None);
         // No model to load: speech passes unjudged.
-        assert_eq!(
-            check(d.path(), d.path(), &vec![0.1; MIN_JUDGE_SAMPLES]),
-            None
-        );
-        set_current(None);
+        assert_eq!(check_against(Some(&vp), d.path(), &long), None);
+    }
+
+    #[test]
+    fn a_short_window_moves_the_voiceprint_less_than_a_long_one() {
+        let long = vec![1.0; MAX_JUDGE_SAMPLES];
+        let short = vec![0.0; MIN_JUDGE_SAMPLES];
+        let segs = vec![long.clone(), long, short];
+        let fake = |s: &[f32]| {
+            Some(if s[0] > 0.5 {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            })
+        };
+        let vp = voiceprint_from(&segs, fake, 0).unwrap();
+        // Weighted 12 s to 1 s, not 2 windows to 1.
+        assert!((vp.embedding[1] / vp.embedding[0] - 1.0 / 12.0).abs() < 1e-4);
     }
 
     #[test]
@@ -412,9 +453,12 @@ mod tests {
             enrolled_at: 1,
             embedding: vec![0.6, 0.8],
         };
+        // A tmp left by a crash, readable by everyone, must not pass its mode on.
+        let stale = d.path().join(format!("{FILE}.tmp"));
+        std::fs::write(&stale, b"old").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
         save(d.path(), &vp).unwrap();
         assert_eq!(load(d.path()), Some(vp.clone()));
-        use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(d.path().join(FILE))
             .unwrap()
             .permissions()
