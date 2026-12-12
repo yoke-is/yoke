@@ -1,6 +1,6 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { columnTitle, type Column } from "../boardLogic";
+import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
 import { askAgain, chat, inWindow, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -181,7 +181,7 @@ export function beadChip(id: string, column?: Column): HTMLElement {
     setView("board");
     void openBead(id);
   };
-  const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true" }), id], open, "chip bead-pill");
+  const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${STATUS_COLOR[column]}` } : {}) }), id], open, "chip bead-pill");
   if (column) pill.title = `${columnTitle(column)} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
