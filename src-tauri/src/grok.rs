@@ -20,6 +20,8 @@ pub const CONSOLE_URL: &str = "https://console.x.ai/team/default/api-keys";
 /// The 1Password item Yoke reads when the Keychain has no key.
 pub const VAULT_ITEM: &str = "xAI API key (Yoke)";
 const VAULT: &str = "Yoke";
+/// How the error for a key xAI refused begins.
+const REFUSED: &str = "xAI didn't accept the API key";
 /// What a `bots.json` alias points at when it is a Grok agent, not a Plow chat.
 pub const TARGET: &str = "xai";
 
@@ -41,12 +43,42 @@ fn service(dev: bool) -> &'static str {
 }
 
 /// The last 1Password lookup this run, found or not: `op` may ask for Touch ID, so a send
-/// reuses it. `None`: not looked up yet.
-static VAULT_KEY: Mutex<Option<Option<String>>> = Mutex::new(None);
-
-fn forget_vault_key() {
-    *VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// reuses it. One lookup runs at a time, so two sends raise one prompt.
+struct VaultCache {
+    /// `None`: not looked up yet.
+    last: Mutex<Option<Option<String>>>,
+    lookup: Mutex<()>,
 }
+
+impl VaultCache {
+    const fn new() -> VaultCache {
+        VaultCache {
+            last: Mutex::new(None),
+            lookup: Mutex::new(()),
+        }
+    }
+
+    /// The cached answer, or `look()`'s when there is none or `fresh` asks to look again.
+    fn get(&self, fresh: bool, look: impl FnOnce() -> Option<String>) -> Option<String> {
+        let _one = self.lookup.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let (false, Some(found)) = (fresh, last.as_ref()) {
+            return found.clone();
+        }
+        // The answer lock isn't held while `op` waits on the user: forget() never blocks.
+        drop(last);
+        let found = look();
+        last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Some(found.clone());
+        found
+    }
+
+    fn forget(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+static VAULT_KEY: VaultCache = VaultCache::new();
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -92,15 +124,18 @@ fn op_path() -> Option<&'static str> {
 fn vault_get(op: &str) -> Option<String> {
     for field in ["credential", "password"] {
         let args = [
-            "item".to_string(),
-            "get".to_string(),
-            VAULT_ITEM.to_string(),
-            "--vault".to_string(),
-            VAULT.to_string(),
-            "--fields".to_string(),
-            format!("label={field}"),
-            "--reveal".to_string(),
-        ];
+            "item",
+            "get",
+            VAULT_ITEM,
+            "--vault",
+            VAULT,
+            "--fields",
+            &format!("label={field}"),
+            "--reveal",
+            "--format",
+            "json",
+        ]
+        .map(String::from);
         let out = exec::run(Spec {
             program: op,
             args: &args,
@@ -110,12 +145,19 @@ fn vault_get(op: &str) -> Option<String> {
             timeout: OP_TIMEOUT,
         })
         .ok()?;
-        let key = out.stdout.trim();
-        if out.success() && !key.is_empty() {
-            return Some(key.to_string());
+        if let Some(k) = out.success().then(|| field_value(&out.stdout)).flatten() {
+            return Some(k);
         }
     }
     None
+}
+
+/// The `value` of `op item get --fields … --format json`'s answer: one field, or a list.
+fn field_value(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let field = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+    let k = field.get("value")?.as_str()?.trim();
+    (!k.is_empty()).then(|| k.to_string())
 }
 
 /// The key and where it came from: the Keychain, then 1Password, else none. `fresh` looks in
@@ -124,21 +166,9 @@ pub fn key(dev: bool, fresh: bool) -> Result<Option<(String, &'static str)>> {
     if let Some(k) = keychain_get(dev)? {
         return Ok(Some((k, "keychain")));
     }
-    let cached = if fresh {
-        None
-    } else {
-        VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    };
-    // `op` runs outside the lock: a prompt waiting on the user holds up nothing else.
-    let found = match cached {
-        Some(found) => found,
-        None => {
-            let found = op_path().and_then(vault_get);
-            *VAULT_KEY.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
-            found
-        }
-    };
-    Ok(found.map(|k| (k, "1password")))
+    Ok(VAULT_KEY
+        .get(fresh, || op_path().and_then(vault_get))
+        .map(|k| (k, "1password")))
 }
 
 /// Asked when the user chooses Grok: looks in 1Password afresh, for an item just made.
@@ -243,7 +273,7 @@ fn why(code: u16, body: &str, key: &str) -> BridgeError {
     let bad_key = code == 401 || ((code == 400 || code == 403) && names_key);
     if bad_key {
         return BridgeError::Invalid(format!(
-            "xAI didn't accept the API key ({code}). Make a new one at console.x.ai, then save it with Add agent → Grok"
+            "{REFUSED} ({code}). Make a new one at console.x.ai, then save it with Add agent → Grok"
         ));
     }
     if code == 429 {
@@ -306,8 +336,9 @@ pub fn ask(dev: bool, messages: &[Message]) -> Result<Answer> {
     })?;
     let r = ask_at(API_BASE, &key, MODEL, messages);
     // A refused 1Password key may since have been replaced there: look again next time.
-    if source == "1password" && matches!(r, Err(BridgeError::Invalid(_))) {
-        forget_vault_key();
+    if source == "1password" && matches!(&r, Err(BridgeError::Invalid(m)) if m.starts_with(REFUSED))
+    {
+        VAULT_KEY.forget();
     }
     r
 }
@@ -459,6 +490,42 @@ mod tests {
             ask_at("http://127.0.0.1:9", KEY, MODEL, &big),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn one_vault_lookup_serves_until_forgotten_or_asked_afresh() {
+        let cache = VaultCache::new();
+        let looks = std::cell::Cell::new(0);
+        let look = |k: Option<&str>| {
+            looks.set(looks.get() + 1);
+            k.map(String::from)
+        };
+        assert_eq!(cache.get(false, || look(None)), None);
+        // Not found is remembered too: a send doesn't prompt again.
+        assert_eq!(cache.get(false, || look(Some("k1"))), None);
+        assert_eq!(looks.get(), 1);
+        assert_eq!(cache.get(true, || look(Some("k1"))).as_deref(), Some("k1"));
+        assert_eq!(cache.get(false, || look(Some("k2"))).as_deref(), Some("k1"));
+        assert_eq!(looks.get(), 2);
+        cache.forget();
+        assert_eq!(cache.get(false, || look(Some("k2"))).as_deref(), Some("k2"));
+        assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn reads_the_value_of_ops_json_answer() {
+        assert_eq!(
+            field_value(r#"{"id":"credential","label":"credential","value":"xai-a,\"b"}"#)
+                .as_deref(),
+            Some("xai-a,\"b")
+        );
+        assert_eq!(
+            field_value(r#"[{"label":"password","value":" k "}]"#).as_deref(),
+            Some("k")
+        );
+        for none in ["", "{}", r#"{"value":""}"#, "[]", "not json"] {
+            assert_eq!(field_value(none), None, "{none:?}");
+        }
     }
 
     #[test]
