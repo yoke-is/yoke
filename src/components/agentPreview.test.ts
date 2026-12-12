@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const screens: Record<string, string[]> = {};
-const call = vi.fn(async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" ? { state: "busy", lines: screens[a.cook] ?? [] } : null));
+const ok = async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" ? { state: "busy", lines: screens[a.cook] ?? [] } : null);
+const call = vi.fn(ok);
 const app = {
   call,
   render: vi.fn(),
@@ -147,18 +148,54 @@ describe("an agent row's live preview", () => {
     const { pollPreviews, previewOf } = await import("./agentPreview");
     await pollPreviews();
     expect(previewOf("p", "app")).toHaveLength(3);
-    const ok = call.getMockImplementation()!;
     call.mockImplementation(async (cmd: string, a: { cook: string }) => {
       if (cmd === "agent_peek" && a.cook === "app") throw { kind: "unreachable", message: "gone" };
       return ok(cmd, a);
     });
-    await pollPreviews();
-    expect(previewOf("p", "app")).toHaveLength(3);
-    app.render.mockClear();
-    await pollPreviews();
-    expect(previewOf("p", "app")).toEqual([]);
-    expect(app.render).toHaveBeenCalled();
-    call.mockImplementation(ok);
+    try {
+      await pollPreviews();
+      expect(previewOf("p", "app")).toHaveLength(3);
+      app.render.mockClear();
+      await pollPreviews();
+      expect(previewOf("p", "app")).toEqual([]);
+      expect(app.render).toHaveBeenCalled();
+      // Still failing: asked again only after half a minute.
+      call.mockClear();
+      await pollPreviews();
+      expect(peeks()).toEqual(["rev"]);
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+      await pollPreviews();
+      expect(peeks()).toContain("app");
+    } finally {
+      call.mockImplementation(ok);
+    }
+  });
+
+  it("counts peeks still running against the cap, and asks once for an agent drawn twice", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    for (const n of ["c1", "c2", "c3", "c4"]) st.agents.push({ name: n, role: "eng", state: "busy", active: null });
+    await panel();
+    // The same agent's row again, as a second panel would draw it.
+    el.append(preview("app").closest(".agent")!.cloneNode(true));
+    let release = () => {};
+    call.mockImplementation(async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" && a.cook === "app" ? new Promise((r) => (release = () => r({ state: "busy", lines: [] }))) : ok(cmd, a)));
+    try {
+      const { pollPreviews } = await import("./agentPreview");
+      const first = pollPreviews();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks().filter((c) => c === "app")).toHaveLength(1);
+      expect(peeks()).toHaveLength(4);
+      // app's peek still runs: three slots this round.
+      call.mockClear();
+      await pollPreviews();
+      expect(peeks()).toHaveLength(3);
+      expect(peeks()).not.toContain("app");
+      release();
+      await first;
+    } finally {
+      call.mockImplementation(ok);
+    }
   });
 
   it("forgets an agent no panel draws any more", async () => {
@@ -171,6 +208,23 @@ describe("an agent row's live preview", () => {
     await panel();
     await pollPreviews();
     expect(previewOf("p", "rev")).toEqual([]);
+  });
+
+  it("keeps nothing from a peek that ends after its agent stopped being drawn", async () => {
+    await panel();
+    let release = () => {};
+    call.mockImplementation(async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" && a.cook === "rev" ? new Promise((r) => (release = () => r({ state: "idle", lines: ["⏺ An old screen"] }))) : ok(cmd, a)));
+    try {
+      const { pollPreviews, previewOf } = await import("./agentPreview");
+      const round = pollPreviews();
+      await new Promise((r) => setTimeout(r, 0));
+      preview("rev").closest(".agent")!.remove();
+      release();
+      await round;
+      expect(previewOf("p", "rev")).toEqual([]);
+    } finally {
+      call.mockImplementation(ok);
+    }
   });
 
   it("isn't drawn for a guest, who can't see the host's screens", async () => {

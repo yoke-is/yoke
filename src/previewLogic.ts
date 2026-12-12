@@ -17,8 +17,8 @@ const CHROME = [
   /\bctrl\+[a-z] /i,
   /⏎ send/u,
   /\d+% context left/i,
-  // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle", "yoke | cooks 13/17 | unread 0".
-  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|idle|busy|blocked)$/,
+  // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state word), "yoke | cooks 13/17 | unread 0".
+  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/,
   /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/,
   /\bupdate installed\b|\brestart to update\b/i,
   /^(?:⎿\s*)?Tip: /u,
