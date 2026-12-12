@@ -16,9 +16,10 @@
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
 // user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
-// Changelog gaps only warn while changelog-sync's latest finished run on main is not a
-// success, since entries can't arrive then; once it is green they block like the others. A check that can't run (no network, gh
-// not signed in) blocks: an unknown is not a pass. The report goes to stdout and to FILE.
+// Changelog gaps only warn while changelog-sync's latest finished run on main is not a success,
+// since entries can't arrive then; once it is green they block like the others. A check that
+// can't run (no network, gh not signed in) blocks: an unknown is not a pass. The report goes to
+// stdout and to FILE.
 
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -35,7 +36,7 @@ export const FEATURES_PATHS = ["public/features.html", "public/features.css", "p
 // at least one, so a markup change on yoke.is fails as that, rather than as every commit missing.
 const entryId = (short) => `id="${short}`;
 export function checkChangelogPage(html) {
-  if (!/id="[0-9a-f]{7}/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
+  if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
   return html;
 }
 
@@ -154,7 +155,7 @@ async function main(argv) {
   try {
     res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
   } catch (err) {
-    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.message}`);
+    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
   }
   if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
   const changelogHtml = checkChangelogPage(await res.text());
