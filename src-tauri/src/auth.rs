@@ -3,9 +3,9 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
-use crate::exec::{self, Spec};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
+use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -92,80 +92,35 @@ pub trait Vault: Send {
     fn clear(&self) -> Result<(), String>;
 }
 
-/// A generic password in the login Keychain, written through `security -i` so the
-/// token travels on stdin rather than in a process's arguments.
+/// A generic password in the login Keychain, written from Yoke's own process, so the
+/// item's access list trusts the signed app and any other program reading it gets a prompt.
 pub struct Keychain {
     pub service: String,
 }
 
-impl Keychain {
-    fn security(&self, args: &[&str], stdin: Option<&str>) -> Result<exec::Output, String> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        exec::run(Spec {
-            program: "/usr/bin/security",
-            args: &args,
-            cwd: Path::new("/"),
-            path: "/usr/bin:/bin",
-            stdin,
-            timeout: Duration::from_secs(10),
-        })
-        .map_err(|e| format!("Keychain: {e}"))
-    }
-}
+/// `errSecItemNotFound`.
+const NOT_FOUND: i32 = -25300;
 
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        let out = self.security(
-            &[
-                "find-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                "refresh",
-                "-w",
-            ],
-            None,
-        )?;
-        match out.code {
-            Some(0) => Ok(Some(out.stdout.trim_end_matches('\n').to_string())),
-            Some(44) => Ok(None),
-            c => Err(format!("Keychain read failed (exit {c:?})")),
+        match passwords::get_generic_password(&self.service, "refresh") {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "the Keychain item isn't text".into()),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
-        if token.is_empty()
-            || token
-                .chars()
-                .any(|c| c == '"' || c == '\\' || c.is_whitespace() || c.is_control())
-        {
-            return Err("the refresh token has characters the Keychain command can't take".into());
-        }
-        let cmd = format!(
-            "add-generic-password -U -s \"{}\" -a refresh -w \"{token}\"\n",
-            self.service
-        );
-        self.security(&["-i"], Some(&cmd))?;
-        match self.get()? {
-            Some(t) if t == token => Ok(()),
-            _ => Err("Keychain write didn't stick".into()),
-        }
+        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
+            .map_err(|e| format!("Keychain write failed ({})", e.code()))
     }
     fn clear(&self) -> Result<(), String> {
-        match self
-            .security(
-                &[
-                    "delete-generic-password",
-                    "-s",
-                    &self.service,
-                    "-a",
-                    "refresh",
-                ],
-                None,
-            )?
-            .code
-        {
-            Some(0) | Some(44) => Ok(()),
-            c => Err(format!("Keychain delete failed (exit {c:?})")),
+        match passwords::delete_generic_password(&self.service, "refresh") {
+            Err(e) if e.code() != NOT_FOUND => {
+                Err(format!("Keychain delete failed ({})", e.code()))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -1036,6 +991,6 @@ mod tests {
         assert_eq!(k.get().unwrap().as_deref(), Some("rt_A-1.b~c"));
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
-        assert!(k.set("has \"quote").is_err());
+        k.clear().unwrap();
     }
 }
