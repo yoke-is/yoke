@@ -43,6 +43,13 @@ describe("live view", () => {
     const { lv, el } = await open();
     expect(el.querySelector(".live-name")!.className).toBe("live-name blocked");
     expect(el.querySelector(".live-name .kind svg")).not.toBeNull();
+    expect(el.querySelector(".live-name b")!.hasAttribute("title")).toBe(false);
+    (await import("../agents")).agents.aliases = { p: { app: "Builder" } };
+    lv.closeLive();
+    lv.openLive(p as never, "app");
+    const b = lv.liveOverlay()!.querySelector(".live-name b")!;
+    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "kitchen name: app"]);
+    (await import("../agents")).agents.aliases = {};
     app.state.status.delete("p");
     lv.closeLive();
   });
