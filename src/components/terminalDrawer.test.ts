@@ -1,0 +1,201 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+const app = { call, render: vi.fn(), state: { role: "host" as string } };
+vi.mock("../app", () => app);
+
+// The shell's events, as the backend emits them.
+let emitTerm: ((e: { payload: unknown }) => void) | null = null;
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (_name: string, fn: (e: { payload: unknown }) => void) => {
+    emitTerm = fn;
+    return () => {};
+  }),
+}));
+
+// xterm.js draws on a canvas happy-dom doesn't have: a stand-in that keeps what it was given.
+class FakeTerminal {
+  static made: FakeTerminal[] = [];
+  cols = 100;
+  rows = 20;
+  written = "";
+  data: ((d: string) => void)[] = [];
+  constructor() {
+    FakeTerminal.made.push(this);
+  }
+  loadAddon() {}
+  open() {}
+  write(s: string) {
+    this.written += s;
+  }
+  onData(f: (d: string) => void) {
+    this.data.push(f);
+  }
+  onResize() {}
+  focused = 0;
+  focus() {
+    this.focused++;
+  }
+  dispose() {}
+  type(d: string) {
+    this.data.forEach((f) => f(d));
+  }
+}
+vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+
+const here = { id: "A", name: "Yoke", folder: "/Users/me/yoke", kitchen: { host: "local", name: "yoke" } };
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+const opened = () => call.mock.calls.filter(([c]) => c === "terminal_open");
+const writes = () => call.mock.calls.filter(([c]) => c === "terminal_write").map(([, a]) => a);
+
+describe("terminal drawer", () => {
+  let td: typeof import("./terminalDrawer");
+  let nextId = 7;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    FakeTerminal.made = [];
+    emitTerm = null;
+    app.state.role = "host";
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_open") {
+        const id = nextId++;
+        // A real shell prints its prompt before the drawer has the session's id.
+        emitTerm?.({ payload: { kind: "output", id, data: "me@mac yoke % " } });
+        return id;
+      }
+      return null;
+    });
+    td = await import("./terminalDrawer");
+    // Drawing again puts the drawer on the page, as the app's render does.
+    app.render.mockImplementation(() => {
+      const d = td.terminalDrawer(here as never);
+      document.body.replaceChildren(...(d ? [d] : []));
+    });
+  });
+  afterEach(() => {
+    td.resetTerminalDrawer();
+    document.body.replaceChildren();
+  });
+
+  it("opens the person's shell in the project's folder, at the drawer's size, from the composer icon", async () => {
+    const icon = td.terminalIcon(() => here as never);
+    expect(icon.getAttribute("aria-label")).toBe("Terminal");
+    icon.click();
+    await flush();
+    expect(document.querySelector(".term-drawer")).not.toBeNull();
+    expect(opened()).toEqual([["terminal_open", { folder: "/Users/me/yoke", cols: 100, rows: 20 }]]);
+    expect(document.querySelector(".term-tab.on")!.textContent).toBe("Yoke");
+    expect(FakeTerminal.made[0].written).toContain("me@mac yoke % ");
+    td.syncTerminalIcon(icon, here as never);
+    expect(icon.getAttribute("aria-pressed")).toBe("true");
+    // Typing goes straight to the shell.
+    expect(FakeTerminal.made[0].focused).toBeGreaterThan(0);
+  });
+
+  it("keeps the keyboard in the shell when the window is drawn again", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    const t = FakeTerminal.made[0];
+    // xterm types through a hidden textarea; stand it in, focused, as a person typing would.
+    const area = document.createElement("textarea");
+    document.querySelector(".term-host")!.append(area);
+    area.focus();
+    const before = t.focused;
+    app.render();
+    await flush();
+    expect(t.focused).toBe(before + 1);
+    // Not while the person is elsewhere (writing in the composer, say).
+    area.blur();
+    app.render();
+    await flush();
+    expect(t.focused).toBe(before + 1);
+  });
+
+  it("hides on a second click and shows the same shell again on a third", async () => {
+    const icon = td.terminalIcon(() => here as never);
+    icon.click();
+    await flush();
+    icon.click();
+    expect(document.querySelector(".term-drawer")).toBeNull();
+    icon.click();
+    await flush();
+    expect(document.querySelector(".term-drawer")).not.toBeNull();
+    expect(opened()).toHaveLength(1);
+  });
+
+  it("sends keystrokes to that shell one at a time, in the order typed", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    const id = await call.mock.results[0].value;
+    // The first write is slow to land: the next must wait for it, never overtake it.
+    let land = () => {};
+    call.mockImplementationOnce(() => new Promise((r) => (land = () => r(null))));
+    FakeTerminal.made[0].type("l");
+    FakeTerminal.made[0].type("s");
+    FakeTerminal.made[0].type("\r");
+    await flush();
+    expect(writes()).toEqual([{ id, data: "l" }]);
+    land();
+    await flush();
+    expect(writes()).toEqual([
+      { id, data: "l" },
+      { id, data: "s" },
+      { id, data: "\r" },
+    ]);
+  });
+
+  it("opens another tab with +, and closing tabs ends their shells and then the drawer", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    document.querySelector<HTMLButtonElement>(".term-new")!.click();
+    await flush();
+    expect([...document.querySelectorAll(".term-tab-name")].map((t) => t.textContent)).toEqual(["Yoke", "Yoke 2"]);
+    const ids = await Promise.all(call.mock.results.filter((_, i) => call.mock.calls[i][0] === "terminal_open").map((r) => r.value));
+    document.querySelectorAll<HTMLButtonElement>(".term-tab-x")[1].click();
+    document.querySelector<HTMLButtonElement>(".term-tab-x")!.click();
+    expect(call.mock.calls.filter(([c]) => c === "terminal_close").map(([, a]) => a.id)).toEqual([ids[1], ids[0]]);
+    expect(document.querySelector(".term-drawer")).toBeNull();
+  });
+
+  it("says when the shell has ended, and stops sending it keys", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    const id = await call.mock.results[0].value;
+    emitTerm!({ payload: { kind: "exit", id, code: 0 } });
+    FakeTerminal.made[0].type("x");
+    await flush();
+    expect(writes()).toEqual([]);
+    expect(FakeTerminal.made[0].written).toContain("This shell has ended.");
+    expect(document.querySelector(".term-tab.on")!.textContent).toContain("(ended)");
+  });
+
+  it("keeps ⌘ inside the drawer, so holding it there is never Push to talk", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    try {
+      document.querySelector(".term-body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", bubbles: true }));
+      document.querySelector(".term-body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      expect(heard.mock.calls.map(([e]) => e.key)).toEqual(["a"]);
+    } finally {
+      window.removeEventListener("keydown", heard);
+    }
+  });
+
+  it("isn't offered to a guest, whose window can't start a shell on the host", async () => {
+    app.state.role = "guest";
+    const icon = td.terminalIcon(() => here as never);
+    td.syncTerminalIcon(icon, here as never);
+    expect(icon.hidden).toBe(true);
+    td.toggleTerminal(here as never);
+    expect(td.terminalDrawer(here as never)).toBeNull();
+  });
+});
