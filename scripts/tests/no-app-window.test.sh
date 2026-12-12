@@ -48,8 +48,27 @@ expect allow "cargo run --bin yoke-chat --features dev-tools -- --thread x hi"
 expect allow "git commit -m \"document tauri dev\""
 expect allow "grep -rn \"tauri dev\" ."
 expect allow "echo open -a Yoke"
+expect block "cargo run && cargo run --bin yoke-chat"
+expect block "cargo run -- --bin yoke-x"
+expect block "cargo run; echo --bin yoke-foo"
+expect block "cargo run --bin yoke"
+expect block "cargo r"
+expect block "sudo target/debug/yoke"
+expect block "sh -c 'target/debug/yoke'"
+expect block "env -i FOO=x target/debug/yoke"
+expect block "/usr/bin/open -a Yoke"
+expect block "bun run tauri dev"
+expect block "npx --yes tauri dev"
+expect block "echo \$(target/debug/yoke)"
+expect allow "npx tauri build --config dev"
+expect allow "grep -c \"tauri dev\" docs/"
 expect allow "cargo tauri dev" YOKE_AGENT_MAY_OPEN_APP=1
 
+# Without jq, or with unreadable input, the hook lets the command through and says so.
+nojq="$(mktemp -d)"; trap 'rm -rf "$nojq"' EXIT
+ln -s "$(command -v bash)" "$nojq/bash"
+got="$(printf '{}' | env -i PATH="$nojq" "$nojq/bash" scripts/no-app-window.sh 2>&1; echo "exit $?")"
+case "$got" in *"jq not found"*"exit 0") echo "ok   allow: no jq, with a warning" ;; *) echo "FAIL no jq: $got"; failures=$((failures + 1)) ;; esac
 got="$(printf 'not json' | bash scripts/no-app-window.sh 2>/dev/null; echo $?)"
 if [ "$got" = 0 ]; then echo "ok   allow: unreadable input"; else echo "FAIL unreadable input: exit $got"; failures=$((failures + 1)); fi
 
