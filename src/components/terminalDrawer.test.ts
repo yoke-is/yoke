@@ -118,9 +118,19 @@ describe("terminal drawer", () => {
     expect(t.focused).toBe(before + 1);
   });
 
-  it("gives the shell the drawer's size when it changed while the shell was starting", async () => {
+  /** Hold `terminal_open` until the returned function is called with the session's id. */
+  function holdOpen(): (id: number) => void {
     let started = (_: number) => {};
-    call.mockImplementationOnce(() => new Promise((r) => (started = r)));
+    const before = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd: string, a: unknown) => {
+      if (cmd !== "terminal_open") return before(cmd, a);
+      return new Promise((r) => (started = r));
+    });
+    return (id) => started(id);
+  }
+
+  it("gives the shell the drawer's size when it changed while the shell was starting", async () => {
+    const started = holdOpen();
     td.toggleTerminal(here as never);
     await flush();
     FakeTerminal.made[0].cols = 120;
@@ -128,6 +138,33 @@ describe("terminal drawer", () => {
     started(9);
     await flush();
     expect(call.mock.calls.filter(([c]) => c === "terminal_resize")).toEqual([["terminal_resize", { id: 9, cols: 120, rows: 30 }]]);
+  });
+
+  it("sends no resize when the size didn't change", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "terminal_resize")).toEqual([]);
+  });
+
+  it("ends a shell whose tab closed while it was starting", async () => {
+    const started = holdOpen();
+    td.toggleTerminal(here as never);
+    await flush();
+    document.querySelector<HTMLButtonElement>(".term-tab-x")!.click();
+    emitTerm!({ payload: { kind: "output", id: 11, data: "early" } });
+    started(11);
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "terminal_close")).toEqual([["terminal_close", { id: 11 }]]);
+    expect(FakeTerminal.made[0].written).toBe("");
+  });
+
+  it("shows nothing printed after the shell was said to have ended", async () => {
+    td.toggleTerminal(here as never);
+    await flush();
+    const id = await call.mock.results[0].value;
+    emitTerm!({ payload: { kind: "exit", id, code: 0 } });
+    emitTerm!({ payload: { kind: "output", id, data: "stray" } });
+    expect(FakeTerminal.made[0].written).not.toContain("stray");
   });
 
   it("hides on a second click and shows the same shell again on a third", async () => {

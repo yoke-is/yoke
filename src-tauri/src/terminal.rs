@@ -154,13 +154,20 @@ impl Terminals {
         });
         // Apart from the reader, so a read error can't hold back the exit.
         std::thread::spawn(move || {
-            if let Some(p) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) {
-                wait_unreaped(p);
-            }
-            let code = {
+            let waited = pid
+                .and_then(|p| libc::pid_t::try_from(p).ok())
+                .is_some_and(wait_unreaped);
+            let code = if waited {
+                // It has exited: reaping can't block, so the lock is held only for a moment.
                 let mut gone = reaped.lock().unwrap();
                 *gone = true;
                 child.wait().ok().map(|s| s.exit_code())
+            } else {
+                // Couldn't wait without reaping: wait plainly, never under the lock. Signals
+                // sent meanwhile take the small chance of a reused pid that this usually avoids.
+                let code = child.wait().ok().map(|s| s.exit_code());
+                *reaped.lock().unwrap() = true;
+                code
             };
             // What the shell printed last arrives before the word that it ended.
             let _ = read_ended.recv_timeout(Duration::from_millis(500));
@@ -242,8 +249,8 @@ impl Terminals {
     }
 }
 
-/// Block until process `pid` has exited, leaving it unreaped.
-fn wait_unreaped(pid: libc::pid_t) {
+/// Block until process `pid` has exited, leaving it unreaped; false if that can't be done.
+fn wait_unreaped(pid: libc::pid_t) -> bool {
     loop {
         // SAFETY: waitid writes only into `info`.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -255,16 +262,29 @@ fn wait_unreaped(pid: libc::pid_t) {
                 libc::WEXITED | libc::WNOWAIT,
             )
         };
-        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return;
+        if r == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return false;
         }
     }
 }
 
-/// Whether process group `job` is still a job of the shell's session (so not a reused id).
+/// Whether process group `job` is still the shell's job. Its leader may have left (the first
+/// command of a pipeline, say) while the rest run on: a group with no process of its id can
+/// only be the one that leader made, since an id isn't reused while its group lives. Between
+/// this check and the signal the group could end and its id be reused; that window is accepted.
 fn job_alive(shell: libc::pid_t, job: Option<libc::pid_t>) -> Option<libc::pid_t> {
-    // SAFETY: getsid only reads.
-    job.filter(|&g| g > 0 && g != shell && unsafe { libc::getsid(g) } == shell)
+    job.filter(|&g| g > 0 && g != shell).filter(|&g| {
+        // SAFETY: getsid and a signal-0 probe only read.
+        let sid = unsafe { libc::getsid(g) };
+        if sid >= 0 {
+            return sid == shell;
+        }
+        let leaderless = std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        leaderless && unsafe { libc::killpg(g, 0) } == 0
+    })
 }
 
 /// Send `sig` to the shell, unless it has been reaped, and to the job in front in its terminal
@@ -628,6 +648,29 @@ mod tests {
         .unwrap();
         let job = number_after(&mut seen, "job=");
         std::thread::sleep(Duration::from_millis(200));
+        t.close(id);
+        std::thread::sleep(GRACE / 2);
+        assert!(
+            alive(job),
+            "ended before the grace period: the test proves nothing"
+        );
+        assert!(
+            gone_within(job, GRACE + Duration::from_secs(5)),
+            "job {job} survived"
+        );
+    }
+
+    #[test]
+    fn a_job_whose_leader_left_is_still_ended() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        // A pipeline whose first command (the group's leader) is gone while the second runs on.
+        t.write(
+            id,
+            "true | sh -c 'trap \"\" HUP; sleep 1; echo job\"\"=$$; exec sleep 600'\n",
+        )
+        .unwrap();
+        let job = number_after(&mut seen, "job=");
         t.close(id);
         std::thread::sleep(GRACE / 2);
         assert!(

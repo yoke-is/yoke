@@ -54,8 +54,9 @@ function deliver(e: TermEvent) {
     early.set(e.id, [...(early.get(e.id) ?? []), e]);
     return;
   }
-  if (e.kind === "output") tab.term.write(e.data);
-  else {
+  if (e.kind === "output") {
+    if (!tab.ended) tab.term.write(e.data);
+  } else {
     tab.ended = true;
     tab.term.write("\r\n\x1b[2mThis shell has ended. Close the tab, or open a new one with +.\x1b[0m\r\n");
     render();
