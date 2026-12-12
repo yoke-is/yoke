@@ -131,8 +131,9 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,})")
         .replace_all(&s, R)
         .into();
-    // A quoted value is redacted whole, spaces and escaped quotes included; the quotes stay.
-    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',}&]+)"#)
+    // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
+    // end of the line when there is none (a line cut short by the ring's cap); the quotes stay.
+    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s"',}&]+)"#)
         .replace_all(&s, |c: &regex::Captures| {
             let q = if c[2].starts_with(['"', '\'']) { &c[2][..1] } else { "" };
             format!("{}{q}{R}{q}", &c[1])
@@ -256,6 +257,7 @@ mod tests {
             ("api_key=abc123 next", "api_key=«redacted» next"),
             (r#"password="correct horse battery staple" ok"#, r#"password="«redacted»" ok"#),
             (r#"secret: 'a \'quoted\' value' ok"#, "secret: '«redacted»' ok"),
+            ("password=\"cut short by the cap\nnext line", "password=\"«redacted»\"\nnext line"),
             (r#"{"password": "pw-1"}"#, r#"{"password": "«redacted»"}"#),
             ("blob 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "blob «redacted»"),
             ("/Users/pat/Plow/project/file.rs:12", "~/Plow/project/file.rs:12"),
