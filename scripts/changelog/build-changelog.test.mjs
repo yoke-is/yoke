@@ -174,9 +174,9 @@ describe("sync", () => {
 
 // Each case starts node processes, up to six, which can pass 5 s on a busy machine.
 describe("callCli", { timeout: 30_000 }, () => {
-  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments and the auth variables it was given;
-  // "fail" exits 1 saying why; "is_error" reports an error the way --output-format json does; "flaky"
-  // fails until its count file reaches 2.
+  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, the auth variables it was given and
+  // its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
+  // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers.
   const fake = () => {
     const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
     const bin = join(dir, "claude");
@@ -188,8 +188,10 @@ for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API"
 const count = ${JSON.stringify(join(dir, "count"))};
 const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
 fs.writeFileSync(count, String(n + 1));
-if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 401 OAuth access token is invalid"); process.exit(1); }
-if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "Claude AI usage limit reached" })); process.exit(0); }
+if (mode === "auth") { process.stdout.write(JSON.stringify({ is_error: true, result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1); }
+if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 529 Overloaded"); process.exit(1); }
+if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
+if (mode === "garbled") { process.stdout.write("not json"); process.exit(0); }
 process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
 `);
     chmodSync(bin, 0o755);
@@ -227,8 +229,17 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     expect(waits).toEqual([15000, 30000]);
   });
   it("gives up after 3 tries, saying what the CLI said", async () => {
-    await withEnv({ FAKE_MODE: "fail", CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: noWait })).rejects.toThrow("claude: exit 1: API Error: 401 OAuth access token is invalid"));
-    await withEnv({ FAKE_MODE: "is_error", CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: noWait })).rejects.toThrow("claude: Claude AI usage limit reached"));
+    for (const [mode, said] of [["fail", "claude: exit 1: API Error: 529 Overloaded"], ["is_error", "claude: API Error: 500 Internal server error"], ["garbled", "claude: output isn't JSON: not json"]]) {
+      const waits = [];
+      await withEnv({ FAKE_MODE: mode, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(said));
+      expect(waits, mode).toEqual([15000, 30000]);
+    }
+  });
+  it("doesn't retry a rejected token, and quotes the CLI's reason", async () => {
+    const waits = [];
+    await withEnv({ FAKE_MODE: "auth", CLAUDE_BIN: fake() }, () =>
+      expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow("claude: exit 1: Failed to authenticate. API Error: 401 OAuth access token is invalid."));
+    expect(waits).toEqual([]);
   });
 });
 
