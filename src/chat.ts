@@ -92,6 +92,7 @@ export async function loadThreads(projects: Project[]) {
       .map(async (p) => {
         try {
           const events = await call<ChatEvent[]>("chat_history", { id: p.id });
+          baseline(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
         } catch (e) {
@@ -218,11 +219,16 @@ async function sendTo(p: Project, to: string, text: string, context?: string): P
  *  older snapshot can roll back. */
 const roomCounted = new Map<string, Set<string>>();
 
-/** Tell `onRoomConversation` of each marked answer new in `events`. The first look at a thread
- *  takes what it already shows (or, unloaded, this snapshot) as history, never counted. */
+/** Take a backend snapshot as a thread's history, if none was taken yet. */
+function baseline(id: string, events: ChatEvent[]) {
+  if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, chat.viewer));
+}
+
+/** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
+ *  snapshot is history, never counted: what it shows before then may be only local lines. */
 function countRoomConversations(id: string, events: ChatEvent[]) {
-  let seen = roomCounted.get(id);
-  if (!seen) roomCounted.set(id, (seen = roomConversationKeys(chat.threads.get(id) ?? events, chat.viewer)));
+  const seen = roomCounted.get(id);
+  if (!seen) return baseline(id, events);
   for (const key of roomConversationKeys(events, chat.viewer)) {
     if (seen.has(key)) continue;
     seen.add(key);

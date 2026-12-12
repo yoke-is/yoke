@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), state: { projects: [], role: "host", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), state: { projects: [], role: "host", mode: { kind: "view" }, view: "chat" } }));
+vi.mock("./app", () => app);
 
 describe("replaceThread", () => {
   it("counts a marked answer that arrives by a room or guest refresh once, not again on the next", async () => {
@@ -21,16 +22,32 @@ describe("replaceThread", () => {
     expect(counted).toEqual(["p"]);
   });
 
-  it("counts a new answer on the first look at a thread already shown, but not the shown ones", async () => {
-    const { chat, replaceThread } = await import("./chat");
+  it("counts a new answer after the thread's history loaded, but not the loaded ones", async () => {
+    const { chat, loadThreads, replaceThread } = await import("./chat");
     const { ROOM_MARKER } = await import("./thread");
     const counted: string[] = [];
     chat.onRoomConversation = (id) => void counted.push(id);
     const sent = { type: "sent" as const, id: "m1", at: 1, text: "hm", to: "r", label: "Concierge" };
     const answer = (file: string) => ({ type: "reply" as const, id: "m1", at: 2, file, seq: null, is_final: true, text: `${ROOM_MARKER}\nRoom talk.` });
-    chat.threads.set("r", [sent, answer("old.md")]);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "chat_history" ? [sent, answer("old.md")] : Promise.reject(new Error(cmd))));
+    await loadThreads([{ id: "r" } as never]);
+    app.call.mockReset();
     replaceThread("r", [sent, answer("old.md"), answer("new.md")]);
     expect(counted).toEqual(["r"]);
+  });
+
+  it("takes the first snapshot as history even when the thread already shows a local line", async () => {
+    const { chat, replaceThread } = await import("./chat");
+    const { ROOM_MARKER } = await import("./thread");
+    const counted: string[] = [];
+    chat.onRoomConversation = (id) => void counted.push(id);
+    const sent = { type: "sent" as const, id: "m9", at: 9, text: "hm", to: "s", label: "Concierge" };
+    const old = (file: string) => ({ type: "reply" as const, id: "m1", at: 2, file, seq: null, is_final: true, text: `${ROOM_MARKER}\nOld.` });
+    // Sent before the thread's history came in: the only line shown.
+    chat.threads.set("s", [sent]);
+    const asked = { ...sent, id: "m1", at: 1 };
+    replaceThread("s", [asked, old("a.md"), old("b.md"), sent]);
+    expect(counted).toEqual([]);
   });
 
   it("takes a thread's first snapshot as history", async () => {
