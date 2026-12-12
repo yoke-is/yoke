@@ -7,7 +7,8 @@ import type { Turn } from "./thread";
 export const HELP = "Help";
 export const GREETING = "How can I help?";
 const LEADING = /^\s*@help(?![\w.-])/i;
-const BLOCK = /<!--\s*yoke:ticket\s*\n([\s\S]*?)-->\s*$/;
+// The block, wherever it is in the reply and even never closed, so its text never shows.
+const BLOCK = /<!--\s*yoke:ticket\b([\s\S]*?)(?:-->|$(?![\s\S]))/g;
 
 export interface Ticket {
   subject: string;
@@ -20,9 +21,9 @@ export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(
 /** A turn Help answers: the greeting exchange, or a message to the Concierge that starts with "@help". */
 export const isHelpTurn = (t: Turn) => t.bot === "help" || (!t.bot && LEADING.test(t.text));
 
-/** The ticket block a reply ends with, if it ends with a usable one. */
+/** The reply's last ticket block, if it is a usable one. */
 export function ticketIn(text: string): Ticket | null {
-  const block = BLOCK.exec(text)?.[1];
+  const block = [...text.matchAll(BLOCK)].at(-1)?.[1];
   if (!block) return null;
   const field = (name: string) => new RegExp(`^\\s*${name}:[ \\t]*([\\s\\S]*?)(?=^\\s*\\w+:|$(?![\\s\\S]))`, "mi").exec(block)?.[1].trim() ?? "";
   const subject = field("subject").split("\n")[0].slice(0, 200);
@@ -31,7 +32,7 @@ export function ticketIn(text: string): Ticket | null {
 }
 
 /** The reply as shown: without its ticket block. */
-export const withoutTicket = (text: string) => text.replace(BLOCK, "").trimEnd();
+export const withoutTicket = (text: string) => text.replace(BLOCK, "").replace(/\n{3,}/g, "\n\n").trim();
 
 /** The reply in `t` whose ticket waits for the user: none once Help has answered after it (filed, or not now). */
 export function pendingTicket(t: Turn): Ticket | null {
