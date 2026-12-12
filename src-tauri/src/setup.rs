@@ -264,7 +264,10 @@ pub fn ensure_beads(b: &KitchenBridge, p: &Project) {
 /// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
 pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     // Kitchens that can't be listed yet (none started on this Mac) count as none running.
-    let running = b.list_kitchens(LOCAL).unwrap_or_default();
+    let running = b.list_kitchens(LOCAL).unwrap_or_else(|e| {
+        eprintln!("yoke: listing kitchens before starting one in {folder}: {e}");
+        Vec::new()
+    });
     if let Some(k) = kitchen_in(&running, folder, true) {
         return Ok(k);
     }
