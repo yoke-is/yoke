@@ -43,9 +43,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in Yoke's data folder.
+    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in the
+    /// installed app's data folder (a dev build shares this public config).
     pub fn load() -> Result<Config, AuthError> {
-        let file = crate::store::Store::default_dir().join("clerk.json");
+        let file = crate::store::Store::app_dir().join("clerk.json");
         Config::from_sources(|k| std::env::var(k).ok(), &file)
     }
 
@@ -508,13 +509,23 @@ fn await_callback(l: &TcpListener, state: &str, deadline: Instant) -> Result<Str
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// A dev build keeps its own refresh token, so signing in or out there never
+/// replaces or deletes the installed app's.
+fn keychain_service(dev: bool) -> &'static str {
+    if dev {
+        "is.yoke.app.dev.clerk"
+    } else {
+        "is.yoke.app.clerk"
+    }
+}
+
 fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
     let mut guard = AUTH.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(Auth::new(
             Config::load()?,
             Box::new(Keychain {
-                service: "is.yoke.app.clerk".into(),
+                service: keychain_service(tauri::is_dev()).into(),
             }),
         ));
     }
@@ -839,6 +850,12 @@ mod tests {
             })
         };
         assert!(Config::from_sources(plain, &file).is_err());
+    }
+
+    #[test]
+    fn a_dev_build_keeps_its_own_refresh_token() {
+        assert_eq!(keychain_service(false), "is.yoke.app.clerk");
+        assert_ne!(keychain_service(true), keychain_service(false));
     }
 
     /// Writes, reads and deletes a throwaway item in the login Keychain.
