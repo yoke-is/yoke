@@ -82,9 +82,13 @@ function row(p: Project, a: AgentState): HTMLElement {
 const RING_R = 10.25;
 const RING_C = 2 * Math.PI * RING_R;
 
+/** Below this share the arc stops shrinking, so the last stretch stays visible until zero. */
+const RING_FLOOR = 0.08;
+
 /** A thin gray arc for the share of the delay left, from the top clockwise; none at zero. */
 export function countdownRing(share: number): HTMLElement {
-  const f = Math.min(1, Math.max(0, share));
+  const left = Math.min(1, Math.max(0, share));
+  const f = left && Math.max(left, RING_FLOOR);
   const ring = h("span", { class: "ring", "aria-hidden": "true" });
   // Only numbers computed here go into the markup.
   ring.innerHTML = f
