@@ -75,8 +75,9 @@ the sealed body.
 ## WebSocket `GET /api/rooms/<room>/ws`
 
 1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,
-   plus `"device":"remote"` from the room creator's phone (anything else, or nothing,
-   is the host's app; a guest's `device` is ignored).
+   plus `"device":"remote"` from the room creator's phone. The host's app sends
+   `"device":"host"` or no `device`; any other value closes the creator's socket
+   with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
    not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
