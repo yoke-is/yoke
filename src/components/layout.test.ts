@@ -7,7 +7,10 @@ let chatList: unknown = { state: "ready", chats: [] };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
-  if (cmd === "rename_bot_alias") return void ((bots[a!.to] = bots[a!.from]), delete bots[a!.from]);
+  if (cmd === "rename_bot_alias") {
+    if (a!.to in bots) throw { kind: "invalid", message: `@${a!.to} is already taken` };
+    return void ((bots[a!.to] = bots[a!.from]), delete bots[a!.from]);
+  }
   if (cmd === "list_plow_chats") {
     if (chatList instanceof Error) throw { kind: "failed", message: chatList.message };
     return chatList;
@@ -221,6 +224,53 @@ describe("toolbar", () => {
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@codexCodex BotRemove"));
     expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "codex-bot", to: "codex" });
+  });
+
+  it("shows why a rename failed, and Escape in the field cancels the rename but keeps the dialog", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d, dialogOverlay } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    let field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "b";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect([...d.querySelectorAll("[role=status]")].at(-1)?.textContent).toBe("@b is already taken"));
+    expect(d.querySelector(".aliases")!.textContent).toBe("@aRemove@bRemove");
+
+    withText(d, "@a")!.click();
+    field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "half-typ";
+    esc(field);
+    expect(dialogOverlay()).toBe(d);
+    expect(d.querySelector("input.rename")).toBeNull();
+    field.dispatchEvent(new Event("blur"));
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
+  });
+
+  it("a rename field closed with the dialog saves nothing", async () => {
+    bots = { a: "cht_a" };
+    const { d, dialogOverlay } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    const field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "zzz";
+    d.dispatchEvent(new MouseEvent("click"));
+    expect(dialogOverlay()).toBeNull();
+    d.remove();
+    field.dispatchEvent(new Event("blur"));
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", expect.anything());
+  });
+
+  it("ignores a second pick while the first is saving", async () => {
+    chatList = { state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You"] }, { uid: "cht_2", name: "Grok", members: ["You"] }] };
+    const { d } = await openAddAgent();
+    const [one, two] = d.querySelectorAll<HTMLElement>(".chat-picks .pick");
+    one.click();
+    two.click();
+    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokGrokRemove"));
+    expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "grok", chat: "cht_1" }]]);
   });
 
   it.each([
