@@ -33,6 +33,13 @@ pub fn base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
 }
 
+/// Whether the relay answers at all, so room controls show only when they can work: any
+/// HTTP status counts; a name that doesn't resolve, a refused connection or a timeout doesn't.
+pub fn answers(base: &str) -> bool {
+    let probe = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
+    matches!(probe.get(base).call(), Ok(_) | Err(ureq::Error::Status(..)))
+}
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build()
 }
@@ -351,6 +358,21 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn answers_means_any_http_reply_and_nothing_else() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut tcp, _) = l.accept().unwrap();
+            let _ = std::io::Read::read(&mut tcp, &mut [0; 1024]);
+            std::io::Write::write_all(&mut tcp, b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").unwrap();
+        });
+        assert!(answers(&up), "a 404 is still an answer");
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(!answers(&format!("http://{closed}")), "nothing listening");
+        assert!(!answers("http://relay.invalid"), "a name that doesn't resolve");
+    }
 
     /// A relay stand-in on a local socket: checks the auth frame, then plays `frames`.
     fn serve(l: &TcpListener, expect_since: u64, frames: &[Frame], acks_wanted: usize) -> Vec<Frame> {
