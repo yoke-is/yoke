@@ -1,5 +1,6 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
-// the CLI last reported it. Yoke keeps folder paths only; the CLIs own every login.
+// the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
+// sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
 import type { Call } from "./settings";
 
 export interface Window {
@@ -17,7 +18,7 @@ export interface AccountView {
   logged_in: boolean;
   email: string | null;
   warning: string | null;
-  meter: { windows: Window[]; plan: string | null; as_of: number } | null;
+  meter: { windows: Window[]; plan: string | null; as_of: number; source: "kitchen" | "status line" | "codex log" } | null;
   tap: boolean;
   pending: boolean;
 }
@@ -40,8 +41,18 @@ export function windowLine(w: Window, nowSec: number): string {
 /** What to show in place of a meter. */
 export function meterHint(a: AccountView): string {
   if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
-  if (a.provider === "claude" && !a.tap) return "Turn on the meter to see this account's usage.";
-  return a.provider === "claude" ? "Usage shows after an agent on this account gets its first reply." : "Usage shows after a Codex session on this account.";
+  return a.provider === "claude" ? "Usage shows once an agent in kitchen on this account has replied." : "Usage shows after a Codex session on this account.";
+}
+
+/** Where a meter's reading came from, and how old it is. */
+export function meterSource(m: NonNullable<AccountView["meter"]>, nowSec: number): string {
+  if (m.source === "kitchen") return `Reported by your kitchen agents${m.plan ? ` · plan ${m.plan}` : ""}`;
+  return `As of ${span(nowSec - m.as_of)} ago${m.plan ? ` · plan ${m.plan}` : ""}`;
+}
+
+/** The settings file the opt-in status line goes in: the account's folder, else Claude's own. */
+function settingsPath(a: AccountView): string {
+  return `${a.dir || "~/.claude"}/settings.json`;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
@@ -67,7 +78,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
           const pct = w.resets_at <= nowSec ? 0 : Math.min(100, Math.max(0, w.used_percent));
           return h("div", { class: "meter" }, h("div", { class: "bar", role: "meter", "aria-valuenow": String(pct), "aria-label": `${a.label} ${w.name}` }, h("span", { style: `width:${pct}%` })), windowLine(w, nowSec));
         }),
-        h("p", { class: "muted" }, `As of ${span(nowSec - a.meter.as_of)} ago${a.meter.plan ? ` · plan ${a.meter.plan}` : ""}`),
+        h("p", { class: "muted" }, meterSource(a.meter, nowSec)),
       )
     : h("p", { class: "muted" }, meterHint(a));
   return h(
@@ -76,10 +87,13 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
+    a.provider === "claude" && a.logged_in && !a.tap
+      ? h("p", { class: "muted" }, `Agents in kitchen report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
+      : null,
     h(
       "div",
       { class: "row" },
-      a.provider === "claude" && a.logged_in && !a.tap ? btn("Turn on meter", () => act("account_meter_on", { id: a.id }, `Meter on for ${a.label}.`), "primary") : null,
+      a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside kitchen", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),

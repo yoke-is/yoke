@@ -20,6 +20,7 @@ pub mod rooms;
 pub mod seal;
 pub mod setup;
 pub mod store;
+pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -40,6 +41,12 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "chat_cancel",
+    // The terminal is the person's own shell on this Mac.
+    "terminal_open",
+    "terminal_write",
+    "terminal_resize",
+    "terminal_close",
     "add_project",
     "rename_project",
     "set_chief",
@@ -54,6 +61,7 @@ const HOST_ONLY: &[&str] = &[
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
+    "start_plow_chat",
     "set_plow_home",
     "set_tool_path",
     "bot_send",
@@ -562,6 +570,18 @@ async fn chat_record(
     .await
 }
 
+/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+#[tauri::command]
+async fn chat_cancel(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    message: String,
+) -> R<Vec<Event>> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
+}
+
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -710,6 +730,11 @@ async fn list_plow_chats(b: State<'_, Bridge>) -> R<bots::ChatList> {
 }
 
 #[tauri::command]
+async fn start_plow_chat(b: State<'_, Bridge>, handle: String, text: String) -> R<bots::Started> {
+    blocking(&b, move |b| Ok(bots::start_chat(b, &handle, &text)?)).await
+}
+
+#[tauri::command]
 async fn remove_bot_alias(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::remove_alias(b.store(), &alias)?)).await
 }
@@ -724,7 +749,7 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 
 #[tauri::command]
 async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store())?)).await
+    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -1061,6 +1086,8 @@ pub fn run() {
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
+    let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1069,6 +1096,7 @@ pub fn run() {
         .manage(rooms)
         .manage(guest)
         .manage(updater::Staged::default())
+        .manage(Arc::clone(&terminals))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
@@ -1116,6 +1144,7 @@ pub fn run() {
             chat_poll,
             chat_outbox,
             chat_record,
+            chat_cancel,
             beads_list,
             bead_show,
             bead_set_priority,
@@ -1127,6 +1156,7 @@ pub fn run() {
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
+            start_plow_chat,
             set_plow_home,
             set_tool_path,
             accounts_list,
@@ -1168,6 +1198,10 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
         ]);
     let modes = Arc::clone(&modes_of);
     builder
@@ -1184,6 +1218,12 @@ pub fn run() {
                 return voice_handler(invoke);
             }
             core_handler(invoke)
+        })
+        // A window's terminals end with it.
+        .on_window_event(move |w, e| {
+            if let tauri::WindowEvent::Destroyed = e {
+                closing.close_window(w.label());
+            }
         })
         .run(context)
         .expect("error while running Yoke");

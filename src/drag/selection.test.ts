@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe as group, expect, it, vi } from "vitest";
 import type { YokeContext } from "../context";
-import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, pressOnText, rectOf, selectionTag, startsAsk } from "./selection";
+import { contextBlock, describe, intersects, isDrag, mayStartDrag, parseContextBlock, pick, pressOnText, rectOf, selectionFor, selectionTag, startsAsk, textUnder } from "./selection";
 
 const bead: YokeContext = { kind: "bead", id: "yoke-7k2.6", title: "Scale the countdown", status: "open", column: "backlog", epic: "Voice composer", assignee: null };
 const add: YokeContext = { kind: "control", purpose: "Add a project to Yoke" };
@@ -141,5 +141,32 @@ group("text keeps its own selection", () => {
     expect(pressOnText(label, 10, 10)).toBe(false);
     rects.mockRestore();
     delete (document as { caretRangeFromPoint?: unknown }).caretRangeFromPoint;
+  });
+});
+
+group("a box over nothing described", () => {
+  const sel = { left: 100, top: 100, right: 200, bottom: 150 };
+  const run = (text: string, left: number, top: number) => ({ text, rects: [{ left, top, right: left + 60, bottom: top + 16 }] });
+  it("falls back to the visible text under the box, in order and clipped", () => {
+    const text = textUnder([run("Deploy  the\nrelay", 110, 110), run("off to the side", 400, 110), run("then restart", 120, 130)], sel);
+    expect(text).toBe("Deploy the relay then restart");
+    expect(textUnder([run("x".repeat(900), 110, 110)], sel).length).toBeLessThanOrEqual(400);
+    expect(selectionFor([], text)).toEqual([{ kind: "region", text }]);
+    expect(describe({ kind: "region", text })).toBe("“Deploy the relay then restart”");
+  });
+  it("keeps described elements over the text, and is empty when there is neither", () => {
+    expect(selectionFor([bead], "some text")).toEqual([bead]);
+    expect(selectionFor([], textUnder([run("   ", 110, 110), run("far away", 400, 400)], sel))).toEqual([]);
+  });
+});
+
+group("the prompt rail", () => {
+  it("is its own gesture: a drag on it scrubs, even with ⌥ held", () => {
+    const rail = document.createElement("div");
+    rail.className = "rail";
+    const tick = document.createElement("i");
+    rail.append(tick);
+    expect(startsAsk(rail, false)).toBe(false);
+    expect(startsAsk(tick, true)).toBe(false);
   });
 });

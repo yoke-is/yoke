@@ -12,11 +12,11 @@ use yoke_lib::{accounts, agents};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let bridge = KitchenBridge::open(Store::new(Store::app_dir()));
     if args == ["accounts"] {
-        let v = accounts::list(&Store::new(Store::app_dir())).unwrap_or_else(|e| fail(&e));
+        let v = accounts::list(bridge.store(), &bridge.cook_usage()).unwrap_or_else(|e| fail(&e));
         return println!("{}", serde_json::to_string_pretty(&v).unwrap());
     }
-    let bridge = KitchenBridge::open(Store::new(Store::app_dir()));
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));
     let project = |name: &str| {
         projects

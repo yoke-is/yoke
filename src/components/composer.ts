@@ -13,6 +13,7 @@ import { completions, cookMentionables, mentionables, mentionAt } from "../threa
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
+import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -45,6 +46,7 @@ interface Built {
   note: HTMLElement;
   vc: VoiceComposer;
   text: HTMLTextAreaElement;
+  terminal: HTMLButtonElement;
 }
 
 let built: Built | null = null;
@@ -57,6 +59,7 @@ export function composer(p: Project): HTMLElement {
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
+  syncTerminalIcon(built.terminal, p);
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -144,7 +147,10 @@ function setDraft(b: Built, text: string) {
 }
 
 function build(): Built {
+  // The project shown, not `current`: the drawer belongs to the chat on screen.
+  const terminal = terminalIcon(() => shown);
   const vc = createVoiceComposer({
+    tools: [terminal],
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -240,6 +246,6 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text, terminal };
   return b;
 }
