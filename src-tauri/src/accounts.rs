@@ -261,7 +261,8 @@ fn first_tap_command(dir: &Path) -> String {
 }
 
 /// Replace exactly that first tap with the current one, once. Any other status line, and a
-/// `settings.json` that is a symlink, are left alone. Best effort.
+/// `settings.json` that is a symlink, are left alone. `dir` comes from the same account record
+/// the first tap was written from, so its spelling matches. Best effort.
 fn refresh_tap(dir: &Path) {
     let path = dir.join("settings.json");
     if path
@@ -661,6 +662,20 @@ mod tests {
             Value::from(custom),
             "a status line that reads the file is kept"
         );
+
+        let real = dir.join("dotfiles-settings.json");
+        let first = serde_json::json!({"statusLine": {"command": first_tap_command(dir)}});
+        std::fs::write(&real, first.to_string()).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(&real, &settings).unwrap();
+        list(&s).unwrap();
+        assert!(settings
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), first.to_string());
+        std::fs::remove_file(&settings).unwrap();
 
         std::fs::write(
             &settings,
