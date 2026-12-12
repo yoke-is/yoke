@@ -74,6 +74,25 @@ describe("resizable panes", () => {
     (await import("./panes")).loadPanes();
     expect(root.getPropertyValue("--side-w")).toBe("284px");
   });
+
+  it("ends a drag on pointercancel or when the window loses focus, and ignores other buttons", async () => {
+    const { loadPanes, paneHandle } = await import("./panes");
+    loadPanes();
+    const root = document.documentElement.style;
+    const side = () => root.getPropertyValue("--side-w");
+    const start = side();
+    const handle = paneHandle("side");
+    handle.dispatchEvent(new PointerEvent("pointerdown", { button: 2, clientX: 200, cancelable: true }));
+    window.dispatchEvent(new PointerEvent("pointermove", { clientX: 260 }));
+    expect([side(), document.body.classList.contains("resizing")]).toEqual([start, false]);
+    for (const end of [new PointerEvent("pointercancel"), new FocusEvent("blur")]) {
+      handle.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 200, cancelable: true }));
+      window.dispatchEvent(end);
+      expect(document.body.classList.contains("resizing")).toBe(false);
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: 260 }));
+      expect(side()).toBe(start);
+    }
+  });
 });
 
 describe("resizing and drag-to-chat", () => {
