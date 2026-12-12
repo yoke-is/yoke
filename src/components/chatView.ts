@@ -114,7 +114,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
-  if (!help && notFiled(t, chat.beadIds.get(t.to) ?? [])) {
+  // Only the viewer's own asks, and only once the project's bead ids have loaded.
+  const ids = chat.beadIds.get(t.to);
+  if (!help && mine && ids && notFiled(t, ids)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
