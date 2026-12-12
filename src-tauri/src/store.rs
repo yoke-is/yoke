@@ -500,7 +500,11 @@ mod tests {
         let again = Store::new(d.path().join("s"));
         assert_eq!(again.actions().unwrap(), std::slice::from_ref(&a));
         assert!(again.mark_undone("A1").unwrap().undone);
-        assert!(again.mark_undone("A1").is_err(), "a second undo is refused");
+        assert_eq!(
+            again.mark_undone("A1").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "a second undo is refused, as team::undo expects"
+        );
         again.reopen("A1").unwrap();
         assert!(!store.actions().unwrap()[0].undone);
         assert_eq!(

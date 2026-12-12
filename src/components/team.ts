@@ -29,6 +29,8 @@ async function checkOffer(id: string) {
     answer = await call<boolean>("team_offer", { id });
   } catch {
     setTimeout(() => {
+      // Only if no later check has started since.
+      if (generation.get(id) !== gen) return;
       asked.delete(id);
       render();
     }, RETRY_MS);
@@ -44,8 +46,10 @@ function recheckWhenProjectsChange() {
   if (key === checkedFor) return;
   checkedFor = key;
   asked.clear();
-  // Until each is checked again, nothing is offered on an answer that may be stale.
+  // Until each is checked again, nothing is offered on an answer that may be stale,
+  // and checks still on their way are dropped.
   offers.clear();
+  for (const [id, gen] of generation) generation.set(id, gen + 1);
 }
 
 /** Show the latest undoable action on `id` (after Yoke added it, say). */

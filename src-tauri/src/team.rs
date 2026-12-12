@@ -104,6 +104,8 @@ pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         if let Err(e) = b.store().modify_project(id, |x| {
             if x.kitchen == after_ref {
                 x.kitchen = p.kitchen.clone();
+            } else {
+                eprintln!("yoke: left {} as is: it changed during the move", p.name);
             }
         }) {
             eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
@@ -294,10 +296,10 @@ mod tests {
         assert!(undone.undone);
         assert_eq!(store.get_project("drodio").unwrap().kitchen.name, "yoke");
         assert_eq!(last_undoable(&rig.bridge, "drodio").unwrap(), None);
-        assert!(matches!(
-            undo(&rig.bridge, &a.id),
-            Err(BridgeError::Invalid(_))
-        ));
+        let again = undo(&rig.bridge, &a.id).unwrap_err().to_string();
+        assert!(again.contains("already undone"), "{again}");
+        let unknown = undo(&rig.bridge, "nope").unwrap_err().to_string();
+        assert!(!unknown.contains("already undone"), "{unknown}");
     }
 
     #[test]
