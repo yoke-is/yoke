@@ -228,3 +228,10 @@ button.link { text-decoration: underline; font-weight: 500; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
+.version-row .help-link { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.help-name { display: inline-flex; align-items: center; gap: 4px; }
+.help-card { max-width: 520px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.help-card h3 { margin: 0 0 6px; font-size: 13px; }
+.help-card p { margin: 0 0 8px; }
+.help-card .summary { white-space: pre-wrap; color: var(--muted); }
+.help-card .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

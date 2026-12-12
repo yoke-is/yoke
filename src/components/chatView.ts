@@ -9,6 +9,8 @@ import { retireText } from "../autoRetire";
 import { elapsed, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
+import { helpCard, helpName } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -23,7 +25,7 @@ const scrollers = new Map<string, { el: HTMLElement; top: number; atBottom: bool
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
-  const known = [...mentionables(state.projects), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` }))];
+  const known = [...mentionables(state.projects), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
@@ -69,7 +71,8 @@ function time(at: number): string {
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const target = state.projects.find((x) => x.id === t.to);
-  const elsewhere = t.to !== p.id;
+  // Help's greeting is a bot line with no project, but it answers here.
+  const elsewhere = t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, chat.viewer);
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
@@ -88,22 +91,25 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
   f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
-  const name = t.bot || !target ? t.label : conciergeName(target);
+  const help = isHelpTurn(t);
+  const name = help ? HELP : t.bot || !target ? t.label : conciergeName(target);
   for (const r of t.replies) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
     }
     const who = r.from || name;
-    const where = `${t.bot ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    const where = `${t.bot && !help ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
-      h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
-      ...paragraphs(p, stripRoomMarker(r.text)),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
+      ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: stripRoomMarker(r.text) }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));
   }
+  const ticket = pendingTicket(t);
+  if (ticket) f.append(helpCard(p, t, ticket));
   if (t.bot) {
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;

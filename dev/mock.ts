@@ -101,10 +101,13 @@ function due(id: string): ChatEvent[] {
     const age = Date.now() - e.at;
     const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
     if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
-    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
+    if (age > 5000 && !has(`${e.id}.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: /^\s*@help\b/i.test(e.text) ? MOCK_HELP : `${e.label} here. You said: “${e.text}”\n\n${e.context ? mockAbout(e.context) : "Second paragraph."}` });
   }
   return thread(id);
 }
+
+// Help's answer, as a Concierge on the Help preamble writes it: an answer, then a ticket block.
+const MOCK_HELP = "The docs say a project shows **offline** when Yoke can't run `kitchen status` there. Yours answers from the terminal, so this looks like a Yoke bug, worth a ticket.\n\n<!-- yoke:ticket\nsubject: Project shows offline while its kitchen runs\nsummary: Since 0.1.3 the Yoke project shows offline in the sidebar, while kitchen status in the project folder answers normally. Restarting Yoke didn't help.\n-->";
 
 // A canned answer to a drag-to-chat message, built from its context block the
 // way a sous would read it: one JSON element per line.
