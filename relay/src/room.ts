@@ -105,7 +105,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
-  async init(org: string, owner: string, person: Person, kind: RoomKind = "project", room = ""): Promise<boolean> {
+  async init(org: string, owner: string, person: Person, kind: RoomKind, room: string): Promise<boolean> {
     if (this.meta("owner")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -444,9 +444,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Alerts every registered device to the `notify` frame at `seq`, and forgets the ones APNs says are gone. */
   private async push(seq: number) {
-    const devices = this.sql.exec<Device>("SELECT id, token, env FROM devices").toArray();
-    const room = this.meta("room") ?? "";
-    for (const id of await pushAll(this.env, devices, room, seq)) this.sql.exec("DELETE FROM devices WHERE id = ?", id);
+    try {
+      const devices = this.sql.exec<Device>("SELECT id, token, env FROM devices").toArray();
+      for (const id of await pushAll(this.env, devices, this.meta("room")!, seq)) {
+        this.sql.exec("DELETE FROM devices WHERE id = ?", id);
+      }
+    } catch (e) {
+      // A bad APNS_KEY, say. The frame is already stored; only the alert is lost.
+      console.error(`apns: push failed: ${e instanceof Error ? e.name : "error"}`);
+    }
   }
 
   /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
