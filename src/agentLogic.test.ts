@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, unknownTickets, workingLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -274,5 +274,59 @@ describe("cooksOf", () => {
     expect(cooksOf(st, { "codex-1": "Builder" })).toEqual([{ name: "codex-1", label: "Builder" }, { name: "app", label: "app" }]);
     expect(cooksOf("loading", undefined)).toEqual([]);
     expect(cooksOf({ kind: "unreachable", message: "x" }, undefined)).toEqual([]);
+  });
+});
+
+describe("an agent's task bead", () => {
+  const known = new Set(["yoke-131", "yoke-131.2", "yoke-9rp"]);
+
+  it("reads a known bead id at the very start of the ticket, and nothing else", () => {
+    expect(leadingBead("yoke-131: Read the brief first.", known)).toBe("yoke-131");
+    expect(leadingBead("  yoke-131.2 — the preview", known)).toBe("yoke-131.2");
+    // Later in the text, unknown, a longer id that merely starts with a known one, or a hyphenated word.
+    expect(leadingBead("Next: yoke-131, now P1.", known)).toBeNull();
+    expect(leadingBead("yoke-zzz: something", known)).toBeNull();
+    expect(leadingBead("yoke-131.25: something", known)).toBeNull();
+    expect(leadingBead("yoke-131x: something", known)).toBeNull();
+    expect(leadingBead("Re-review the fix", new Set(["Re-review"]))).toBe("Re-review");
+    expect(leadingBead(undefined, known)).toBeNull();
+    // Sentence punctuation after the id.
+    expect(leadingBead("yoke-131. Build the panel", known)).toBe("yoke-131");
+    expect(leadingBead("yoke-131.2.", known)).toBe("yoke-131.2");
+    // A file name or dotted word isn't an id.
+    expect(leadingBead("yoke-131.md has the plan", known)).toBeNull();
+    expect(leadingBead("yoke-131.foo", known)).toBeNull();
+    for (const t of ["yoke-131)", "yoke-131.)", "yoke-131...", 'yoke-131."']) expect(leadingBead(t, known)).toBe("yoke-131");
+  });
+
+  it("takes the ticket's bead first, else the in-progress bead claimed under the agent's name", () => {
+    const claims = new Map([["panel", "yoke-9rp"]]);
+    const tickets = { t1: "yoke-131: build it", t2: "Answers: (1) yes" };
+    expect(taskBead({ name: "panel", active: "t1" }, tickets, known, claims)).toBe("yoke-131");
+    expect(taskBead({ name: "panel", active: "t2" }, tickets, known, claims)).toBe("yoke-9rp");
+    expect(taskBead({ name: "panel", active: null }, tickets, known, claims)).toBe("yoke-9rp");
+    expect(taskBead({ name: "other", active: "t2" }, tickets, known, claims)).toBeNull();
+    // The brief hasn't named the ticket yet.
+    expect(taskBead({ name: "other", active: "t9" }, tickets, known, undefined)).toBeNull();
+  });
+
+  it("maps each assignee to the in-progress bead they updated last", () => {
+    const b = (id: string, status: string, assignee: string | null, updated_at: string | null) => ({ id, status, assignee, updated_at });
+    const claims = claimsOf([
+      b("a-1", "in_progress", "panel", "2026-12-12T10:00:00Z"),
+      b("a-2", "in_progress", "panel", "2026-12-12T11:00:00Z"),
+      b("a-3", "closed", "panel", "2026-12-12T12:00:00Z"),
+      b("a-4", "open", "ops", "2026-12-12T12:00:00Z"),
+      b("a-5", "in_progress", null, "2026-12-12T12:00:00Z"),
+      b("a-6", "in_progress", "ops", null),
+      // Later as text, earlier in time (09:00Z); and a tie, which goes to the lower id.
+      b("a-7", "in_progress", "rev", "2026-12-12T12:00:00.5+03:00"),
+      b("a-8", "in_progress", "rev", "2026-12-12T10:30:00Z"),
+      b("a-10", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-09", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-11", "in_progress", "odd", "not a time"),
+      b("a-12", "in_progress", "odd", "2026-01-01T00:00:00Z"),
+    ]);
+    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
   });
 });

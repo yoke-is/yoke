@@ -3,6 +3,7 @@
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
 import { columnOf, lightCounts, type Bead, type Column } from "./boardLogic";
+import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -25,6 +26,8 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's in-progress beads by assignee, for an agent's task pill. */
+  beadClaims: new Map<string, Map<string, string>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
@@ -67,6 +70,7 @@ export function ensureBeadIds(projectId: string) {
 }
 
 const loadingBeads = new Set<string>();
+
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
@@ -88,16 +92,23 @@ export async function loadBeadIds(projectId: string) {
 }
 
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
- *  (which ids are beads, their columns, the counts its status light reads). */
+ *  (which ids are beads, their columns, the counts its status light reads, who has which in progress). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
   const old = chat.beadColumns.get(projectId);
+  const claims = claimsOf(beads);
+  const oldClaims = chat.beadClaims.get(projectId);
   const same =
-    !lightFactsChange(projectId, counts) && old?.size === columns.size && [...columns].every(([id, c]) => old.get(id) === c);
+    !lightFactsChange(projectId, counts) &&
+    old?.size === columns.size &&
+    [...columns].every(([id, c]) => old.get(id) === c) &&
+    oldClaims?.size === claims.size &&
+    [...claims].every(([who, id]) => oldClaims.get(who) === id);
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
+  chat.beadClaims.set(projectId, claims);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);

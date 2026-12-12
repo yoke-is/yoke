@@ -1,6 +1,7 @@
 // Pure logic for agent rows, the live view and the sidebar status light.
 // No DOM, no Tauri.
 
+import type { Bead } from "./boardLogic";
 import type { AgentState, Project } from "./logic";
 
 /** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
@@ -112,6 +113,40 @@ export function workingLine(a: AgentState, tickets: Record<string, string> | und
   if (a.state !== "busy") return "";
   if (!a.active) return "Working";
   return `Working on ${tickets?.[a.active] || a.active}`;
+}
+
+/** A bead id the board knows, at the very start of a ticket ("yoke-131: …"); null otherwise. */
+export function leadingBead(text: string | undefined, known: ReadonlySet<string>): string | null {
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*)(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])/.exec(text ?? "");
+  return m && known.has(m[1]) ? m[1] : null;
+}
+
+/**
+ * The bead an agent is on: the one its active ticket starts with, else the
+ * in-progress bead assigned to it by name (`claims`: assignee → bead id).
+ */
+export function taskBead(
+  a: Pick<AgentState, "name" | "active">,
+  tickets: Record<string, string> | undefined,
+  known: ReadonlySet<string>,
+  claims: ReadonlyMap<string, string> | undefined,
+): string | null {
+  return (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+}
+
+/** Assignee → the in-progress bead they touched last. */
+export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updated_at">[]): Map<string, string> {
+  const last = new Map<string, { id: string; at: number }>();
+  for (const b of beads) {
+    if (b.status !== "in_progress" || !b.assignee) continue;
+    const parsed = Date.parse(b.updated_at ?? "");
+    const at = Number.isNaN(parsed) ? -Infinity : parsed;
+    const seen = last.get(b.assignee);
+    // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
+    // a missing or unreadable time counts as oldest.
+    if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
+  }
+  return new Map([...last].map(([who, b]) => [who, b.id]));
 }
 
 /** Busy agents' ticket ids that have no summary yet. */
