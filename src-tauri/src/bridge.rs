@@ -623,7 +623,7 @@ impl KitchenBridge {
         Ok(())
     }
 
-    fn run_script(&self, host: &str, script: &str) -> Result<Output> {
+    pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
             return exec::run(Spec {

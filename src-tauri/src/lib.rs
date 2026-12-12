@@ -64,6 +64,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "agent_press",
     "agent_retire",
+    "agent_hire",
     "agent_paste_image",
     "room_view",
     "room_create",
@@ -918,6 +919,27 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
     .await
 }
 
+/// Add agent: start a new cook in the project's kitchen.
+#[tauri::command]
+async fn agent_hire(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    folder: String,
+    backend: String,
+) -> R<agents::Hire> {
+    blocking(&b, move |b| {
+        Ok(agents::hire(
+            b,
+            &b.store().get_project(&id)?,
+            &name,
+            &folder,
+            &backend,
+        )?)
+    })
+    .await
+}
+
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
 #[tauri::command]
 async fn agent_paste_image(
@@ -1099,6 +1121,7 @@ pub fn run() {
             agent_type,
             agent_press,
             agent_retire,
+            agent_hire,
             agent_paste_image,
             room_view,
             room_create,

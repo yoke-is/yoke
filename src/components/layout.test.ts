@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
+let hired: unknown = { state: "hired" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
@@ -16,6 +17,10 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return chatList;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "agent_hire") {
+    if (hired instanceof Error) throw { kind: "failed", message: hired.message };
+    return hired;
+  }
   return null;
 });
 const app = {
@@ -35,6 +40,7 @@ vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
 vi.mock("./versionLabel", () => ({ versionLabel: () => null }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
 const drawn = async (el: Element | null | undefined, name: string) => {
   const lucide = await import("lucide");
@@ -52,6 +58,8 @@ beforeEach(() => {
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
   chatList = { state: "ready", chats: [] };
+  hired = { state: "hired" };
+  app.state.status = new Map();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
   document.body.replaceChildren();
@@ -180,14 +188,104 @@ describe("toolbar", () => {
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
   });
 
-  const openAddAgent = async () => {
+  /** Add agent, with Advanced's chat picker open unless `chats` is false. */
+  const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
     withText(bar, "Add agent")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    if (chats) d.querySelector<HTMLElement>(".type-tile.plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
+
+  it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
+    const { d } = await openAddAgent(false);
+    const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
+    expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
+    ]);
+    expect(tiles.slice(3).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
+    expect(d.querySelector("svg, img")).toBeNull();
+    const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
+    expect(advanced.open).toBe(false);
+    expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
+    expect(advanced.textContent).toContain("Connect an existing chat");
+    expect(advanced.querySelector(".bots")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("list_plow_chats");
+    // Opened by hand: the summary's toggle builds the picker, once.
+    advanced.open = true;
+    advanced.dispatchEvent(new Event("toggle"));
+    expect(advanced.querySelector(".bots")).not.toBeNull();
+    tiles[2].click();
+    advanced.dispatchEvent(new Event("toggle"));
+    expect(advanced.open).toBe(true);
+    expect(advanced.querySelectorAll(".bots").length).toBe(1);
+    expect(call.mock.calls.filter(([c]) => c === "list_plow_chats").length).toBe(1);
+    expect(d.querySelector("form.hire")).toBeNull();
+  });
+
+  it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "codex-1", role: "eng", state: "idle", active: null }] }]]);
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "CxCodexWorks in this project")!.click();
+    (byLabel(d, "Working folder") as HTMLInputElement).value = "/typed";
+    withText(d, "CxCodexWorks in this project")!.click();
+    expect((byLabel(d, "Working folder") as HTMLInputElement).value).toBe("/typed");
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "CxCodexWorks in this project")!.click();
+    const name = byLabel(d, "Name") as HTMLInputElement;
+    const folder = byLabel(d, "Working folder") as HTMLInputElement;
+    expect([name.value, folder.value]).toEqual(["codex-2", "/y"]);
+    withText(d, "Choose…")!.click();
+    await vi.waitFor(() => expect(folder.value).toBe("/Users/me/picked"));
+    const add = withText(d, "Add")!;
+    expect(add.className).toBe("btn primary amber");
+    add.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2. It's starting up and shows under Agents when it's ready."));
+    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex" });
+    expect(app.refreshProject).toHaveBeenCalledWith("p");
+    expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:codex-2");
+    expect(name.value).toBe("codex-3");
+  });
+
+  it("says what to fix, with the command to run, when the agent can't be added", async () => {
+    hired = { state: "problem", message: "Codex isn't signed in on this Mac. Sign in in Terminal, then click Add again.", command: "codex login" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "CxCodexWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status code")?.textContent).toBe("codex login"));
+    expect(d.querySelector(".hire-status")!.textContent).toContain("isn't signed in on this Mac");
+    hired = new Error("kitchen hire on local: no running kitchen");
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("kitchen hire on local: no running kitchen"));
+    (byLabel(d, "Name") as HTMLInputElement).value = "two words";
+    const calls = call.mock.calls.filter(([c]) => c === "agent_hire").length;
+    withText(d, "Add")!.click();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toBe("A name is letters, digits, - or _, with no spaces.");
+    expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(calls);
+  });
+
+  it("starts Claude agents without a folder picker on another Mac", async () => {
+    const remote = { ...p, kitchen: { host: "imac", name: "yoke" } };
+    const { dialogOverlay, openDialog } = await import("./dialogs");
+    app.selectedProject = () => remote;
+    try {
+      openDialog("bots", "p");
+      const d = dialogOverlay()!;
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      expect(withText(d, "Choose…")).toBeUndefined();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+    } finally {
+      app.selectedProject = () => p;
+    }
+  });
 
   it("adds an agent by picking one of the Plow chats, with no chat ID to copy", async () => {
     bots = { grok: "cht_g" };
@@ -200,7 +298,7 @@ describe("toolbar", () => {
     };
     const { d } = await openAddAgent();
     expect(call).toHaveBeenCalledWith("list_plow_chats");
-    expect(d.textContent).toContain("Pick an agent to add. You can then talk to it in any chat by typing @name.");
+    expect(d.textContent).toContain("Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name.");
     expect(d.textContent).not.toMatch(/uid|plow chat list/i);
     expect(d.querySelector("input")).toBeNull();
     const rows = [...d.querySelectorAll<HTMLElement>(".chat-picks .pick")];
