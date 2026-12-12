@@ -105,8 +105,9 @@ pub struct Room {
     pub project: String,
     pub relay: String,
     pub room: String,
-    /// The Clerk organization the room belongs to.
-    #[serde(default)]
+    /// The Clerk organization the room belongs to. Required: a room saved
+    /// before Clerk sign-in has none and reads as unreadable, so the host is
+    /// offered "Forget saved room" instead of a room that can never reconnect.
     pub org: String,
     pub key: String,
     #[serde(default)]

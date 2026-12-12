@@ -365,6 +365,13 @@ mod tests {
         std::fs::create_dir_all(d.path().join("rooms")).unwrap();
         std::fs::write(room::path(d.path(), "BAD"), "{ torn").unwrap();
         assert_eq!(r.create("BAD").err().as_deref(), Some(UNREADABLE));
+        // A room saved before Clerk sign-in (a host token, no org) can never reconnect.
+        let mut old =
+            serde_json::to_value(room::new_room("OLD", NOWHERE, "r", "org_1", 0)).unwrap();
+        old.as_object_mut().unwrap().remove("org");
+        old["host_token"] = "t".into();
+        std::fs::write(room::path(d.path(), "OLD"), old.to_string()).unwrap();
+        assert_eq!(r.create("OLD").err().as_deref(), Some(UNREADABLE));
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
         let v = r.create("P").unwrap();
         assert!(!v.online);

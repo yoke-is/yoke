@@ -33,6 +33,16 @@ pub fn base() -> String {
     std::env::var("YOKE_RELAY").unwrap_or_else(|_| DEFAULT_RELAY.into())
 }
 
+/// Yoke's own relays: production and staging.
+const KNOWN_RELAYS: [&str; 2] = ["https://yoke.is", DEFAULT_RELAY];
+
+/// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
+/// one this app is configured with (`base`).
+pub fn trusted(relay: &str, base: &str) -> bool {
+    let relay = relay.trim_end_matches('/');
+    relay == base.trim_end_matches('/') || KNOWN_RELAYS.contains(&relay)
+}
+
 /// Whether the relay answers at all, so room controls show only when they can work: any
 /// HTTP status counts; a name that doesn't resolve, a refused connection or a timeout doesn't.
 pub fn answers(base: &str) -> bool {
@@ -65,7 +75,7 @@ fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, 
                 Err(format!("the relay answered 404 {code}"))
             }
         }
-        Err(e) => Err(why(e)),
+        Err(e) => Err(identity(e)),
     }
 }
 
@@ -184,7 +194,10 @@ impl Members for Api {
             gone(r, &["no_room"])?;
             return Err(crate::room::ROOM_GONE.into());
         }
-        let r: List = r.map_err(why)?.into_json().map_err(|e| e.to_string())?;
+        let r: List = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
