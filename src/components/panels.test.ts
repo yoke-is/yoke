@@ -138,6 +138,16 @@ describe("agents panel", () => {
     }
   });
 
+  it("counts a change in who has which bead in progress as news, and the same claims as none", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const b = (id: string, assignee: string | null) => ({ id, title: id, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    noteBeads("q", [b("x-1", "app"), b("x-2", null)]);
+    expect(noteBeads("q", [b("x-1", "app"), b("x-2", null)])).toBe(false);
+    // Same ids and columns; only the claim moved.
+    expect(noteBeads("q", [b("x-1", null), b("x-2", "app")])).toBe(true);
+    expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
+  });
+
   it("keeps a ticket's words after its bead id, whatever separates them", async () => {
     const { ticketWords } = await import("./agentsPanel");
     expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
