@@ -5,7 +5,7 @@ import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { UiError } from "../logic";
 import { roomFacts } from "../room";
-import { andList, deriveAlias, listCommand, listProblem, reachesPeople, type ChatList, type PlowChat } from "../addAgent";
+import { aliasFor, andList, listCommand, listProblem, reachesPeople, type ChatList, type PlowChat } from "../addAgent";
 
 type Open = { kind: "invite" | "bots"; project: string } | null;
 let open: Open = null;
@@ -114,7 +114,7 @@ function botsForm(): HTMLElement {
   const add = (c: PlowChat) => {
     if (!bots || saving) return;
     confirming = "";
-    const alias = deriveAlias(c.name, Object.keys(bots.aliases));
+    const alias = aliasFor(c, Object.keys(bots.aliases));
     void save(() => call("set_bot_alias", { alias, chat: c.uid }), `Added @${alias}. Click its name below to rename it.`);
   };
   const pick = (c: PlowChat, addedAs: string | undefined) => {
@@ -138,6 +138,7 @@ function botsForm(): HTMLElement {
             h("div", { class: "row" }, button("Cancel", () => ((confirming = ""), draw()), "btn"), button("Add anyway", () => add(c), "btn primary")),
           )
         : "";
+    if (ask) queueMicrotask(() => ask.querySelector<HTMLElement>(".primary")?.focus());
     return h("li", {}, row, ask);
   };
   const others = (chats: PlowChat[], byChat: Map<string, string>) => {
@@ -146,7 +147,7 @@ function botsForm(): HTMLElement {
       "details",
       { class: "other-chats" },
       h("summary", {}, `Other chats (${chats.length})`),
-      h("p", { class: "help" }, "These have people in them, or just you. Anything you @ to one goes to everyone in it."),
+      h("p", { class: "help" }, "Chats with people in them, and your chat with just you. Anything you @ to a chat goes to everyone in it."),
       h("ul", { class: "chat-picks", "aria-label": "Other chats" }, ...chats.map((c) => pick(c, byChat.get(c.uid)))),
     ) as HTMLDetailsElement;
     d.open = othersOpen;
@@ -197,6 +198,7 @@ function botsForm(): HTMLElement {
   };
   const list = async () => {
     listed = null;
+    confirming = "";
     draw();
     try {
       listed = await call<ChatList>("list_plow_chats");

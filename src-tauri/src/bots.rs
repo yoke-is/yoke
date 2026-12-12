@@ -224,6 +224,7 @@ fn plow_chats(v: &Value) -> Vec<PlowChat> {
             let mut members = Vec::new();
             let mut agents = Vec::new();
             let mut people = Vec::new();
+            let (mut own_line, mut owner) = (false, false);
             for p in c
                 .get("participants")
                 .and_then(Value::as_array)
@@ -232,9 +233,11 @@ fn plow_chats(v: &Value) -> Vec<PlowChat> {
             {
                 let is = |k: &str, v: &str| p.get(k).and_then(Value::as_str) == Some(v);
                 if is("relationship", "self") {
+                    own_line = true;
                     continue;
                 }
                 if is("role", "owner") {
+                    owner = true;
                     members.insert(0, "You".to_string());
                     continue;
                 }
@@ -254,18 +257,24 @@ fn plow_chats(v: &Value) -> Vec<PlowChat> {
                     people.push(n);
                 }
             }
+            // Only a chat seen to hold just you and this Mac's line counts as yours
+            // alone; one whose participants Plow didn't give is treated as people.
             let kind = if !people.is_empty() {
                 ChatKind::People
             } else if !agents.is_empty() {
                 ChatKind::Agent
-            } else {
+            } else if own_line && owner {
                 ChatKind::OwnLine
+            } else {
+                ChatKind::People
             };
             let own = text(c.get("display_name"));
             let name = if own.chars().any(char::is_alphabetic) {
                 own
             } else if kind == ChatKind::OwnLine {
                 "Just you".to_string()
+            } else if agents.is_empty() && people.is_empty() {
+                "Plow chat".to_string()
             } else {
                 [agents.as_slice(), people.as_slice()].concat().join(", ")
             };
@@ -736,6 +745,8 @@ esac
              "participants": [line("Cedar"), member("Ada", "owner"), member("Patrick", "member"), member("Sam", "member")]},
             {"uid": "cht_grok", "display_name": null, "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), agent("Grok")]},
             {"uid": "cht_mixed", "display_name": "Swarm", "trusted": true, "participants": [line("Cedar"), member("Ada", "owner"), agent("Grok"), member("+1 555 010 0003", "member")]},
+            {"uid": "cht_bare", "display_name": null, "trusted": true},
+            {"uid": "cht_odd", "display_name": "42", "participants": [line("Cedar"), {"role": "member"}, agent("Codex"), "junk"]},
             {"uid": "not a chat", "display_name": "Bad", "participants": []}
         ]})
     }
@@ -790,6 +801,23 @@ esac
                     ChatKind::People,
                     "+1 555 010 0003".into()
                 ),
+                // Participants Plow didn't give: not known to be just you, so people.
+                (
+                    "cht_bare",
+                    "Plow chat",
+                    "".into(),
+                    ChatKind::People,
+                    "".into()
+                ),
+                // A nameless entry with no type, and one that isn't an object, are people;
+                // a name of only digits falls back to who's in it.
+                (
+                    "cht_odd",
+                    "Codex, someone, someone",
+                    "someone|Codex|someone".into(),
+                    ChatKind::People,
+                    "someone|someone".into()
+                ),
             ]
         );
     }
@@ -818,7 +846,7 @@ esac
         let page = list_page().to_string();
         let ready = list_stub(dir.path(), &page, 0).chats().unwrap();
         assert!(
-            matches!(&ready, ChatList::Ready { chats } if chats.len() == 4),
+            matches!(&ready, ChatList::Ready { chats } if chats.len() == 6),
             "{ready:?}"
         );
         assert_eq!(
