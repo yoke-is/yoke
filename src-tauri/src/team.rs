@@ -299,7 +299,7 @@ mod tests {
         let again = undo(&rig.bridge, &a.id).unwrap_err().to_string();
         assert!(again.contains("already undone"), "{again}");
         let unknown = undo(&rig.bridge, "nope").unwrap_err().to_string();
-        assert!(!unknown.contains("already undone"), "{unknown}");
+        assert!(unknown.contains("there's nothing to undo"), "{unknown}");
     }
 
     #[test]
