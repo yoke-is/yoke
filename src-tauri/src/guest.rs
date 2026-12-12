@@ -875,6 +875,10 @@ impl Guest {
     pub fn start(&self, notify: Arc<dyn Fn() + Send + Sync>) {
         *self.notify.lock().unwrap() = Some(notify);
         match GuestRoom::load(&self.dir) {
+            // Checked here too, not only at join: a saved file names its own relay.
+            Ok(Some(r)) if !crate::relay::trusted(&r.j.relay, &crate::relay::base()) => {
+                eprintln!("yoke: the joined room's relay isn't one of Yoke's; not connecting")
+            }
             Ok(Some(r)) => self.connect(r),
             Ok(None) => {}
             Err(e) => eprintln!("yoke: reading the joined room: {e}"),
@@ -1615,6 +1619,16 @@ mod tests {
             "https://yoke.is.evil.example",
             "https://x.test"
         ));
+    }
+
+    #[test]
+    fn a_saved_room_on_a_relay_yoke_doesnt_know_is_not_connected() {
+        let d = tempfile::tempdir().unwrap();
+        // `pair` saves a room on https://relay.test, which isn't one of Yoke's relays.
+        let _ = pair(d.path());
+        let g = Guest::new(d.path().join("guest"));
+        g.start(Arc::new(|| {}));
+        assert!(g.view().is_none(), "no connection, so no token sent");
     }
 
     #[test]

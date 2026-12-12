@@ -39,8 +39,9 @@ const KNOWN_RELAYS: [&str; 2] = ["https://yoke.is", DEFAULT_RELAY];
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
 pub fn trusted(relay: &str, base: &str) -> bool {
-    let relay = relay.trim_end_matches('/');
-    relay == base.trim_end_matches('/') || KNOWN_RELAYS.contains(&relay)
+    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
+    let relay = norm(relay);
+    relay == norm(base) || KNOWN_RELAYS.contains(&relay.as_str())
 }
 
 /// Whether the relay answers at all, so room controls show only when they can work: any
@@ -598,6 +599,12 @@ mod tests {
             "a wrong path"
         );
         assert!(gone(r(500, "{}"), &["no_member"]).is_err());
+        // Identity problems read as sign-in messages, not a bare status.
+        let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
+        assert!(said(403, r#"{"error":"not_member"}"#).contains("organization"));
+        assert!(said(403, r#"{"error":"host_only"}"#).contains("opened this room"));
+        assert!(said(401, "{}").contains("sign in again"));
+        assert!(said(503, "{}").contains("sign-in service"));
         assert_eq!(
             gone(
                 Ok(ureq::Response::new(204, "No Content", "").unwrap()),
