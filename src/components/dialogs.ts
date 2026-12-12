@@ -123,7 +123,12 @@ function botsForm(): HTMLElement {
       () => {
         if (addedAs) return;
         // A chat with people in it is added only once the user says yes to reaching them.
-        if (c.kind === "people") return void ((confirming = c.uid), draw());
+        if (c.kind === "people") {
+          confirming = c.uid;
+          draw();
+          // The question takes focus once, on its safe answer.
+          return box.querySelector<HTMLElement>(".confirm .btn:not(.primary)")?.focus();
+        }
         add(c);
       },
       addedAs ? "pick added" : "pick",
@@ -138,7 +143,6 @@ function botsForm(): HTMLElement {
             h("div", { class: "row" }, button("Cancel", () => ((confirming = ""), draw()), "btn"), button("Add anyway", () => add(c), "btn primary")),
           )
         : "";
-    if (ask) queueMicrotask(() => ask.querySelector<HTMLElement>(".primary")?.focus());
     return h("li", {}, row, ask);
   };
   const others = (chats: PlowChat[], byChat: Map<string, string>) => {
@@ -147,7 +151,7 @@ function botsForm(): HTMLElement {
       "details",
       { class: "other-chats" },
       h("summary", {}, `Other chats (${chats.length})`),
-      h("p", { class: "help" }, "Chats with people in them, and your chat with just you. Anything you @ to a chat goes to everyone in it."),
+      h("p", { class: "help" }, "Chats with people in them, and your chat with just you. Messages you @ to a chat reach whoever is in it."),
       h("ul", { class: "chat-picks", "aria-label": "Other chats" }, ...chats.map((c) => pick(c, byChat.get(c.uid)))),
     ) as HTMLDetailsElement;
     d.open = othersOpen;

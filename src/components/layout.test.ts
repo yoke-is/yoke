@@ -242,8 +242,14 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
     const ask = d.querySelector<HTMLElement>(".confirm")!;
     expect(ask.textContent).toContain("This chat includes Patrick and Sam. Messages you @ will reach them.");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    // A redraw while it's open leaves focus where the user put it.
+    const own = [...d.querySelectorAll<HTMLElement>(".aliases button.alias")][0];
+    own.focus();
+    (d.querySelector("details.other-chats") as HTMLDetailsElement).dispatchEvent(new Event("toggle"));
+    withText(d, "Enter a chat ID manually")!.click();
     await flush();
-    expect(document.activeElement?.textContent).toBe("Add anyway");
+    expect(d.querySelector(".confirm")!.contains(document.activeElement)).toBe(false);
     withText(ask, "Cancel")!.click();
     expect(d.querySelector(".confirm")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
