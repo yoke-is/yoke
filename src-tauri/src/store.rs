@@ -142,6 +142,12 @@ impl Store {
         data_dir(std::env::var_os("YOKE_DATA_DIR"), tauri::is_dev(), &home())
     }
 
+    /// The installed app's folder even from a dev build (or `YOKE_DATA_DIR`), for
+    /// the command-line checks that act on the app's own projects and threads.
+    pub fn app_dir() -> PathBuf {
+        data_dir(std::env::var_os("YOKE_DATA_DIR"), false, &home())
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
