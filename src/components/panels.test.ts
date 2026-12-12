@@ -90,6 +90,17 @@ describe("agents panel", () => {
     call.mockImplementation(async () => null);
   });
 
+  it("makes renaming findable: a pencil on hover or focus, and Rename in the row's hover actions", async () => {
+    const el = await panel();
+    for (const name of ["Concierge", "app", "rev"]) expect(row(el, name).querySelector("button.name svg.pencil")).toBeTruthy();
+    expect(row(el, "Concierge").querySelector(".hover-acts")).toBeNull();
+    const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
+    expect(css).toMatch(/\.agent button\.name \.pencil \{[^}]*opacity: 0/);
+    expect(css).toContain(".agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }");
+    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
+    expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
+  });
+
   it("renames the Concierge from its row, as the project's Concierge", async () => {
     app.state.projects = [p];
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_chief" ? { ...p, chief: "AD" } : null));
@@ -143,7 +154,7 @@ describe("agents panel", () => {
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
     // The time shows on hover, in the name line's own grid cell so the row keeps its height.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^5 min until retiredKeepRetire$/);
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^5 min until retiredKeepRenameRetire$/);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).toMatch(/\.agent \.hover-acts \{ grid-row: 1; grid-column: 2;/);
     expect(css).not.toMatch(/padding-bottom/);
@@ -166,7 +177,7 @@ describe("agents panel", () => {
     click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRetire");
+    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRenameRetire");
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
