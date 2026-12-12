@@ -1155,7 +1155,7 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
         // The cook is gone either way: a failed owner write mustn't say it isn't.
         if let Err(e) = owners::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't forget {cook}'s owner: {e}");
+            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
         }
         Ok(())
     })
