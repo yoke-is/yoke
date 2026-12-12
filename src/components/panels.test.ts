@@ -85,10 +85,22 @@ describe("agents panel", () => {
       // A ticket that names no bead: the bead claimed under the agent's name.
       expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("yoke-9rp");
       expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
+      // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
+      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
     } finally {
       vi.doUnmock("../board");
     }
+  });
+
+  it("keeps a ticket's words after its bead id, whatever separates them", async () => {
+    const { ticketWords } = await import("./agentsPanel");
+    expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131 — Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131. Build it", "yoke-131")).toBe("Build it");
+    expect(ticketWords("yoke-131 - Build it", "yoke-131")).toBe("Build it");
+    // A ticket that is only the id keeps it.
+    expect(ticketWords("yoke-131:", "yoke-131")).toBe("yoke-131:");
   });
 
   it("says why kitchen holds an agent, and doesn't call a stalled one blocked", async () => {

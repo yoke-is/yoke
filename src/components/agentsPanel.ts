@@ -28,12 +28,13 @@ export function agentsPanel(p: Project): HTMLElement {
   else {
     if (state.role !== "guest") {
       ensureBrief(p.id, st.agents);
+      const read = chat.beadIds.has(p.id);
       ensureBeadIds(p.id);
       // A new brief may start a ticket with a bead filed since the board's ids were read.
       const brief = agents.briefs.get(p.id);
       if (brief && beadsReadFor.get(p.id) !== brief) {
         beadsReadFor.set(p.id, brief);
-        void loadBeadIds(p.id);
+        if (read) void loadBeadIds(p.id);
       }
     }
     const ul = h("ul", { class: "agents" });
@@ -50,10 +51,11 @@ function row(p: Project, a: AgentState): HTMLElement {
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
   const bead = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const pill = bead ? taskPill(bead, chat.beadColumns.get(p.id)?.get(bead), a.active ? tickets?.[a.active] : undefined) : null;
-  // The pill says which task; the line keeps the ticket's words after its id.
   const first = a.active ? tickets?.[a.active] : undefined;
-  const line = heldLine(a) || (first && bead && leadingBead(first, new Set([bead])) ? ticketWords(first, bead) : workingLine(a, tickets));
+  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
+  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const pill = bead ? taskPill(bead, chat.beadColumns.get(p.id)?.get(bead), named ? first : undefined) : null;
+  const line = heldLine(a) || (named ? ticketWords(first!, bead!) : workingLine(a, tickets));
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   // Live view and Take control act with the host's own sign-ins (D9).
@@ -116,7 +118,7 @@ function taskPill(bead: string, column: Column | undefined, ticket: string | und
 
 /** A ticket's first line without the bead id it starts with: "yoke-131: Build it" → "Build it". */
 export function ticketWords(line: string, bead: string): string {
-  const rest = line.trim().slice(bead.length).replace(/^[\s:·—–-]+/, "");
+  const rest = line.trim().slice(bead.length).replace(/^[\s:.·—–-]+/, "");
   return rest || line;
 }
 

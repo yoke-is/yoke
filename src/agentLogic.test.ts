@@ -232,6 +232,9 @@ describe("an agent's task bead", () => {
     expect(leadingBead("yoke-131x: something", known)).toBeNull();
     expect(leadingBead("Re-review the fix", new Set(["Re-review"]))).toBe("Re-review");
     expect(leadingBead(undefined, known)).toBeNull();
+    // Sentence punctuation after the id.
+    expect(leadingBead("yoke-131. Build the panel", known)).toBe("yoke-131");
+    expect(leadingBead("yoke-131.2.", known)).toBe("yoke-131.2");
   });
 
   it("takes the ticket's bead first, else the in-progress bead claimed under the agent's name", () => {
@@ -254,7 +257,12 @@ describe("an agent's task bead", () => {
       b("a-4", "open", "ops", "2026-12-12T12:00:00Z"),
       b("a-5", "in_progress", null, "2026-12-12T12:00:00Z"),
       b("a-6", "in_progress", "ops", null),
+      // Later as text, earlier in time (09:00Z); and a tie, which goes to the lower id.
+      b("a-7", "in_progress", "rev", "2026-12-12T12:00:00.5+03:00"),
+      b("a-8", "in_progress", "rev", "2026-12-12T10:30:00Z"),
+      b("a-10", "in_progress", "tie", "2026-12-12T10:00:00Z"),
+      b("a-09", "in_progress", "tie", "2026-12-12T10:00:00Z"),
     ]);
-    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"]]);
+    expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"]]);
   });
 });
