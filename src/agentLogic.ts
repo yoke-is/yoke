@@ -83,21 +83,23 @@ export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
 export interface Kind {
   key: KindKey;
   label: string;
+  /** Two letters drawn in place of a product logo, as on Add agent's tiles. */
+  mono: string;
 }
 
-const KINDS: Record<KindKey, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini",
-  antigravity: "Antigravity",
-  grok: "Grok",
+export const KINDS: Record<KindKey, { label: string; mono: string }> = {
+  claude: { label: "Claude Code", mono: "Cl" },
+  codex: { label: "Codex", mono: "Cx" },
+  gemini: { label: "Gemini", mono: "Ge" },
+  antigravity: { label: "Antigravity", mono: "Ag" },
+  grok: { label: "Grok", mono: "Gr" },
 };
 
 /** What runs an agent, from kitchen's `backend`; null when unknown. */
 export function kindOf(backend: string | null | undefined): Kind | null {
   const b = (backend ?? "").trim().toLowerCase();
   const key = (Object.keys(KINDS) as KindKey[]).find((k) => b === k || b.startsWith(`${k}-`) || b.startsWith(`${k} `));
-  return key ? { key, label: KINDS[key] } : null;
+  return key ? { key, ...KINDS[key] } : null;
 }
 
 /** The name the human gave a cook in Yoke, else its kitchen name. */
@@ -237,4 +239,10 @@ export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | nu
   if (blocked) return { color: "red", why: count(blocked, "blocked") };
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   return working ? { color: "green", why: count(working, "working") } : { color: "gray", why: "No agent is working" };
+}
+
+/** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
+export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string }[] {
+  const agents = st && typeof st === "object" && "agents" in st ? (st as { agents: AgentState[] }).agents : [];
+  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases) }));
 }

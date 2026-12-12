@@ -933,6 +933,7 @@ pub(crate) mod tests {
                 text: text.into(),
                 to: "P".into(),
                 label: "AD".into(),
+                cook: None,
                 context: None,
                 author: author.clone(),
             })
@@ -1468,6 +1469,7 @@ pub(crate) mod tests {
             text,
             to: "P".into(),
             label: "P".into(),
+            cook: None,
             context: Some("c".repeat(300_000)),
             author: Default::default(),
         };

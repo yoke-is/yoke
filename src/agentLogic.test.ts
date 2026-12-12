@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { AgentState } from "./logic";
 
 const agent = (over: Partial<AgentState> = {}): AgentState => ({ name: "eng1", role: "eng", state: "idle", active: null, ...over });
 
 describe("kindOf", () => {
   it("knows the kinds yoke.is shows and nothing else", () => {
-    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code" });
+    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code", mono: "Cl" });
     expect(kindOf("Codex")?.key).toBe("codex");
     expect(kindOf("gemini-cli")?.key).toBe("gemini");
     expect(kindOf("grok")?.key).toBe("grok");
@@ -207,5 +207,14 @@ describe("retireQuestion", () => {
     expect(retireQuestion("ops", { state: "idle", active: null, queued: 2 }, tickets)).toBe(
       "Retire ops before it's done? 2 queued tickets won't run and its working context ends.",
     );
+  });
+});
+
+describe("cooksOf", () => {
+  it("lists the kitchen's cooks but not the Concierge, by the name Yoke shows", () => {
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "codex-1", role: "eng", state: "idle", active: null }, { name: "app", role: "eng", state: "busy", active: "t" }] };
+    expect(cooksOf(st, { "codex-1": "Builder" })).toEqual([{ name: "codex-1", label: "Builder" }, { name: "app", label: "app" }]);
+    expect(cooksOf("loading", undefined)).toEqual([]);
+    expect(cooksOf({ kind: "unreachable", message: "x" }, undefined)).toEqual([]);
   });
 });

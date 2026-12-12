@@ -534,11 +534,24 @@ impl KitchenBridge {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Sent> {
+        let (_, agent) = chief_of_staff(project);
+        self.send_ticket_with(project, agent, text, context, author)
+    }
+
+    /// Ticket `agent` in the project's kitchen with `text` behind the Yoke
+    /// preamble, so it answers in a reply file like the sous does.
+    pub fn send_ticket_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Sent> {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
-        let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
         let body = preamble::render_with(
