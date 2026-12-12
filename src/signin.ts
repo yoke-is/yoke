@@ -21,17 +21,29 @@ let pending: { what: string; then: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
+/** The launch read of the saved session; `person` stays undefined until it settles. */
+let loading: Promise<void> | null = null;
 
 export const signedInPerson = () => person ?? null;
 
-/** Read the saved session at launch; an unreadable one counts as signed out. */
-export async function loadPerson() {
-  person = await call<Person | null>("auth_person").catch(() => null);
-  render();
+/** The name the host sees: Clerk's, else the email's local part, else the account id. */
+export function shownName(p: Person | null): string {
+  if (!p) return "";
+  return p.name.trim() || p.email.split("@")[0].trim() || p.user_id;
 }
 
-/** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …". */
+/** Read the saved session at launch; an unreadable one counts as signed out. */
+export function loadPerson(): Promise<void> {
+  return (loading = (async () => {
+    person = await call<Person | null>("auth_person").catch(() => null);
+    render();
+  })());
+}
+
+/** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
+ *  Before the saved session is read, it waits for that rather than asking. */
 export function signedIn(what: string, then: () => void) {
+  if (person === undefined && loading) return void loading.then(() => signedIn(what, then));
   if (person) return then();
   pending = { what, then };
   error = null;
@@ -115,6 +127,7 @@ export function personChip(): HTMLElement | null {
 /** For tests: forget the session and any step on screen. */
 export function resetSignIn() {
   person = undefined;
+  loading = null;
   pending = null;
   waiting = menuOpen = false;
   error = null;
