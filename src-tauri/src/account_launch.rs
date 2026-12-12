@@ -45,7 +45,8 @@ unset tok
 # Either would outrank the account's token.
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 export YOKE_ACCOUNT_LAUNCHED=1
-# A setup-token can't open Remote Control, so that option is dropped.
+# A setup-token can't open Remote Control, so that option is dropped (kitchen passes it as
+# one argument, --remote-control=KITCHEN/NAME).
 for a; do
   shift
   case $a in --remote-control | --remote-control=*) ;; *) set -- "$@" "$a" ;; esac
@@ -199,8 +200,30 @@ pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Re
         return Ok(());
     }
     accounts.insert(id.into(), want);
-    write_json(&path, &v)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+    write_private(&path, &v)
+}
+
+/// Write `v` to `path` as JSON readable by its owner only, from the first byte.
+fn write_private(path: &Path, v: &Value) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut bytes = serde_json::to_vec_pretty(v).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(&bytes))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Take account `id` out of the global `kitchen.json`, if it is there.
@@ -214,8 +237,7 @@ pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
         .and_then(|a| a.remove(id))
         .is_some()
     {
-        write_json(&path, &v)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        write_private(&path, &v)?;
     }
     Ok(())
 }
@@ -239,11 +261,11 @@ fn shim_script(cooks: &BTreeMap<String, Vec<String>>) -> String {
         r#"#!/bin/sh
 {SHIM_MARK}
 # through that account's launcher, and everything else through the usual claude.
-here=$(cd "$(dirname "$0")" && pwd)
 real=
 IFS=:
 for d in $PATH; do
-  [ "$d" = "$here" ] && continue
+  [ -n "$d" ] || continue
+  [ "$d/claude" -ef "$0" ] && continue
   [ -x "$d/claude" ] && real=$d/claude && break
 done
 unset IFS
@@ -278,6 +300,15 @@ pub fn set_cook_account(
         None if cooks.remove(cook).is_none() => return Ok(()),
         None => {}
     }
+    write_shim(instance, cooks)?;
+    if cooks.is_empty() {
+        all.remove(&key);
+    }
+    write_json(&file, &all)
+}
+
+/// Rewrite the kitchen at `instance`'s `bin/claude` for `cooks`, or remove it when there are none.
+fn write_shim(instance: &Path, cooks: &BTreeMap<String, Vec<String>>) -> io::Result<()> {
     let shim = instance.join("bin").join("claude");
     let ours = match std::fs::read_to_string(&shim) {
         Ok(text) => text.contains(SHIM_MARK),
@@ -291,13 +322,39 @@ pub fn set_cook_account(
         ));
     }
     if cooks.is_empty() {
-        all.remove(&key);
         if shim.exists() {
             std::fs::remove_file(&shim)?;
         }
+        Ok(())
     } else {
-        write_exec(&shim, &shim_script(cooks))?;
+        write_exec(&shim, &shim_script(cooks))
     }
+}
+
+/// Whether any cook of an older kitchen was hired on an account through Yoke.
+pub fn has_cook_accounts(store: &Store) -> bool {
+    read_json::<CookAccounts>(&store.dir().join(COOK_ACCOUNTS))
+        .ok()
+        .flatten()
+        .is_some_and(|all| !all.is_empty())
+}
+
+/// Stop routing any cook through `launch`, the launcher of an account being removed: those
+/// cooks run on their kitchen's usual login from their next start.
+pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
+    let _g = store.lock();
+    let file = store.dir().join(COOK_ACCOUNTS);
+    let Some(mut all) = read_json::<CookAccounts>(&file)? else {
+        return Ok(());
+    };
+    for (instance, cooks) in all.iter_mut() {
+        let before = cooks.len();
+        cooks.retain(|_, argv| argv.as_slice() != launch);
+        if cooks.len() != before {
+            write_shim(Path::new(instance), cooks)?;
+        }
+    }
+    all.retain(|_, cooks| !cooks.is_empty());
     write_json(&file, &all)
 }
 
@@ -505,12 +562,34 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_account_stops_routing_its_cooks() {
+        let (t, s) = store();
+        let instance = t.path().join("kitchens/abc");
+        let a = launcher_argv(Path::new("/l"), "01a");
+        let b = launcher_argv(Path::new("/l"), "01b");
+        set_cook_account(&s, &instance, "eng-1", Some(&a)).unwrap();
+        set_cook_account(&s, &instance, "eng-2", Some(&b)).unwrap();
+        assert!(has_cook_accounts(&s));
+        forget_launcher(&s, &a).unwrap();
+        let text = std::fs::read_to_string(instance.join("bin/claude")).unwrap();
+        assert!(
+            !text.contains("'eng-1'") && text.contains("'eng-2'"),
+            "{text}"
+        );
+        forget_launcher(&s, &b).unwrap();
+        assert!(!instance.join("bin/claude").exists());
+        assert!(!has_cook_accounts(&s));
+    }
+
+    #[test]
     fn a_claude_command_yoke_did_not_write_is_left_alone() {
         let (t, s) = store();
         let instance = t.path().join("kitchens/abc");
         write_exec(&instance.join("bin/claude"), "#!/bin/sh\necho theirs\n").unwrap();
         let e = set_cook_account(&s, &instance, "eng-1", Some(&["/l".to_string()])).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        // A cook that was never on an account has nothing to undo there.
+        set_cook_account(&s, &instance, "eng-9", None).unwrap();
         assert_eq!(
             std::fs::read_to_string(instance.join("bin/claude")).unwrap(),
             "#!/bin/sh\necho theirs\n"

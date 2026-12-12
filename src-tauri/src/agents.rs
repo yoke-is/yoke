@@ -360,9 +360,15 @@ fn hire_in(
     }
     // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
     // `--account` where kitchen has it, else through the `claude` shim in the kitchen's bin.
-    let instance = if backend == "claude" && project.is_local() {
+    // Cleanup for a cook hired on its usual login only matters once some cook was hired on an
+    // account the old way, and it never stops the hire.
+    let instance = if backend == "claude"
+        && project.is_local()
+        && (account.is_some() || account_launch::has_cook_accounts(b.store()))
+    {
         let id = b
-            .list_kitchens(LOCAL)?
+            .list_kitchens(LOCAL)
+            .unwrap_or_default()
             .into_iter()
             .find(|x| x.name == k.name || x.id == k.name)
             .map(|x| x.id);
@@ -388,10 +394,16 @@ fn hire_in(
         }
     } else if let Some(i) = &instance {
         // A cook by this name hired on an account before now runs on this Mac's login.
-        account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
+        let _ = account_launch::set_cook_account(b.store(), i, name, None);
     }
     args.extend(["--", name]);
-    b.kitchen_call(&k.host, &k.name, &args)?;
+    if let Err(e) = b.kitchen_call(&k.host, &k.name, &args) {
+        // No cook started, so none may be left routed through the account.
+        if let (Some(_), Some(i)) = (&account, &instance) {
+            let _ = account_launch::set_cook_account(b.store(), i, name, None);
+        }
+        return Err(e);
+    }
     Ok(Hire::Hired)
 }
 
@@ -1091,6 +1103,9 @@ mod tests {
             )),
             "{text}"
         );
+        // A hire kitchen refuses leaves no cook routed through the account.
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", Some("01acc")).is_err());
+        assert!(!std::fs::read_to_string(&shim).unwrap().contains("failhire"));
         // The same name hired again on this Mac's login no longer goes through the account.
         std::fs::remove_file(rig.dir.path().join("signed-out")).unwrap();
         assert_eq!(

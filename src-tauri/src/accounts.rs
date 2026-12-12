@@ -608,15 +608,28 @@ pub fn remove(store: &Store, id: &str) -> io::Result<()> {
             "This Mac's own login can't be removed",
         ));
     }
-    if a.accounts.iter().any(|x| x.id == id && x.keychain) {
-        crate::account_launch::remove_kitchen_account(&crate::account_launch::kitchen_root(), id)?;
-        crate::account_launch::delete_token(id);
-    }
+    let gone = a.accounts.iter().find(|x| x.id == id).cloned();
     a.accounts.retain(|x| x.id != id);
     if a.pending.as_deref() == Some(id) {
         a.clear_pending();
     }
-    write_json(&store.dir().join(FILE), &a)
+    write_json(&store.dir().join(FILE), &a)?;
+    drop(_g);
+    // The record is gone first, so a failed cleanup below can't leave an account that can't be
+    // removed; what's left of it is only ever read for an account that exists.
+    if let Some(acc) = gone.filter(|x| x.provider == "claude") {
+        if let Ok(launch) = crate::account_launch::launcher_for(store, &acc) {
+            let _ = crate::account_launch::forget_launcher(store, &launch);
+        }
+        let _ = crate::account_launch::remove_kitchen_account(
+            &crate::account_launch::kitchen_root(),
+            id,
+        );
+        if acc.keychain {
+            crate::account_launch::delete_token(id);
+        }
+    }
+    Ok(())
 }
 
 /// Run `cmd` in a new Terminal window.
