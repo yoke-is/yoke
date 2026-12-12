@@ -13,6 +13,7 @@ import { linkedText, markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { promptRail, type RailPrompt } from "./promptRail";
+import { copyButton, copyableReply } from "./copyButton";
 
 // The thread's scroll box is kept per project: a render re-attaches it, and the
 // browser resets a detached box's scroll, so its position is put back after.
@@ -75,9 +76,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them" },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`)),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
     t.context ? selectionTagLine(t.context) : null,
-    h("div", { class: "bubble" }, ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text)))),
+    h(
+      "div",
+      { class: "bubble" },
+      ...splitMentions(t.text, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : linkedText(r.text))),
+      mine ? copyButton(() => t.text, "Copy message") : null,
+    ),
   );
   prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
   f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
@@ -93,7 +99,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
-      h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`)),
+      h("div", { class: "who" }, h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
       ...paragraphs(p, stripRoomMarker(r.text)),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: stripRoomMarker(r.text) }));
@@ -150,7 +156,9 @@ function waitingLine(lead: string, since: number, problem: string | null): HTMLE
 /** Reply text as Markdown, with the project's bead ids as chips that open the card. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text) : r.text)));
+  const blocks = markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text) : r.text)));
+  // A code block gets its own copy button, kept outside the <pre> so it doesn't scroll away.
+  return blocks.map((b) => (b.tagName === "PRE" ? h("div", { class: "code-block" }, b, copyButton(() => b.textContent ?? "", "Copy code")) : b));
 }
 
 function beadChip(id: string): HTMLElement {
