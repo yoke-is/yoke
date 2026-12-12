@@ -891,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_tab_times_out_and_frees_the_port() {
+    fn an_abandoned_tab_times_out() {
         let (cfg, seen) = clerk_ok();
         let mut auth = Auth::new(cfg, Box::new(Mem::default()));
         let started = Instant::now();
