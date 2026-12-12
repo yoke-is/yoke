@@ -3,7 +3,7 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{KitchenBridge, Reply, Result};
+use crate::bridge::{KitchenBridge, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -94,6 +94,8 @@ pub enum Event {
     },
     /// One reply file's text, for message `id`.
     Reply { id: String, at: u64, file: String, seq: Option<u32>, is_final: bool, text: String },
+    /// A message the project's Concierge posted unasked: an outbox file's text.
+    Posted { id: String, at: u64, file: String, text: String },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
     /// message `id`) or "note" (a status line about it).
@@ -230,7 +232,28 @@ impl Threads {
                 errors.push((id, e.to_string()));
             }
         }
+        // A thread is its project's; one that isn't a project's has no outbox.
+        if let Ok(project) = bridge.store().get_project(thread) {
+            if let Err(e) = self.poll_outbox(bridge, thread, &project) {
+                eprintln!("yoke: reading the outbox for {thread}: {e}");
+            }
+        }
         Ok(Polled { events: self.load(thread)?, errors })
+    }
+
+    fn poll_outbox(&self, bridge: &KitchenBridge, thread: &str, project: &Project) -> Result<()> {
+        let posts = bridge.poll_outbox(project)?;
+        if posts.is_empty() {
+            return Ok(());
+        }
+        let files: Vec<String> = posts.iter().map(|p| p.file.clone()).collect();
+        {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = new_posts(&self.load(thread)?, posts, now_ms());
+            self.append(thread, &fresh)?;
+        }
+        // Every file read is recorded now; one a failed move leaves won't show twice.
+        bridge.ack_outbox(project, &files)
     }
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
@@ -292,6 +315,22 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
         .into_iter()
         .filter(|r| !seen.contains(r.file.as_str()))
         .map(|r| Event::Reply { id: id.to_string(), at: now, file: r.file, seq: r.seq, is_final: r.is_final, text: r.text })
+        .collect()
+}
+
+/// Posted events for outbox files not already recorded with the same text.
+pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event> {
+    let seen: HashSet<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Posted { file, text, .. } => Some((file.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    posts
+        .into_iter()
+        .filter(|p| !seen.contains(&(p.file.as_str(), p.text.as_str())))
+        .map(|p| Event::Posted { id: crate::store::new_id(), at: now, file: p.file, text: p.text })
         .collect()
 }
 
@@ -402,6 +441,33 @@ mod tests {
         let again = new_replies(&ev, "A", vec![reply("A.1.md", false), reply("A.md", true)], 3);
         assert_eq!(again.len(), 1);
         assert_eq!(file_of(&again[0]).as_deref(), Some("A.md"));
+    }
+
+    #[test]
+    fn outbox_files_post_once_into_their_projects_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("research.md"), "**Done:** the research.").unwrap();
+        fs::write(outbox.join("review.md.tmp"), "half written").unwrap();
+        fs::write(outbox.join("not markdown.txt"), "skip").unwrap();
+
+        let posted = |ev: &[Event]| ev.iter().filter_map(|e| if let Event::Posted { file, text, .. } = e { Some((file.clone(), text.clone())) } else { None }).collect::<Vec<_>>();
+        let first = t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(posted(&first.events), vec![("research.md".to_string(), "**Done:** the research.".to_string())]);
+        assert!(outbox.join("sent/research.md").exists() && !outbox.join("research.md").exists());
+        assert!(outbox.join("review.md.tmp").exists());
+
+        // Recorded but not moved (a failed move): not posted twice. Same name, new text: posted.
+        fs::write(outbox.join("research.md"), "**Done:** the research.").unwrap();
+        fs::write(outbox.join("review.md"), "Review finished.").unwrap();
+        let again = t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(posted(&again.events).len(), 2);
+        assert_eq!(posted(&again.events)[1].1, "Review finished.");
+        // The thread file keeps them across a reopen.
+        assert_eq!(posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(), 2);
     }
 
     #[test]
