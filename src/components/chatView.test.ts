@@ -80,7 +80,12 @@ describe("the user's own message bubble", () => {
     expect(bubble.querySelector(".mention")?.textContent).toBe("@yoke");
     expect(bubble.querySelector("a")?.getAttribute("data-href")).toBe("https://yoke.is");
     expect(bubble.textContent).not.toContain("**");
+    // Underscores in a name are not emphasis.
+    chat.bots = { ...chat.bots, aliases: { my_agent_name: "c1" } };
+    chat.threads.set("p", [{ type: "sent", id: "m2", at: 1, text: "ask @my_agent_name about snake_case_id", to: "p", label: "Concierge" }]);
+    const named = chatView(p as never).querySelector(".msg.me .bubble")!;
+    expect([named.querySelector(".mention")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
-    expect(bubble.querySelector(".copy")).not.toBeNull();
+    expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
   });
 });

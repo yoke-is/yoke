@@ -74,8 +74,8 @@ export async function loadBeadIds(projectId: string) {
   }
   loadingBeads.add(projectId);
   try {
-    noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }));
-    render();
+    const first = !chat.blocked.has(projectId);
+    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId })) || first) render();
   } catch {
     /* no beads (yet): replies show plain ids */
   } finally {
@@ -84,15 +84,18 @@ export async function loadBeadIds(projectId: string) {
   }
 }
 
-/** Take a fresh list of the project's beads; true if its blocked count changed. */
+/** Take a fresh list of the project's beads; true if anything the chat shows of them changed
+ *  (which ids are beads, their columns, the blocked count). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
-  chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
   const byId = new Map(beads.map((b) => [b.id, b]));
-  chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
-  const was = chat.blocked.get(projectId);
-  const now = blockedCount(beads);
-  chat.blocked.set(projectId, now);
-  return was !== now;
+  const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
+  const blocked = blockedCount(beads);
+  const old = chat.beadColumns.get(projectId);
+  const same = chat.blocked.get(projectId) === blocked && old?.size === columns.size && [...columns].every(([id, c]) => old.get(id) === c);
+  chat.beadIds.set(projectId, new Set(byId.keys()));
+  chat.beadColumns.set(projectId, columns);
+  chat.blocked.set(projectId, blocked);
+  return !same;
 }
 
 export async function loadThreads(projects: Project[]) {
