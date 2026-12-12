@@ -40,6 +40,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "chat_cancel",
     "add_project",
     "rename_project",
     "set_chief",
@@ -566,6 +567,18 @@ async fn chat_record(
     .await
 }
 
+/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+#[tauri::command]
+async fn chat_cancel(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    message: String,
+) -> R<Vec<Event>> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
+}
+
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -728,7 +741,7 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 
 #[tauri::command]
 async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store())?)).await
+    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -1120,6 +1133,7 @@ pub fn run() {
             chat_poll,
             chat_outbox,
             chat_record,
+            chat_cancel,
             beads_list,
             bead_show,
             bead_set_priority,

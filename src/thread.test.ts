@@ -98,6 +98,18 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+  it("marks a cancelled message, which no longer waits for an answer", () => {
+    const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "hi", to: "P", label: "AD" };
+    const [t] = turns([sent, { type: "cancelled", id: "A", at: 5 }]);
+    expect([t.cancelled, t.answered, waitState(t, 1), waitState(t, SLOW_MS)]).toEqual([true, false, "cancelled", "cancelled"]);
+    // An answer that came anyway still shows as the answer.
+    const [late] = turns([sent, { type: "cancelled", id: "A", at: 5 }, { type: "reply", id: "A", at: 6, file: "A.md", seq: null, is_final: true, text: "ok" }]);
+    expect(waitState(late, 7)).toBe("answered");
+    // A poll that predates the cancel keeps it.
+    const cancel: ChatEvent = { type: "cancelled", id: "A", at: 5 };
+    expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
+  });
+
   it("makes a posted message its own answered turn that isn't the viewer's", () => {
     const events: ChatEvent[] = [
       { type: "sent", id: "A", at: 1, text: "hi", to: "P", label: "AD" },
