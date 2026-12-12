@@ -49,9 +49,8 @@ async function signIn() {
     pending = null;
     next?.then();
   } catch (e) {
-    const err = e as UiError;
-    // Cancel already closed the step.
-    if (err.kind !== "cancelled") error = err.message;
+    // After Cancel the step is gone, and so is anything to say.
+    if (pending) error = (e as UiError).message;
   } finally {
     waiting = false;
     render();
