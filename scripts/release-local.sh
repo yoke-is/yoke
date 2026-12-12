@@ -35,6 +35,10 @@
 # nothing to upload.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A release compiles everything in this checkout's own target/, never in a build cache shared
+# with other worktrees (a parent .cargo/config.toml can set one), so nothing built elsewhere
+# ends up in a signed release.
+export CARGO_BUILD_BUILD_DIR='{workspace-root}/target'
 
 PROFILE="${NOTARY_PROFILE:-yoke-notary}"
 install=0 test_config="" update_url="" notes="" waivers=()
