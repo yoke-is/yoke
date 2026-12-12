@@ -110,7 +110,7 @@
 .board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
 .board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }
 /* Cards drag between columns: a grab hand says so (drag-to-ask starts elsewhere, or anywhere with ⌥). */
-.board-view .card { cursor: grab; }
+.board-view .card[data-drag] { cursor: grab; }
 .board-view .card.lifted { opacity: 0.35; }
 .card-ghost {
   position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;

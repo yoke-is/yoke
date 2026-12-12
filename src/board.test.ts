@@ -41,6 +41,16 @@ describe("a task card", () => {
     return el.querySelector<HTMLElement>('[data-bead-id="demo-2"]')!;
   };
 
+  it("isn't draggable in a guest's room: no grab cursor, and a press on it starts drag-to-ask", async () => {
+    const c = await draw();
+    expect(c.hasAttribute("data-drag")).toBe(false);
+    const { startsAsk } = await import("./drag/selection");
+    expect(startsAsk(c.querySelector(".t")!, false)).toBe(true);
+    const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
+    expect(css).toMatch(/\.board-view \.card\[data-drag\]\s*\{\s*cursor:\s*grab/);
+    expect(css).not.toMatch(/\.board-view \.card\s*\{\s*cursor:\s*grab/);
+  });
+
   it("has no colour fill; its bead pill's dot shows the status", async () => {
     const statuses: [Partial<Bead>, string][] = [
       [{}, "var(--idle, #a8a69f)"],
@@ -191,6 +201,60 @@ describe("priority and size on a card", () => {
   });
 });
 
+describe("a priority change racing bd and the poll", () => {
+  const host: Project = { ...room, id: "h2", folder: "/work/p" };
+  /** A fake `bd`: a list waits for the test while `held`; a priority write always does. */
+  const setup = () => {
+    let stored = 2;
+    const list = (p: number) => [{ ...beads[0], id: "a", title: "a", priority: p }];
+    const gate = { held: true };
+    const lists: ((p: number) => void)[] = [];
+    const writes: { ok: () => void; no: () => void }[] = [];
+    const call = vi.fn((cmd: string, args?: { priority: number }) => {
+      if (cmd === "beads_list") return gate.held ? new Promise((r) => lists.push((p) => r(list(p)))) : Promise.resolve(list(stored));
+      return new Promise<void>((ok, no) => writes.push({ ok: () => ((stored = args!.priority), ok()), no: () => no({ kind: "failed", message: "locked" }) }));
+    });
+    const el = boardView(host, call as never);
+    const pill = () => el.querySelector<HTMLElement>(".card .prio")!;
+    const pick = (n: number) => {
+      pill().click();
+      el.querySelectorAll<HTMLElement>(".prio-menu button")[n].click();
+    };
+    return { gate, lists, writes, pill, pick };
+  };
+
+  it("keeps the new priority when a poll that started before it lands afterwards", async () => {
+    const { gate, lists, writes, pill, pick } = setup();
+    lists.shift()!(2);
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    window.dispatchEvent(new Event("focus"));
+    expect(lists).toHaveLength(1);
+    pick(0);
+    gate.held = false;
+    lists.shift()!(2);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pill().textContent).toBe("P0 Urgent");
+    writes[0].ok();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pill().textContent).toBe("P0 Urgent");
+  });
+
+  it("a failed first change doesn't undo a second one made meanwhile", async () => {
+    const { gate, lists, writes, pill, pick } = setup();
+    lists.shift()!(2);
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    gate.held = false;
+    pick(0);
+    pick(4);
+    writes[0].no();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pill().textContent).toBe("P4 Someday");
+    writes[1].ok();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pill().textContent).toBe("P4 Someday");
+  });
+});
+
 describe("the host's card panel and moves", () => {
   const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
   const task = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
@@ -269,6 +333,27 @@ describe("the host's card panel and moves", () => {
     comments.push({ author: "cook-1", text: "On it.", created_at: null });
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
+  });
+
+  it("posts a comment sent while a rename is still saving", async () => {
+    const { el, call, writes } = setup();
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const real = call.getMockImplementation()!;
+    let finish!: () => void;
+    // The title write holds until `finish`.
+    call.mockImplementation(((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "bead_write" && (args!.write as { kind: string }).kind === "title" ? new Promise((r) => (finish = () => r(real(cmd, args)))) : real(cmd, args)) as typeof real);
+    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    title.value = "Card detail panel";
+    title.dispatchEvent(new Event("blur"));
+    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
+    box.value = "And make it sticky.";
+    box.dispatchEvent(new Event("input"));
+    drawer(el)!.querySelector("form.comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(writes).toContainEqual({ kind: "comment", text: "And make it sticky." }));
+    finish();
+    await vi.waitFor(() => expect(writes).toContainEqual({ kind: "title", title: "Card detail panel" }));
   });
 
   it.each([
