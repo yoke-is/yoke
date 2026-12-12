@@ -31,7 +31,10 @@ describe("composer attachments", () => {
     call.mockReset();
     call.mockImplementation(async (cmd: string, a: { path?: string }) => {
       if (cmd === "screenshot_access") return access;
-      if (cmd === "screenshot_take") return shot;
+      if (cmd === "screenshot_take") {
+        if (access === "not_granted") throw { kind: "denied", message: "Yoke doesn't have Screen Recording." };
+        return shot;
+      }
       if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
       return null;
     });
@@ -167,7 +170,6 @@ describe("composer attachments", () => {
     open.mockResolvedValue(null);
     icons()[0].click();
     await flush();
-    app.render();
     expect(document.querySelector(".attach-note.error")).toBeNull();
   });
 
