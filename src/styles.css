@@ -52,6 +52,12 @@ input, select { font: inherit; color: inherit; }
 .update-prompt { position: fixed; right: 20px; top: 64px; z-index: 20; width: 300px; padding: 14px 16px; border-radius: 10px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
 .update-prompt p { margin: 0 0 12px; }
 .update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(21, 20, 15, 0.32); }
+.whats-new { width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 12px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
+.whats-new h2 { margin: 0 0 10px; font: 600 17px/1.3 var(--display); }
+.whats-new .notes { overflow-y: auto; line-height: 1.5; }
+.whats-new .notes ul { padding-left: 20px; }
+.whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* Toolbar, shared by chat and board */
 .bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }

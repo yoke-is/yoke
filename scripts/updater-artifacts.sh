@@ -8,6 +8,8 @@
 #
 # latest.json points at URL_BASE/<archive>; URL_BASE defaults to this version's GitHub
 # Release, https://github.com/yoke-is/yoke/releases/download/v<version>.
+# NOTES_FILE, when set, names a Markdown file whose text becomes latest.json's `notes`, which
+# the app shows after the update restarts it.
 # The signature names the version (`--app-version`), which the app requires. The key comes
 # from TAURI_SIGNING_PRIVATE_KEY (its contents) or TAURI_SIGNING_PRIVATE_KEY_PATH, with
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD; the Tauri CLI reads them.
@@ -30,10 +32,12 @@ COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$(dirname "$app")" "$(basename "$ap
 npx tauri signer sign --app-version "$version" "$out/$name" >/dev/null
 [ -s "$out/$name.sig" ] || { echo "updater-artifacts: signing produced no signature" >&2; exit 1; }
 
-VERSION="$version" URL="${base%/}/$name" SIG="$out/$name.sig" node -e '
+VERSION="$version" URL="${base%/}/$name" SIG="$out/$name.sig" NOTES_FILE="${NOTES_FILE:-}" node -e '
   const fs = require("fs");
+  const notes = process.env.NOTES_FILE ? fs.readFileSync(process.env.NOTES_FILE, "utf8").trim() : "";
   const manifest = {
     version: process.env.VERSION,
+    ...(notes && { notes }),
     pub_date: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
     platforms: {
       "darwin-aarch64": { signature: fs.readFileSync(process.env.SIG, "utf8").trim(), url: process.env.URL },

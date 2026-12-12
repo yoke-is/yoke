@@ -15,6 +15,7 @@ pub mod seal;
 pub mod setup;
 pub mod store;
 pub mod updater;
+pub mod whatsnew;
 #[cfg(feature = "voice")]
 pub mod voice;
 
@@ -536,6 +537,8 @@ pub fn run() {
             updater::update_schedule,
             updater::update_check,
             updater::update_restart,
+            whatsnew::whats_new,
+            whatsnew::whats_new_seen,
             bot_send,
             bot_poll,
             agent_aliases,

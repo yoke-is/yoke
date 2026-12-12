@@ -36,6 +36,11 @@ check "latest.json has an RFC 3339 date" yes "$(manifest 'm.pub_date' | grep -qE
 run "$tmp/build/Yoke.app/" "$tmp/out" http://127.0.0.1:8765/ >/dev/null
 check "a URL base replaces the release URL" "http://127.0.0.1:8765/$name" "$(manifest 'm.platforms["darwin-aarch64"].url')"
 
+check "latest.json has no notes by default" undefined "$(manifest m.notes)"
+printf '## What%ss new\n\n- **Faster.** "Quoted".\n' "'" > "$tmp/notes.md"
+NOTES_FILE="$tmp/notes.md" run "$tmp/build/Yoke.app" "$tmp/out" >/dev/null
+check "NOTES_FILE becomes latest.json's notes" "$(cat "$tmp/notes.md")" "$(manifest m.notes)"
+
 check "a wrong key password fails, saying so" "1 yes no" \
   "$(TAURI_SIGNING_PRIVATE_KEY_PASSWORD=nope run "$tmp/build/Yoke.app" "$tmp/out2") $(grep -qi 'wrong password' "$tmp/err" && echo yes) $([ -e "$tmp/out2/latest.json" ] && echo yes || echo no)"
 check "not an app is an error" 1 "$(run "$tmp" "$tmp/out")"
