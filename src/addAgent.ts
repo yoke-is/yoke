@@ -171,15 +171,19 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   return choices;
 }
 
-/** The choice to start on: the usable account with the most headroom, else this Mac's login. A person still confirms it with Add. */
+/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
+ * account has more headroom. A person still confirms it with Add. */
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number): string {
+  const used = (id: string) => {
+    const a = accounts.find((x) => x.id === id);
+    return a ? usedPercent(a, nowSec) : null;
+  };
   let best = choices[0].id;
-  let least = Infinity;
-  for (const c of choices) {
-    if (c.disabled) continue;
-    const a = accounts.find((x) => x.id === c.id);
-    const used = a ? usedPercent(a, nowSec) : null;
-    if (used !== null && used < least) [best, least] = [c.id, used];
+  let least = used(best);
+  if (least === null) return best;
+  for (const c of choices.slice(1)) {
+    const u = used(c.id);
+    if (!c.disabled && u !== null && u < least) [best, least] = [c.id, u];
   }
   return best;
 }
