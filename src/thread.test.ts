@@ -335,6 +335,9 @@ describe("beadMentions", () => {
     const long = `${"x ".repeat(100)}see yoke-7k2 here`;
     const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
     expect(beadMentions(t, "yoke-7k2")[0].snippet).toMatch(/^….*see yoke-7k2 here$/);
+    // The snippet is around the whole id, not an earlier longer id that starts the same.
+    const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
     const noted = turns(events);
     expect(beadMentions([{ ...noted[1], replies: [{ at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });

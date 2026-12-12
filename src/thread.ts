@@ -368,10 +368,11 @@ export interface BeadMention {
 
 const SNIPPET = 110;
 
-/** The words around `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
+/** The words around the first whole `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
 function snippetAround(text: string, id: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  const at = flat.indexOf(id);
+  const runs = splitBeadIds(flat, new Set([id]));
+  const at = runs.slice(0, runs.findIndex((r) => r.bead)).reduce((n, r) => n + r.text.length, 0);
   const start = Math.max(0, at - 40);
   const cut = flat.slice(start, start + SNIPPET);
   return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET < flat.length ? "…" : ""}`;
