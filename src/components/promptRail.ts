@@ -155,6 +155,13 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): { el: HT
     el.classList.remove("scrub");
     if (click) jump(nearest(yOf(e))?.first ?? -1);
   });
+  const cancel = () => {
+    drag = null;
+    el.classList.remove("scrub");
+    showCard(null);
+  };
+  el.addEventListener("pointercancel", cancel);
+  el.addEventListener("lostpointercapture", () => drag && cancel());
   el.addEventListener("pointerleave", () => drag || showCard(null));
 
   if (!onChange.has(thread)) {

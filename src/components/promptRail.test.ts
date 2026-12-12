@@ -113,6 +113,16 @@ describe("the rail", () => {
     expect(rail.classList.contains("scrub")).toBe(false);
   });
 
+  it("a cancelled drag stops scrubbing", () => {
+    const rail = mount();
+    pointer(rail, "pointerdown", 0);
+    pointer(rail, "pointermove", 200);
+    pointer(rail, "pointercancel", 200);
+    expect(rail.classList.contains("scrub")).toBe(false);
+    pointer(rail, "pointermove", 300);
+    expect(thread.scrollTop).toBe(20_000 - 16);
+  });
+
   it("Option+Up and Option+Down step through the prompts", () => {
     mount();
     const key = (k: string, target: EventTarget = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, altKey: true, bubbles: true }));
