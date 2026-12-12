@@ -33,14 +33,15 @@ export function previewOf(project: string, cook: string): string[] {
 
 /** The preview under an agent's name. Drawing one starts the poll. */
 export function agentPreview(project: string, cook: string): HTMLElement {
-  const el = h("div", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
+  // Spans: the preview sits inside the row's live-view button.
+  const el = h("span", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
   paint(el, previewOf(project, cook));
   if (!timer) timer = window.setInterval(() => void pollPreviews(), PREVIEW_MS);
   return el;
 }
 
 function paint(el: HTMLElement, lines: string[]) {
-  el.replaceChildren(...lines.map((l) => h("div", { class: "line" }, l)));
+  el.replaceChildren(...lines.map((l) => h("span", { class: "line" }, l)));
   el.hidden = lines.length === 0;
 }
 
