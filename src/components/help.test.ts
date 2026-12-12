@@ -13,6 +13,7 @@ const app = {
   render: vi.fn(),
   refreshProject: vi.fn(),
   setView: vi.fn(),
+  setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
   state: { role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
@@ -73,6 +74,25 @@ describe("@help in chat", () => {
     expect(help.textContent).not.toContain("another project");
     expect(help.classList.contains("other")).toBe(false);
     expect(m.report.reportModal()).toBeNull();
+  });
+
+  it("the Help link brings the chat into view from the board or a form", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { helpLink } = await import("./helpCard");
+    helpLink().click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    expect(app.setView).toHaveBeenCalledWith("chat");
+  });
+
+  it("only the message right after Help's greeting goes to Help unasked; after Help answers, the Concierge gets the next", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "@help my project says offline", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Restart the kitchen from Settings." },
+    ]);
+    await m.sendMessage(p as never, "add a retry to the sync");
+    expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "add a retry to the sync" });
   });
 
   it("typing @help by hand does the same, and what the user says next goes to Help", async () => {
@@ -164,6 +184,7 @@ describe("ticket blocks", () => {
     const { ticketIn, withoutTicket, continueHelp } = await import("../help");
     expect(ticketIn(TICKET_REPLY)).toEqual({ subject: "Kitchen unreachable after update", summary: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help." });
     expect(ticketIn("<!-- yoke:ticket\nsubject: x\n-->")).toBeNull();
+    expect(ticketIn("<!-- yoke:ticket\nsubject: Offline\nsummary: It shows offline.\nError: kitchen unreachable\nSteps: restart\n-->")).toEqual({ subject: "Offline", summary: "It shows offline.\nError: kitchen unreachable\nSteps: restart" });
     expect(withoutTicket(TICKET_REPLY)).toBe("Yoke can't reach the kitchen; that's a bug on our side.");
     expect(continueHelp("@AP hi", [{ id: "h", at: 1, text: "@help", to: "", label: "@help", replies: [], answered: true, bot: "help", author: { name: "", role: "host" } }])).toBe("@AP hi");
   });

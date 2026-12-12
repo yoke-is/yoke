@@ -25,7 +25,7 @@ export const isHelpTurn = (t: Turn) => t.bot === "help" || (!t.bot && LEADING.te
 export function ticketIn(text: string): Ticket | null {
   const block = [...text.matchAll(BLOCK)].at(-1)?.[1];
   if (!block) return null;
-  const field = (name: string) => new RegExp(`^\\s*${name}:[ \\t]*([\\s\\S]*?)(?=^\\s*\\w+:|$(?![\\s\\S]))`, "mi").exec(block)?.[1].trim() ?? "";
+  const field = (name: string) => new RegExp(`^\\s*${name}:[ \\t]*([\\s\\S]*?)(?=^\\s*(?:subject|summary):|$(?![\\s\\S]))`, "mi").exec(block)?.[1].trim() ?? "";
   const subject = field("subject").split("\n")[0].slice(0, 200);
   const summary = field("summary");
   return subject && summary ? { subject, summary } : null;
@@ -42,12 +42,11 @@ export function pendingTicket(t: Turn): Ticket | null {
 }
 
 /**
- * The text to send: while the thread's latest turn is a Help conversation that hasn't ended in a ticket
- * decision, a message without a leading @mention goes on to Help.
+ * The text to send: right after Help's "How can I help?", a message without a leading @mention goes to Help.
+ * Only that one: once Help has answered, the next goes to the Concierge unless it starts with @help.
  */
 export function continueHelp(text: string, thread: Turn[]): string {
-  const last = thread.at(-1);
-  const open = last && isHelpTurn(last) && (last.bot === "help" || !last.replies.some((r) => r.from === HELP));
+  const open = thread.at(-1)?.bot === "help";
   return open && !/^\s*@/.test(text) ? `@help ${text.trimStart()}` : text;
 }
 
