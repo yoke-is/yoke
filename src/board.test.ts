@@ -177,15 +177,18 @@ describe("priority and size on a card", () => {
       ["P0", "var(--bad, #a61b1b)", false, "P0 Urgent"],
       ["P1", "#7c3aed", false, "P1 High"],
       ["P2", "#2563eb", false, "P2 Medium"],
-      ["P3", "#8c8a82", false, "P3 Low"],
+      ["P3", "#6f6d66", false, "P3 Low"],
       ["P4", "", true, "P4 Someday"],
       ["P–", "", false, "No priority"],
     ]);
     expect(pills[1].getAttribute("aria-label")).toBe("Priority P1 High");
+    expect(pills[5].getAttribute("aria-label")).toBe("Priority: none");
+    // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
+    expect(pills[1].getAttribute("role")).toBe("img");
     // Status dot and bead id first, then the chiclet.
     expect(pills[1].previousElementSibling?.className).toBe("chip");
     // A guest sees the chiclet but can't change it.
-    expect(pills[0].getAttribute("role")).toBeNull();
+    expect(pills[0].getAttribute("tabindex")).toBeNull();
   });
 
   it("draws P4's outline: a chiclet with no --pc sets a whole border of its own", async () => {
@@ -209,7 +212,9 @@ describe("priority and size on a card", () => {
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : undefined));
     const el = boardView(host, call as never);
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
-    el.querySelector<HTMLElement>(".card .prio")!.click();
+    const chip = el.querySelector<HTMLElement>(".card .prio")!;
+    expect([chip.getAttribute("role"), chip.getAttribute("aria-label"), chip.title]).toEqual(["button", "Priority P2 Medium, change", "P2 Medium · Change priority"]);
+    chip.click();
     const items = [...el.querySelectorAll<HTMLElement>(".prio-menu [role=menuitemradio]")];
     // Each choice shows the same chiclet the card does, with the name beside it.
     expect(items.map((i) => [i.querySelector(".prio")?.textContent, i.textContent, i.getAttribute("aria-checked")])).toEqual([

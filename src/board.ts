@@ -482,10 +482,15 @@ class Board {
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
   private pill(b: Bead): HTMLElement {
     const pill = chiclet(b.priority);
-    const label = priorityLabel(b.priority) ?? "No priority";
-    pill.title = label;
-    pill.setAttribute("aria-label", `Priority ${label}`);
-    if (this.room) return pill;
+    const name = priorityLabel(b.priority);
+    pill.title = name ?? "No priority";
+    pill.setAttribute("aria-label", name ? `Priority ${name}` : "Priority: none");
+    if (this.room) {
+      pill.setAttribute("role", "img");
+      return pill;
+    }
+    pill.title += " · Change priority";
+    pill.setAttribute("aria-label", `${pill.getAttribute("aria-label")}, change`);
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
