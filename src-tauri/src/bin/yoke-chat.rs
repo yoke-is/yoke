@@ -33,7 +33,7 @@ fn main() {
         fail(&"usage: yoke-chat --thread NAME [--to NAME] TEXT")
     };
 
-    let store = Store::new(Store::default_dir());
+    let store = Store::new(Store::app_dir());
     let threads = Threads::new(store.dir());
     let bridge = KitchenBridge::open(store);
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));

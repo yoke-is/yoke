@@ -135,14 +135,17 @@ impl Store {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `~/Library/Application Support/is.yoke.app`.
+    /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
     /// App support, or `YOKE_DATA_DIR` when set, so a second instance (a guest
     /// beside a host on one Mac) keeps its own projects, threads and rooms.
     pub fn default_dir() -> PathBuf {
-        match std::env::var_os("YOKE_DATA_DIR").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => home().join("Library/Application Support/is.yoke.app"),
-        }
+        data_dir(std::env::var_os("YOKE_DATA_DIR"), tauri::is_dev(), &home())
+    }
+
+    /// The installed app's folder even from a dev build (or `YOKE_DATA_DIR`), for
+    /// the command-line checks that act on the app's own projects and threads.
+    pub fn app_dir() -> PathBuf {
+        data_dir(std::env::var_os("YOKE_DATA_DIR"), false, &home())
     }
 
     pub fn dir(&self) -> &Path {
@@ -292,6 +295,17 @@ pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
 }
 
+/// A dev build of the app gets `is.yoke.app.dev`, so it never reads or acts on
+/// the installed app's projects, threads and rooms; [`Store::app_dir`] is the
+/// deliberate exception for the command-line checks.
+fn data_dir(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathBuf {
+    match chosen.filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None if dev => home.join("Library/Application Support/is.yoke.app.dev"),
+        None => home.join("Library/Application Support/is.yoke.app"),
+    }
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -352,6 +366,45 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_build_keeps_its_data_apart_from_the_released_app() {
+        let home = Path::new("/Users/someone");
+        let release = data_dir(None, false, home);
+        assert_eq!(
+            release,
+            home.join("Library/Application Support/is.yoke.app")
+        );
+        assert_eq!(
+            data_dir(None, true, home),
+            home.join("Library/Application Support/is.yoke.app.dev")
+        );
+        let chosen = Some(std::ffi::OsString::from("/tmp/guest"));
+        assert_eq!(
+            data_dir(chosen.clone(), true, home),
+            PathBuf::from("/tmp/guest")
+        );
+        assert_eq!(data_dir(chosen, false, home), PathBuf::from("/tmp/guest"));
+        assert_eq!(
+            data_dir(Some("".into()), true, home),
+            home.join("Library/Application Support/is.yoke.app.dev")
+        );
+    }
+
+    #[test]
+    fn this_dev_build_uses_the_dev_dir_and_the_checks_use_the_apps() {
+        if std::env::var_os("YOKE_DATA_DIR").is_some_and(|d| !d.is_empty()) {
+            eprintln!("skipped: YOKE_DATA_DIR is set, so both dirs are that one");
+            return;
+        }
+        let own = if tauri::is_dev() {
+            "is.yoke.app.dev"
+        } else {
+            "is.yoke.app"
+        };
+        assert!(Store::default_dir().ends_with(own));
+        assert!(Store::app_dir().ends_with("is.yoke.app"));
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
