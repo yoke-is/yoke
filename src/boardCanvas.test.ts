@@ -57,7 +57,10 @@ beforeEach(() => {
   beads = [bead("t-1", "task"), bead("e-1", "epic"), bead("b-1", "bug")];
   call.mockClear();
 });
-afterEach(() => stopBoard());
+afterEach(() => {
+  stopBoard();
+  vi.restoreAllMocks();
+});
 
 async function openCard(id: string, room = false) {
   const el = boardView(room ? { ...proj, id: "r1", folder: "" } : proj, call as never, room);
@@ -217,26 +220,33 @@ describe("a card's Canvas tab", () => {
   it("saves when the page is hidden, not when it becomes visible, and a closed canvas stops listening", async () => {
     const saves = () => call.mock.calls.filter((c) => c[0] === "canvas_save").length;
     const visibility = vi.spyOn(document, "visibilityState", "get");
-    const removed = vi.spyOn(window, "removeEventListener");
-    const removedDoc = vi.spyOn(document, "removeEventListener");
+    const added = { win: vi.spyOn(window, "addEventListener"), doc: vi.spyOn(document, "addEventListener") };
+    const removed = { win: vi.spyOn(window, "removeEventListener"), doc: vi.spyOn(document, "removeEventListener") };
+    const handler = (spy: typeof added.win | typeof added.doc, type: string) => spy.mock.calls.find((c) => c[0] === type)?.[1];
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     editor.mounts[0].onChange({ text: "a", empty: false });
     visibility.mockReturnValue("visible");
     document.dispatchEvent(new Event("visibilitychange"));
-    await new Promise((r) => setTimeout(r, 20));
+    // A visible page saves on the edit's own one-second debounce, not at once.
+    await new Promise((r) => setTimeout(r, 0));
     expect(saves()).toBe(0);
+    await vi.waitFor(() => expect(saves()).toBe(1), { timeout: 2000 });
+    const debounced = Date.now();
+    editor.mounts[0].onChange({ text: "b", empty: false });
     visibility.mockReturnValue("hidden");
     document.dispatchEvent(new Event("visibilitychange"));
-    await vi.waitFor(() => expect(saves()).toBe(1));
-    editor.mounts[0].onChange({ text: "b", empty: false });
+    await vi.waitFor(() => expect(saves()).toBe(2));
+    expect(Date.now() - debounced).toBeLessThan(500);
     tab(el, "Details").click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
-    expect(saves()).toBe(2);
-    expect(removed.mock.calls.map((c) => c[0])).toContain("pagehide");
-    expect(removedDoc.mock.calls.map((c) => c[0])).toContain("visibilitychange");
-    visibility.mockRestore();
+    const onHide = handler(added.doc, "visibilitychange");
+    const onLeave = handler(added.win, "pagehide");
+    expect(onHide).toBeDefined();
+    expect(onLeave).toBeDefined();
+    expect(removed.doc).toHaveBeenCalledWith("visibilitychange", onHide);
+    expect(removed.win).toHaveBeenCalledWith("pagehide", onLeave);
   });
 
   it("closes the canvas when another card opens", async () => {

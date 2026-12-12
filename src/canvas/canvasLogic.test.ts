@@ -116,19 +116,48 @@ describe("SaveQueue's end", () => {
 
   it("waits twice as long after each failure in a row, up to five minutes", async () => {
     vi.useFakeTimers();
-    const write = vi.fn().mockRejectedValue({ kind: "failed", message: "host offline" });
-    const q = new SaveQueue(write, () => {}, 1000, 5000);
-    q.push(scene("a"));
     const at: number[] = [];
-    write.mockImplementation(async () => {
+    const write = vi.fn(async () => {
       at.push(Date.now());
       throw { kind: "failed", message: "host offline" };
     });
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
     const start = Date.now();
+    q.push(scene("a"));
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+    q.dispose();
     const gaps = at.slice(1).map((t, i) => t - at[i]);
     expect(at[0] - start).toBe(1000);
     expect(gaps.slice(0, 7)).toEqual([5000, 10000, 20000, 40000, 80000, 160000, 300000]);
+  });
+
+  it("starts the backoff over with each new edit", async () => {
+    vi.useFakeTimers();
+    let fail = 0;
+    const at: number[] = [];
+    const write = vi.fn(async () => {
+      at.push(Date.now());
+      if (fail-- > 0) throw { kind: "failed", message: "host offline" };
+    });
+    const q = new SaveQueue(write, () => {}, 1000, 5000);
+    fail = 3;
+    q.push(scene("a"));
+    await vi.advanceTimersByTimeAsync(1000 + 5000 + 10000 + 20000);
+    expect(write).toHaveBeenCalledTimes(4);
+    fail = 1;
+    q.push(scene("b"));
+    await vi.advanceTimersByTimeAsync(1000 + 5000);
+    expect(at.at(-1)! - at.at(-2)!).toBe(5000);
+    // Three failures in a row would put the next try 20 s out; a new edit retries 5 s after its own failure.
+    fail = 4;
+    q.push(scene("c"));
+    await vi.advanceTimersByTimeAsync(1000 + 5000 + 10000);
+    q.push(scene("d"));
+    const before = write.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000 + 5000);
+    expect(write.mock.calls.length - before).toBe(2);
+    expect(at.at(-1)! - at.at(-2)!).toBe(5000);
+    q.dispose();
   });
 
   it("says nothing when a write lands after it was disposed", async () => {

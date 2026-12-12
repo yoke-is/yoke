@@ -5,7 +5,7 @@ import type { CanvasScene } from "./adapter";
 
 /** How long after the last edit a canvas is written. */
 export const SAVE_DELAY_MS = 1000;
-/** How long after a failed write it is tried again; each failure in a row doubles it, up to RETRY_MAX_MS. */
+/** How long after a failed write it is tried again; each failure since the last edit doubles it, up to RETRY_MAX_MS. */
 export const RETRY_MS = 5000;
 export const RETRY_MAX_MS = 5 * 60 * 1000;
 
@@ -24,7 +24,7 @@ export class SaveQueue {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> = Promise.resolve();
   private disposed = false;
-  /** Failed writes in a row. */
+  /** Failed writes in a row since the last edit. */
   private failures = 0;
 
   constructor(
@@ -42,6 +42,8 @@ export class SaveQueue {
   /** An edit: written once edits pause for `delay`. */
   push(scene: CanvasScene) {
     if (this.disposed) return;
+    // A new edit is a fresh attempt: the backoff from earlier failures doesn't hold it back.
+    this.failures = 0;
     this.next = scene;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), this.delay);
@@ -57,7 +59,6 @@ export class SaveQueue {
       this.onState({ kind: "saving" });
       try {
         await this.write(scene);
-        this.failures = 0;
         if (!this.next && !this.disposed) this.onState({ kind: "saved" });
       } catch (e) {
         if (this.disposed) return;
