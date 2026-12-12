@@ -1,5 +1,5 @@
-// The chat composer with voice: listening bar, text box, Send / Push to talk / Speak, Auto-send,
-// countdown and Send button. Amber on a mode button means the mic is live: Speak whenever it's
+// The chat composer with voice: listening bar (which carries the send countdown), text box,
+// Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
 // the mode, Push to talk while held (⌘ or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
 //
 //   const composer = createVoiceComposer({ send: (text) => postToThread(text) });
@@ -9,7 +9,7 @@
 import "./voice.css";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, banner, barHeights, barState, countdownLabel, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, banner, barHeights, barState, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 export interface VoiceComposerOptions {
@@ -94,12 +94,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
   toggle.append(el("span", "vc-sw"), "Auto-send");
   const spacer = el("span", "vc-spacer");
-  const countdown = el("span", "vc-countdown");
-  const ring = countdown.appendChild(el("span", "vc-ring"));
-  const countdownText = countdown.appendChild(el("span"));
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
-  row.append(modes, toggle, spacer, countdown, sendBtn);
+  row.append(modes, toggle, spacer, sendBtn);
   const liveEl = el("div", "vc-live");
   box.append(text, liveEl, row);
   root.append(listen, bannerEl, box);
@@ -165,13 +162,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
     toggle.disabled = disabled;
-
-    countdown.hidden = !v.countdown;
-    if (v.countdown) {
-      const pct = Math.round((1 - v.countdown.fraction) * 100);
-      ring.style.background = `conic-gradient(var(--vc-amber) 0 ${pct}%, #ECEAE4 ${pct}% 100%)`;
-      countdownText.textContent = countdownLabel(v.countdown.remainingMs);
-    }
 
     sendBtn.disabled = disabled || !v.draft.trim();
     text.disabled = disabled;

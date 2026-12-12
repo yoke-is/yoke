@@ -2,7 +2,7 @@
 // Original path: apps/desktop/src/voice/confidence.ts
 // Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-sparkle
 // at the repository root. "Sparkle" is a trademark of its owners; Yoke does not use it.
-// Modified for Yoke: comments rewritten; the code is unchanged.
+// Modified for Yoke: comments rewritten; the thresholds are 3 s and 10 s instead of 2/4/7/30 s.
 
 // How finished does this dictated sentence SOUND? The confidence tier behind Speak's countdown.
 //
@@ -20,20 +20,17 @@ export type Confidence = "high" | "normal" | "low" | "verylow";
 /**
  * The silence each tier buys before the send fires, in milliseconds.
  *
- * No cap on the total wait: a sentence that keeps reading as `verylow` waits again from each new
- * chunk, because a cap would turn the least confident case into an automatic send.
- *
- * Tuned for someone who dictates while reading the screen, so pauses to look are normal:
- * - `high` is 2 s, not 1 s, because the transcriber sometimes puts a full stop on an unfinished
- *   thought.
- * - `verylow` (a dangling "and", a trailing comma) is 30 s.
- * - `low` sits between them, nearer `normal`.
+ * Two prices, not four: a draft that ends on a finished sentence (`high`) sends after 3 s, and
+ * anything still mid-sentence waits 10 s. The tiers still tell the cases apart for the log; only
+ * the finished sentence is worth sending quickly. 3 s rather than 1 s because the transcriber
+ * sometimes puts a full stop on an unfinished thought. 10 s outlasts a look at the screen without
+ * leaving a finished thought that read as unfinished (a splice, say) sitting for half a minute.
  */
 export const CONFIDENCE_THRESHOLD_MS: Record<Confidence, number> = {
-  high: 2_000,
-  normal: 4_000,
-  low: 7_000,
-  verylow: 30_000,
+  high: 3_000,
+  normal: 10_000,
+  low: 10_000,
+  verylow: 10_000,
 };
 
 /** The threshold this tier is measured against. */
