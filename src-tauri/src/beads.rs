@@ -106,7 +106,12 @@ pub enum Write {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let args = write_args(id, w, actor)?;
-    bd(b, project, &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
+    bd(
+        b,
+        project,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .map(|_| ())
 }
 
 const STATUSES: &[&str] = &["open", "blocked", "in_progress", "closed"];
@@ -115,11 +120,19 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
     check_bead_id(id)?;
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut args = match w {
-        Write::Title { title } if !title.trim().is_empty() => s(&["update", id, "--title", title.trim()]),
-        Write::Comment { text } if !text.trim().is_empty() => s(&["comment", id, "--", text.trim()]),
+        Write::Title { title } if !title.trim().is_empty() => {
+            s(&["update", id, "--title", title.trim()])
+        }
+        Write::Comment { text } if !text.trim().is_empty() => {
+            s(&["comment", id, "--", text.trim()])
+        }
         Write::Status { status } if status == "closed" => s(&["close", id]),
-        Write::Status { status } if STATUSES.contains(&status.as_str()) => s(&["update", id, "--status", status]),
-        Write::Status { status } => return Err(BridgeError::Invalid(format!("unknown status: {status:?}"))),
+        Write::Status { status } if STATUSES.contains(&status.as_str()) => {
+            s(&["update", id, "--status", status])
+        }
+        Write::Status { status } => {
+            return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
+        }
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -361,15 +374,46 @@ mod tests {
     #[test]
     fn writes_become_bd_commands_under_the_actor() {
         let w = |w: Write| write_args("yoke-5si.6", &w, "Pat").map(|a| a.join(" "));
-        assert_eq!(w(Write::Title { title: " New name ".into() }).unwrap(), "update yoke-5si.6 --title New name --actor Pat");
+        assert_eq!(
+            w(Write::Title {
+                title: " New name ".into()
+            })
+            .unwrap(),
+            "update yoke-5si.6 --title New name --actor Pat"
+        );
         // A comment's text may start with a dash: it comes after `--`.
-        assert_eq!(w(Write::Comment { text: "-x".into() }).unwrap(), "comment yoke-5si.6 --actor Pat -- -x");
-        assert_eq!(w(Write::Status { status: "closed".into() }).unwrap(), "close yoke-5si.6 --actor Pat");
-        assert_eq!(w(Write::Status { status: "open".into() }).unwrap(), "update yoke-5si.6 --status open --actor Pat");
-        assert!(w(Write::Status { status: "--json".into() }).is_err());
+        assert_eq!(
+            w(Write::Comment { text: "-x".into() }).unwrap(),
+            "comment yoke-5si.6 --actor Pat -- -x"
+        );
+        assert_eq!(
+            w(Write::Status {
+                status: "closed".into()
+            })
+            .unwrap(),
+            "close yoke-5si.6 --actor Pat"
+        );
+        assert_eq!(
+            w(Write::Status {
+                status: "open".into()
+            })
+            .unwrap(),
+            "update yoke-5si.6 --status open --actor Pat"
+        );
+        assert!(w(Write::Status {
+            status: "--json".into()
+        })
+        .is_err());
         assert!(w(Write::Title { title: "  ".into() }).is_err());
         assert!(w(Write::Comment { text: "".into() }).is_err());
-        assert!(write_args("--all", &Write::Status { status: "open".into() }, "Pat").is_err());
+        assert!(write_args(
+            "--all",
+            &Write::Status {
+                status: "open".into()
+            },
+            "Pat"
+        )
+        .is_err());
     }
 
     #[test]

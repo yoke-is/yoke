@@ -524,7 +524,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
 #[tauri::command]
-async fn bead_write(b: State<'_, Bridge>, id: String, bead: String, write: beads::Write) -> R<String> {
+async fn bead_write(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    write: beads::Write,
+) -> R<String> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
