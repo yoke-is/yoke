@@ -3,9 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 let bots: Record<string, string> = {};
+let chatList: unknown = { state: "ready", chats: [] };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
-  if (cmd === "get_settings") return { bots: { aliases: { ...bots } } };
+  if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
+  if (cmd === "rename_bot_alias") {
+    if (a!.to in bots) throw { kind: "invalid", message: `@${a!.to} is already taken` };
+    return void ((bots[a!.to] = bots[a!.from]), delete bots[a!.from]);
+  }
+  if (cmd === "list_plow_chats") {
+    if (chatList instanceof Error) throw { kind: "failed", message: chatList.message };
+    return chatList;
+  }
   if (cmd === "room_view") return null;
   return null;
 });
@@ -42,6 +51,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
+  chatList = { state: "ready", chats: [] };
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
   document.body.replaceChildren();
@@ -170,20 +180,125 @@ describe("toolbar", () => {
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
   });
 
-  it("adds a Plow-chat bot from Add agent; Escape or a click outside closes it", async () => {
+  const openAddAgent = async () => {
     const bar = (await import("./toolbar")).toolbar();
-    expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
     withText(bar, "Add agent")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
-    expect(dialogOverlay()).toBe(d);
     await flush();
-    expect(d.textContent).toContain("No bots yet");
-    byLabel(d, "Alias").setAttribute("value", "");
-    (byLabel(d, "Alias") as HTMLInputElement).value = "grok";
-    (byLabel(d, "Plow chat uid") as HTMLInputElement).value = "cht_1";
+    return { bar, d, dialogOverlay };
+  };
+
+  it("adds an agent by picking one of the Plow chats, with no chat ID to copy", async () => {
+    bots = { grok: "cht_g" };
+    chatList = {
+      state: "ready",
+      chats: [
+        { uid: "cht_g", name: "Grok", members: ["You", "Grok"] },
+        { uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"] },
+      ],
+    };
+    const { d } = await openAddAgent();
+    expect(call).toHaveBeenCalledWith("list_plow_chats");
+    expect(d.textContent).toContain("Pick an agent to add. You can then talk to it in any chat by typing @name.");
+    expect(d.textContent).not.toMatch(/uid|plow chat list/i);
+    expect(d.querySelector("input")).toBeNull();
+    const rows = [...d.querySelectorAll<HTMLElement>(".chat-picks .pick")];
+    expect(rows.map((r) => [r.textContent, (r as HTMLButtonElement).disabled])).toEqual([["GrokYou, GrokAdded as @grok", true], ["Codex BotYou, CodexAdd", false]]);
+    rows[0].click();
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("set_bot_alias", expect.anything());
+    rows[1].click();
+    await vi.waitFor(() => expect(d.querySelector(".chat-picks")?.textContent).toContain("Added as @codex-bot"));
+    expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "codex-bot", chat: "cht_c" });
+    expect(d.querySelector(".aliases")!.textContent).toBe("@grokGrokRemove@codex-botCodex BotRemove");
+  });
+
+  it("renames an added agent inline", async () => {
+    bots = { "codex-bot": "cht_c" };
+    chatList = { state: "ready", chats: [{ uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"] }] };
+    const { d } = await openAddAgent();
+    withText(d, "@codex-bot")!.click();
+    const field = byLabel(d, "New name for @codex-bot") as HTMLInputElement;
+    field.value = "codex";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@codexCodex BotRemove"));
+    expect(call).toHaveBeenCalledWith("rename_bot_alias", { from: "codex-bot", to: "codex" });
+  });
+
+  it("shows why a rename failed, and Escape in the field cancels the rename but keeps the dialog", async () => {
+    bots = { a: "cht_a", b: "cht_b" };
+    const { d, dialogOverlay } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    let field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "b";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect([...d.querySelectorAll("[role=status]")].at(-1)?.textContent).toBe("@b is already taken"));
+    expect(d.querySelector(".aliases")!.textContent).toBe("@aRemove@bRemove");
+
+    withText(d, "@a")!.click();
+    field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "half-typ";
+    esc(field);
+    expect(dialogOverlay()).toBe(d);
+    expect(d.querySelector("input.rename")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("@a");
+    field.dispatchEvent(new Event("blur"));
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", { from: "a", to: "half-typ" });
+  });
+
+  it("a blur that comes once the dialog is gone saves nothing", async () => {
+    bots = { a: "cht_a" };
+    const { d, dialogOverlay } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "@a")!.click();
+    const field = byLabel(d, "New name for @a") as HTMLInputElement;
+    field.value = "zzz";
+    d.dispatchEvent(new MouseEvent("click"));
+    expect(dialogOverlay()).toBeNull();
+    d.remove();
+    field.dispatchEvent(new Event("blur"));
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("rename_bot_alias", expect.anything());
+  });
+
+  it("ignores a second pick while the first is saving", async () => {
+    chatList = { state: "ready", chats: [{ uid: "cht_1", name: "Grok", members: ["You"] }, { uid: "cht_2", name: "Grok", members: ["You"] }] };
+    const { d } = await openAddAgent();
+    const [one, two] = d.querySelectorAll<HTMLElement>(".chat-picks .pick");
+    one.click();
+    two.click();
+    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokGrokRemove"));
+    expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "grok", chat: "cht_1" }]]);
+  });
+
+  it.each([
+    ["an empty list", { state: "ready", chats: [] }, "isn't in any chats yet"],
+    ["no plow", { state: "no_plow" }, "Plow isn't installed on this Mac"],
+    ["plow signed out", { state: "signed_out", detail: "no credential" }, "Plow isn't signed in on this Mac"],
+    ["a failed list", new Error("timed out"), "couldn't load your Plow chats (timed out)"],
+  ])("says what to do for %s, not a blank list, and tries again", async (_, list, words) => {
+    chatList = list;
+    const { d } = await openAddAgent();
+    expect(d.querySelector(".chat-picks")).toBeNull();
+    expect(d.querySelector("[role=status]")!.textContent).toContain(words);
+    chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"] }] };
+    withText(d, "Try again")!.click();
+    await vi.waitFor(() => expect(d.querySelectorAll(".chat-picks .pick").length).toBe(1));
+  });
+
+  it("keeps a manual chat ID behind a link that says where to find it; Escape or a click outside closes", async () => {
+    const { bar, d, dialogOverlay } = await openAddAgent();
+    expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
+    expect(dialogOverlay()).toBe(d);
+    withText(d, "Enter a chat ID manually")!.click();
+    expect(d.querySelector(".manual code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    (byLabel(d, "Name") as HTMLInputElement).value = "grok";
+    (byLabel(d, "Chat ID") as HTMLInputElement).value = "cht_1";
     d.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokcht_1Remove"));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@grokRemove"));
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
     esc();
     expect(dialogOverlay()).toBeNull();

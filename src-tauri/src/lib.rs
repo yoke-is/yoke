@@ -52,6 +52,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "set_bot_alias",
     "remove_bot_alias",
+    "rename_bot_alias",
+    "list_plow_chats",
     "set_plow_home",
     "set_tool_path",
     "bot_send",
@@ -666,6 +668,16 @@ async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<b
 }
 
 #[tauri::command]
+async fn rename_bot_alias(b: State<'_, Bridge>, from: String, to: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::rename_alias(b.store(), &from, &to)?)).await
+}
+
+#[tauri::command]
+async fn list_plow_chats(b: State<'_, Bridge>) -> R<bots::ChatList> {
+    blocking(&b, |b| Ok(bots::chat_list(b)?)).await
+}
+
+#[tauri::command]
 async fn remove_bot_alias(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::remove_alias(b.store(), &alias)?)).await
 }
@@ -1059,6 +1071,8 @@ pub fn run() {
             set_guidelines,
             set_bot_alias,
             remove_bot_alias,
+            rename_bot_alias,
+            list_plow_chats,
             set_plow_home,
             set_tool_path,
             accounts_list,
