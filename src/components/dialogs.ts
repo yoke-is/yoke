@@ -163,6 +163,9 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   return form;
 }
 
+/** The picker whose sign-in the backend's one session belongs to now. */
+let signinOwner: object | null = null;
+
 /** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
  * to add one. Nothing is chosen for the person: the picker starts on the account with the most
  * headroom, and Add confirms it. */
@@ -204,6 +207,8 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
   let gen = 0;
   let active = false;
   let timer: number | undefined;
+  let polling = false;
+  const me = {};
   const signIn = button(`Sign in to another ${backend === "claude" ? "Claude" : "ChatGPT"} account…`, () => begin(), "btn");
   const settle = () => {
     active = false;
@@ -211,39 +216,54 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
     window.clearInterval(timer);
     timer = undefined;
   };
-  const act = async (cmd: string, args: Record<string, unknown> = {}) => {
+  /** Run a sign-in command and draw its answer, unless a newer sign-in or a cancel came since.
+   * With `transient`, an error is skipped (the next poll asks again) instead of ending it. */
+  const act = async (cmd: string, args: Record<string, unknown> = {}, transient = false) => {
     const mine = gen;
     let s: Signin;
     try {
       s = await call<Signin>(cmd, args);
     } catch (e) {
+      if (transient) return;
       s = { state: "failed", provider: backend, message: (e as UiError).message };
     }
     if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);
   };
   const poll = () => {
     // The dialog closed or another tile was chosen mid-sign-in: stop it, so nothing waits on a
-    // browser tab no one sees and no signed-in token is left unsaved.
+    // browser tab no one sees and no signed-in token is left unsaved. A newer picker's sign-in
+    // is left alone.
     if (!panel.isConnected) {
       gen++;
       settle();
-      void call("account_signin_cancel").catch(() => {});
+      if (signinOwner === me) {
+        signinOwner = null;
+        void call("account_signin_cancel").catch(() => {});
+      }
       return;
     }
-    void act("account_signin_poll");
+    // One poll at a time, so an older answer can't land after a newer one.
+    if (polling) return;
+    polling = true;
+    void act("account_signin_poll", {}, true).finally(() => (polling = false));
   };
   function begin() {
     gen++;
     settle();
+    const mine = gen;
     active = true;
     signIn.disabled = true;
+    signinOwner = me;
     shown = "";
-    timer = window.setInterval(poll, 1000);
-    void act("account_signin_start", { provider: backend });
+    // Polling starts once the backend has the session, and only for this sign-in.
+    void act("account_signin_start", { provider: backend }).then(() => {
+      if (mine === gen && active) timer = window.setInterval(poll, 1000);
+    });
   }
   const cancel = () => {
     gen++;
     settle();
+    if (signinOwner === me) signinOwner = null;
     void call("account_signin_cancel").catch(() => {});
     shown = "";
     panel.replaceChildren();
@@ -276,8 +296,12 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
           const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: "Code, if the page shows one" });
           const send = button("Send code", () => {
             if (!code.value.trim()) return code.focus();
+            const mine = gen;
             void call("account_signin_code", { code: code.value }).then(
-              () => ((send.textContent = "Code sent"), poll()),
+              () => {
+                send.textContent = "Code sent";
+                if (mine === gen && active) poll();
+              },
               () => (send.textContent = "Couldn't send: try again"),
             );
           }, "btn");
