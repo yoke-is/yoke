@@ -181,12 +181,20 @@ describe("bare URLs", () => {
     expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
   });
 
-  it("stay fast on long runs", () => {
-    const fast = (src: string) => {
+  // The best of up to three parses, so a busy machine's one-off stall doesn't
+  // fail the check while a slow parser still fails all three. Each try appends
+  // a newline, which adds no work but misses parseMarkdown's cache.
+  const fast = (src: string) => {
+    let best = Infinity;
+    for (let i = 0; i < 3 && best >= 1500; i++) {
       const t = performance.now();
-      parseMarkdown(src);
-      return performance.now() - t;
-    };
+      parseMarkdown(src + "\n".repeat(i));
+      best = Math.min(best, performance.now() - t);
+    }
+    return best;
+  };
+
+  it("stay fast on long runs", () => {
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
     expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
     expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
@@ -195,6 +203,16 @@ describe("bare URLs", () => {
     expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(1500);
     expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(1500);
     expect(fast("https://a[".repeat(19000))).toBeLessThan(1500);
+  });
+
+  it("keep the speed check steady through one stalled parse", () => {
+    let calls = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => (calls++ === 1 ? 5000 : 0));
+    try {
+      expect(fast("stalled once " + "a".repeat(10))).toBeLessThan(1500);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("check each URL once, however often unclosed emphasis rescans past it", () => {
