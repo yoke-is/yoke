@@ -16,11 +16,17 @@ interface ToolPaths {
   ssh?: string;
 }
 
+interface Replacement {
+  heard: string;
+  write: string;
+}
+
 interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
   auto_update: boolean;
   guidelines: string;
+  replacements: Replacement[];
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -86,6 +92,38 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const accounts = accountsSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   let guidelinesLoaded = false;
+  // The replacements table as edited; saved whole on each change.
+  let replacements: Replacement[] | null = null;
+  const replacementRows = h("tbody");
+  const saveReplacements = () => {
+    const rows = (replacements ?? []).filter((r) => r.heard.trim());
+    save(() => call("set_replacements", { rows }), "Saved text replacements.");
+  };
+  const drawReplacements = () => {
+    replacementRows.replaceChildren(
+      ...(replacements ?? []).map((r, i) => {
+        const cell = (key: keyof Replacement, label: string) => {
+          const input = h("input", { "aria-label": `${label}, row ${i + 1}`, spellcheck: "false" });
+          input.value = r[key];
+          input.addEventListener("input", () => (r[key] = input.value));
+          input.addEventListener("change", saveReplacements);
+          return h("td", {}, input);
+        };
+        const remove = btn("Remove", () => {
+          replacements!.splice(i, 1);
+          drawReplacements();
+          saveReplacements();
+        });
+        remove.setAttribute("aria-label", `Remove row ${i + 1}`);
+        return h("tr", {}, cell("heard", "Heard"), cell("write", "Write"), h("td", {}, remove));
+      }),
+    );
+  };
+  const addReplacement = () => {
+    replacements = [...(replacements ?? []), { heard: "", write: "" }];
+    drawReplacements();
+    replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
+  };
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -121,6 +159,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   function draw() {
     const d = data;
     const aliases = d ? Object.entries(d.bots.aliases) : [];
+    if (d && replacements === null) {
+      replacements = (d.replacements ?? []).map((r) => ({ ...r }));
+      drawReplacements();
+    }
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
       guidelinesLoaded = true;
@@ -168,6 +210,14 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
       accounts,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Text replacements"),
+        h("p", { class: "help" }, "Words the dictation keeps getting wrong. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization."),
+        h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows),
+        h("div", { class: "row" }, btn("Add replacement", addReplacement)),
+      ),
       h(
         "section",
         {},
