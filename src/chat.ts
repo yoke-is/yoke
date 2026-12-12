@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import type { Bead } from "./boardLogic";
+import { columnOf, type Bead, type Column } from "./boardLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
@@ -20,6 +20,8 @@ export const chat = {
   onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
+  /** Each project's beads' columns, for a chip's status dot. */
+  beadColumns: new Map<string, Map<string, Column>>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
 };
@@ -69,6 +71,8 @@ export async function loadBeadIds(projectId: string) {
   try {
     const beads = await call<Bead[]>("beads_list", { id: projectId });
     chat.beadIds.set(projectId, new Set(beads.map((b) => b.id)));
+    const byId = new Map(beads.map((b) => [b.id, b]));
+    chat.beadColumns.set(projectId, new Map(beads.map((b) => [b.id, columnOf(b, byId)])));
     render();
   } catch {
     /* no beads (yet): replies show plain ids */
@@ -177,6 +181,11 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     render();
   });
   return true;
+}
+
+/** A ticket to the project's own Concierge, whatever the text @-mentions. */
+export function tellConcierge(p: Project, text: string): Promise<boolean> {
+  return sendTo(p, p.id, text);
 }
 
 /** Send the same text again to the same chief of staff. */

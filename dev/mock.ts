@@ -48,6 +48,7 @@ const SAMPLE_BEADS = [
 ];
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
+const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
 const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
@@ -257,7 +258,16 @@ mockIPC(async (cmd, args) => {
     case "bead_show": {
       const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
-      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }] };
+      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
+    }
+    case "bead_write": {
+      // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
+      const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
+      const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
+      if (b && w.kind === "title") b.title = w.title;
+      if (b && w.kind === "status") b.status = w.status;
+      if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
+      return "Me";
     }
     case "update_schedule":
       // Stands in for the backend's first background check.

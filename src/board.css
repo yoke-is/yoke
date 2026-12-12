@@ -109,3 +109,45 @@
 .board-view .prio-menu button:hover, .board-view .prio-menu button:focus-visible { background: #f1f0ec; }
 .board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
 .board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }
+/* Cards drag between columns: a grab hand says so (drag-to-ask starts elsewhere, or anywhere with ⌥). */
+.board-view .card { cursor: grab; }
+.board-view .card.lifted { opacity: 0.35; }
+.card-ghost {
+  position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;
+  background: #fff; border-radius: 7px; padding: 9px 10px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
+}
+.card-ghost .t { margin: 0; font-size: 13px; font-weight: 500; }
+.card-ghost .s, .card-ghost .why { display: none; }
+html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-select: none; }
+.board-view .lane.drop { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }
+
+.board-view .drawer .title-edit {
+  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 10px; padding: 4px 6px; margin-left: -6px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink);
+  resize: none; field-sizing: content; overflow: hidden;
+}
+.board-view .drawer .title-edit:hover { border-color: var(--b-rule); }
+.board-view .drawer .title-edit:focus { border-color: #cfccc4; outline: none; background: #fff; }
+.board-view .drawer .close { display: inline-flex; align-items: center; }
+.board-view .comment-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.board-view .comment-box textarea { font: inherit; font-size: 13px; padding: 8px; border: 1px solid var(--b-rule); border-radius: 6px; resize: vertical; }
+.board-view .comment-box div { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
+.board-view .comment-box .post, .board-toast button, .board-prompt button {
+  display: inline-flex; align-items: center; gap: 5px; font: 500 12.5px/1 system-ui, sans-serif;
+  background: var(--ink); color: #fff; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer;
+}
+.board-view .comment-box .post:disabled { opacity: 0.5; cursor: default; }
+.board-toast {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5;
+  display: flex; align-items: center; gap: 12px; background: var(--ink); color: #fff; font-size: 13px;
+  padding: 8px 10px 8px 14px; border-radius: 8px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2);
+}
+.board-toast button { background: #fff; color: var(--ink); }
+.board-prompt {
+  position: absolute; left: 50%; top: 30%; transform: translateX(-50%); z-index: 5; width: min(360px, 90%);
+  display: flex; flex-wrap: wrap; gap: 8px; background: #fff; padding: 14px; border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--b-rule), 0 12px 32px rgba(21, 20, 15, 0.16);
+}
+.board-prompt p { margin: 0; width: 100%; font-weight: 600; font-size: 13px; }
+.board-prompt input { flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--b-rule); border-radius: 6px; }
+.board-prompt button[type="button"] { background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px var(--b-rule); }

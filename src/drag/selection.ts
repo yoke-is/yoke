@@ -24,11 +24,21 @@ export function isDrag(from: Point, to: Point, threshold = DRAG_PX): boolean {
 }
 
 /**
- * Whether a press may become a drag to chat. ⌥ keeps the browser's own text
- * selection (to copy a reply); ⌘ and ⌃ keep their clicks; only the primary button drags.
+ * Whether a press may become a drag to chat. ⌥ forces it, even on something
+ * draggable; ⌘ and ⌃ keep their clicks; only the primary button drags.
  */
-export function mayStartDrag(e: { button: number; altKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
-  return e.button === 0 && !e.altKey && !e.metaKey && !e.ctrlKey;
+export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boolean }): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey;
+}
+
+/** Presses here are left alone: typing and selecting text, and the popover itself. */
+const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop";
+/** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
+const DRAGGABLE = ".pane-handle, [data-drag]";
+
+/** Whether a press on `target` starts drag-to-ask rather than its own gesture. */
+export function startsAsk(target: Element, altKey: boolean): boolean {
+  return !target.closest(OWN_GESTURES) && (altKey || !target.closest(DRAGGABLE));
 }
 
 export function rectOf(a: Point, b: Point): Rect {
