@@ -20,6 +20,7 @@ pub mod rooms;
 pub mod seal;
 pub mod setup;
 pub mod store;
+pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -40,6 +41,11 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // The terminal is the person's own shell on this Mac.
+    "terminal_open",
+    "terminal_write",
+    "terminal_resize",
+    "terminal_close",
     "add_project",
     "rename_project",
     "set_chief",
@@ -1061,6 +1067,8 @@ pub fn run() {
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
+    let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1069,6 +1077,7 @@ pub fn run() {
         .manage(rooms)
         .manage(guest)
         .manage(updater::Staged::default())
+        .manage(Arc::clone(&terminals))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
@@ -1168,6 +1177,10 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
         ]);
     let modes = Arc::clone(&modes_of);
     builder
@@ -1184,6 +1197,12 @@ pub fn run() {
                 return voice_handler(invoke);
             }
             core_handler(invoke)
+        })
+        // A window's terminals end with it.
+        .on_window_event(move |w, e| {
+            if let tauri::WindowEvent::Destroyed = e {
+                closing.close_window(w.label());
+            }
         })
         .run(context)
         .expect("error while running Yoke");

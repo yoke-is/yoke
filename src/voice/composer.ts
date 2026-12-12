@@ -17,6 +17,8 @@ export interface VoiceComposerOptions {
   backend?: VoiceBackend;
   placeholder?: string;
   prefs?: Prefs;
+  /** Icon buttons drawn just left of Send (the chat's terminal). */
+  tools?: HTMLElement[];
   /** Where the hold-⌘ gesture is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -100,7 +102,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const spacer = el("span", "vc-spacer");
   const sendBtn = el("button", "vc-send", { type: "button" });
   sendBtn.textContent = "Send";
-  row.append(modes, toggle, spacer, sendBtn);
+  const tools = el("div", "vc-tools");
+  tools.append(...(opts.tools ?? []));
+  row.append(modes, toggle, spacer, tools, sendBtn);
   // The words still being transcribed, drawn after the draft's last character: a layer over the
   // textarea with the same font and wrapping holds an invisible copy of the draft, then the words.
   const field = el("div", "vc-field");

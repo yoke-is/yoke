@@ -1,0 +1,589 @@
+// The person's own terminal: their login shell in a pseudo-terminal, started in the project's
+// folder and shown in the window's terminal drawer. Only that drawer writes to it or reads from
+// it: no agent, room, log or report sees what is typed or printed, and nothing here prints it.
+
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// After a close, how long the shell has to leave on its hangup before it is killed.
+const GRACE: Duration = Duration::from_millis(800);
+
+/// What a session says to the drawer that opened it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    Output {
+        id: u32,
+        data: String,
+    },
+    /// The shell is gone; `code` is its exit status, when it has one.
+    Exit {
+        id: u32,
+        code: Option<u32>,
+    },
+}
+
+pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// What runs in a new session: the person's login shell, or a stand-in in tests.
+#[derive(Debug, Clone)]
+pub struct Shell {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl Shell {
+    /// The account's login shell (what Terminal opens), as a login shell so the PATH and
+    /// prompt are the ones the person knows.
+    pub fn login() -> Self {
+        Shell {
+            program: account_shell().unwrap_or_else(|| PathBuf::from("/bin/zsh")),
+            args: vec!["-l".into()],
+        }
+    }
+}
+
+/// The shell in the account's password entry. `$SHELL` isn't trusted: an app opened from the
+/// Finder may not have it, or may have inherited one meant for something else.
+fn account_shell() -> Option<PathBuf> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; it is read at once.
+    let shell = unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() || (*pw).pw_shell.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr((*pw).pw_shell)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let path = PathBuf::from(shell);
+    path.is_file().then_some(path)
+}
+
+struct Session {
+    window: String,
+    pid: Option<u32>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    exited: Arc<AtomicBool>,
+}
+
+pub struct Terminals {
+    shell: Shell,
+    next: AtomicU32,
+    sessions: Mutex<HashMap<u32, Session>>,
+}
+
+impl Terminals {
+    pub fn new(shell: Shell) -> Self {
+        Terminals {
+            shell,
+            next: AtomicU32::new(1),
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Start a shell in `cwd` (the home folder if that isn't a folder), sized `cols`×`rows`,
+    /// belonging to `window`. Its output and exit go to `sink` from a thread of its own.
+    pub fn open(
+        &self,
+        window: &str,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        sink: Sink,
+    ) -> Result<u32, String> {
+        let pair = native_pty_system()
+            .openpty(size(cols, rows))
+            .map_err(|e| format!("couldn't open a terminal: {e}"))?;
+        let mut cmd = CommandBuilder::new(&self.shell.program);
+        cmd.args(&self.shell.args);
+        cmd.cwd(start_folder(cwd));
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "Yoke");
+        // An app opened from the Finder has no locale, and shells then print UTF-8 as escapes.
+        if std::env::var_os("LANG").is_none() {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("couldn't start your shell: {e}"))?;
+        // Only the shell holds the terminal's other end, so its leaving ends the reader.
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("couldn't read the terminal: {e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("couldn't write to the terminal: {e}"))?;
+        let pid = child.process_id();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let exited = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&exited);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            let mut pending = Vec::new();
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let data = decode(&mut pending, &buf[..n]);
+                        if !data.is_empty() {
+                            sink(Event::Output { id, data });
+                        }
+                    }
+                }
+            }
+            let code = child.wait().ok().map(|s| s.exit_code());
+            done.store(true, Ordering::SeqCst);
+            sink(Event::Exit { id, code });
+        });
+        self.sessions.lock().unwrap().insert(
+            id,
+            Session {
+                window: window.to_string(),
+                pid,
+                master: pair.master,
+                writer,
+                exited,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Type `data` into session `id`, as the person's keystrokes.
+    pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let s = sessions.get_mut(&id).ok_or("That terminal has closed.")?;
+        s.writer
+            .write_all(data.as_bytes())
+            .and_then(|_| s.writer.flush())
+            .map_err(|e| format!("couldn't write to the terminal: {e}"))
+    }
+
+    pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        let sessions = self.sessions.lock().unwrap();
+        let s = sessions.get(&id).ok_or("That terminal has closed.")?;
+        s.master
+            .resize(size(cols, rows))
+            .map_err(|e| format!("couldn't resize the terminal: {e}"))
+    }
+
+    /// End session `id`: hang up its terminal, and kill the shell if it is still there after
+    /// a moment. Closing one that is already gone does nothing.
+    pub fn close(&self, id: u32) {
+        let s = self.sessions.lock().unwrap().remove(&id);
+        if let Some(s) = s {
+            hang_up(s);
+        }
+    }
+
+    /// End every session `window` opened: the window is closing.
+    pub fn close_window(&self, window: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let ids: Vec<u32> = sessions
+            .iter()
+            .filter(|(_, s)| s.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        let ended: Vec<Session> = ids.iter().filter_map(|id| sessions.remove(id)).collect();
+        drop(sessions);
+        ended.into_iter().for_each(hang_up);
+    }
+
+    pub fn close_all(&self) {
+        let ended: Vec<Session> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        ended.into_iter().for_each(hang_up);
+    }
+
+    /// The shell's process id, while the session is open.
+    pub fn pid(&self, id: u32) -> Option<u32> {
+        self.sessions.lock().unwrap().get(&id).and_then(|s| s.pid)
+    }
+
+    pub fn open_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.sessions.lock().unwrap().keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+}
+
+/// Closing the terminal hangs up on the shell, which passes the hangup to its jobs. A shell
+/// that ignores it is killed after GRACE, unless it has left (so a reused pid is never hit).
+fn hang_up(s: Session) {
+    let Session {
+        pid,
+        master,
+        writer,
+        exited,
+        ..
+    } = s;
+    drop(writer);
+    drop(master);
+    let Some(pid) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) else {
+        return;
+    };
+    // SAFETY: plain signal sends to the shell this session started.
+    unsafe { libc::kill(pid, libc::SIGHUP) };
+    std::thread::spawn(move || {
+        let step = Duration::from_millis(50);
+        let mut waited = Duration::ZERO;
+        while waited < GRACE {
+            if exited.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(step);
+            waited += step;
+        }
+        if !exited.load(Ordering::SeqCst) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    });
+}
+
+fn size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows: rows.max(2),
+        cols: cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn start_folder(cwd: &Path) -> PathBuf {
+    if cwd.is_dir() {
+        return cwd.to_path_buf();
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Text from the bytes read so far: a character split across two reads waits in `pending`
+/// for its other half, and bytes that can never be UTF-8 become U+FFFD.
+fn decode(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
+    pending.extend_from_slice(chunk);
+    let mut out = String::new();
+    let mut rest: &[u8] = pending;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.push_str(s);
+                rest = &[];
+                break;
+            }
+            Err(e) => {
+                let (good, bad) = rest.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(good).unwrap());
+                match e.error_len() {
+                    Some(n) => {
+                        out.push('\u{FFFD}');
+                        rest = &bad[n..];
+                    }
+                    None => {
+                        rest = bad;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    *pending = rest.to_vec();
+    out
+}
+
+// ---- Commands -------------------------------------------------------------------------
+
+use crate::{UiError, R};
+use tauri::{Emitter, State, WebviewWindow};
+
+pub type TerminalsState<'a> = State<'a, Arc<Terminals>>;
+
+fn ui(message: String) -> UiError {
+    UiError {
+        kind: "terminal".into(),
+        message,
+    }
+}
+
+/// Open a terminal in `folder` for the calling window; its output arrives as `terminal://event`.
+#[tauri::command]
+pub async fn terminal_open(
+    t: TerminalsState<'_>,
+    window: WebviewWindow,
+    folder: String,
+    cols: u16,
+    rows: u16,
+) -> R<u32> {
+    let t = Arc::clone(t.inner());
+    let label = window.label().to_string();
+    let to = label.clone();
+    let sink: Sink = Arc::new(move |e| drop(window.emit_to(to.as_str(), "terminal://event", e)));
+    tauri::async_runtime::spawn_blocking(move || {
+        t.open(&label, Path::new(&folder), cols, rows, sink)
+    })
+    .await
+    .map_err(|e| ui(e.to_string()))?
+    .map_err(ui)
+}
+
+#[tauri::command]
+pub fn terminal_write(t: TerminalsState<'_>, id: u32, data: String) -> R<()> {
+    t.write(id, &data).map_err(ui)
+}
+
+#[tauri::command]
+pub fn terminal_resize(t: TerminalsState<'_>, id: u32, cols: u16, rows: u16) -> R<()> {
+    t.resize(id, cols, rows).map_err(ui)
+}
+
+#[tauri::command]
+pub fn terminal_close(t: TerminalsState<'_>, id: u32) {
+    t.close(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    fn sh() -> Terminals {
+        // A plain sh with no profile: the tests see only what they type.
+        Terminals::new(Shell {
+            program: "/bin/sh".into(),
+            args: vec![],
+        })
+    }
+
+    /// A session whose output is collected, and its exit noted.
+    struct Seen {
+        rx: mpsc::Receiver<Event>,
+        text: String,
+        exit: Option<Option<u32>>,
+    }
+
+    fn open(t: &Terminals, window: &str, cwd: &Path) -> (u32, Seen) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let id = t
+            .open(
+                window,
+                cwd,
+                80,
+                24,
+                Arc::new(move |e| drop(tx.lock().unwrap().send(e))),
+            )
+            .unwrap();
+        (
+            id,
+            Seen {
+                rx,
+                text: String::new(),
+                exit: None,
+            },
+        )
+    }
+
+    impl Seen {
+        /// Read until `done` holds or 10 s pass.
+        fn until(&mut self, done: impl Fn(&Seen) -> bool) -> bool {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !done(self) {
+                let left = end.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(left) {
+                    Ok(Event::Output { data, .. }) => self.text.push_str(&data),
+                    Ok(Event::Exit { code, .. }) => self.exit = Some(code),
+                    Err(_) => return false,
+                }
+            }
+            true
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        // Signal 0 checks the pid without sending anything; a zombie reaped by the reader is gone.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    fn gone_within(pid: u32, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !alive(pid)
+    }
+
+    #[test]
+    fn opens_a_shell_in_the_folder_and_echoes_what_is_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", &folder);
+        t.write(id, "pwd; echo yoke-$((40+2))\n").unwrap();
+        assert!(
+            seen.until(|s| s.text.contains("yoke-42")),
+            "{:?}",
+            seen.text
+        );
+        assert!(
+            seen.text.contains(&folder.display().to_string()),
+            "started elsewhere: {:?}",
+            seen.text
+        );
+        t.close(id);
+    }
+
+    #[test]
+    fn a_folder_that_isnt_there_starts_at_home() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/no/such/folder/here"));
+        t.write(id, "echo at:$(pwd)\n").unwrap();
+        let home = std::env::var("HOME").unwrap();
+        assert!(
+            seen.until(|s| s.text.contains(&format!("at:{home}"))),
+            "{:?}",
+            seen.text
+        );
+        t.close(id);
+    }
+
+    #[test]
+    fn resize_reaches_the_shell() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        t.resize(id, 132, 41).unwrap();
+        t.write(id, "stty size\n").unwrap();
+        assert!(seen.until(|s| s.text.contains("41 132")), "{:?}", seen.text);
+        t.close(id);
+    }
+
+    #[test]
+    fn the_shell_leaving_reports_its_exit_and_ends_the_session_output() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        t.write(id, "exit 3\n").unwrap();
+        assert!(seen.until(|s| s.exit.is_some()));
+        assert_eq!(seen.exit, Some(Some(3)));
+        t.close(id);
+    }
+
+    /// The number printed after `tag` in what the shell said, once it has said it.
+    fn number_after(seen: &mut Seen, tag: &str) -> u32 {
+        let tag = tag.to_string();
+        assert!(
+            seen.until(|s| s.text.split(&tag).nth(1).is_some_and(|r| r.contains('\n'))),
+            "{:?}",
+            seen.text
+        );
+        let after = seen.text.split(&tag).nth(1).unwrap();
+        after
+            .trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn close_ends_the_shell_and_what_runs_in_it() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        let shell = t.pid(id).expect("pid");
+        // A foreground job that would outlive a shell that only exits.
+        t.write(id, "sh -c 'echo job\"\"=$$; exec sleep 600'\n")
+            .unwrap();
+        let job = number_after(&mut seen, "job=");
+        assert!(alive(job));
+        t.close(id);
+        assert!(t.open_ids().is_empty());
+        assert!(
+            gone_within(shell, Duration::from_secs(5)),
+            "shell {shell} still running"
+        );
+        assert!(
+            gone_within(job, Duration::from_secs(5)),
+            "job {job} still running"
+        );
+        assert!(seen.until(|s| s.exit.is_some()), "no exit reported");
+        assert!(
+            t.write(id, "echo\n").is_err(),
+            "a closed session still takes input"
+        );
+    }
+
+    #[test]
+    fn a_shell_that_ignores_the_hangup_is_killed() {
+        let t = sh();
+        let (id, mut seen) = open(&t, "main", Path::new("/"));
+        let shell = t.pid(id).unwrap();
+        // Ignoring HUP survives exec, and sleep never reads the terminal, so only a kill ends it.
+        t.write(id, "trap '' HUP; echo trapped; exec sleep 600\n")
+            .unwrap();
+        assert!(seen.until(|s| s.text.contains("trapped\r\n")));
+        std::thread::sleep(Duration::from_millis(200));
+        t.close(id);
+        std::thread::sleep(GRACE / 2);
+        assert!(
+            alive(shell),
+            "ended before the grace period: the test proves nothing"
+        );
+        assert!(
+            gone_within(shell, GRACE + Duration::from_secs(5)),
+            "shell {shell} survived"
+        );
+    }
+
+    #[test]
+    fn closing_a_window_ends_only_its_own_terminals() {
+        let t = sh();
+        let (a1, _s1) = open(&t, "main", Path::new("/"));
+        let (a2, _s2) = open(&t, "main", Path::new("/"));
+        let (b1, mut other) = open(&t, "second", Path::new("/"));
+        let pids = [t.pid(a1).unwrap(), t.pid(a2).unwrap()];
+        t.close_window("main");
+        assert_eq!(t.open_ids(), vec![b1]);
+        for pid in pids {
+            assert!(
+                gone_within(pid, Duration::from_secs(5)),
+                "{pid} still running"
+            );
+        }
+        t.write(b1, "echo still-here\n").unwrap();
+        assert!(other.until(|s| s.text.contains("still-here")));
+        t.close_all();
+        assert!(t.open_ids().is_empty());
+    }
+
+    #[test]
+    fn a_character_split_across_reads_arrives_whole() {
+        let mut pending = Vec::new();
+        let e_acute = "é".as_bytes();
+        assert_eq!(decode(&mut pending, b"caf"), "caf");
+        assert_eq!(decode(&mut pending, &e_acute[..1]), "");
+        assert_eq!(decode(&mut pending, &e_acute[1..]), "é");
+        assert_eq!(decode(&mut pending, b"a\xffb"), "a\u{FFFD}b");
+        assert!(pending.is_empty());
+    }
+}
