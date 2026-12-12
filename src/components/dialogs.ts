@@ -1,11 +1,14 @@
-// The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a bot in one of
-// this Mac's Plow chats). Escape, a click outside or the close button closes them.
-import { call, render, selectedProject } from "../app";
+// The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a new Claude or
+// Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
+// outside or the close button closes them.
+import { open as openFolder } from "@tauri-apps/plugin-dialog";
+import { call, refreshProject, render, selectedProject, state } from "../app";
+import { keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
-import type { UiError } from "../logic";
+import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { aliasFor, andList, listCommand, listProblem, reachesPeople, type ChatList, type PlowChat } from "../addAgent";
+import { AGENT_TYPES, aliasFor, andList, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
 
 type Open = { kind: "invite" | "bots"; project: string } | null;
 let open: Open = null;
@@ -53,7 +56,97 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "invite") {
     return modal("Invite people", h("p", { class: "help" }, `Guests join ${p.name}'s chat with a single-use link; you admit each one.`), roomFacts(p));
   }
-  return (botsEl ??= modal("Add agent", botsForm()));
+  return (botsEl ??= modal("Add agent", addAgentForm(p)));
+}
+
+/** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent opens the chat picker. */
+function addAgentForm(p: Project): HTMLElement {
+  const chats = botsForm();
+  const advanced = h("details", { class: "advanced" }, h("summary", {}, "Advanced"), h("h3", {}, "Connect an existing chat"), chats);
+  const hireBox = h("div", { class: "hire-box" });
+  const tiles: HTMLButtonElement[] = [];
+  const choose = (t: AgentType, tile: HTMLButtonElement) => {
+    for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
+    if (t.action.kind === "hire") {
+      hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
+      hireBox.querySelector("input")?.focus();
+    } else if (t.action.kind === "plow") {
+      hireBox.replaceChildren();
+      advanced.open = true;
+      advanced.querySelector("summary")?.focus();
+    }
+  };
+  const tile = (t: AgentType) => {
+    const b = button(
+      [h("span", { class: "glyph", "aria-hidden": "true" }, t.glyph), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
+      () => choose(t, b),
+      `type-tile ${t.action.kind}`,
+    );
+    if (t.action.kind === "soon") b.disabled = true;
+    else tiles.push(b);
+    return h("li", {}, b);
+  };
+  return h(
+    "div",
+    { class: "add-agent" },
+    h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
+    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...AGENT_TYPES.map(tile)),
+    hireBox,
+    advanced,
+  );
+}
+
+/** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
+function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement {
+  const st = state.status.get(p.id);
+  const taken = new Set(st && typeof st === "object" && "agents" in st ? st.agents.map((a) => a.name) : []);
+  const name = h("input", { name: "cook", value: nextCookName(backend, taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
+  // A folder picker only for this Mac: it can't browse another Mac's disk.
+  const pick = p.kitchen.host === "local"
+    ? button("Choose…", async () => {
+        const dir = await openFolder({ directory: true, multiple: false, defaultPath: folder.value || undefined });
+        if (typeof dir === "string") folder.value = dir;
+      }, "btn")
+    : null;
+  const add = h("button", { type: "submit", class: "btn primary amber" }, "Add");
+  const out = h("div", { class: "hire-status", role: "status" });
+  const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  const form = h(
+    "form",
+    { class: "hire", "aria-label": `New ${label} agent` },
+    h("label", {}, h("span", {}, "Name"), name),
+    h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
+    h("div", { class: "actions" }, add),
+    out,
+  );
+  let busy = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const n = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
+    busy = add.disabled = true;
+    out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
+    try {
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend });
+      if (r.state === "hired") {
+        // Added on purpose: auto-retire leaves it be until the human says otherwise.
+        keepAgent(p.id, n, true);
+        void refreshProject(p.id);
+        taken.add(n);
+        name.value = nextCookName(backend, taken);
+        say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
+      } else {
+        say(r.message, ...(r.command ? [" ", h("code", {}, r.command)] : []));
+      }
+    } catch (e) {
+      say((e as UiError).message);
+    } finally {
+      busy = add.disabled = false;
+    }
+  });
+  return form;
 }
 
 type Bots = { aliases: Record<string, string>; plow_home: string | null };
@@ -165,7 +258,7 @@ function botsForm(): HTMLElement {
     const problem = listed && listProblem(listed);
     const ready = listed?.state === "ready" ? listed.chats : [];
     box.replaceChildren(
-      h("p", { class: "help" }, "Pick an agent to add. You can then talk to it in any chat by typing @name."),
+      h("p", { class: "help" }, "Pick a Plow chat that has an agent in it. You can then talk to it in any chat by typing @name."),
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
         : problem

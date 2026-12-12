@@ -5,6 +5,7 @@
 //! change).
 
 use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::quote::sh_quote;
 use crate::store::{read_json, write_json, Project, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -203,6 +204,131 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
     let k = b.kitchen_of(project)?;
     b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
     Ok(())
+}
+
+/// What hiring a cook from Add agent came to: hired (it starts in the
+/// background), or something the human can fix first, in plain words with the
+/// command to run when there is one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Hire {
+    Hired,
+    Problem {
+        message: String,
+        command: Option<String>,
+    },
+}
+
+/// Runtimes Add agent offers, as kitchen's `--backend` names them.
+const HIRE_BACKENDS: [&str; 2] = ["claude", "codex"];
+
+/// Exit codes of [`HIRE_CHECK`].
+const NO_FOLDER: i32 = 10;
+const NO_RUNTIME: i32 = 11;
+const SIGNED_OUT: i32 = 12;
+
+/// Run on the kitchen's host before hiring, with `$1` the backend and `$2` the
+/// folder: is the folder there, is the runtime installed (on the PATH Yoke
+/// gives kitchen, else the login shell's) and signed in.
+const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+p=$(command -v "$1" 2>/dev/null)
+case "$p" in /*) ;; *) p=$(/bin/zsh -lc "command -v $1" 2>/dev/null </dev/null | tail -n 1) ;; esac
+case "$p" in /*) ;; *) exit 11 ;; esac
+case "$1" in
+  codex) "$p" login status >/dev/null 2>&1 </dev/null || exit 12 ;;
+  *) "$p" auth status >/dev/null 2>&1 </dev/null || exit 12 ;;
+esac
+exit 0
+"#;
+
+/// Start a new cook in `project`'s kitchen: `kitchen hire NAME --role eng
+/// --cwd FOLDER --backend BACKEND`, after checking what would make it fail
+/// in a way the human can fix.
+pub fn hire(
+    b: &KitchenBridge,
+    project: &Project,
+    name: &str,
+    folder: &str,
+    backend: &str,
+) -> Result<Hire> {
+    check_cook(name)?;
+    if !HIRE_BACKENDS.contains(&backend) {
+        return Err(BridgeError::Invalid(format!(
+            "unknown agent type {backend:?}"
+        )));
+    }
+    let folder = folder.trim();
+    if !folder.starts_with('/') {
+        return Err(BridgeError::Invalid(
+            "Choose a folder: a full path that starts with /.".into(),
+        ));
+    }
+    let problem = |message: String, command: Option<&str>| {
+        Ok(Hire::Problem {
+            message,
+            command: command.map(str::to_string),
+        })
+    };
+    if b.status(project)?.agents.iter().any(|a| a.name == name) {
+        return problem(
+            format!("{name} is already an agent here: choose another name."),
+            None,
+        );
+    }
+    let k = b.kitchen_of(project)?;
+    let place = if project.is_local() {
+        "this Mac".to_string()
+    } else {
+        k.host.clone()
+    };
+    let script = format!(
+        "set -- {} {}\n{HIRE_CHECK}",
+        sh_quote(backend),
+        sh_quote(folder)
+    );
+    let out = b.run_script(&k.host, &script)?;
+    if let Some(p) = check_problem(out.code, backend, folder, &place) {
+        return Ok(p);
+    }
+    let mut args = vec!["hire", "--role", "eng", "--cwd", folder];
+    if backend != "claude" {
+        args.extend(["--backend", backend]);
+    }
+    args.extend(["--", name]);
+    b.kitchen_call(&k.host, &k.name, &args)?;
+    Ok(Hire::Hired)
+}
+
+/// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
+fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) -> Option<Hire> {
+    let (label, install, login) = match backend {
+        "codex" => ("Codex", "npm install -g @openai/codex", "codex login"),
+        _ => (
+            "Claude Code",
+            "curl -fsSL https://claude.ai/install.sh | bash",
+            "claude auth login",
+        ),
+    };
+    let (message, command) = match code {
+        Some(0) => return None,
+        Some(NO_FOLDER) => (format!("There's no folder {folder} on {place}: choose another."), None),
+        Some(NO_RUNTIME) => (
+            format!("{label} isn't installed on {place}. Install it in Terminal, sign in, then click Add again."),
+            Some(install),
+        ),
+        Some(SIGNED_OUT) => (
+            format!("{label} isn't signed in on {place}. Sign in in Terminal, then click Add again."),
+            Some(login),
+        ),
+        other => (
+            format!("Yoke couldn't check {label} on {place} (exit {}). Click Add to try again.", other.map_or("none".into(), |c| c.to_string())),
+            None,
+        ),
+    };
+    Some(Hire::Problem {
+        message,
+        command: command.map(str::to_string),
+    })
 }
 
 /// Largest pasted image taken.
@@ -662,6 +788,131 @@ mod tests {
                 &["clock-out", "--kitchen", "chef", "--", cook]
             );
         }
+    }
+
+    /// Stub `claude` and `codex` next to the rig's tools, signed in unless a
+    /// `signed-out` file sits beside them.
+    fn runtimes(rig: &Rig) {
+        use std::os::unix::fs::PermissionsExt;
+        for name in ["claude", "codex"] {
+            let p = rig.dir.path().join(name);
+            std::fs::write(
+                &p,
+                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/signed-out\" ] && exit 1\nexit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn hire_starts_an_eng_cook_in_the_folder_with_its_backend() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            runtimes(&rig);
+            let p = rig.project(host, "chef", "/work/chef");
+            let folder = rig.dir.path().to_str().unwrap().to_string();
+            assert_eq!(
+                hire(&rig.bridge, &p, "codex-1", &folder, "codex").unwrap(),
+                Hire::Hired
+            );
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &[
+                    "hire",
+                    "--kitchen",
+                    "chef",
+                    "--role",
+                    "eng",
+                    "--cwd",
+                    &folder,
+                    "--backend",
+                    "codex",
+                    "--",
+                    "codex-1"
+                ],
+                "host {host}"
+            );
+            assert_eq!(
+                hire(&rig.bridge, &p, "claude-1", &folder, "claude").unwrap(),
+                Hire::Hired
+            );
+            assert_eq!(
+                rig.calls().last().unwrap(),
+                &[
+                    "hire",
+                    "--kitchen",
+                    "chef",
+                    "--role",
+                    "eng",
+                    "--cwd",
+                    &folder,
+                    "--",
+                    "claude-1"
+                ],
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn hire_names_what_to_fix_instead_of_hiring() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let hires = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "hire").count();
+        let problem = |h: Hire| match h {
+            Hire::Problem { message, command } => (message, command),
+            Hire::Hired => panic!("hired"),
+        };
+        let (m, c) = problem(hire(&rig.bridge, &p, "sous", &folder, "claude").unwrap());
+        assert!(m.contains("sous is already an agent here"), "{m}");
+        assert_eq!(c, None);
+        let (m, _) = problem(hire(&rig.bridge, &p, "eng1", "/no/such/folder", "codex").unwrap());
+        assert!(m.contains("/no/such/folder"), "{m}");
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        for (backend, login) in [("codex", "codex login"), ("claude", "claude auth login")] {
+            let (m, c) = problem(hire(&rig.bridge, &p, "eng1", &folder, backend).unwrap());
+            assert!(m.contains("isn't signed in on this Mac"), "{m}");
+            assert_eq!(c.as_deref(), Some(login));
+        }
+        assert_eq!(hires(&rig), 0);
+        for (name, folder, backend) in [
+            ("eng1", "relative/path", "claude"),
+            ("eng1", "/", "gemini"),
+            ("bad name", "/", "claude"),
+        ] {
+            assert!(matches!(
+                hire(&rig.bridge, &p, name, folder, backend),
+                Err(BridgeError::Invalid(_))
+            ));
+        }
+        assert_eq!(hires(&rig), 0);
+    }
+
+    #[test]
+    fn hire_check_names_a_missing_runtime_and_a_missing_folder() {
+        let run = |args: &[&str]| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", HIRE_CHECK, "check"])
+                .args(args)
+                .status()
+                .unwrap()
+                .code()
+        };
+        assert_eq!(run(&["yoke-test-no-such-runtime", "/"]), Some(NO_RUNTIME));
+        assert_eq!(run(&["sh", "/no/such/folder"]), Some(NO_FOLDER));
+        let (m, c) = match check_problem(Some(NO_RUNTIME), "codex", "/w", "box").unwrap() {
+            Hire::Problem { message, command } => (message, command),
+            Hire::Hired => unreachable!(),
+        };
+        assert_eq!(
+            m,
+            "Codex isn't installed on box. Install it in Terminal, sign in, then click Add again."
+        );
+        assert_eq!(c.as_deref(), Some("npm install -g @openai/codex"));
+        assert_eq!(check_problem(Some(0), "codex", "/w", "box"), None);
     }
 
     #[test]
