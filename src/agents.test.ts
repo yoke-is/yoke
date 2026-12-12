@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
@@ -123,7 +124,9 @@ describe("status lights", () => {
     ];
     const asked: string[] = [];
     let n = 0;
-    call.mockImplementation((_cmd: string, a: { id: string }) => {
+    call.mockImplementation((cmd: string, a: { id: string }) => {
+      // The lights also read each project's beads now and then; this is about kitchen status.
+      if (cmd === "beads_list") return Promise.resolve([]);
       asked.push(a.id);
       if (a.id === "slow") return new Promise(() => {});
       n += 1;
@@ -132,7 +135,7 @@ describe("status lights", () => {
     const { ensureLights, lightOf } = await import("./statusLights");
     ensureLights();
     await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("red"));
-    expect(_cmds()).toEqual(["kitchen_status", "kitchen_status"]);
+    expect(_cmds().filter((c) => c === "kitchen_status")).toEqual(["kitchen_status", "kitchen_status"]);
     ensureLights();
     expect(asked).toEqual(["slow", "fast"]);
   });
