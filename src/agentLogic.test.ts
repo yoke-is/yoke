@@ -6,7 +6,7 @@ const agent = (over: Partial<AgentState> = {}): AgentState => ({ name: "eng1", r
 
 describe("kindOf", () => {
   it("knows the kinds yoke.is shows and nothing else", () => {
-    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code" });
+    expect(kindOf("claude")).toEqual({ key: "claude", label: "Claude Code", mono: "Cl" });
     expect(kindOf("Codex")?.key).toBe("codex");
     expect(kindOf("gemini-cli")?.key).toBe("gemini");
     expect(kindOf("grok")?.key).toBe("grok");
