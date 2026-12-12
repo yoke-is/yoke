@@ -468,3 +468,38 @@ describe("the host's card panel and moves", () => {
     expect(writes.length).toBe(2);
   });
 });
+
+describe("a card's 'Mentioned in chat' list", () => {
+  const two = [beads[0], { ...beads[0], id: "demo-9", title: "Another" }];
+  const mentions = (id: string) =>
+    id === "demo-1"
+      ? [
+          { key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), snippet: "Filed demo-1 for the blue button." },
+          { key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), snippet: "is demo-1 done?" },
+        ]
+      : [];
+
+  it("is collapsed with a count, lists each message when opened, and shows the one clicked in the chat", async () => {
+    const show = vi.fn();
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
+    expect(toggle.textContent).toBe("Mentioned in chat (2)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+    toggle.click();
+    const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list button")];
+    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed demo-1 for the blue button.", "is demo-1 done?"]);
+    expect(items[1].querySelector(".who b")?.textContent).toBe("Sam");
+    expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
+    items[1].click();
+    expect(show).toHaveBeenCalledWith("m1");
+    // Another card starts collapsed, and says when nothing names it.
+    await openBead("demo-9");
+    expect(el.querySelector(".drawer .mentions-toggle")).toBeNull();
+    expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Not mentioned in chat.");
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+  });
+});

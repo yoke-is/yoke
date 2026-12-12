@@ -356,3 +356,38 @@ export function notFiled(t: Turn, known: Iterable<string>): boolean {
   const ids = [...known];
   return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
 }
+
+/** A chat message that names a bead: where it is in the thread, who said it, and the words around the id. */
+export interface BeadMention {
+  /** The turn's id for the message sent, `turn#n` for its nth reply. */
+  key: string;
+  who: string;
+  at: number;
+  snippet: string;
+}
+
+const SNIPPET = 110;
+
+/** The words around `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
+function snippetAround(text: string, id: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const at = flat.indexOf(id);
+  const start = Math.max(0, at - 40);
+  const cut = flat.slice(start, start + SNIPPET);
+  return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET < flat.length ? "…" : ""}`;
+}
+
+/** Every message and reply in `turns` that names `id` as a whole bead id, newest first. Status lines don't count. */
+export function beadMentions(turns: Turn[], id: string): BeadMention[] {
+  const known = new Set([id]);
+  const names = (text: string) => splitBeadIds(text, known).some((r) => r.bead);
+  const out: BeadMention[] = [];
+  for (const t of turns) {
+    if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
+    t.replies.forEach((r, n) => {
+      const text = stripRoomMarker(r.text);
+      if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
+    });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
