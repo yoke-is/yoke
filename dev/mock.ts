@@ -120,6 +120,27 @@ if (longThread && !thread(seed[0].id).length) {
   localStorage.setItem(threadKey(seed[0].id), JSON.stringify(events));
 }
 
+// `?mentions=1`: the local project's thread names a few beads among plenty of other talk, for a
+// card's "Mentioned in chat" and the jump back to a message.
+if (params.has("mentions") && !thread(seed[0].id).length) {
+  const start = Date.now() - 30 * 20 * 60_000;
+  const talk: [string, string][] = [
+    ["The voice composer should listen while the mic is open, then show the text", "Filed as yoke-7k2.4 under yoke-7k2. Starting with speech start and stop detection."],
+    ["Does this need mic permission first?", "Yes: yoke-7k2.5 asks for it on first use. It's blocked until the entitlement lands."],
+    ["How is yoke-7k2.4 going? I want to try it on the plane tomorrow, so offline matters more than accuracy.", "**yoke-7k2.4** is in progress:\n\n- the VAD runs on-device\n- end of speech after 700 ms of silence\n\nShould be ready tonight."],
+  ];
+  const events: ChatEvent[] = Array.from({ length: 30 }, (_, i) => {
+    const at = start + i * 20 * 60_000;
+    const id = `01MENT${String(i).padStart(4, "0")}`;
+    const [ask, answer] = i % 10 === 3 ? talk[(i - 3) / 10] : [`Note ${i + 1}: tidy the release checklist`, "Done."];
+    return [
+      { type: "sent", id, at, text: ask, to: seed[0].id, label: "AD" },
+      { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer },
+    ] as ChatEvent[];
+  }).flat();
+  localStorage.setItem(threadKey(seed[0].id), JSON.stringify(events));
+}
+
 // `?posted`: the local project's Concierge posts unasked, as from its outbox.
 if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")) {
   const text = "**Research finished:** the relay holds 500 frames or 24 h per room.\n\n- Guests away longer lose what scrolled out\n- Filed as yoke-r2x";

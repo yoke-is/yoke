@@ -89,3 +89,45 @@ describe("the user's own message bubble", () => {
     expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
   });
 });
+
+describe("jumping to a message from a card", () => {
+  it("switches to the chat, scrolls the message into view and marks it for a moment", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, jumpToMessage } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "file yoke-7k2", to: "p", label: "AD" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "Filed yoke-7k2." },
+      { type: "sent", id: "m2", at: 3, text: "later", to: "p", label: "AD" },
+    ]);
+    const scrolled: string[] = [];
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+      scrolled.push(this.dataset.msg ?? "");
+    });
+    vi.useFakeTimers();
+    try {
+      app.setView.mockClear();
+      jumpToMessage("p", "m1#0");
+      expect(app.setView).toHaveBeenCalledWith("chat");
+      const view = chatView(p as never);
+      await Promise.resolve();
+      expect(scrolled).toEqual(["m1#0"]);
+      expect(view.querySelector('[data-msg="m1#0"]')!.classList.contains("jumped")).toBe(true);
+      expect(view.querySelector('[data-msg="m1"]')!.classList.contains("jumped")).toBe(false);
+      // A render soon after (a poll, a clock) draws the thread anew and keeps the mark.
+      const again = chatView(p as never);
+      await Promise.resolve();
+      expect(again.querySelector('[data-msg="m1#0"]')!.classList.contains("jumped")).toBe(true);
+      vi.advanceTimersByTime(2500);
+      expect(again.querySelector('[data-msg="m1#0"]')!.classList.contains("jumped")).toBe(false);
+      // Once only: a later render leaves the scroll alone, and the mark is gone.
+      const later = chatView(p as never);
+      await Promise.resolve();
+      expect(scrolled).toEqual(["m1#0"]);
+      expect(later.querySelector(".jumped")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      into.mockRestore();
+    }
+  });
+});

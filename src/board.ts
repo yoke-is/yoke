@@ -31,10 +31,16 @@ import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
+import type { Mention } from "./mentionsLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
 export type Tell = (text: string) => Promise<boolean>;
+/** The chat's messages that name a bead, and the way to show one of them in the chat. */
+export interface ChatLinks {
+  mentions: (id: string) => Mention[];
+  jump: (key: string) => void;
+}
 /** How long a move's toast (and its Undo) stays. */
 export const TOAST_MS = 8000;
 
@@ -91,6 +97,8 @@ class Board {
   private posting = false;
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
+  /** The panel's "Mentioned in chat" list is open; it stays open from card to card. */
+  private mentionsOpen = false;
 
   constructor(
     readonly project: Project,
@@ -100,6 +108,7 @@ class Board {
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly links: ChatLinks | null = null,
   ) {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
@@ -582,6 +591,7 @@ class Board {
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        this.mentionList(b.id),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
@@ -595,6 +605,21 @@ class Board {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** Every chat message that names the bead, newest first; a click shows it in the chat. None: no section. */
+  private mentionList(id: string): HTMLElement | null {
+    const all = this.links?.mentions(id) ?? [];
+    if (!all.length) return null;
+    const list = h("details", { class: "chat-refs" }, h("summary", {}, `Mentioned in chat (${all.length})`));
+    list.open = this.mentionsOpen;
+    list.addEventListener("toggle", () => (this.mentionsOpen = list.open));
+    for (const m of all) {
+      const item = h("button", { type: "button", "data-msg": m.key, title: "Show in the chat" }, h("span", { class: "who" }, `${m.who} · ${when(new Date(m.at).toISOString())}`), h("span", { class: "text" }, m.text));
+      item.addEventListener("click", () => this.links!.jump(m.key));
+      list.append(item);
+    }
+    return list;
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
@@ -685,10 +710,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void): HTMLElement {
+export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void, links?: ChatLinks): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads);
+    current = new Board(project, call, room, tell, onBeads, links);
     current.start();
   }
   return current.el;
