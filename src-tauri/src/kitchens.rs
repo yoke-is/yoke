@@ -146,16 +146,21 @@ pub fn cards(projects: &[Project], hosts: &BTreeMap<String, HostRead>) -> Vec<Ki
     out
 }
 
+/// Whether kitchen holds the agent.
+fn held(a: &AgentState) -> bool {
+    a.blocked.as_ref().is_some_and(|b| !b.is_null())
+}
+
 fn fill(c: &mut KitchenCard, st: &Status) {
     c.reach = Reach::Ok;
     c.unread = st.unread;
     for a in &st.agents {
         if a.role == "sous" {
             c.sous = Some(a.state.clone());
-            c.sous_blocked = a.blocked.as_ref().is_some_and(|b| !b.is_null());
+            c.sous_blocked = held(a);
         } else {
             c.cooks_total += 1;
-            if a.blocked.as_ref().is_some_and(|b| !b.is_null()) {
+            if held(a) {
                 c.cooks_blocked += 1;
             } else if a.state == "busy" {
                 c.cooks_busy += 1;
