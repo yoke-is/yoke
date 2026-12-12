@@ -26,5 +26,5 @@
 .msg.me:has(.sel-tag) { flex-direction: column; align-items: flex-end; }
 .sel-mark { width: 10px; height: 8px; border: 1.2px dashed currentColor; border-radius: 2px; flex: none; }
 
-/* The popover is narrower than the main composer: let its controls wrap. */
-.yk-pop .vc-row { flex-wrap: wrap; row-gap: 8px; }
+/* The popover is sized for its controls in one row: Send never drops to a line of its own. */
+.yk-pop .vc-row { flex-wrap: nowrap; }
