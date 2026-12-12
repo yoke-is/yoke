@@ -30,7 +30,11 @@ impl Capture {
             .spawn(move || run(out, on_error, ready_tx, stop_rx))
             .map_err(|e| format!("couldn't start the capture thread: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(device_name)) => Ok(Capture { stop: Some(stop_tx), thread: Some(thread), device_name }),
+            Ok(Ok(device_name)) => Ok(Capture {
+                stop: Some(stop_tx),
+                thread: Some(thread),
+                device_name,
+            }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -81,11 +85,14 @@ fn run(
     drop(stream);
 }
 
-fn open(out: Sender<Vec<f32>>, on_error: impl Fn(String) + Send + 'static) -> Result<(cpal::Stream, String), String> {
+fn open(
+    out: Sender<Vec<f32>>,
+    on_error: impl Fn(String) + Send + 'static,
+) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| "No microphone found. Connect one or pick an input in System Settings > Sound.".to_string())?;
+    let device = host.default_input_device().ok_or_else(|| {
+        "No microphone found. Connect one or pick an input in System Settings > Sound.".to_string()
+    })?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let supported = device
         .default_input_config()
@@ -102,7 +109,9 @@ fn open(out: Sender<Vec<f32>>, on_error: impl Fn(String) + Send + 'static) -> Re
         SampleFormat::U16 => build::<u16>(&device, &config, channels, rate, out, err_fn),
         other => return Err(format!("unsupported microphone sample format {other:?}")),
     }?;
-    stream.play().map_err(|e| format!("couldn't start the microphone: {e}"))?;
+    stream
+        .play()
+        .map_err(|e| format!("couldn't start the microphone: {e}"))?;
     Ok((stream, name))
 }
 
@@ -122,7 +131,10 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                let as_f32: Vec<f32> = data.iter().map(|s| cpal::Sample::to_sample::<f32>(*s)).collect();
+                let as_f32: Vec<f32> = data
+                    .iter()
+                    .map(|s| cpal::Sample::to_sample::<f32>(*s))
+                    .collect();
                 let _ = out.send(downmix_resample(&as_f32, channels, rate));
             },
             err_fn,

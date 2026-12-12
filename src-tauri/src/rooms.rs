@@ -17,13 +17,22 @@ type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 /// Saved rooms to connect (their project exists) and to close (it was
 /// removed). If the project list can't be read, neither: nothing is closed on
 /// a bad read.
-fn saved(dir: &Path, projects: std::io::Result<Option<Vec<crate::store::Project>>>) -> (Vec<HostRoom>, Vec<HostRoom>) {
+fn saved(
+    dir: &Path,
+    projects: std::io::Result<Option<Vec<crate::store::Project>>>,
+) -> (Vec<HostRoom>, Vec<HostRoom>) {
     let (mut start, mut close) = (Vec::new(), Vec::new());
-    let Ok(Some(projects)) = projects else { return (start, close) };
-    let Ok(entries) = std::fs::read_dir(dir.join("rooms")) else { return (start, close) };
+    let Ok(Some(projects)) = projects else {
+        return (start, close);
+    };
+    let Ok(entries) = std::fs::read_dir(dir.join("rooms")) else {
+        return (start, close);
+    };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(project) = name.strip_suffix(".json") else { continue };
+        let Some(project) = name.strip_suffix(".json") else {
+            continue;
+        };
         match HostRoom::load(dir, project) {
             Ok(Some(h)) if projects.iter().any(|p| p.id == project) => start.push(h),
             Ok(Some(h)) => close.push(h),
@@ -36,6 +45,9 @@ fn saved(dir: &Path, projects: std::io::Result<Option<Vec<crate::store::Project>
 
 /// The error `create` gives when a saved room exists but can't be read.
 pub const UNREADABLE: &str = "this project's saved room couldn't be read";
+
+/// A live room's state, outbox and online flag.
+type LiveHandles = (Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>);
 
 struct Live {
     room: Arc<Mutex<HostRoom>>,
@@ -65,7 +77,14 @@ pub struct RoomView {
 
 impl Rooms {
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
-        Rooms { dir, bridge, threads, live: Mutex::new(HashMap::new()), notify: OnceLock::new(), creating: Mutex::new(()) }
+        Rooms {
+            dir,
+            bridge,
+            threads,
+            live: Mutex::new(HashMap::new()),
+            notify: OnceLock::new(),
+            creating: Mutex::new(()),
+        }
     }
 
     /// Connect every saved room of a known project, and finish closing the
@@ -100,11 +119,28 @@ impl Rooms {
         let url = relay::socket_url(&h.room);
         let api = Api::new(&h.room);
         let (outbox, rx) = mpsc::channel();
-        let live = Live { room: Arc::new(Mutex::new(h)), outbox, stop: Arc::default(), online: Arc::default() };
-        let (room, stop, online) = (Arc::clone(&live.room), Arc::clone(&live.stop), Arc::clone(&live.online));
-        let (bridge, threads, notify) = (Arc::clone(&self.bridge), Arc::clone(&self.threads), self.notify.get().cloned());
+        let live = Live {
+            room: Arc::new(Mutex::new(h)),
+            outbox,
+            stop: Arc::default(),
+            online: Arc::default(),
+        };
+        let (room, stop, online) = (
+            Arc::clone(&live.room),
+            Arc::clone(&live.stop),
+            Arc::clone(&live.online),
+        );
+        let (bridge, threads, notify) = (
+            Arc::clone(&self.bridge),
+            Arc::clone(&self.threads),
+            self.notify.get().cloned(),
+        );
         std::thread::spawn(move || {
-            let sous = AppSous { bridge: &bridge, threads: &threads, project: project.clone() };
+            let sous = AppSous {
+                bridge: &bridge,
+                threads: &threads,
+                project: project.clone(),
+            };
             let changed = || {
                 if let Some(n) = &notify {
                     n(&project)
@@ -128,7 +164,9 @@ impl Rooms {
         match HostRoom::load(&self.dir, project) {
             Ok(Some(h)) => {
                 self.start(h);
-                return self.view(project).ok_or_else(|| "the room didn't start".into());
+                return self
+                    .view(project)
+                    .ok_or_else(|| "the room didn't start".into());
             }
             Ok(None) => {}
             Err(e) => {
@@ -139,14 +177,20 @@ impl Rooms {
         let base = relay::base();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
         let (id, token) = relay::create(&base)?;
-        let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &token, shown)).map_err(|e| e.to_string())?;
+        let h = HostRoom::new(
+            &self.dir,
+            room::new_room(project, &base, &id, &token, shown),
+        )
+        .map_err(|e| e.to_string())?;
         self.start(h);
-        self.view(project).ok_or_else(|| "the room didn't start".into())
+        self.view(project)
+            .ok_or_else(|| "the room didn't start".into())
     }
 
-    fn live(&self, project: &str) -> Option<(Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>)> {
+    fn live(&self, project: &str) -> Option<LiveHandles> {
         let live = self.live.lock().unwrap();
-        live.get(project).map(|l| (Arc::clone(&l.room), l.outbox.clone(), Arc::clone(&l.online)))
+        live.get(project)
+            .map(|l| (Arc::clone(&l.room), l.outbox.clone(), Arc::clone(&l.online)))
     }
 
     pub fn view(&self, project: &str) -> Option<RoomView> {
@@ -155,19 +199,32 @@ impl Rooms {
         if h.is_closed() {
             return None;
         }
-        Some(RoomView { online: online.load(Ordering::Relaxed), hold: h.room.hold, members: h.room.members.clone(), held: h.room.held.clone() })
+        Some(RoomView {
+            online: online.load(Ordering::Relaxed),
+            hold: h.room.hold,
+            members: h.room.members.clone(),
+            held: h.room.held.clone(),
+        })
     }
 
     /// Run `f` on the room with its sous and relay routes; send the frames it
     /// returns, whether or not it also failed.
-    pub fn with<T>(&self, project: &str, f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> (Result<T, String>, Vec<Frame>)) -> Result<T, String> {
+    pub fn with<T>(
+        &self,
+        project: &str,
+        f: impl FnOnce(&mut HostRoom, &AppSous, &Api) -> (Result<T, String>, Vec<Frame>),
+    ) -> Result<T, String> {
         let (room, outbox, _) = self.live(project).ok_or("this project has no room")?;
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
         // Closed while this waited for the lock.
         if h.is_closed() {
             return Err("this project has no room".into());
         }
-        let sous = AppSous { bridge: &self.bridge, threads: &self.threads, project: project.into() };
+        let sous = AppSous {
+            bridge: &self.bridge,
+            threads: &self.threads,
+            project: project.into(),
+        };
         let api = Api::new(&h.room);
         let (t, frames) = f(&mut h, &sous, &api);
         for fr in frames {
@@ -208,8 +265,11 @@ impl Rooms {
                         return match HostRoom::load(&self.dir, project) {
                             Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
                             Ok(None) => Ok(()),
-                            Err(e) if removed => Err(format!("its saved room couldn't be read: {e}")),
-                            Err(_) => std::fs::remove_file(room::path(&self.dir, project)).map_err(|e| e.to_string()),
+                            Err(e) if removed => {
+                                Err(format!("its saved room couldn't be read: {e}"))
+                            }
+                            Err(_) => std::fs::remove_file(room::path(&self.dir, project))
+                                .map_err(|e| e.to_string()),
                         }
                     }
                 }
@@ -222,8 +282,14 @@ impl Rooms {
             drop(h);
             let mut live = self.live.lock().unwrap();
             // Only this room: one made since then stays.
-            if live.get(project).is_some_and(|l| Arc::ptr_eq(&l.room, &room)) {
-                live.remove(project).unwrap().stop.store(true, Ordering::Relaxed);
+            if live
+                .get(project)
+                .is_some_and(|l| Arc::ptr_eq(&l.room, &room))
+            {
+                live.remove(project)
+                    .unwrap()
+                    .stop
+                    .store(true, Ordering::Relaxed);
             }
         }
         told
@@ -236,11 +302,24 @@ mod tests {
     use crate::store::{KitchenRef, Project};
 
     fn project(id: &str) -> Project {
-        Project { id: id.into(), name: id.into(), folder: "/f".into(), kitchen: KitchenRef { host: "local".into(), name: "k".into() }, chief: String::new(), subtitle: String::new(), remote_agent: None }
+        Project {
+            id: id.into(),
+            name: id.into(),
+            folder: "/f".into(),
+            kitchen: KitchenRef {
+                host: "local".into(),
+                name: "k".into(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+        }
     }
 
     fn rooms(dir: &Path) -> Rooms {
-        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(dir.to_path_buf())));
+        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+            dir.to_path_buf(),
+        )));
         Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)))
     }
 
@@ -256,9 +335,15 @@ mod tests {
         assert!(room::path(d.path(), "P").exists(), "the relay wasn't told");
         std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
         assert!(r.close("P", true).is_err());
-        assert!(room::path(d.path(), "P").exists(), "a removed project's unreadable record waits");
+        assert!(
+            room::path(d.path(), "P").exists(),
+            "a removed project's unreadable record waits"
+        );
         r.close("P", false).unwrap();
-        assert!(!room::path(d.path(), "P").exists(), "the host's confirmed forget");
+        assert!(
+            !room::path(d.path(), "P").exists(),
+            "the host's confirmed forget"
+        );
         r.close("P", false).unwrap();
     }
 
@@ -272,7 +357,9 @@ mod tests {
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
         let v = r.create("P").unwrap();
         assert!(!v.online);
-        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(room::path(d.path(), "P")).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(room::path(d.path(), "P")).unwrap())
+                .unwrap();
         assert_eq!(saved["room"], "r", "the same room, not a new one");
         let stop = r.live.lock().unwrap().get("P").map(|l| Arc::clone(&l.stop));
         stop.unwrap().store(true, Ordering::Relaxed);
@@ -282,7 +369,18 @@ mod tests {
     fn launch_leaves_a_room_already_resumed_in_place() {
         let d = tempfile::tempdir().unwrap();
         let r = rooms(d.path());
-        let p = r.bridge.store().add_project("P", "/f", KitchenRef { host: "local".into(), name: "k".into() }).unwrap();
+        let p = r
+            .bridge
+            .store()
+            .add_project(
+                "P",
+                "/f",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
         HostRoom::new(d.path(), room::new_room(&p.id, NOWHERE, "r", "t", 0)).unwrap();
         r.create(&p.id).unwrap();
         let first = r.live(&p.id).unwrap().0;
@@ -296,11 +394,18 @@ mod tests {
     fn saved_rooms_of_removed_projects_are_closed_but_never_on_a_bad_project_list() {
         let d = tempfile::tempdir().unwrap();
         for p in ["KEEP", "GONE"] {
-            HostRoom::new(d.path(), room::new_room(p, "http://relay.test", "r", "t", 0)).unwrap();
+            HostRoom::new(
+                d.path(),
+                room::new_room(p, "http://relay.test", "r", "t", 0),
+            )
+            .unwrap();
         }
         let ids = |v: &[HostRoom]| v.iter().map(|h| h.room.project.clone()).collect::<Vec<_>>();
         let (start, close) = saved(d.path(), Ok(Some(vec![project("KEEP")])));
-        assert_eq!((ids(&start), ids(&close)), (vec!["KEEP".to_string()], vec!["GONE".to_string()]));
+        assert_eq!(
+            (ids(&start), ids(&close)),
+            (vec!["KEEP".to_string()], vec!["GONE".to_string()])
+        );
         for bad in [Err(std::io::Error::other("torn")), Ok(None)] {
             let (start, close) = saved(d.path(), bad);
             assert!(start.is_empty() && close.is_empty());

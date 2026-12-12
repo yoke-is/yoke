@@ -19,23 +19,44 @@ fn main() {
         match a.as_str() {
             "--thread" => thread = args.next(),
             "--to" => to = args.next(),
-            "--timeout" => timeout = Duration::from_secs(args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail(&"--timeout SECS"))),
+            "--timeout" => {
+                timeout = Duration::from_secs(
+                    args.next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or_else(|| fail(&"--timeout SECS")),
+                )
+            }
             _ => text = Some(a),
         }
     }
-    let (Some(thread), Some(text)) = (thread, text) else { fail(&"usage: yoke-chat --thread NAME [--to NAME] TEXT") };
+    let (Some(thread), Some(text)) = (thread, text) else {
+        fail(&"usage: yoke-chat --thread NAME [--to NAME] TEXT")
+    };
 
     let store = Store::new(Store::default_dir());
     let threads = Threads::new(store.dir());
     let bridge = KitchenBridge::open(store);
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));
-    let find = |name: &str| projects.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| fail(&format!("no project {name}")));
+    let find = |name: &str| {
+        projects
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .unwrap_or_else(|| fail(&format!("no project {name}")))
+    };
     let here = find(&thread);
     let target = to.as_deref().map(find).unwrap_or_else(|| here.clone());
 
-    let sent = threads.send(&bridge, &here.id, &target, &text).unwrap_or_else(|e| fail(&e));
-    let Event::Sent { id, label, .. } = &sent else { unreachable!() };
-    println!("[{}] sent {id} to {label} ({} kitchen '{}' on {})", here.name, target.name, target.kitchen.name, target.kitchen.host);
+    let sent = threads
+        .send(&bridge, &here.id, &target, &text)
+        .unwrap_or_else(|e| fail(&e));
+    let Event::Sent { id, label, .. } = &sent else {
+        unreachable!()
+    };
+    println!(
+        "[{}] sent {id} to {label} ({} kitchen '{}' on {})",
+        here.name, target.name, target.kitchen.name, target.kitchen.host
+    );
 
     let start = Instant::now();
     let mut shown = std::collections::HashSet::new();
@@ -54,11 +75,22 @@ fn main() {
             }
         };
         for e in &events {
-            if let Event::Reply { id: r, file, is_final, text, .. } = e {
+            if let Event::Reply {
+                id: r,
+                file,
+                is_final,
+                text,
+                ..
+            } = e
+            {
                 if r != id || !shown.insert(file.clone()) {
                     continue;
                 }
-                println!("[{label} after {}s, {file}{}]\n{text}\n", start.elapsed().as_secs(), if *is_final { "" } else { ", progress" });
+                println!(
+                    "[{label} after {}s, {file}{}]\n{text}\n",
+                    start.elapsed().as_secs(),
+                    if *is_final { "" } else { ", progress" }
+                );
                 if *is_final {
                     return;
                 }

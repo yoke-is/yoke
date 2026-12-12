@@ -19,7 +19,9 @@ pub enum SealError {
 impl std::fmt::Display for SealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            SealError::Open => "this message can't be opened with the room key (wrong key, or changed on the way)",
+            SealError::Open => {
+                "this message can't be opened with the room key (wrong key, or changed on the way)"
+            }
             SealError::Malformed => "this message isn't a sealed room message",
         })
     }
@@ -50,7 +52,13 @@ impl RoomKey {
         getrandom::getrandom(&mut nonce).expect("the system random source failed");
         let aad = aad(kind, room, id);
         let ct = XChaCha20Poly1305::new(&self.0.into())
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &aad })
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plain,
+                    aad: &aad,
+                },
+            )
             .expect("sealing can't fail for in-memory input");
         format!("{id}.{}", B64.encode([&nonce[..], &ct].concat()))
     }
@@ -64,7 +72,13 @@ impl RoomKey {
         }
         let aad = aad(kind, room, id);
         let plain = XChaCha20Poly1305::new(&self.0.into())
-            .decrypt(XNonce::from_slice(&raw[..24]), Payload { msg: &raw[24..], aad: &aad })
+            .decrypt(
+                XNonce::from_slice(&raw[..24]),
+                Payload {
+                    msg: &raw[24..],
+                    aad: &aad,
+                },
+            )
             .map_err(|_| SealError::Open)?;
         Ok((id.to_string(), plain))
     }
@@ -72,7 +86,11 @@ impl RoomKey {
 
 /// Message ids may be at most 64 characters of `[A-Za-z0-9_-]`.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn aad(kind: &str, room: &str, id: &str) -> Vec<u8> {
@@ -88,20 +106,52 @@ mod tests {
         let k = RoomKey::random();
         let body = k.seal("send", "r1", "m1", b"make the button blue");
         assert!(body.starts_with("m1.") && !body.contains("blue"));
-        assert_eq!(k.open("send", "r1", &body).unwrap(), ("m1".to_string(), b"make the button blue".to_vec()));
-        assert_ne!(body, k.seal("send", "r1", "m1", b"make the button blue"), "fresh nonce each time");
-        assert_eq!(RoomKey::decode(&k.encode()).unwrap().open("send", "r1", &body).unwrap().0, "m1");
+        assert_eq!(
+            k.open("send", "r1", &body).unwrap(),
+            ("m1".to_string(), b"make the button blue".to_vec())
+        );
+        assert_ne!(
+            body,
+            k.seal("send", "r1", "m1", b"make the button blue"),
+            "fresh nonce each time"
+        );
+        assert_eq!(
+            RoomKey::decode(&k.encode())
+                .unwrap()
+                .open("send", "r1", &body)
+                .unwrap()
+                .0,
+            "m1"
+        );
     }
 
     #[test]
     fn a_wrong_key_or_a_moved_frame_fails_closed() {
         let k = RoomKey::random();
         let body = k.seal("send", "r1", "m1", b"hi");
-        assert_eq!(RoomKey::random().open("send", "r1", &body), Err(SealError::Open));
-        assert_eq!(k.open("event", "r1", &body), Err(SealError::Open), "retyped");
-        assert_eq!(k.open("send", "r2", &body), Err(SealError::Open), "other room");
-        assert_eq!(k.open("send", "r1", &body.replacen("m1.", "m2.", 1)), Err(SealError::Open), "relabelled");
-        assert_eq!(k.open("send", "r1", "plain text"), Err(SealError::Malformed));
+        assert_eq!(
+            RoomKey::random().open("send", "r1", &body),
+            Err(SealError::Open)
+        );
+        assert_eq!(
+            k.open("event", "r1", &body),
+            Err(SealError::Open),
+            "retyped"
+        );
+        assert_eq!(
+            k.open("send", "r2", &body),
+            Err(SealError::Open),
+            "other room"
+        );
+        assert_eq!(
+            k.open("send", "r1", &body.replacen("m1.", "m2.", 1)),
+            Err(SealError::Open),
+            "relabelled"
+        );
+        assert_eq!(
+            k.open("send", "r1", "plain text"),
+            Err(SealError::Malformed)
+        );
         assert!(RoomKey::decode("short").is_none());
     }
 }

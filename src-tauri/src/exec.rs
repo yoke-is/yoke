@@ -103,7 +103,11 @@ pub fn run(spec: Spec) -> Result<Output, ExecError> {
         .current_dir(spec.cwd)
         .env_clear()
         .envs(child_env(spec.path))
-        .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if spec.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd
@@ -230,18 +234,27 @@ mod tests {
 
     #[test]
     fn open_pipes_share_one_second() {
-        let open = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(false))) };
+        let open = || -> Drained {
+            (
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(false)),
+            )
+        };
         let (a, b) = (open(), open());
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
         let took = started.elapsed();
         // One second per pipe would take two.
-        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1900), "{took:?}");
+        assert!(
+            took >= Duration::from_millis(950) && took < Duration::from_millis(1900),
+            "{took:?}"
+        );
     }
 
     #[test]
     fn closed_pipes_return_at_once() {
-        let closed = || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(true))) };
+        let closed =
+            || -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(true))) };
         let (a, b) = (closed(), closed());
         let started = std::time::Instant::now();
         settle(&[&a, &b]);
@@ -251,7 +264,8 @@ mod tests {
 
     #[test]
     fn waits_for_the_last_pipe_to_close() {
-        let pipe = |done| -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(done))) };
+        let pipe =
+            |done| -> Drained { (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(done))) };
         let (closed, open) = (pipe(true), pipe(false));
         let flag = open.1.clone();
         let started = std::time::Instant::now();
@@ -261,7 +275,10 @@ mod tests {
         });
         settle(&[&closed, &open]);
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(150) && took < Duration::from_millis(800), "{took:?}");
+        assert!(
+            took >= Duration::from_millis(150) && took < Duration::from_millis(800),
+            "{took:?}"
+        );
     }
 
     #[test]

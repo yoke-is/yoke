@@ -18,9 +18,9 @@ pub mod seal;
 pub mod setup;
 pub mod store;
 pub mod updater;
-pub mod whatsnew;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod whatsnew;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -35,15 +35,47 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
 /// A guest's window never offers them, and here they are refused outright.
 const HOST_ONLY: &[&str] = &[
-    "add_project", "rename_project", "set_chief", "set_remote_agent", "remove_project", "list_kitchens", "bd_init", "bead_show", "bead_set_priority", "set_bot_alias", "remove_bot_alias",
-    "set_plow_home", "set_tool_path", "bot_send", "bot_poll", "set_agent_alias", "agent_peek", "agent_brief", "agent_type",
-    "agent_press", "agent_retire", "agent_paste_image", "room_view", "room_create", "room_invite", "room_act",
-    "setup_status", "setup_install", "setup_open", "accounts_list", "account_add", "account_remove", "account_meter_on",
+    "add_project",
+    "rename_project",
+    "set_chief",
+    "set_remote_agent",
+    "remove_project",
+    "list_kitchens",
+    "bd_init",
+    "bead_show",
+    "bead_set_priority",
+    "set_bot_alias",
+    "remove_bot_alias",
+    "set_plow_home",
+    "set_tool_path",
+    "bot_send",
+    "bot_poll",
+    "set_agent_alias",
+    "agent_peek",
+    "agent_brief",
+    "agent_type",
+    "agent_press",
+    "agent_retire",
+    "agent_paste_image",
+    "room_view",
+    "room_create",
+    "room_invite",
+    "room_act",
+    "setup_status",
+    "setup_install",
+    "setup_open",
+    "accounts_list",
+    "account_add",
+    "account_remove",
+    "account_meter_on",
 ];
 
 /// A guest's answers come from the joined room, never from tools.
 fn from_room<T>(r: Result<T, String>) -> R<T> {
-    r.map_err(|message| UiError { kind: "failed".into(), message })
+    r.map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// Error shape the UI receives: a kind it can branch on plus readable text.
@@ -59,7 +91,10 @@ impl From<BridgeError> for UiError {
             .ok()
             .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string))
             .unwrap_or_else(|| "failed".into());
-        UiError { kind, message: e.to_string() }
+        UiError {
+            kind,
+            message: e.to_string(),
+        }
     }
 }
 
@@ -79,7 +114,10 @@ async fn blocking<T: Send + 'static>(
     let b = Arc::clone(b.inner());
     tauri::async_runtime::spawn_blocking(move || f(&b))
         .await
-        .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
 }
 
 #[tauri::command]
@@ -100,12 +138,17 @@ struct AppMode {
 /// Whether the room relay answers; the window hides room controls until it does.
 #[tauri::command]
 async fn relay_up() -> bool {
-    tauri::async_runtime::spawn_blocking(|| relay::answers(&relay::base())).await.unwrap_or(false)
+    tauri::async_runtime::spawn_blocking(|| relay::answers(&relay::base()))
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
 fn app_mode(g: GuestState<'_>) -> AppMode {
-    AppMode { mode: g.mode(), room: g.view() }
+    AppMode {
+        mode: g.mode(),
+        room: g.view(),
+    }
 }
 
 /// First launch: this Mac hosts. Its tools are looked up from now on.
@@ -123,7 +166,12 @@ async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
 
 /// Join a room by its invite link, as `name`.
 #[tauri::command]
-async fn guest_join(b: State<'_, Bridge>, g: GuestState<'_>, link: String, name: String) -> R<guest::GuestView> {
+async fn guest_join(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    link: String,
+    name: String,
+) -> R<guest::GuestView> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.join(&link, &name))).await
 }
@@ -147,17 +195,42 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
 }
 
 #[tauri::command]
-async fn add_project(b: State<'_, Bridge>, name: String, folder: String, host: String, kitchen: String) -> R<Project> {
+async fn add_project(
+    b: State<'_, Bridge>,
+    name: String,
+    folder: String,
+    host: String,
+    kitchen: String,
+) -> R<Project> {
     blocking(&b, move |b| {
-        let host = if host.trim().is_empty() { store::LOCAL.to_string() } else { host.trim().to_string() };
-        Ok(b.store().add_project(&name, folder.trim(), KitchenRef { host, name: kitchen.trim().to_string() })?)
+        let host = if host.trim().is_empty() {
+            store::LOCAL.to_string()
+        } else {
+            host.trim().to_string()
+        };
+        Ok(b.store().add_project(
+            &name,
+            folder.trim(),
+            KitchenRef {
+                host,
+                name: kitchen.trim().to_string(),
+            },
+        )?)
     })
     .await
 }
 
 #[tauri::command]
-async fn rename_project(b: State<'_, Bridge>, id: String, name: String, subtitle: Option<String>) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)).await
+async fn rename_project(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    subtitle: Option<String>,
+) -> R<Project> {
+    blocking(&b, move |b| {
+        Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -171,7 +244,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 }
 
 #[tauri::command]
-async fn remove_project(b: State<'_, Bridge>, r: State<'_, Arc<rooms::Rooms>>, id: String) -> R<()> {
+async fn remove_project(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<rooms::Rooms>>,
+    id: String,
+) -> R<()> {
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
@@ -196,11 +273,24 @@ async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>
 }
 
 #[tauri::command]
-async fn kitchen_status(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+async fn kitchen_status(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<serde_json::Value> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.agents()).and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())));
+        return from_room(
+            g.with(&id, |r| r.agents())
+                .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
+        );
     }
-    blocking(&b, move |b| Ok(serde_json::to_value(b.status(&b.store().get_project(&id)?)?).map_err(std::io::Error::other)?)).await
+    blocking(&b, move |b| {
+        Ok(
+            serde_json::to_value(b.status(&b.store().get_project(&id)?)?)
+                .map_err(std::io::Error::other)?,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -220,7 +310,10 @@ async fn setup_status(b: State<'_, Bridge>) -> R<Vec<setup::Step>> {
 /// Install one host setup step (or start Claude's sign-in).
 #[tauri::command]
 async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
-    blocking(&b, move |b| Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)).await
+    blocking(&b, move |b| {
+        Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
+    })
+    .await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -236,7 +329,12 @@ async fn bd_init(b: State<'_, Bridge>, id: String) -> R<String> {
 
 /// The project's thread as recorded, without polling.
 #[tauri::command]
-async fn chat_history(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, g: GuestState<'_>, id: String) -> R<Vec<Event>> {
+async fn chat_history(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<Event>> {
     if g.mode() != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread()));
     }
@@ -259,12 +357,22 @@ async fn chat_send(
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
-        return blocking(&b, move |_| from_room(g.send(&id, &text, context.as_deref())).map(|()| None)).await;
+        return blocking(&b, move |_| {
+            from_room(g.send(&id, &text, context.as_deref())).map(|()| None)
+        })
+        .await;
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        Ok(Some(t.send_with(b, &id, &b.store().get_project(&to)?, &text, context.as_deref(), &b.host_author())?))
+        Ok(Some(t.send_with(
+            b,
+            &id,
+            &b.store().get_project(&to)?,
+            &text,
+            context.as_deref(),
+            &b.host_author(),
+        )?))
     })
     .await
 }
@@ -272,7 +380,12 @@ async fn chat_send(
 /// Record a line of an @-bot exchange in project `id`'s thread. Only the
 /// host asks bots, so a "me" line is the host's.
 #[tauri::command]
-async fn chat_record(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String, mut event: Event) -> R<()> {
+async fn chat_record(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    mut event: Event,
+) -> R<()> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         if let Event::Bot { role, author, .. } = &mut event {
@@ -287,9 +400,17 @@ async fn chat_record(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: Strin
 
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
-async fn chat_poll(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, g: GuestState<'_>, id: String) -> R<Polled> {
+async fn chat_poll(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled { events: r.thread(), errors: Vec::new() }));
+        return from_room(g.with(&id, |r| Polled {
+            events: r.thread(),
+            errors: Vec::new(),
+        }));
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
@@ -300,7 +421,13 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
     if g.mode() != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.beads()));
     }
-    blocking(&b, move |b| Ok(serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?).map_err(std::io::Error::other)?)).await
+    blocking(&b, move |b| {
+        Ok(
+            serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?)
+                .map_err(std::io::Error::other)?,
+        )
+    })
+    .await
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -308,18 +435,32 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
 async fn open_url(url: String) -> R<()> {
     tauri::async_runtime::spawn_blocking(move || links::open(&url))
         .await
-        .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
         .map_err(UiError::from)
 }
 
 #[tauri::command]
 async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
-    blocking(&b, move |b| Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)).await
+    blocking(&b, move |b| {
+        Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
-    blocking(&b, move |b| Ok(beads::set_priority(b, &b.store().get_project(&id)?, &bead, priority)?)).await
+    blocking(&b, move |b| {
+        Ok(beads::set_priority(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            priority,
+        )?)
+    })
+    .await
 }
 
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
@@ -334,7 +475,11 @@ struct SettingsView {
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
-        Ok(SettingsView { bots: bots::load(b.store())?, tools: c.tools, auto_update: !c.no_auto_update })
+        Ok(SettingsView {
+            bots: bots::load(b.store())?,
+            tools: c.tools,
+            auto_update: !c.no_auto_update,
+        })
     })
     .await
 }
@@ -356,7 +501,10 @@ async fn remove_bot_alias(b: State<'_, Bridge>, alias: String) -> R<bots::BotSet
 
 #[tauri::command]
 async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::BotSettings> {
-    blocking(&b, move |b| Ok(bots::set_plow_home(b.store(), path.as_deref())?)).await
+    blocking(&b, move |b| {
+        Ok(bots::set_plow_home(b.store(), path.as_deref())?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -366,7 +514,11 @@ async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
 
 /// Make the account's folder and start its CLI login in Terminal.
 #[tauri::command]
-async fn account_add(b: State<'_, Bridge>, provider: String, label: String) -> R<accounts::Account> {
+async fn account_add(
+    b: State<'_, Bridge>,
+    provider: String,
+    label: String,
+) -> R<accounts::Account> {
     blocking(&b, move |b| {
         let (acc, cmd) = accounts::add(b.store(), &provider, &label)?;
         accounts::open_terminal(&cmd)?;
@@ -386,7 +538,11 @@ async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-async fn set_tool_path(b: State<'_, Bridge>, tool: String, path: Option<String>) -> R<store::ToolPaths> {
+async fn set_tool_path(
+    b: State<'_, Bridge>,
+    tool: String,
+    path: Option<String>,
+) -> R<store::ToolPaths> {
     blocking(&b, move |b| Ok(b.set_tool(&tool, path.as_deref())?)).await
 }
 
@@ -400,7 +556,11 @@ async fn bot_send(b: State<'_, Bridge>, alias: String, text: String) -> R<bots::
 }
 
 #[tauri::command]
-async fn bot_poll(b: State<'_, Bridge>, alias: String, after: Vec<String>) -> R<Vec<bots::BotMessage>> {
+async fn bot_poll(
+    b: State<'_, Bridge>,
+    alias: String,
+    after: Vec<String>,
+) -> R<Vec<bots::BotMessage>> {
     blocking(&b, move |b| {
         let (plow, chat) = bots::for_alias(b, &alias)?;
         Ok(plow.replies(&chat, &after)?)
@@ -414,7 +574,12 @@ async fn agent_aliases(b: State<'_, Bridge>) -> R<agents::Aliases> {
 }
 
 #[tauri::command]
-async fn set_agent_alias(b: State<'_, Bridge>, id: String, cook: String, alias: String) -> R<agents::Aliases> {
+async fn set_agent_alias(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    alias: String,
+) -> R<agents::Aliases> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
@@ -424,25 +589,50 @@ async fn set_agent_alias(b: State<'_, Bridge>, id: String, cook: String, alias: 
 
 /// A cook's screen: `kitchen peek` (`full`: with its scrollback).
 #[tauri::command]
-async fn agent_peek(b: State<'_, Bridge>, id: String, cook: String, full: bool) -> R<agents::Screen> {
-    blocking(&b, move |b| Ok(agents::peek(b, &b.store().get_project(&id)?, &cook, full)?)).await
+async fn agent_peek(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    full: bool,
+) -> R<agents::Screen> {
+    blocking(&b, move |b| {
+        Ok(agents::peek(b, &b.store().get_project(&id)?, &cook, full)?)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
-    blocking(&b, move |b| Ok(agents::brief(b, &b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        Ok(agents::brief(b, &b.store().get_project(&id)?)?)
+    })
+    .await
 }
 
 // ---- Rooms (multiplayer): the host's side. Guests never reach these. ----
 
 type RoomsState<'a> = State<'a, Arc<rooms::Rooms>>;
 
-async fn on_rooms<T: Send + 'static>(r: RoomsState<'_>, f: impl FnOnce(&rooms::Rooms) -> Result<T, String> + Send + 'static) -> R<T> {
+async fn on_rooms<T: Send + 'static>(
+    r: RoomsState<'_>,
+    f: impl FnOnce(&rooms::Rooms) -> Result<T, String> + Send + 'static,
+) -> R<T> {
     let r = Arc::clone(r.inner());
     tauri::async_runtime::spawn_blocking(move || f(&r))
         .await
-        .map_err(|e| UiError { kind: "failed".into(), message: e.to_string() })?
-        .map_err(|message| UiError { kind: if message == rooms::UNREADABLE { "unreadable_room" } else { "failed" }.into(), message })
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: if message == rooms::UNREADABLE {
+                "unreadable_room"
+            } else {
+                "failed"
+            }
+            .into(),
+            message,
+        })
 }
 
 #[tauri::command]
@@ -465,7 +655,14 @@ async fn room_invite(r: RoomsState<'_>, id: String) -> R<String> {
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
 /// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
 #[tauri::command]
-async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<String>, msg: Option<String>, on: Option<bool>) -> R<Option<rooms::RoomView>> {
+async fn room_act(
+    r: RoomsState<'_>,
+    id: String,
+    act: String,
+    member: Option<String>,
+    msg: Option<String>,
+    on: Option<bool>,
+) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
@@ -479,7 +676,10 @@ async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<Str
                 (done, frames)
             }
             "revoke" => (h.revoke(&m, api), Vec::new()),
-            "hold" => (Ok(h.set_hold(on.unwrap_or(false))), Vec::new()),
+            "hold" => {
+                h.set_hold(on.unwrap_or(false));
+                (Ok(()), Vec::new())
+            }
             "approve" => {
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
@@ -494,34 +694,84 @@ async fn room_act(r: RoomsState<'_>, id: String, act: String, member: Option<Str
 
 /// The live view's box: type one line into a cook and press Enter.
 #[tauri::command]
-async fn agent_type(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<agents::Typed> {
-    blocking(&b, move |b| Ok(agents::type_line(b, &b.store().get_project(&id)?, &cook, &text)?)).await
+async fn agent_type(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    text: String,
+) -> R<agents::Typed> {
+    blocking(&b, move |b| {
+        Ok(agents::type_line(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &text,
+        )?)
+    })
+    .await
 }
 
 /// Retire a cook (`kitchen clock-out`). `warned`: the human was told what it
 /// loses. The sous is never retired.
 #[tauri::command]
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
-    blocking(&b, move |b| Ok(agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?)).await
+    blocking(&b, move |b| {
+        Ok(agents::clock_out(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            warned,
+        )?)
+    })
+    .await
 }
 
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
 #[tauri::command]
-async fn agent_paste_image(b: State<'_, Bridge>, id: String, cook: String, base64: String, ext: String) -> R<String> {
-    blocking(&b, move |b| Ok(agents::save_image(b, &b.store().get_project(&id)?, &cook, &base64, &ext)?)).await
+async fn agent_paste_image(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    base64: String,
+    ext: String,
+) -> R<String> {
+    blocking(&b, move |b| {
+        Ok(agents::save_image(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &base64,
+            &ext,
+        )?)
+    })
+    .await
 }
 
 /// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
-    blocking(&b, move |b| Ok(agents::press_enter(b, &b.store().get_project(&id)?, &cook, &text)?)).await
+    blocking(&b, move |b| {
+        Ok(agents::press_enter(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &text,
+        )?)
+    })
+    .await
 }
 
 pub fn run() {
     let context = tauri::generate_context!();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
-        if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2))) {
+        if let Some(why) = context
+            .config()
+            .build
+            .dev_url
+            .as_ref()
+            .and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2)))
+        {
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -543,7 +793,11 @@ pub fn run() {
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
-    let rooms = Arc::new(rooms::Rooms::new(store_dir, Arc::clone(&bridge), Arc::clone(&threads)));
+    let rooms = Arc::new(rooms::Rooms::new(
+        store_dir,
+        Arc::clone(&bridge),
+        Arc::clone(&threads),
+    ));
     let started = Arc::clone(&rooms);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -565,12 +819,17 @@ pub fn run() {
             // Whatever the mode: a guest who leaves, or a first launch, may host in
             // this same run, and its rooms need the callback. A guest has no
             // projects or saved rooms, so this starts nothing for one.
-            std::thread::spawn(move || started.start_saved(Arc::new(move |project: &str| drop(app.emit("room-changed", project)))));
+            std::thread::spawn(move || {
+                started.start_saved(Arc::new(move |project: &str| {
+                    drop(app.emit("room-changed", project))
+                }))
+            });
             Ok(())
         });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
-    let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+    let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
+        Box::new(tauri::generate_handler![
             relay_up,
             list_projects,
             add_project,
@@ -636,7 +895,10 @@ pub fn run() {
     builder
         .invoke_handler(move |invoke| {
             if modes.mode() != guest::Mode::Host && HOST_ONLY.contains(&invoke.message.command()) {
-                invoke.resolver.reject(UiError { kind: "host_only".into(), message: "Only the host's Mac can do that.".into() });
+                invoke.resolver.reject(UiError {
+                    kind: "host_only".into(),
+                    message: "Only the host's Mac can do that.".into(),
+                });
                 return true;
             }
             #[cfg(feature = "voice")]
@@ -658,10 +920,16 @@ mod tests {
         let src = include_str!("lib.rs");
         let handler = &src[src.find("generate_handler![").expect("handler list")..];
         let handler = &handler[..handler.find(']').unwrap()];
-        for cmd in handler.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|c| c.starts_with("agent_")) {
+        for cmd in handler
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|c| c.starts_with("agent_"))
+        {
             // Display names are Yoke's own, read by guest and host alike.
             if cmd != "agent_aliases" {
-                assert!(HOST_ONLY.contains(&cmd), "{cmd} acts on the host's agents but isn't in HOST_ONLY");
+                assert!(
+                    HOST_ONLY.contains(&cmd),
+                    "{cmd} acts on the host's agents but isn't in HOST_ONLY"
+                );
             }
         }
     }

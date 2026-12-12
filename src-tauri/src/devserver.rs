@@ -38,7 +38,11 @@ mod tests {
 
     #[test]
     fn a_dev_server_that_isnt_running_stops_the_launch_with_how_to_start_it() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let why = missing(&url(port), WAIT).expect("no server on the port, so no window");
         assert!(why.contains(&format!("localhost:{port}")), "{why}");
         assert!(why.contains("npx tauri dev"), "{why}");

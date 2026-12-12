@@ -4,8 +4,7 @@
 /// Quote `s` so that `/bin/sh` reads it back as exactly one word equal to `s`.
 pub fn sh_quote(s: &str) -> String {
     if !s.is_empty()
-        && s
-            .chars()
+        && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@+%".contains(c))
     {
         return s.to_string();
