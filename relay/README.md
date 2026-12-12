@@ -37,13 +37,19 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms` `{org}` | any member of `org` (rate-limited per IP) | 201 `{room, org}`; the caller is the host |
+| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind` |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
+| `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The relay keeps the newest 10 |
+| `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
+| `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+Device routes on a project room get 409 `not_control_room`. A device name is
+cleaned to one line of at most 40 characters with no brackets.
 
 Member ids are Clerk user ids. Names and emails come from Clerk, never from a
 client; the app still cleans a name before showing it. Invite secrets are
@@ -52,23 +58,39 @@ stored as SHA-256 hashes; access tokens are not stored.
 Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
 page hands it to the app as `yoke://join/<room>#k=…&i=…`.
 
+## Control rooms
+
+A control room is its creator's alone: one per host Mac, for that person's phone,
+carrying every project (the body says which). It has no invites (`POST /invites`
+is 409 `control_room`), so no one else can join it, not even an org admin. The
+phone signs in as the same Clerk user as the host and says `"device":"remote"`
+in its `auth` frame. The host's app and the phone are then one member on two
+devices, and the relay stamps each frame's `device` (`host` or `remote`) so they
+can tell each other apart. A phone may send only `control` and `presence`.
+
 ## WebSocket `GET /api/rooms/<room>/ws`
 
-1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`.
+1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,
+   plus `"device":"remote"` from the room creator's phone (anything else, or nothing,
+   is the host's app; a guest's `device` is ignored).
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
    not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
-2. The relay answers `{"v":1,"type":"hello","member","role","admitted","seq"}`,
+2. The relay answers `{"v":1,"type":"hello","member","role","admitted","seq"}`
+   (`role` is `host`, `remote` or `guest`),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
    The relay sets `from` to the socket's Clerk user id (the host's too) and
-   `seq`, whatever the frame said, and forwards
-   `{"v":1,"seq","from","type","body"}`.
+   `seq`, and for the creator's devices `device`, whatever the frame said, and forwards
+   `{"v":1,"seq","from","device"?,"type","body"}`. A socket never gets back a frame
+   from its own device.
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
 | `send` | guest | host only | yes |
-| `event`, `beads`, `agents`, `ack` | host only | admitted guests | yes |
+| `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
+| `ask`, `notify` | host only | the phone, never a guest | yes |
+| `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | everyone else | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
@@ -90,7 +112,7 @@ is never a member id.
 A guest who has redeemed but not been admitted can send `send` frames (the host
 holds them) and receives nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
-`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"not_admitted"|"held_full"}`;
+`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"}`;
 a held member may have at most 20 `send` frames waiting.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller.

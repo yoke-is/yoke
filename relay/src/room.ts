@@ -1,10 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
 
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs"] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
-// Everything else (event, beads, agents, ack) is the host's to say.
+// Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
+// The owner's phone asks the host to act; it never speaks for the host.
+const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
+// What only the owner's own devices may see.
+const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify"]);
+
+/** A project room is shared with guests; a control room is its creator's alone, for their phone. */
+export type RoomKind = "project" | "control";
 
 export const AUTH_TIMEOUT_MS = 5_000;
 export const BACKLOG_MAX = 500;
@@ -19,6 +26,8 @@ export const RETRY_MS = 30 * 1000;
 export const HELD_MAX = 20;
 /** The `from` of frames the relay itself writes. No client can send these. */
 export const RELAY = "relay";
+/** Push devices a control room keeps. */
+export const DEVICES_MAX = 10;
 
 export interface Frame {
   v: 1;
@@ -26,13 +35,16 @@ export interface Frame {
   from: string;
   type: FrameType | "member";
   body: string;
+  /** Which of the owner's devices sent it; stamped by the relay, absent on a guest's frame. */
+  device?: "host" | "remote";
   // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
   member?: string;
   name?: string;
   email?: string;
 }
 
-type Role = "host" | "guest";
+/** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
+type Role = "host" | "remote" | "guest";
 
 // Kept on each socket so it survives hibernation.
 interface Attachment {
@@ -92,7 +104,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
-  async init(org: string, owner: string, person: Person): Promise<boolean> {
+  async init(org: string, owner: string, person: Person, kind: RoomKind = "project"): Promise<boolean> {
     if (this.meta("owner")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -100,7 +112,9 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL);
     `);
+    this.setMeta("kind", kind);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
     this.remember(owner, person);
@@ -156,7 +170,12 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
+    const control = this.meta("kind") === "control";
+    if (pathname === "/devices" || pathname.startsWith("/devices/")) {
+      return control ? this.devices(request, pathname) : error("not_control_room", 409);
+    }
     if (pathname === "/invites" && method === "POST") {
+      if (control) return error("control_room", 409);
       const id = randomHex(8);
       const secret = randomToken();
       const expires = Date.now() + INVITE_MS;
@@ -224,6 +243,38 @@ export class Room extends DurableObject<RoomEnv> {
     // so a host back after longer than that reads /members once after its hello.
     if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
     return json({ member, name, email }, 201);
+  }
+
+  /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */
+  private async devices(request: Request, pathname: string): Promise<Response> {
+    const method = request.method;
+    if (pathname === "/devices" && method === "POST") {
+      const b = await request.json<{ token?: unknown; name?: unknown; env?: unknown }>().catch(() => null);
+      if (typeof b?.token !== "string" || !/^[0-9a-f]{64,200}$/.test(b.token)) return error("bad_token", 400);
+      if (b.env !== "sandbox" && b.env !== "production") return error("bad_env", 400);
+      if (typeof b.name !== "string") return error("bad_name", 400);
+      const name = cleanName(b.name) || "iPhone";
+      const id = this.sql
+        .exec<{ id: string }>(
+          `INSERT INTO devices (id, token, name, env, created) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (token) DO UPDATE SET name = excluded.name, env = excluded.env RETURNING id`,
+          randomHex(8), b.token, name, b.env, Date.now(),
+        )
+        .one().id;
+      // The oldest registrations go first: a phone that was wiped never says goodbye.
+      this.sql.exec("DELETE FROM devices WHERE id NOT IN (SELECT id FROM devices ORDER BY created DESC LIMIT ?)", DEVICES_MAX);
+      return json({ id }, 201);
+    }
+    if (pathname === "/devices" && method === "GET") {
+      const devices = this.sql.exec("SELECT id, name, env, created FROM devices ORDER BY created").toArray();
+      return json({ devices });
+    }
+    const m = pathname.match(/^\/devices\/([0-9a-f]{16})$/);
+    if (m && method === "DELETE") {
+      const n = this.sql.exec("DELETE FROM devices WHERE id = ?", m[1]).rowsWritten;
+      return n ? new Response(null, { status: 204 }) : error("no_device", 404);
+    }
+    return error("not_found", 404);
   }
 
   private admit(member: string): Response {
@@ -342,7 +393,7 @@ export class Room extends DurableObject<RoomEnv> {
       const since = Number(msg.since);
       Object.assign(att, {
         member: token.user,
-        role: owner ? "host" : "guest",
+        role: owner ? (msg.device === "remote" ? "remote" : "host") : "guest",
         admitted: owner || member!.admitted === 1,
         exp: token.exp,
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
@@ -358,6 +409,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
+    if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
+    if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
     if (att.role === "guest" && !att.admitted) {
       if (type !== "send") return this.reject(ws, "not_admitted");
       const held = this.sql
@@ -371,7 +424,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
 
     // `from` comes from the authenticated socket, never from the frame (D14).
-    this.forward({ v: 1, from: att.member!, type, body: msg.body }, ws);
+    const device = att.role === "guest" ? undefined : att.role;
+    this.forward({ v: 1, from: att.member!, ...(device && { device }), type, body: msg.body }, ws);
   }
 
   /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
@@ -415,9 +469,20 @@ function post(ws: WebSocket, text: string) {
   }
 }
 
-/** Whether a socket should receive a frame: never its own, never unauthenticated or un-admitted, and `send` and `member` reach the host only. */
+/**
+ * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
+ * un-admitted. `send`, `member` and `control` reach the host only; `ask` and `notify` reach the
+ * host's own phone and no guest. The host and its phone are one member, told apart by device.
+ */
 export function deliverable(frame: Frame, to: Attachment): boolean {
-  if (!to.member || to.member === frame.from) return false;
+  if (!to.member) return false;
+  if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
   if (to.role === "host") return true;
-  return !!to.admitted && frame.type !== "send" && frame.type !== "member";
+  if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
+  return !!to.admitted && !OWNER_TYPES.has(frame.type);
+}
+
+/** A device name fit to show: one line, no brackets, at most 40 characters. */
+export function cleanName(s: string): string {
+  return s.replace(/[\r\n\t]+/g, " ").replace(/[[\]<>{}]/g, "").replace(/ +/g, " ").trim().slice(0, 40).trim();
 }
