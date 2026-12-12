@@ -2,6 +2,8 @@
 // view in one place so it can be tested.
 import { tooShortToAutoSend, type LevelSample, type Mode, type VoiceView } from "./controller";
 
+export const BACKGROUND = "Paused while Yoke is in the background";
+
 export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";
 
 export interface BarState {
@@ -40,6 +42,7 @@ export function barState(v: VoiceView): BarState {
     return { visible: true, caption: `${STAGE_LABEL[v.model.stage]}${pct}`, tone: "busy", levels: false };
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
+  if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };

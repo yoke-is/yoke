@@ -477,6 +477,8 @@ pub fn run() {
             use tauri::{Emitter, Manager};
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            voice::watch_lock_and_sleep(app.handle().clone());
             let app = app.handle().clone();
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));

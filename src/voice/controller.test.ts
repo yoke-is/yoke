@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { joinTranscript, LOG_EVENTS, LOG_FIELDS, VoiceController, type Mode } from "./controller";
-import { banner, barState } from "./present";
+import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
 /** A backend whose calls are recorded and whose start/stop can be held open. */
@@ -67,7 +67,7 @@ function prefs(mode: Mode, autoSend = true) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean } = {}) {
+async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean } = {}) {
   const fb = fakeBackend(o);
   let now = 1_000_000;
   const sent: string[] = [];
@@ -78,6 +78,7 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
     onChange: () => void renders++,
     now: () => now,
     prefs: prefs(mode, o.autoSend ?? true),
+    inFront: o.inFront,
   });
   await c.init();
   await flush();
@@ -1077,5 +1078,157 @@ describe("one send at a time", () => {
       c.tick();
     }
     expect(sent).toEqual(["first", "second"]);
+  });
+});
+
+describe("Speak in the background", () => {
+  const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
+
+  it("closes the mic when Yoke loses focus and opens it again on focus", async () => {
+    const { c, fb } = await setup("speak");
+    expect(starts(fb.calls)).toBe(1);
+    c.setBackground(true);
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    expect(c.view().listening).toBe(false);
+    expect(barState(c.view()).caption).toBe(BACKGROUND);
+    c.setBackground(false);
+    await flush();
+    expect(starts(fb.calls)).toBe(2);
+    expect(c.view().listening).toBe(true);
+  });
+
+  it("closes the mic on sleep until focus returns", async () => {
+    const { c, fb } = await setup("speak");
+    fb.emit({ type: "paused", reason: "sleep" });
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    expect(c.view().listening).toBe(false);
+    c.setBackground(false);
+    await flush();
+    expect(starts(fb.calls)).toBe(2);
+  });
+
+  it("closes the mic on a screen lock until the unlock, whatever focus or a wake say", async () => {
+    const { c, fb } = await setup("speak", { inFront: () => true });
+    fb.emit({ type: "paused", reason: "lock" });
+    await flush();
+    expect(fb.calls.at(-1)).toBe("stop");
+    c.setBackground(false);
+    fb.emit({ type: "resumed", reason: "wake" });
+    await flush();
+    expect(c.view().listening).toBe(false);
+    expect(starts(fb.calls)).toBe(1);
+    fb.emit({ type: "resumed", reason: "unlock" });
+    await flush();
+    expect(c.view().listening).toBe(true);
+  });
+
+  it("resumes after a sleep without a lock once the Mac wakes with Yoke still in front", async () => {
+    let front = true;
+    const { c, fb } = await setup("speak", { inFront: () => front });
+    fb.emit({ type: "paused", reason: "sleep" });
+    await flush();
+    expect(c.view().listening).toBe(false);
+    fb.emit({ type: "resumed", reason: "wake" });
+    await flush();
+    expect(c.view().listening).toBe(true);
+    // Woken with another app in front: still paused.
+    fb.emit({ type: "paused", reason: "sleep" });
+    front = false;
+    fb.emit({ type: "resumed", reason: "wake" });
+    await flush();
+    expect(c.view().listening).toBe(false);
+  });
+
+  it("holds the countdown while away, hidden, then waits the full time again once back", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Ship the build tonight." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    c.setBackground(true);
+    await flush();
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "final", text: "Ship the build tonight." });
+    expect(c.view().countdown).toBeNull();
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.setBackground(false);
+    await flush();
+    advance(1_000);
+    expect(sent).toEqual([]);
+    advance(15_000);
+    expect(sent).toEqual(["Ship the build tonight."]);
+  });
+
+  it("after a long absence, drops a held countdown or send-it and leaves the draft for Send", async () => {
+    for (const text of ["Ship the build tonight.", "Ship the memo today. Send it."]) {
+      const { c, fb, sent, advance, jump } = await setup("speak");
+      fb.emit({ type: "partial", text });
+      fb.emit({ type: "speech-end" });
+      c.setBackground(true);
+      await flush();
+      jump(8 * 3_600_000);
+      c.setBackground(false);
+      await flush();
+      // A cough: a segment with no words.
+      fb.emit({ type: "speaking", speaking: true });
+      fb.emit({ type: "speaking", speaking: false });
+      fb.emit({ type: "speech-end" });
+      advance(60_000);
+      expect(sent).toEqual([]);
+      expect(c.view().draft).toBe(text);
+      expect(barState(c.view()).hint).toBe("press Send");
+    }
+  });
+
+  it("holds a spoken send-it while away, said before leaving or in the last words", async () => {
+    const before = await setup("speak");
+    before.fb.emit({ type: "partial", text: "Ship the memo today. Send it." });
+    before.fb.emit({ type: "speech-end" });
+    expect(before.fb.logged).toContain("send-command");
+    before.c.setBackground(true);
+    await flush();
+    before.advance(5_000);
+    expect(before.sent).toEqual([]);
+    before.c.setBackground(false);
+    await flush();
+    before.advance(900);
+    expect(before.sent).toEqual([]);
+    before.advance(200);
+    expect(before.sent).toEqual(["Ship the memo today."]);
+
+    const flushed = await setup("speak");
+    flushed.c.setBackground(true);
+    flushed.fb.emit({ type: "partial", text: "Ship the memo today. Send it." });
+    flushed.fb.emit({ type: "speech-end" });
+    await flush();
+    expect(flushed.fb.logged).toContain("send-command");
+    flushed.advance(5_000);
+    expect(flushed.sent).toEqual([]);
+  });
+
+  it("cancels a start still in progress, before it opens the mic", async () => {
+    const { c, fb } = await setup("send");
+    let release = () => {};
+    fb.backend.start = () => {
+      fb.calls.push("start");
+      return new Promise<string>((r) => (release = () => r("Mic")));
+    };
+    c.setMode("speak");
+    await flush();
+    expect(c.view().starting).toBe(true);
+    c.setBackground(true);
+    expect(fb.calls.at(-1)).toBe("stop");
+    release();
+    await flush();
+  });
+
+  it("leaves push to talk alone", async () => {
+    const { c, fb } = await setup("ptt");
+    c.setBackground(true);
+    c.pttDown();
+    await flush();
+    expect(fb.calls).toContain("start");
   });
 });

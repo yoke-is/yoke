@@ -73,6 +73,15 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
     "AVCaptureDevice",
     "AVMediaFormat",
 ] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "block2",
+    "NSDistributedNotificationCenter",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSWorkspace"] }
 
 [features]
 default = []
@@ -80,7 +89,7 @@ dev-tools = []
 # Test builds only: check every 15 s and restart from the update prompt by itself, standing
 # in for the click on "Restart to update" in an end-to-end test of the installed app.
 update-e2e = []
-voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:sha2", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation"]
+voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:sha2", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-foundation", "dep:objc2-app-kit"]
 
 [dev-dependencies]
 tempfile = "3"
