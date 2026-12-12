@@ -50,4 +50,13 @@ describe("accountsSection", () => {
     turnOn.click();
     await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_meter_on", { id: "w" }]));
   });
+
+  it("tells you to close the Terminal sign-in when removing an account still signing in", async () => {
+    const list: AccountView[] = [{ ...base, id: "p", label: "Work", dir: "/a/p", logged_in: false, email: null, pending: true }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Removed Work. Its login stays in /a/p. Close its Terminal sign-in window first."));
+  });
 });
