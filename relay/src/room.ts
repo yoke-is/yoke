@@ -213,7 +213,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
-    this.sql.exec("UPDATE invites SET used = 1 WHERE id = ?", invite.id);
+    // Checked again: another redeem or a delete may have landed while Clerk was being asked.
+    const won = this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
+    if (!won) return error("invite_used_or_unknown", 403);
     const added = this.sql.exec(
       "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
     ).rowsWritten;
@@ -252,6 +254,8 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     let next = Infinity;
     for (const ws of this.ctx.getWebSockets()) {
+      // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const att = ws.deserializeAttachment() as Attachment;
       if (!att.member) next = Math.min(next, att.deadline);
       else if (att.exp) {
@@ -322,10 +326,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (!att.member) {
       const token = msg.type === "auth" ? await verifyToken(msg.token, this.env) : null;
       const owner = token?.user === this.meta("owner");
-      const row = token && !owner
-        ? this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token.user).toArray()[0]
-        : undefined;
-      if (!token || (!owner && !row)) return ws.close(4001, "unauthorized");
+      const row = () =>
+        this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token!.user).toArray()[0];
+      if (!token || (!owner && !row())) return ws.close(4001, "unauthorized");
       try {
         if (!(await this.person(token.user))) return ws.close(4004, "not a member");
       } catch (e) {
@@ -333,11 +336,14 @@ export class Room extends DurableObject<RoomEnv> {
         throw e;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
+      // Read again: a revoke or an admit may have landed while Clerk was being asked.
+      const member = owner ? undefined : row();
+      if (!owner && !member) return ws.close(4001, "unauthorized");
       const since = Number(msg.since);
       Object.assign(att, {
         member: token.user,
         role: owner ? "host" : "guest",
-        admitted: owner || row!.admitted === 1,
+        admitted: owner || member!.admitted === 1,
         exp: token.exp,
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
