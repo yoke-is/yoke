@@ -15,5 +15,19 @@ describe("replaceThread", () => {
     replaceThread("p", history);
     replaceThread("p", history);
     expect(counted).toEqual(["p"]);
+    // A late, older snapshot rolls the thread back; the answer coming back isn't new.
+    replaceThread("p", [sent]);
+    replaceThread("p", history);
+    expect(counted).toEqual(["p"]);
+  });
+
+  it("takes a thread's first snapshot as history", async () => {
+    const { chat, replaceThread } = await import("./chat");
+    const { ROOM_MARKER } = await import("./thread");
+    const counted: string[] = [];
+    chat.onRoomConversation = (id) => void counted.push(id);
+    const sent = { type: "sent" as const, id: "m1", at: 1, text: "hm", to: "q", label: "Concierge" };
+    replaceThread("q", [sent, { type: "reply" as const, id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: `${ROOM_MARKER}\nOld.` }]);
+    expect(counted).toEqual([]);
   });
 });
