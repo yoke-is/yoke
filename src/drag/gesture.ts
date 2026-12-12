@@ -33,7 +33,7 @@ function visibleText(sel: Rect): string {
   const clips = new Map<Element, Rect | null>();
   const clipOf = (parent: Element): Rect | null => {
     if (clips.has(parent)) return clips.get(parent)!;
-    const hidden = parent.closest(".yk-pop, .yk-box, .rail, [hidden], [aria-hidden='true']") || getComputedStyle(parent).visibility === "hidden";
+    const hidden = parent.closest(".yk-pop, .yk-box, .rail, [hidden]") || getComputedStyle(parent).visibility === "hidden";
     const r = hidden ? null : visibleRect(parent);
     const c = r && intersects(r, sel) ? r : null;
     clips.set(parent, c);
@@ -56,7 +56,10 @@ function visibleText(sel: Rect): string {
 function nothingHere(box: HTMLElement) {
   box.classList.add("empty");
   box.removeAttribute("aria-hidden");
-  box.append(h("span", { class: "yk-box-note", role: "status" }, "Nothing here to ask about"));
+  const note = h("span", { class: "yk-box-note", role: "status" });
+  box.append(note);
+  // A live region is read out when its text changes, not when it arrives with it.
+  setTimeout(() => (note.textContent = "Nothing here to ask about"), 0);
   setTimeout(() => box.remove(), 1600);
 }
 
