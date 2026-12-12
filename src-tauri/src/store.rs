@@ -183,6 +183,22 @@ impl Store {
         write_json(&self.path("config.json"), c)
     }
 
+    /// The host's guidelines for every Concierge, as they wrote them; empty when none.
+    pub fn guidelines(&self) -> io::Result<String> {
+        match fs::read_to_string(self.path("guidelines.md")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            r => r,
+        }
+    }
+
+    pub fn set_guidelines(&self, text: &str) -> io::Result<()> {
+        let path = self.path("guidelines.md");
+        fs::create_dir_all(&self.dir)?;
+        let tmp = path.with_extension("md.tmp");
+        fs::write(&tmp, text.trim().to_string() + "\n")?;
+        fs::rename(tmp, path)
+    }
+
     /// `None` until the first save: that is the first-run signal.
     pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
         Ok(read_json::<ProjectsFile>(&self.path("projects.json"))?.map(|f| f.projects))
@@ -453,6 +469,15 @@ mod tests {
             ""
         );
         assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn guidelines_round_trip_and_start_empty() {
+        let (d, s) = store();
+        assert_eq!(s.guidelines().unwrap(), "");
+        s.set_guidelines("  Lead with what needs me.\n").unwrap();
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(reopened.guidelines().unwrap(), "Lead with what needs me.\n");
     }
 
     #[test]

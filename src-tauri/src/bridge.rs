@@ -540,10 +540,12 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let id = store::new_id();
-        let body = preamble::render(
+        let guidelines = self.store.guidelines().unwrap_or_default();
+        let body = preamble::render_with(
             &id,
             &project.id,
             author,
+            &guidelines,
             &preamble::with_context(context, text),
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
