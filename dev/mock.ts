@@ -19,6 +19,8 @@ const silent = params.has("silent");
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
+const REPLACEMENTS_KEY = "yoke-mock-replacements";
+const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
 }
@@ -379,7 +381,12 @@ mockIPC(async (cmd, args) => {
       return r?.ok ? r.json() : [];
     }
     case "get_settings":
-      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+    case "set_replacements": {
+      const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
+      localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
+      return rows;
+    }
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;
