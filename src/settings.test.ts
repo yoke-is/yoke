@@ -11,7 +11,7 @@ describe("Settings guidelines", () => {
   it("shows the saved guidelines and saves an edit", async () => {
     let saved = "Lead with what needs me.";
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved, instructions: "" };
       if (cmd === "set_guidelines") saved = String(a?.text);
       if (cmd === "accounts_list") return [];
       return null;
