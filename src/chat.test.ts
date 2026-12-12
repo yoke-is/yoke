@@ -60,3 +60,31 @@ describe("replaceThread", () => {
     expect(counted).toEqual([]);
   });
 });
+
+describe("startPolling", () => {
+  it("reads the outbox on its own call, so a slow kitchen doesn't hold back a thread's replies", async () => {
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "q" }];
+      chat.threads.set("q", [{ type: "sent", id: "m9", at: Date.now(), text: "hi", to: "q", label: "Concierge" }]);
+      chat.pollError.set("m9", "host down");
+      const calls: string[] = [];
+      vi.mocked(app.call).mockImplementation(((cmd: string) => {
+        calls.push(cmd);
+        // The outbox's kitchen never answers.
+        return cmd === "chat_outbox" ? new Promise(() => {}) : Promise.resolve({ events: chat.threads.get("q"), errors: [["m9", "refused"]] });
+      }) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(calls).toContain("chat_outbox");
+      calls.length = 0;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(calls).toContain("chat_poll");
+      expect(chat.pollError.get("m9")).toBe("refused");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

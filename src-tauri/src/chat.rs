@@ -6,7 +6,7 @@
 use crate::bridge::{KitchenBridge, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -146,6 +146,8 @@ pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
     polling: Mutex<HashSet<String>>,
+    /// Each thread's last outbox error, so a kitchen that stays down is logged once.
+    outbox_errors: Mutex<HashMap<String, String>>,
 }
 
 impl Threads {
@@ -154,6 +156,7 @@ impl Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
             polling: Mutex::new(HashSet::new()),
+            outbox_errors: Mutex::new(HashMap::new()),
         }
     }
 
@@ -305,16 +308,43 @@ impl Threads {
                 errors.push((id, e.to_string()));
             }
         }
-        // A thread is its project's; one that isn't a project's has no outbox.
-        if let Ok(project) = bridge.store().get_project(thread) {
-            if let Err(e) = self.poll_outbox(bridge, thread, &project) {
-                eprintln!("yoke: reading the outbox for {thread}: {e}");
-            }
-        }
         Ok(Polled {
             events: self.load(thread)?,
             errors,
         })
+    }
+
+    /// Post the project's outbox files into its thread (a thread is its project's; one that
+    /// isn't a project's has no outbox); returns the whole thread. Apart from `poll`, so a slow
+    /// kitchen never holds back a thread's replies.
+    pub fn outbox(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        if let Ok(project) = bridge.store().get_project(thread) {
+            let why = self.poll_outbox(bridge, thread, &project).err();
+            let why = why.map(|e| e.to_string());
+            // Only an error returns true, so `why` is set when this logs.
+            if self.outbox_failed(thread, why.as_deref()) {
+                eprintln!(
+                    "yoke: reading the outbox for {thread}: {}",
+                    why.unwrap_or_default()
+                );
+            }
+        }
+        Ok(Polled {
+            events: self.load(thread)?,
+            errors: Vec::new(),
+        })
+    }
+
+    /// Record the thread's outbox outcome; whether it's a new error worth logging.
+    fn outbox_failed(&self, thread: &str, why: Option<&str>) -> bool {
+        let mut seen = self.outbox_errors.lock().unwrap_or_else(|e| e.into_inner());
+        match why {
+            None => {
+                seen.remove(thread);
+                false
+            }
+            Some(w) => seen.insert(thread.to_string(), w.to_string()).as_deref() != Some(w),
+        }
     }
 
     fn poll_outbox(&self, bridge: &KitchenBridge, thread: &str, project: &Project) -> Result<()> {
@@ -635,7 +665,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let first = t.poll(&rig.bridge, &p.id).unwrap();
+        // A thread's poll doesn't wait on the outbox; the outbox poll reads it.
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert!(outbox.join("research.md").exists());
+        let first = t.outbox(&rig.bridge, &p.id).unwrap();
         assert_eq!(
             posted(&first.events),
             vec![(
@@ -649,7 +682,7 @@ mod tests {
         // Recorded but not moved (a failed move): not posted twice. Same name, new text: posted.
         fs::write(outbox.join("research.md"), "**Done:** the research.").unwrap();
         fs::write(outbox.join("review.md"), "Review finished.").unwrap();
-        let again = t.poll(&rig.bridge, &p.id).unwrap();
+        let again = t.outbox(&rig.bridge, &p.id).unwrap();
         assert_eq!(posted(&again.events).len(), 2);
         assert_eq!(posted(&again.events)[1].1, "Review finished.");
         // The thread file keeps them across a reopen.
@@ -657,6 +690,17 @@ mod tests {
             posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(),
             2
         );
+    }
+
+    #[test]
+    fn an_outbox_error_is_logged_once_until_it_changes() {
+        let t = Threads::new(Path::new("/nonexistent"));
+        assert!(t.outbox_failed("A", Some("down")));
+        assert!(!t.outbox_failed("A", Some("down")));
+        assert!(t.outbox_failed("B", Some("down")));
+        assert!(t.outbox_failed("A", Some("refused")));
+        assert!(!t.outbox_failed("A", None));
+        assert!(t.outbox_failed("A", Some("refused")));
     }
 
     #[test]
