@@ -174,6 +174,20 @@ describe("toolbar", () => {
     expect(app.setView).toHaveBeenCalledWith("board");
   });
 
+  it("puts a red badge with the Blocked column's count on the Board icon, and none at zero", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const blocked = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    // Two blocked tasks; an epic and a closed task don't count, as on the board.
+    noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })]);
+    const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    expect(board.querySelector(".badge")?.textContent).toBe("2");
+    expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
+    noteBeads("p", [blocked("d", { status: "open" })]);
+    expect(chat.blocked.get("p")).toBe(0);
+    const none = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
+  });
+
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const invite = withText(bar, "Invite people")!;
