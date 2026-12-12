@@ -186,7 +186,7 @@ export class VoiceController {
   private resync = false;
   private pttSendPending = false;
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
-   *  it began and ended. */
+   *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
@@ -316,6 +316,7 @@ export class VoiceController {
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;
+    this.pttSendPending = false;
     this.hold = null;
     this.s.muted = false;
     this.s.micFailed = false;
@@ -543,7 +544,7 @@ export class VoiceController {
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
-        if (this.hold && (this.s.pttHeld || this.pttSendPending)) this.hold.heard = joinTranscript(this.hold.heard, e.text);
+        if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
         this.s.pauseWontSend = false;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);

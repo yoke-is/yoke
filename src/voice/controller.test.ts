@@ -799,6 +799,25 @@ describe("Push to talk", () => {
     expect(sent).toEqual(["Ship the memo."]);
   });
 
+  it("leaving Push to talk while a release waits for its last words sends nothing", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Mm-hmm." });
+    c.pttUp();
+    await flush();
+    c.setMode("send");
+    fb.emit({ type: "final", text: "Mm-hmm." });
+    await flush();
+    await flush();
+    expect(sent).toEqual([]);
+    c.setMode("ptt");
+    await flush();
+    await holdSaying(c, fb, "Yeah.", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
   it("logs each release with how long it was held and how many words it heard, never the words", async () => {
     const { c, fb, advance } = await setup("ptt");
     await holdSaying(c, fb, "Is the build green?", advance, 1_200);
