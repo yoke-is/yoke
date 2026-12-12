@@ -148,8 +148,13 @@ async fn relay_up() -> bool {
 
 impl From<auth::AuthError> for UiError {
     fn from(e: auth::AuthError) -> Self {
+        let kind = if e == auth::AuthError::Cancelled {
+            "cancelled"
+        } else {
+            "auth"
+        };
         UiError {
-            kind: "auth".into(),
+            kind: kind.into(),
             message: e.to_string(),
         }
     }
@@ -177,6 +182,12 @@ async fn auth_person() -> Option<auth::Person> {
 #[tauri::command]
 async fn auth_sign_in() -> R<auth::Person> {
     on_auth(auth::sign_in).await
+}
+
+/// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
+#[tauri::command]
+fn auth_cancel_sign_in() {
+    auth::cancel_sign_in();
 }
 
 #[tauri::command]
@@ -917,6 +928,7 @@ pub fn run() {
             auth_person,
             auth_sign_in,
             auth_sign_out,
+            auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,
             attention::notify,
