@@ -294,7 +294,14 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
 
 // A message this short, or a bare approval or thanks, asks for no new work.
 const MIN_ASK_WORDS = 4;
-const BARE_OK = /^(yes|yep|yeah|ok|okay|sure|please|do it|go|go ahead|go for it|ship it|merge it|approved?|lgtm|sounds good|perfect|great|thanks|thank you)\b[\s\w,!.]*$/i;
+const OK_LEAD = ["yes", "yep", "yeah", "ok", "okay", "sure", "do", "go", "ship", "merge", "approve", "approved", "lgtm", "sounds", "perfect", "great", "thanks", "thank"];
+const OK_WORDS = new Set([...OK_LEAD, "please", "it", "ahead", "for", "you", "good", "that", "this", "with", "looks", "so", "much"]);
+
+/** An approval or thanks and nothing else: it opens with an approval and every word is one. */
+function bareOk(text: string): boolean {
+  const words = text.toLowerCase().split(/[\s,!.]+/).filter(Boolean);
+  return OK_LEAD.includes(words[0]) && words.every((w) => OK_WORDS.has(w));
+}
 
 /**
  * Whether an answered message to a Concierge looks like an ask that was never filed: none of
@@ -305,7 +312,7 @@ export function notFiled(t: Turn, known: Iterable<string>): boolean {
   if (!t.answered || t.bot) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
-  if (words < MIN_ASK_WORDS || text.endsWith("?") || (words <= 8 && BARE_OK.test(text))) return false;
+  if (words < MIN_ASK_WORDS || text.endsWith("?") || bareOk(text)) return false;
   const ids = [...known];
   return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
 }

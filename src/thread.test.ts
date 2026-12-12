@@ -264,6 +264,11 @@ describe("notFiled", () => {
     }
     expect(check(answered(ask, `${ROOM_MARKER}\nNot for me.`))).toBe(false);
   });
+  it("flags a short ask that opens with an approval word", () => {
+    for (const text of ["Please add dark mode to settings", "Go fix the board layout bug", "Sure, add an export button too", "Great, now rename the tab to Board", "Perfect. Also make the header sticky", "Yes, but don't touch the sidebar"]) {
+      expect(check(answered(text, "Done.")), text).toBe(true);
+    }
+  });
   it("skips bot exchanges", () => {
     const t = turns([{ type: "bot", id: "b", at: 1, alias: "grok", role: "me", from: "", text: ask }])[0];
     expect(notFiled(t, [])).toBe(false);
