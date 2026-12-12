@@ -4,7 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
-import { Layers, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, Layers, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -34,12 +34,20 @@ import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { hasCanvas } from "./canvas/canvasLogic";
 import type { CanvasPanel } from "./canvas/panel";
+import type { BeadMention } from "./thread";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
 export type Tell = (text: string) => Promise<boolean>;
 /** How long a move's toast (and its Undo) stays. */
 export const TOAST_MS = 8000;
+
+/** The chat messages that name a bead, and a way to show one in the chat. */
+export interface ChatLinks {
+  mentions: (id: string) => BeadMention[];
+  show: (key: string) => void;
+}
+const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
 export const POLL_MS = 4000;
 /** Done can grow without end; show the most recent and count the rest. */
@@ -92,6 +100,8 @@ class Board {
   private menu: { id: string; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
+  /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
+  private mentionsOpen = false;
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -111,6 +121,7 @@ class Board {
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly links: ChatLinks = NO_LINKS,
   ) {
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
@@ -167,6 +178,7 @@ class Board {
   async open(id: string) {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
+    if (this.detail?.id !== id) this.mentionsOpen = false;
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -655,6 +667,7 @@ class Board {
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        this.mentionsSection(b.id),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
@@ -671,6 +684,29 @@ class Board {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */
+  private mentionsSection(id: string): HTMLElement {
+    const found = this.links.mentions(id);
+    if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
+    const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
+    toggle.addEventListener("click", () => {
+      this.mentionsOpen = !this.mentionsOpen;
+      this.render();
+    });
+    const list = this.mentionsOpen
+      ? h(
+          "ul",
+          { class: "mentions-list" },
+          ...found.map((m) => {
+            const item = h("button", { type: "button", title: "Show in chat" }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, m.snippet));
+            item.addEventListener("click", () => this.links.show(m.key));
+            return h("li", {}, item);
+          }),
+        )
+      : null;
+    return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
@@ -761,10 +797,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void): HTMLElement {
+export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void, links?: ChatLinks): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads);
+    current = new Board(project, call, room, tell, onBeads, links);
     current.start();
   }
   return current.el;

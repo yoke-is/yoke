@@ -25,6 +25,19 @@ import { Trash2 } from "lucide";
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
+/** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
+let jump: { project: string; key: string } | null = null;
+/** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
+let shown: { project: string; key: string; until: number } | null = null;
+/** How long a message shown from elsewhere stays highlighted. */
+export const SHOWN_MS = 2000;
+
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
+export function showInChat(project: string, key: string) {
+  jump = { project, key };
+  setView("chat");
+}
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
@@ -41,8 +54,25 @@ export function chatView(p: Project): HTMLElement {
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
+  const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  const target = jump?.project === p.id ? msg(jump.key) : null;
+  if (target) {
+    shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };
+    jump = null;
+    const was = shown;
+    setTimeout(() => {
+      if (shown !== was) return;
+      shown = null;
+      scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
+    }, SHOWN_MS);
+  }
+  if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
   queueMicrotask(() => {
-    s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+      s.top = s.el.scrollTop;
+      s.atBottom = false;
+    } else s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
@@ -84,7 +114,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   const sent = h(
     "div",
-    { class: mine ? "msg me" : "msg them" },
+    { class: mine ? "msg me" : "msg them", "data-msg": t.id },
     mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
     t.context ? selectionTagLine(t.context) : null,
     h(
@@ -101,7 +131,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
-  for (const r of t.replies) {
+  for (const [n, r] of t.replies.entries()) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
@@ -110,7 +140,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const where = `${t.bot && !help ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
       ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
