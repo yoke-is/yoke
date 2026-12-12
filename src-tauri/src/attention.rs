@@ -5,33 +5,59 @@
 //! because the plugin drops click events on desktop. Adapted from drodio/sparkle's
 //! `apps/desktop/src-tauri/src/attention.rs` (Apache-2.0; see NOTICE-sparkle).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// `send` with click-waiting parks a thread until its banner is clicked or leaves
 /// Notification Center, and each parked banner is polled for that. Past this many, a banner
 /// still shows but a click only brings Yoke forward; the badge counts it either way.
 const MAX_CLICKABLE: usize = 8;
-static CLICKABLE: AtomicUsize = AtomicUsize::new(0);
+/// A banner left in Notification Center can park its thread for days, so its slot is given
+/// back after this long; the thread stays parked and a late click still opens the thread.
+const PARKED_FOR: Duration = Duration::from_secs(10 * 60);
+static CLICKABLE: Slots = Slots::new();
 
-/// Takes one of the `MAX_CLICKABLE` slots, if one is free; drop it to give it back.
-struct Slot;
+/// The clickable slots in use: an id and when it was taken.
+struct Slots(Mutex<(u64, Vec<(u64, Instant)>)>);
 
-impl Slot {
-    fn take() -> Option<Slot> {
-        let was = CLICKABLE.fetch_add(1, Ordering::SeqCst);
-        if was < MAX_CLICKABLE {
-            Some(Slot)
-        } else {
-            CLICKABLE.fetch_sub(1, Ordering::SeqCst);
-            None
+/// One of the `MAX_CLICKABLE` slots; drop it to give it back.
+struct Slot<'a> {
+    slots: &'a Slots,
+    id: u64,
+}
+
+impl Slots {
+    const fn new() -> Slots {
+        Slots(Mutex::new((0, Vec::new())))
+    }
+
+    /// A free slot, if any. Slots held longer than `PARKED_FOR` count as free.
+    fn take(&self, now: Instant) -> Option<Slot<'_>> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (next, held) = &mut *g;
+        held.retain(|(_, at)| now.saturating_duration_since(*at) < PARKED_FOR);
+        if held.len() >= MAX_CLICKABLE {
+            return None;
         }
+        *next += 1;
+        held.push((*next, now));
+        Some(Slot {
+            slots: self,
+            id: *next,
+        })
+    }
+
+    /// A slot only when the banner can report a click at all.
+    fn for_banner(&self, registered: bool, now: Instant) -> Option<Slot<'_>> {
+        registered.then(|| self.take(now)).flatten()
     }
 }
 
-impl Drop for Slot {
+impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        CLICKABLE.fetch_sub(1, Ordering::SeqCst);
+        let mut g = self.slots.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -54,8 +80,9 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread.
 #[tauri::command]
 pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String, body: String) {
+    let identifier = app.config().identifier.clone();
     std::thread::spawn(move || {
-        let slot = Slot::take();
+        let slot = CLICKABLE.for_banner(registered(&identifier), Instant::now());
         if deliver(&title, &body, slot.is_some()) {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -68,16 +95,29 @@ pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String
     });
 }
 
+/// Whether banners are sent as this app, which a click needs. Settable only once per process,
+/// so a failure (an app id Launch Services doesn't know, as in a dev build) is final.
+#[cfg(target_os = "macos")]
+fn registered(identifier: &str) -> bool {
+    static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *APP.get_or_init(|| match mac_notification_sys::set_application(identifier) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("yoke: banners not clickable: {e}");
+            false
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn registered(_identifier: &str) -> bool {
+    false
+}
+
 /// Shows the banner; true when it was clicked (only waited for when `clickable`).
 #[cfg(target_os = "macos")]
 fn deliver(title: &str, body: &str, clickable: bool) -> bool {
     use mac_notification_sys::{Notification, NotificationResponse};
-    static APP: std::sync::Once = std::sync::Once::new();
-    APP.call_once(|| {
-        if let Err(e) = mac_notification_sys::set_application("is.yoke.app") {
-            eprintln!("yoke: banners: {e}");
-        }
-    });
     match Notification::new()
         .title(title)
         .message(body)
@@ -104,12 +144,39 @@ mod tests {
 
     #[test]
     fn clickable_slots_run_out_and_come_back() {
-        let held: Vec<Slot> = std::iter::from_fn(Slot::take)
+        let slots = Slots::new();
+        let now = Instant::now();
+        let held: Vec<Slot> = std::iter::from_fn(|| slots.take(now))
             .take(MAX_CLICKABLE + 1)
             .collect();
         assert_eq!(held.len(), MAX_CLICKABLE);
-        assert!(Slot::take().is_none());
+        assert!(slots.take(now).is_none());
         drop(held);
-        assert!(Slot::take().is_some());
+        assert!(slots.take(now).is_some());
+    }
+
+    #[test]
+    fn a_slot_parked_on_an_unanswered_banner_is_given_back() {
+        let slots = Slots::new();
+        let then = Instant::now();
+        let parked: Vec<Slot> = (0..MAX_CLICKABLE)
+            .filter_map(|_| slots.take(then))
+            .collect();
+        assert_eq!(parked.len(), MAX_CLICKABLE);
+        let almost = then + PARKED_FOR - Duration::from_secs(1);
+        assert!(slots.take(almost).is_none());
+        assert!(slots.take(then + PARKED_FOR).is_some());
+        drop(parked);
+    }
+
+    #[test]
+    fn a_banner_that_cannot_report_clicks_takes_no_slot() {
+        let slots = Slots::new();
+        let now = Instant::now();
+        assert!(slots.for_banner(false, now).is_none());
+        let held: Vec<Slot> = (0..MAX_CLICKABLE)
+            .filter_map(|_| slots.for_banner(true, now))
+            .collect();
+        assert_eq!(held.len(), MAX_CLICKABLE, "the refused banner held nothing");
     }
 }
