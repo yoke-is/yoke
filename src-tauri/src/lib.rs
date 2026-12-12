@@ -6,6 +6,7 @@ pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
+pub mod canvas;
 pub mod capture;
 pub mod chat;
 pub mod devserver;
@@ -15,6 +16,7 @@ pub mod links;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
+pub mod replacements;
 pub mod report;
 pub mod room;
 pub mod rooms;
@@ -63,6 +65,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "canvas_load",
+    "canvas_save",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -128,6 +132,7 @@ const GUEST_SAFE: &[&str] = &[
     "open_url",
     "get_settings",
     "set_guidelines",
+    "set_replacements",
     "set_auto_update",
     "app_version",
     "report_preview",
@@ -372,6 +377,10 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
+        // A project on this Mac always gets its own kitchen, so its own sous.
+        if host == store::LOCAL {
+            return Ok(setup::open_named(b, folder.trim(), &name)?);
+        }
         Ok(b.store().add_project(
             &name,
             folder.trim(),
@@ -687,6 +696,40 @@ async fn bead_write(
     .await
 }
 
+/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+#[tauri::command]
+async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+#[tauri::command]
+async fn canvas_save(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    scene: String,
+    empty: bool,
+    linked: bool,
+) -> R<canvas::Saved> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(canvas::save(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &scene,
+            empty,
+            linked,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -694,17 +737,23 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    replacements: Vec<replacements::Replacement>,
+    /// Set when `replacements.json` couldn't be read and was moved aside to this file.
+    replacements_moved: Option<String>,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            replacements: table,
+            replacements_moved: moved.map(|p| p.display().to_string()),
         })
     })
     .await
@@ -713,6 +762,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_replacements(
+    b: State<'_, Bridge>,
+    rows: Vec<replacements::Replacement>,
+) -> R<Vec<replacements::Replacement>> {
+    blocking(&b, move |b| Ok(replacements::save(b.store().dir(), rows)?)).await
 }
 
 #[tauri::command]
@@ -1205,9 +1262,12 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            canvas_load,
+            canvas_save,
             open_url,
             get_settings,
             set_guidelines,
+            set_replacements,
             set_bot_alias,
             remove_bot_alias,
             rename_bot_alias,

@@ -1,6 +1,6 @@
 //! Read a project's beads with `bd`, in the project folder, on its kitchen's
 //! host (over ssh for a remote project). The board writes a card's priority, and
-//! through `write` a rename, a comment or a move; a bead's description is never edited.
+//! through `write` a rename, a comment, a move or a label; a bead's description is never edited.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::store::Project;
@@ -101,6 +101,7 @@ pub enum Write {
     Title { title: String },
     Comment { text: String },
     Status { status: String },
+    Label { label: String },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -137,6 +138,7 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
         Write::Status { status } => {
             return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
         }
+        Write::Label { label } if is_label(label) => s(&["update", id, "--add-label", label]),
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -241,7 +243,7 @@ fn first_line(s: &str) -> &str {
 
 /// Bead ids are `prefix-hash[.n…]`; anything else (a leading `-` above all,
 /// which `bd` would read as a flag) is refused.
-fn check_bead_id(id: &str) -> Result<()> {
+pub(crate) fn check_bead_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 80
         && !id.starts_with('-')
@@ -255,9 +257,29 @@ fn check_bead_id(id: &str) -> Result<()> {
     }
 }
 
+/// A label Yoke itself adds: lowercase words joined by hyphens.
+fn is_label(l: &str) -> bool {
+    !l.is_empty()
+        && !l.starts_with('-')
+        && l.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_write_adds_one_lowercase_label() {
+        let w = |l: &str| Write::Label { label: l.into() };
+        assert_eq!(
+            write_args("b-1", &w("canvas"), "Pat").unwrap(),
+            ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
+        );
+        for bad in ["", "-x", "Canvas", "a,b", "a b"] {
+            assert!(write_args("b-1", &w(bad), "Pat").is_err(), "{bad:?}");
+        }
+    }
 
     /// Trimmed from `bd list --json --all` (bd 1.2.2).
     const LIST: &str = r#"[

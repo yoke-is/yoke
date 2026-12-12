@@ -18,6 +18,7 @@ import {
   moveComment,
   moveTicket,
   isNoBeads,
+  priorityCode,
   priorityLabel,
   sameBeads,
   sizeOf,
@@ -31,6 +32,8 @@ import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
+import { hasCanvas } from "./canvas/canvasLogic";
+import type { CanvasPanel } from "./canvas/panel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -63,6 +66,14 @@ function asUiError(e: unknown): UiError {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
+  private readonly content = h("div", { class: "board-content" });
+  /** The open card's canvas, if its Canvas tab is open. */
+  private canvas: CanvasPanel | null = null;
+  /** A canvas whose code is still loading; a newer open or a close replaces it. */
+  private opening: object | null = null;
+  /** Settles once every closed canvas has saved. */
+  private closing: Promise<void> = Promise.resolve();
   private beads: Bead[] | undefined;
   private error: UiError | null = null;
   private filter: string | null = null;
@@ -101,6 +112,7 @@ class Board {
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
   ) {
+    this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
     });
@@ -120,6 +132,8 @@ class Board {
   stop() {
     this.stopped = true;
     window.clearInterval(this.timer);
+    // The board is going away: save what it can, and close the canvas whatever the answer.
+    void this.closeCanvas(true);
   }
 
   async refresh() {
@@ -151,6 +165,8 @@ class Board {
   }
 
   async open(id: string) {
+    if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
+    if (this.canvas?.bead !== id) this.opening = null;
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -257,10 +273,63 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
-  private close() {
+  private async close() {
+    if (!(await this.closeCanvas())) return;
     this.detail = null;
     this.draft = "";
     this.render();
+  }
+
+  /** Open the card's canvas over the board's right side. */
+  private openCanvas(id: string) {
+    if (this.canvas?.bead === id || this.opening) return;
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
+    close.addEventListener("click", () => void this.close());
+    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
+    const linked = (this.beads ?? []).some((b) => b.id === id && b.labels.includes("canvas"));
+    const opening = (this.opening = {});
+    // A canvas just closed may still be saving: its file is read once that save lands.
+    Promise.all([import("./canvas/panel"), this.closing])
+      .then(([{ CanvasPanel }]) => {
+        if (this.opening !== opening || this.stopped) return;
+        this.opening = null;
+        const panel = new CanvasPanel(id, this.project.id, this.call, head, linked, () => this.reread(), () => void this.closeCanvas(true));
+        this.canvas = panel;
+        this.el.append(panel.el);
+        void panel.start();
+      })
+      .catch((e) => {
+        if (this.opening !== opening) return;
+        this.opening = null;
+        this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
+      });
+  }
+
+  /** Back to the card's details. The canvas saves first; if it can't, it stays open
+   *  saying why, and this answers false, unless `force` closes it anyway. */
+  private async closeCanvas(force = false): Promise<boolean> {
+    this.opening = null;
+    const c = this.canvas;
+    if (!c) return true;
+    const closed = c.close(force);
+    this.closing = Promise.all([this.closing, closed]).then(() => {});
+    if (!(await closed)) return false;
+    if (this.canvas === c) this.canvas = null;
+    return true;
+  }
+
+  private tabs(id: string, on: "details" | "canvas"): HTMLElement {
+    const tab = (key: "details" | "canvas", label: string, go: () => void) => {
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      b.addEventListener("click", go);
+      return b;
+    };
+    return h(
+      "div",
+      { class: "bead-tabs", role: "tablist" },
+      tab("details", "Details", () => void this.closeCanvas()),
+      tab("canvas", "Canvas", () => this.openCanvas(id)),
+    );
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -315,7 +384,7 @@ class Board {
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
-    this.el.replaceChildren(...this.body());
+    this.content.replaceChildren(...this.body());
     scrollers().forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
@@ -478,19 +547,23 @@ class Board {
     return el;
   }
 
-  /** The priority pill; on the host's board it opens the menu that changes it. */
+  /** The priority chiclet; on the host's board it opens the menu that changes it. */
   private pill(b: Bead): HTMLElement {
-    const color = PRIORITIES.find((x) => x.p === b.priority)?.color;
-    const pill = h(
-      "span",
-      { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" },
-      priorityLabel(b.priority) ?? "No priority",
-    );
-    if (this.room) return pill;
+    const pill = chiclet(b.priority);
+    const name = priorityLabel(b.priority);
+    const title = name ?? "No priority";
+    const label = name ? `Priority ${name}` : "Priority: none";
+    if (this.room) {
+      pill.title = title;
+      pill.setAttribute("aria-label", label);
+      pill.setAttribute("role", "img");
+      return pill;
+    }
+    pill.title = `${title} · Change priority`;
+    pill.setAttribute("aria-label", `${label}, change`);
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
-    pill.title = "Change priority";
     const open = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
@@ -512,8 +585,8 @@ class Board {
     return h(
       "div",
       { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
-      ...PRIORITIES.map(({ p, color }) => {
-        const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current), style: color ? `--pc: ${color}` : "" }, priorityLabel(p)!);
+      ...PRIORITIES.map(({ p, name }) => {
+        const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current) }, chiclet(p), ` ${name}`);
         item.addEventListener("click", () => this.setPriority(at.id, p));
         return item;
       }),
@@ -590,7 +663,10 @@ class Board {
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), close), ...body);
+    // A guest's canvas arrives with live rooms; until then only the host draws.
+    const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
+    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", close);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
@@ -705,3 +781,9 @@ export function openBead(id: string) {
 }
 
 window.addEventListener("focus", () => current?.refresh());
+
+/** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
+function chiclet(p: number | null): HTMLElement {
+  const color = PRIORITIES.find((x) => x.p === p)?.color;
+  return h("span", { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" }, priorityCode(p) ?? "P–");
+}
