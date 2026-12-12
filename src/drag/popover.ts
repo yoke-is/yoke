@@ -15,7 +15,10 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Rect } from "./selection";
 import { selectionTagLine } from "./tag";
 
-const WIDTH = 460;
+/** Wide enough for the composer's controls in one row, Auto-send included (they need ~430 px). */
+const WIDTH = 520;
+/** Sent the moment a drag opens the popover, so the answer starts at once. */
+export const OPENING_QUESTION = "Tell me about this.";
 const GAP = 8;
 
 export interface Popover {
@@ -31,12 +34,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const thread = h("div", { class: "yk-pop-thread" });
   const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
   const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
+  const failed = h("p", { class: "muted", hidden: "" });
   const el = h(
     "div",
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the selection` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
     thread,
+    failed,
     slot,
   );
   place(el, sel);
@@ -66,24 +71,30 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   closeBtn.addEventListener("click", () => void close());
 
+  async function ask(text: string) {
+    if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
+    if (await sendMessage(p, text, block)) {
+      refresh();
+      return;
+    }
+    // The composer's banner (or the line above it) says why; the main thread needn't as well.
+    const message = chat.sendError.get(p.id) ?? SEND_FAILED;
+    chat.sendError.delete(p.id);
+    render();
+    throw { kind: "send", message };
+  }
+  ask(OPENING_QUESTION).catch((e: { message?: string }) => {
+    failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
+    failed.hidden = false;
+  });
+
   void (async () => {
     // One composer owns the mic and ⌘ at a time.
     await parkComposer(token);
     if (closed) return;
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
-      send: async (text) => {
-        if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-        if (await sendMessage(p, text, block)) {
-          refresh();
-          return;
-        }
-        // The composer's banner says why; the main thread needn't as well.
-        const message = chat.sendError.get(p.id) ?? SEND_FAILED;
-        chat.sendError.delete(p.id);
-        render();
-        throw { kind: "send", message };
-      },
+      send: ask,
     });
     // While this composer has the mic, the project's marked answers are counted here.
     restoreRoomHandler = chat.onRoomConversation;
