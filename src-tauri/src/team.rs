@@ -77,6 +77,7 @@ pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         host: LOCAL.into(),
         name: k.name.clone(),
     };
+    let after_ref = after.clone();
     let moved = b
         .store()
         .modify_project(id, |x| x.kitchen = after.clone())?;
@@ -97,11 +98,14 @@ pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         Some(p.kitchen.clone()),
         after,
     )
+    // Only the routing is put back, and only while it is still this move's: the new
+    // kitchen keeps running and the folder's beads stay, as the confirm said.
     .inspect_err(|_| {
-        if let Err(e) = b
-            .store()
-            .modify_project(id, |x| x.kitchen = p.kitchen.clone())
-        {
+        if let Err(e) = b.store().modify_project(id, |x| {
+            if x.kitchen == after_ref {
+                x.kitchen = p.kitchen.clone();
+            }
+        }) {
             eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
         }
     })
@@ -120,10 +124,10 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
         return Err(BridgeError::Invalid("that was already undone".into()));
     }
     // Claimed first, so a second Undo is refused; handed back if this one doesn't apply.
-    let claimed = b
-        .store()
-        .mark_undone(&a.id)
-        .map_err(|_| BridgeError::Invalid("that was already undone".into()))?;
+    let claimed = b.store().mark_undone(&a.id).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => BridgeError::Invalid("that was already undone".into()),
+        _ => e.into(),
+    })?;
     let applied = apply_undo(b, &a);
     if applied.is_err() {
         if let Err(e) = b.store().reopen(&a.id) {
@@ -377,6 +381,17 @@ mod tests {
         assert_eq!(
             last_undoable(&rig.bridge, "drodio").unwrap().unwrap().id,
             a.id
+        );
+    }
+
+    #[test]
+    fn an_add_whose_log_cant_be_written_still_stands() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert_eq!(
+            rig.bridge.store().get_project(&p.id).unwrap().kitchen.name,
+            "chef"
         );
     }
 

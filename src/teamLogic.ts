@@ -34,3 +34,9 @@ export function undoHint(a: ProjectAction, projects: Project[]): string {
   const was = projects.find((x) => x.id !== a.project && a.before && x.kitchen.host === a.before.host && x.kitchen.name === a.before.name);
   return `Undo moves it back to ${was?.name ?? a.before?.name ?? "the shared"}'s Concierge. The new one keeps running.`;
 }
+
+/** The projects' kitchens, as one string: when it changes, whether each project shares
+ *  a Concierge may have changed too. */
+export function projectsKey(projects: Project[]): string {
+  return projects.map((p) => `${p.id}=${p.kitchen.host}/${p.kitchen.name}`).join(",");
+}

@@ -4,7 +4,7 @@ import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { confirmText, offerText, undoHint, type ProjectAction } from "../teamLogic";
+import { confirmText, offerText, projectsKey, undoHint, type ProjectAction } from "../teamLogic";
 
 const offers = new Map<string, boolean>();
 const asked = new Set<string>();
@@ -18,22 +18,34 @@ let problem: { id: string; message: string } | null = null;
 let checkedFor = "";
 const RETRY_MS = 30_000;
 
+/** Bumped by every check, so only the latest answer for a project is kept. */
+const generation = new Map<string, number>();
+
 async function checkOffer(id: string) {
-  asked.add(id);
+  const gen = (generation.get(id) ?? 0) + 1;
+  generation.set(id, gen);
+  let answer: boolean | null = null;
   try {
-    offers.set(id, await call<boolean>("team_offer", { id }));
+    answer = await call<boolean>("team_offer", { id });
   } catch {
-    offers.delete(id);
-    setTimeout(() => asked.delete(id), RETRY_MS);
+    setTimeout(() => {
+      asked.delete(id);
+      render();
+    }, RETRY_MS);
   }
+  if (generation.get(id) !== gen) return;
+  if (answer === null) offers.delete(id);
+  else offers.set(id, answer);
   render();
 }
 
 function recheckWhenProjectsChange() {
-  const key = state.projects.map((p) => `${p.id}=${p.kitchen.host}/${p.kitchen.name}`).join(",");
+  const key = projectsKey(state.projects);
   if (key === checkedFor) return;
   checkedFor = key;
   asked.clear();
+  // Until each is checked again, nothing is offered on an answer that may be stale.
+  offers.clear();
 }
 
 /** Show the latest undoable action on `id` (after Yoke added it, say). */
