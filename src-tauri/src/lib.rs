@@ -10,6 +10,7 @@ pub mod chat;
 pub mod devserver;
 pub mod exec;
 pub mod guest;
+pub mod instructions;
 pub mod links;
 pub mod preamble;
 pub mod quote;
@@ -66,6 +67,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_retire",
     "agent_hire",
+    "agent_instructions",
+    "agent_instructions_set",
+    "agent_instructions_reset",
+    "set_default_instructions",
     "agent_paste_image",
     "room_view",
     "room_create",
@@ -681,6 +686,8 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    /// What new agents start with.
+    instructions: String,
 }
 
 #[tauri::command]
@@ -692,6 +699,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            instructions: instructions::default_text(b.store())?,
         })
     })
     .await
@@ -984,6 +992,54 @@ async fn agent_hire(
     .await
 }
 
+/// The instructions new agents start with.
+#[tauri::command]
+async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set_default(b.store(), &text)?)
+    })
+    .await
+}
+
+/// An agent's own instructions, or the default to start from (its ⋯ menu).
+#[tauri::command]
+async fn agent_instructions(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+) -> R<instructions::AgentInstructions> {
+    blocking(&b, move |b| {
+        Ok(instructions::get(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    text: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &text,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::reset(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
 #[tauri::command]
 async fn agent_paste_image(
@@ -1168,6 +1224,10 @@ pub fn run() {
             agent_press,
             agent_retire,
             agent_hire,
+            agent_instructions,
+            agent_instructions_set,
+            agent_instructions_reset,
+            set_default_instructions,
             agent_paste_image,
             room_view,
             room_create,

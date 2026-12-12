@@ -243,9 +243,9 @@ printf '%s\n' "$s" | grep -Eiq 'not logged in|"loggedIn"[[:space:]]*:[[:space:]]
 exit 0
 "#;
 
-/// Start a new cook in `project`'s kitchen: `kitchen hire NAME --role eng
-/// --cwd FOLDER --backend BACKEND`, after checking what would make it fail
-/// in a way the human can fix.
+/// Start a new cook in `project`'s kitchen with the default instructions
+/// ([`instructions::hire`]), after checking what would make it fail in a way
+/// the human can fix.
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
@@ -292,12 +292,8 @@ pub fn hire(
     if let Some(p) = check_problem(out.code, backend, folder, &place) {
         return Ok(p);
     }
-    let mut args = vec!["hire", "--role", "eng", "--cwd", folder];
-    if backend != "claude" {
-        args.extend(["--backend", backend]);
-    }
-    args.extend(["--", name]);
-    b.kitchen_call(&k.host, &k.name, &args)?;
+    let text = crate::instructions::default_text(b.store())?;
+    crate::instructions::hire(b, &k, name, folder, backend, &text)?;
     Ok(Hire::Hired)
 }
 
@@ -817,24 +813,33 @@ mod tests {
     }
 
     #[test]
-    fn hire_starts_an_eng_cook_in_the_folder_with_its_backend() {
+    fn hire_starts_a_cook_in_the_folder_with_its_backend_and_the_default_instructions() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             runtimes(&rig);
             let p = rig.project(host, "chef", "/work/chef");
             let folder = rig.dir.path().to_str().unwrap().to_string();
+            let seen =
+                || std::fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+            // The temporary file's path is the one argument that changes.
+            let args = |rig: &Rig| {
+                let mut a = rig.calls().last().unwrap().clone();
+                assert_eq!(a[3], "--instructions", "{a:?}");
+                a[4] = "FILE".into();
+                a
+            };
             assert_eq!(
                 hire(&rig.bridge, &p, "codex-1", &folder, "codex").unwrap(),
                 Hire::Hired
             );
             assert_eq!(
-                rig.calls().last().unwrap(),
-                &[
+                args(&rig),
+                [
                     "hire",
                     "--kitchen",
                     "chef",
-                    "--role",
-                    "eng",
+                    "--instructions",
+                    "FILE",
                     "--cwd",
                     &folder,
                     "--backend",
@@ -844,18 +849,20 @@ mod tests {
                 ],
                 "host {host}"
             );
+            assert_eq!(seen(), crate::instructions::SEED);
+            crate::instructions::set_default(rig.bridge.store(), "Be brief.").unwrap();
             assert_eq!(
                 hire(&rig.bridge, &p, "claude-1", &folder, "claude").unwrap(),
                 Hire::Hired
             );
             assert_eq!(
-                rig.calls().last().unwrap(),
-                &[
+                args(&rig),
+                [
                     "hire",
                     "--kitchen",
                     "chef",
-                    "--role",
-                    "eng",
+                    "--instructions",
+                    "FILE",
                     "--cwd",
                     &folder,
                     "--",
@@ -863,6 +870,7 @@ mod tests {
                 ],
                 "host {host}"
             );
+            assert_eq!(seen(), "Be brief.\n");
         }
     }
 
