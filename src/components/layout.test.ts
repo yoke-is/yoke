@@ -176,6 +176,8 @@ describe("toolbar", () => {
 
   it("puts a red badge with the Blocked column's count on the Board icon, and none at zero", async () => {
     const { chat, noteBeads } = await import("../chat");
+    // A project's first list is news even when empty: the first load draws.
+    expect(noteBeads("first", [])).toBe(true);
     const blocked = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     // Two blocked tasks; an epic and a closed task don't count, as on the board.
     noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })]);
