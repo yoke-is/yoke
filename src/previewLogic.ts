@@ -18,7 +18,8 @@ const CHROME = [
   /⏎ send/u,
   /\d+% context left/i,
   // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle", "yoke | cooks 13/17 | unread 0".
-  /^[\w.-]+(?:\/[\w.-]+)? \| [\w /]+ \| [\w /]+$/,
+  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|idle|busy|blocked)$/,
+  /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/,
   /\bupdate installed\b|\brestart to update\b/i,
   /^(?:⎿\s*)?Tip: /u,
 ];
@@ -63,6 +64,11 @@ const OPAQUE = /[A-Za-z0-9_+=-]{32,}/g;
 /** A shorter unbroken one with several digits, as vault and item ids are. */
 const OPAQUE_ID = /\b[A-Za-z0-9]{20,}\b/g;
 
+/**
+ * Line by line: a key the terminal wrapped shows its first part's shapes only, so a long
+ * one split past 32 characters on a line can show a fragment. Names like `auth: required`
+ * lose their value too; a hidden word costs less than a shown key.
+ */
 export function redact(line: string): string {
   let s = line;
   for (const re of SECRETS) s = s.replace(re, HIDDEN);

@@ -36,8 +36,11 @@ describe("an agent row's live preview", () => {
       "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
     ];
     screens.rev = ["Done. Nothing to review.", "❯ "];
+    // happy-dom lays nothing out: every element gets a visible box unless a test says otherwise.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 300, width: 300, height: 600 } as DOMRect);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     el?.remove();
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
   });
@@ -101,10 +104,73 @@ describe("an agent row's live preview", () => {
   it("skips a row scrolled out of the window", async () => {
     await panel();
     const row = preview("rev").closest<HTMLElement>(".agent")!;
-    row.getBoundingClientRect = () => ({ top: 5000, bottom: 5040 }) as DOMRect;
+    row.getBoundingClientRect = () => ({ top: 5000, bottom: 5040, width: 300, height: 40 }) as DOMRect;
     const { pollPreviews } = await import("./agentPreview");
     await pollPreviews();
     expect(peeks()).toEqual(["app"]);
+  });
+
+  it("skips rows the panel's scroll box clips, and a panel that isn't laid out", async () => {
+    await panel();
+    const box = { top: 100, bottom: 400, width: 300, height: 300 } as DOMRect;
+    el.getBoundingClientRect = () => box;
+    preview("app").closest<HTMLElement>(".agent")!.getBoundingClientRect = () => ({ top: 120, bottom: 160, width: 300, height: 40 }) as DOMRect;
+    preview("rev").closest<HTMLElement>(".agent")!.getBoundingClientRect = () => ({ top: 420, bottom: 460, width: 300, height: 40 }) as DOMRect;
+    const { pollPreviews } = await import("./agentPreview");
+    await pollPreviews();
+    expect(peeks()).toEqual(["app"]);
+    // A hidden panel (display: none) has no box at all.
+    call.mockClear();
+    for (const r of el.querySelectorAll<HTMLElement>(".agent")) r.getBoundingClientRect = () => ({ top: 0, bottom: 0, width: 0, height: 0 }) as DOMRect;
+    await pollPreviews();
+    expect(peeks()).toEqual([]);
+  });
+
+  it("peeks at most four agents at once, the longest unread first", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    for (const n of ["c1", "c2", "c3", "c4"]) st.agents.push({ name: n, role: "eng", state: "busy", active: null });
+    await panel();
+    const { pollPreviews, MAX_PEEKS } = await import("./agentPreview");
+    expect(MAX_PEEKS).toBe(4);
+    await pollPreviews();
+    const first = peeks();
+    expect(first).toHaveLength(4);
+    call.mockClear();
+    await pollPreviews();
+    // The two left out go first next time.
+    const all = ["app", "rev", "c1", "c2", "c3", "c4"];
+    expect(peeks().slice(0, 2).sort()).toEqual(all.filter((c) => !first.includes(c)).sort());
+  });
+
+  it("drops the lines after two failed peeks in a row, bringing the ticket line back", async () => {
+    await panel();
+    const { pollPreviews, previewOf } = await import("./agentPreview");
+    await pollPreviews();
+    expect(previewOf("p", "app")).toHaveLength(3);
+    const ok = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd: string, a: { cook: string }) => {
+      if (cmd === "agent_peek" && a.cook === "app") throw { kind: "unreachable", message: "gone" };
+      return ok(cmd, a);
+    });
+    await pollPreviews();
+    expect(previewOf("p", "app")).toHaveLength(3);
+    app.render.mockClear();
+    await pollPreviews();
+    expect(previewOf("p", "app")).toEqual([]);
+    expect(app.render).toHaveBeenCalled();
+    call.mockImplementation(ok);
+  });
+
+  it("forgets an agent no panel draws any more", async () => {
+    await panel();
+    const { pollPreviews, previewOf } = await import("./agentPreview");
+    await pollPreviews();
+    expect(previewOf("p", "rev")).not.toEqual([]);
+    const st = app.state.status.get("p") as { agents: { name: string }[] };
+    st.agents = st.agents.filter((a) => a.name !== "rev");
+    await panel();
+    await pollPreviews();
+    expect(previewOf("p", "rev")).toEqual([]);
   });
 
   it("isn't drawn for a guest, who can't see the host's screens", async () => {

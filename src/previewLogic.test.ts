@@ -38,7 +38,8 @@ describe("an agent's preview lines", () => {
         "✻ Cooked for 1m 9s · done 1:42 PM",
       ]),
     ).toEqual(["⏺ Shipped it.", "✻ Cooked for 1m 9s · done 1:42 PM"]);
-    // A command's pipes are work, not a status line.
+    // A table row or a command's pipes are work, not a status line.
+    expect(previewLines(["name | role | state"])).toEqual(["name | role | state"]);
     expect(previewLines(["⎿ $ roborev list --open | jq -r '.[]' | sort"])).toEqual(["⎿ $ roborev list --open | jq -r '.[]' | sort"]);
   });
 });
