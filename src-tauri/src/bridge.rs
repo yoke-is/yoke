@@ -1223,8 +1223,13 @@ pub(crate) mod tests {
         };
         let poll = || sh(format!("set -- {ID}\n{OUTBOX_POLL_SCRIPT}"));
         assert_eq!(parse_files(&poll()), [("a.md".into(), "old".into())]);
-        // The Concierge writes a.md again before the read one is moved aside.
+        // The Concierge writes a.md again before the read one is moved aside: the claimed
+        // one is still what a poll reads, and the new one waits.
         fs::write(d.join("a.md"), "new").unwrap();
+        assert_eq!(parse_files(&poll()), [("a.md".into(), "old".into())]);
+        assert_eq!(fs::read_to_string(d.join("a.md")).unwrap(), "new");
+        // Acking a name that isn't claimed changes nothing.
+        sh(format!("set -- {ID} b.md\n{OUTBOX_ACK_SCRIPT}"));
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);

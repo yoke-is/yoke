@@ -74,7 +74,7 @@ describe("startPolling", () => {
       vi.mocked(app.call).mockImplementation(((cmd: string) => {
         calls.push(cmd);
         // The outbox's kitchen never answers.
-        return cmd === "chat_outbox" ? new Promise(() => {}) : Promise.resolve({ events: chat.threads.get("q"), errors: [["m9", "host down"]] });
+        return cmd === "chat_outbox" ? new Promise(() => {}) : Promise.resolve({ events: chat.threads.get("q"), errors: [["m9", "refused"]] });
       }) as never);
       startPolling();
       await vi.advanceTimersByTimeAsync(15_000);
@@ -82,7 +82,7 @@ describe("startPolling", () => {
       calls.length = 0;
       await vi.advanceTimersByTimeAsync(4_000);
       expect(calls).toContain("chat_poll");
-      expect(chat.pollError.get("m9")).toBe("host down");
+      expect(chat.pollError.get("m9")).toBe("refused");
     } finally {
       vi.useRealTimers();
     }

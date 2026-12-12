@@ -267,7 +267,8 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (grew) void loadBeadIds(id);
     if (changed) render();
   } catch (e) {
-    if (cmd === "chat_poll") for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
+    if (cmd !== "chat_poll") return;
+    for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render();
   } finally {
     polling.delete(key);

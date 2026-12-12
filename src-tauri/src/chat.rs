@@ -319,9 +319,10 @@ impl Threads {
     /// kitchen never holds back a thread's replies.
     pub fn outbox(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
         if let Ok(project) = bridge.store().get_project(thread) {
-            let e = self.poll_outbox(bridge, thread, &project).err();
-            let why = e.map(|e| e.to_string());
-            if self.outbox_failed(thread, why.clone()) {
+            let why = self.poll_outbox(bridge, thread, &project).err();
+            let why = why.map(|e| e.to_string());
+            // Only an error returns true, so `why` is set when this logs.
+            if self.outbox_failed(thread, why.as_deref()) {
                 eprintln!(
                     "yoke: reading the outbox for {thread}: {}",
                     why.unwrap_or_default()
@@ -335,14 +336,14 @@ impl Threads {
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
-    fn outbox_failed(&self, thread: &str, why: Option<String>) -> bool {
+    fn outbox_failed(&self, thread: &str, why: Option<&str>) -> bool {
         let mut seen = self.outbox_errors.lock().unwrap_or_else(|e| e.into_inner());
         match why {
             None => {
                 seen.remove(thread);
                 false
             }
-            Some(w) => seen.insert(thread.to_string(), w.clone()) != Some(w),
+            Some(w) => seen.insert(thread.to_string(), w.to_string()).as_deref() != Some(w),
         }
     }
 
@@ -694,12 +695,12 @@ mod tests {
     #[test]
     fn an_outbox_error_is_logged_once_until_it_changes() {
         let t = Threads::new(Path::new("/nonexistent"));
-        assert!(t.outbox_failed("A", Some("down".into())));
-        assert!(!t.outbox_failed("A", Some("down".into())));
-        assert!(t.outbox_failed("B", Some("down".into())));
-        assert!(t.outbox_failed("A", Some("refused".into())));
+        assert!(t.outbox_failed("A", Some("down")));
+        assert!(!t.outbox_failed("A", Some("down")));
+        assert!(t.outbox_failed("B", Some("down")));
+        assert!(t.outbox_failed("A", Some("refused")));
         assert!(!t.outbox_failed("A", None));
-        assert!(t.outbox_failed("A", Some("refused".into())));
+        assert!(t.outbox_failed("A", Some("refused")));
     }
 
     #[test]
