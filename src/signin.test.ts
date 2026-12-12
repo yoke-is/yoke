@@ -139,6 +139,7 @@ describe("sign-in", () => {
   it("when this build can't sign in, says so plainly and offers only Close", async () => {
     await loadRoom(null, "p6");
     resetSignIn();
+    app.call.mockClear();
     app.call.mockImplementation(async (cmd: string) => (cmd === "auth_available" ? false : null));
     await loadPerson();
     await settle();
@@ -151,6 +152,8 @@ describe("sign-in", () => {
     step.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(signInOverlay()).toBeNull();
     expect(calls()).not.toContain("auth_sign_in");
+    // Asked once, at launch, not again by the step.
+    expect(calls().filter((c) => c === "auth_available")).toHaveLength(1);
   });
 
   it("a Sign in that finds sign-in isn't set up switches to the plain message", async () => {

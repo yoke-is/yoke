@@ -82,7 +82,7 @@ function closeWhatsNew() {
   void call("whats_new_seen", { version: shown.version }).catch(() => {});
 }
 
-/** "What's new in Yoke vX", closed by "Got it", Escape or a click outside. */
+/** "What's new in Yoke vX", closed by its X, Escape or a click outside. */
 export function whatsNewModal(): HTMLElement | null {
   const w = updates.whatsNew;
   if (!w) return null;

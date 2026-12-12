@@ -49,6 +49,13 @@ describe("code and commands", () => {
     expect(block.querySelector("pre code")!.textContent).toBe("bd close x");
   });
 
+  it("code inside a link has no copy button, so a click only opens the link", () => {
+    const [p] = markdown("See [`bd ready`](https://example.com/docs) for more.");
+    const a = p.querySelector("a")!;
+    expect(a.querySelector("code")!.textContent).toBe("bd ready");
+    expect(a.querySelector("button")).toBeNull();
+  });
+
   it("backquoted text in a plain sentence becomes code, and nothing else does", () => {
     const parts = withCode("Run `plow setup` in Terminal, then `x`.");
     expect(parts.map((p) => (typeof p === "string" ? p : (p as HTMLElement).querySelector("code")!.textContent))).toEqual(["Run ", "plow setup", " in Terminal, then ", "x", "."]);

@@ -10,6 +10,11 @@ export function codeChip(text: string): HTMLElement {
   return h("span", { class: "code-chip" }, h("code", {}, text), copy(text, "Copy"));
 }
 
+/** Code styled the same, with no button: for code inside a link, where a click opens the link. */
+export function codeText(text: string): HTMLElement {
+  return h("span", { class: "code-chip" }, h("code", {}, text));
+}
+
 /** A code block and its copy button, kept outside the <pre> so it doesn't scroll away. */
 export function codeBlock(text: string): HTMLElement {
   return h("div", { class: "code-block" }, h("pre", {}, h("code", {}, text)), copy(text, "Copy code"));
