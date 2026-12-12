@@ -298,7 +298,8 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private hello(ws: WebSocket, att: Attachment) {
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, seq: this.seq }));
+    // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, host: this.meta("owner"), seq: this.seq }));
   }
 
   private replay(ws: WebSocket, att: Attachment) {
