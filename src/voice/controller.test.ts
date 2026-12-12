@@ -747,6 +747,30 @@ describe("Push to talk", () => {
     expect(sent).toEqual(["The memo is ready. Ship it."]);
   });
 
+  it("judges each hold by its own words: a real request after a held one sends both", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    await holdSaying(c, fb, "Mm-hmm.", advance);
+    expect(sent).toEqual([]);
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    expect(sent).toEqual(["Mm-hmm. Ship the memo to Bob."]);
+  });
+
+  it("text typed in the box during a hold doesn't count as heard", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    c.typed("Ship the memo to Bob");
+    fb.emit({ type: "partial", text: "Yeah." });
+    advance(1_000);
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "final", text: "Yeah." });
+    await flush();
+    await flush();
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("Ship the memo to Bob Yeah.");
+  });
+
   it("logs each release with how long it was held and how many words it heard, never the words", async () => {
     const { c, fb, advance } = await setup("ptt");
     await holdSaying(c, fb, "Is the build green?", advance, 1_200);
