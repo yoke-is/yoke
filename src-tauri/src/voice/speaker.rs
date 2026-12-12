@@ -12,6 +12,8 @@ use super::model::{self, Pinned};
 use super::transcribe::{cached_or_build, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -161,25 +163,42 @@ pub fn verdict(score: f32) -> VoiceMatch {
     }
 }
 
+/// An enrollment recording's speech cut into the windows a check would judge: every stretch of a
+/// segment up to the judged length, without the leftovers too short to judge.
+pub fn enroll_windows(segments: &[Vec<f32>]) -> Vec<&[f32]> {
+    segments
+        .iter()
+        .flat_map(|s| s.chunks(MAX_JUDGE_SAMPLES))
+        .filter(|w| w.len() >= MIN_JUDGE_SAMPLES)
+        .collect()
+}
+
+/// Whether an embedding can be compared with: finite and not all zero.
+fn usable(v: &[f32]) -> bool {
+    let n = v.iter().map(|x| x * x).sum::<f32>();
+    !v.is_empty() && n.is_finite() && n > 0.0
+}
+
 /// One voiceprint from the speech segments of an enrollment recording: the mean of the
-/// embeddings of the segments long enough to judge.
+/// embeddings of its windows (see [`enroll_windows`]).
 pub fn voiceprint_from(
     segments: &[Vec<f32>],
     embed: impl Fn(&[f32]) -> Option<Vec<f32>>,
     enrolled_at: u64,
 ) -> Result<Voiceprint, String> {
-    let speech: usize = segments.iter().map(Vec::len).sum();
+    let windows = enroll_windows(segments);
+    let speech: usize = windows.iter().map(|w| w.len()).sum();
     if speech < ENROLL_SPEECH_SAMPLES {
         return Err(format!(
-            "Yoke heard {:.0} seconds of speech and needs {}. Read the passage aloud, close to the microphone.",
-            speech as f32 / SAMPLE_RATE as f32,
+            "Yoke heard {} seconds of speech and needs {}. Read the passage aloud, close to the microphone.",
+            speech / SAMPLE_RATE as usize,
             ENROLL_SPEECH_SAMPLES / SAMPLE_RATE as usize
         ));
     }
-    let embeddings: Vec<Vec<f32>> = segments
-        .iter()
-        .filter_map(|s| judged_part(s))
+    let embeddings: Vec<Vec<f32>> = windows
+        .into_iter()
         .filter_map(&embed)
+        .filter(|e| usable(e))
         .collect();
     let Some(dim) = embeddings.first().map(Vec::len) else {
         return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
@@ -188,10 +207,14 @@ pub fn voiceprint_from(
     for e in embeddings.iter().filter(|e| e.len() == dim) {
         mean.iter_mut().zip(e).for_each(|(m, x)| *m += x);
     }
+    let embedding = normalized(mean);
+    if !usable(&embedding) {
+        return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
+    }
     Ok(Voiceprint {
         model: MODEL.name.into(),
         enrolled_at,
-        embedding: normalized(mean),
+        embedding,
     })
 }
 
@@ -199,14 +222,23 @@ pub fn voiceprint_from(
 pub fn load(dir: &Path) -> Option<Voiceprint> {
     let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
     let vp: Voiceprint = serde_json::from_str(&text).ok()?;
-    (vp.model == MODEL.name && !vp.embedding.is_empty()).then_some(vp)
+    (vp.model == MODEL.name && usable(&vp.embedding)).then_some(vp)
 }
 
 pub fn save(dir: &Path, vp: &Voiceprint) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(vp).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    // A voiceprint is biometric: readable by the owner's account only.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    drop(f);
     std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
 }
 
@@ -219,7 +251,8 @@ pub fn forget(dir: &Path) -> Result<(), String> {
 }
 
 /// The voiceprint the pipeline checks against. Read from disk once, then kept in step by
-/// enrollment and Forget, so a change applies to the session already listening.
+/// enrollment and Forget, so a change applies to the session already listening. Every caller
+/// passes Yoke's one data folder, so the cache isn't keyed on it.
 static CURRENT: Mutex<Option<Option<Arc<Voiceprint>>>> = Mutex::new(None);
 
 pub fn current(dir: &Path) -> Option<Arc<Voiceprint>> {
@@ -282,13 +315,92 @@ mod tests {
             .unwrap_err()
             .contains("needs 8"));
         let half = ENROLL_SPEECH_SAMPLES / 2;
-        // A segment too short to judge counts towards the speech but not the mean.
+        // Speech too short to judge counts for neither the total nor the mean.
+        let thin = vec![vec![1.0; half], vec![0.5; MIN_JUDGE_SAMPLES - 1]];
+        assert!(voiceprint_from(&thin, fake, 0)
+            .unwrap_err()
+            .contains("heard 4 seconds"));
         let segs = vec![vec![1.0; half], vec![0.0; half], vec![0.5; 100]];
         let vp = voiceprint_from(&segs, fake, 7).unwrap();
         assert_eq!(vp.model, MODEL.name);
         assert_eq!(vp.enrolled_at, 7);
         let s = std::f32::consts::FRAC_1_SQRT_2;
         assert!((vp.embedding[0] - s).abs() < 1e-6 && (vp.embedding[1] - s).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_long_segment_is_enrolled_window_by_window() {
+        let long = vec![0.0; MAX_JUDGE_SAMPLES * 2 + MIN_JUDGE_SAMPLES - 1];
+        let windows = enroll_windows(std::slice::from_ref(&long));
+        assert_eq!(
+            windows.iter().map(|w| w.len()).collect::<Vec<_>>(),
+            vec![MAX_JUDGE_SAMPLES, MAX_JUDGE_SAMPLES]
+        );
+        let calls = std::cell::Cell::new(0);
+        voiceprint_from(
+            &[long],
+            |_| {
+                calls.set(calls.get() + 1);
+                Some(vec![1.0, 0.0])
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn embeddings_that_cancel_out_or_are_not_finite_make_no_voiceprint() {
+        let segs = vec![vec![1.0; MAX_JUDGE_SAMPLES], vec![0.0; MAX_JUDGE_SAMPLES]];
+        let cancel = |s: &[f32]| {
+            Some(if s[0] > 0.5 {
+                vec![1.0, 0.0]
+            } else {
+                vec![-1.0, 0.0]
+            })
+        };
+        assert!(voiceprint_from(&segs, cancel, 0)
+            .unwrap_err()
+            .contains("couldn't make a voiceprint"));
+        let nan = |_: &[f32]| Some(vec![f32::NAN, 1.0]);
+        assert!(voiceprint_from(&segs, nan, 0).is_err());
+        let d = tempfile::tempdir().unwrap();
+        save(
+            d.path(),
+            &Voiceprint {
+                model: MODEL.name.into(),
+                enrolled_at: 1,
+                embedding: vec![0.0, 0.0],
+            },
+        )
+        .unwrap();
+        assert!(load(d.path()).is_none());
+    }
+
+    #[test]
+    fn no_voiceprint_or_a_short_segment_is_not_judged() {
+        let d = tempfile::tempdir().unwrap();
+        set_current(None);
+        assert_eq!(
+            check(d.path(), d.path(), &vec![0.1; MAX_JUDGE_SAMPLES]),
+            None
+        );
+        set_current(Some(Voiceprint {
+            model: MODEL.name.into(),
+            enrolled_at: 1,
+            embedding: vec![1.0, 0.0],
+        }));
+        // Too short: decided before the model is needed (there is none in this folder).
+        assert_eq!(
+            check(d.path(), d.path(), &vec![0.1; MIN_JUDGE_SAMPLES - 1]),
+            None
+        );
+        // No model to load: speech passes unjudged.
+        assert_eq!(
+            check(d.path(), d.path(), &vec![0.1; MIN_JUDGE_SAMPLES]),
+            None
+        );
+        set_current(None);
     }
 
     #[test]
@@ -302,6 +414,12 @@ mod tests {
         };
         save(d.path(), &vp).unwrap();
         assert_eq!(load(d.path()), Some(vp.clone()));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.path().join(FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         // A print from another model is ignored, not misread.
         save(
             d.path(),
