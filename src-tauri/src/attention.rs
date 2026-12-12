@@ -80,9 +80,10 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread.
 #[tauri::command]
 pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String, body: String) {
-    let identifier = app.config().identifier.clone();
+    let identifier = banner_app(&app.config().identifier, tauri::is_dev()).map(str::to_owned);
     std::thread::spawn(move || {
-        let slot = CLICKABLE.for_banner(registered(&identifier), Instant::now());
+        let registered = identifier.as_deref().is_some_and(registered);
+        let slot = CLICKABLE.for_banner(registered, Instant::now());
         if deliver(&title, &body, slot.is_some()) {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -95,8 +96,14 @@ pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String
     });
 }
 
+/// The app id to send banners as, if any. A dev build shares the installed app's id, so its
+/// banners would be credited to that app and a click would open it; they go out unclickable.
+fn banner_app(identifier: &str, dev: bool) -> Option<&str> {
+    (!dev).then_some(identifier)
+}
+
 /// Whether banners are sent as this app, which a click needs. Settable only once per process,
-/// so a failure (an app id Launch Services doesn't know, as in a dev build) is final.
+/// so a failure (an app id Launch Services doesn't know) is final.
 #[cfg(target_os = "macos")]
 fn registered(identifier: &str) -> bool {
     static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -141,6 +148,12 @@ fn deliver(_title: &str, _body: &str, _clickable: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_build_never_sends_banners_as_the_installed_app() {
+        assert_eq!(banner_app("is.yoke.app", false), Some("is.yoke.app"));
+        assert_eq!(banner_app("is.yoke.app", true), None);
+    }
 
     #[test]
     fn clickable_slots_run_out_and_come_back() {
