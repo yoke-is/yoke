@@ -290,7 +290,7 @@ describe("hands-free sends (yoke-07q)", () => {
   });
 
   it("still auto-sends a short real request that starts with filler", async () => {
-    for (const text of ["Yes, ship it.", "Okay go.", "Yeah do that.", "Yes, 42."]) {
+    for (const text of ["Yes, ship it.", "Okay go.", "Yeah do that."]) {
       const { fb, sent, advance } = await setup("speak");
       fb.emit({ type: "partial", text });
       fb.emit({ type: "speech-end" });
@@ -298,6 +298,48 @@ describe("hands-free sends (yoke-07q)", () => {
       advance(3_100);
       expect(sent).toEqual([text]);
     }
+  });
+
+  // Room conversation Speak sent on 2026-12-11, kept as heard. Under four words, none asks or
+  // tells Yoke anything.
+  const ROOM = ["Bye, five.", "too personal.", "So so good.", "So I'm tired.", "real wood.", "Yeah. I mark.", "That one.", "Yeah, much more than Yeah.", "Take me.", "Hit command.", "Yes, 42."];
+  it.each(ROOM)("keeps short talk that isn't a request in the box: %j", async (text) => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    expect(fb.logged).toContain("arm-skipped-not-request");
+    advance(60_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe(text);
+  });
+
+  const ASKS = ["Are you there?", "tell me about this", "What's this?", "Okay. Why?", "ignore both", "Merge it.", "Can you check", "Let's ship it.", "Yoke, status."];
+  it.each(ASKS)("auto-sends a short question or request: %j", async (text) => {
+    const { fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text });
+    fb.emit({ type: "speech-end" });
+    advance(31_000);
+    expect(sent).toEqual([text]);
+  });
+
+  it("auto-sends four words or more without needing a request word", async () => {
+    const { fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Yeah, the header looks wrong." });
+    fb.emit({ type: "speech-end" });
+    advance(3_100);
+    expect(sent).toEqual(["Yeah, the header looks wrong."]);
+  });
+
+  it("a held short remark arms once more words make it a request", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "That one." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).toBeNull();
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    advance(3_100);
+    expect(sent).toEqual(["That one. Ship it."]);
   });
 
   it("arms once the draft grows past one word", async () => {

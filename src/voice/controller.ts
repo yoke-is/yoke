@@ -145,6 +145,40 @@ export function tooShortToAutoSend(draft: string): boolean {
   return wordCount(draft) < MIN_AUTO_SEND_WORDS || fillerOnly(draft);
 }
 
+/** With filler set aside, a Speak draft this long sends on a pause whatever its words. */
+export const UNPROMPTED_SEND_WORDS = 4;
+
+/** Words that open a question or a request: a shorter draft must start with one (or end in "?")
+ *  to send on a pause. Fixed on purpose: room talk is as short as a real ask, so the line is
+ *  drawn once here rather than tuned per miss. */
+const REQUEST_WORDS = new Set([
+  "what", "what's", "whats", "how", "how's", "why", "when", "where", "who", "who's", "which",
+  "can", "could", "would", "will", "should", "is", "are", "do", "does", "did", "have", "has",
+  "tell", "show", "open", "close", "send", "ship", "merge", "push", "pull", "deploy", "stop",
+  "cancel", "pause", "continue", "go", "start", "run", "retry", "check", "fix", "make", "add",
+  "remove", "delete", "update", "change", "explain", "summarize", "find", "search", "look",
+  "give", "write", "read", "list", "try", "use", "ignore", "undo", "approve", "reply", "answer",
+  "please", "let's", "lets", "yoke",
+]);
+
+/** The draft's words with filler set aside, lowercased, apostrophes kept ("what's"). */
+function contentWords(text: string): string[] {
+  return (text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}'-]+/gu) ?? [])
+    .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
+    .filter((w) => w && !FILLER.has(w));
+}
+
+/**
+ * Whether a Speak draft reads as said to Yoke, so a pause may send it: long enough to be a
+ * message on its own, or short but a question or a request. Short talk that is neither
+ * ("That one.", "So I'm tired.") is as likely to be said to someone in the room.
+ */
+export function readsAsRequest(draft: string): boolean {
+  const words = contentWords(draft);
+  if (words.length >= UNPROMPTED_SEND_WORDS) return true;
+  return /\?\s*$/.test(draft) || REQUEST_WORDS.has(words[0] ?? "");
+}
+
 /** Every event and field name the voice log takes; the Rust side reads the same lists from
  *  voiceLog.json, and a test holds the two equal. */
 export const LOG_EVENTS = [
@@ -157,6 +191,7 @@ export const LOG_EVENTS = [
   "arm-skipped-speaking",
   "arm-skipped-short",
   "arm-skipped-handed-back",
+  "arm-skipped-not-request",
   "send-command",
   "countdown-arm",
   "countdown-cancel",
@@ -574,6 +609,7 @@ export class VoiceController {
         // Words handed back by a failed send, or left from before a long absence, wait for Send
         // unless speech has added to them since.
         else if (this.timer.phase !== "disarmed" && this.s.pauseWontSend) this.log("arm-skipped-handed-back");
+        else if (this.timer.phase !== "disarmed" && this.s.draft.trim() && !readsAsRequest(this.s.draft)) this.log("arm-skipped-not-request");
         else this.timer = noteSpeechEnd(this.timer, now);
         break;
       }
