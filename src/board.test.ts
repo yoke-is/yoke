@@ -149,12 +149,15 @@ describe("a narrow card", () => {
     document.head.append(style);
     const el = boardView(room, vi.fn(async () => beads) as never, true);
     document.body.append(el);
-    await vi.waitFor(() => expect(el.querySelector(".card .s")).not.toBeNull());
-    const row = getComputedStyle(el.querySelector<HTMLElement>(".card .s")!);
-    expect(row.flexWrap).toBe("wrap");
-    expect(row.overflow).not.toBe("hidden");
-    style.remove();
-    el.remove();
+    try {
+      await vi.waitFor(() => expect(el.querySelector(".card .s")).not.toBeNull());
+      const row = getComputedStyle(el.querySelector<HTMLElement>(".card .s")!);
+      expect(row.flexWrap).toBe("wrap");
+      expect(row.overflow).not.toBe("hidden");
+    } finally {
+      style.remove();
+      el.remove();
+    }
   });
 });
 
@@ -401,15 +404,16 @@ describe("the host's card panel and moves", () => {
   });
 
   it.each([
-    ["an open blocker", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
-    ["a stalled label", { labels: ["stalled"] }, /Stalled/],
-  ])("refuses to move a card held in Blocked by %s, and says why", async (_why, over, reason) => {
+    ["an open blocker", "in_progress", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["an open blocker", "backlog", { dependencies: [{ depends_on_id: "yoke-1", type: "blocks" }] }, /Waiting on yoke-1/],
+    ["a stalled label", "in_progress", { labels: ["stalled"] }, /Stalled/],
+  ])("refuses to move a card held in Blocked by %s to %s, and says why", async (_why, to, over, reason) => {
     const blocker = { ...task, id: "yoke-1", title: "Relay", status: "in_progress" };
     const { el, writes, tell } = setup("open", over, [blocker]);
     await vi.waitFor(() => expect(el.querySelector('[data-column="blocked"] [data-bead="yoke-5si.6"]')).not.toBeNull());
-    drag(el, "in_progress");
+    drag(el, to);
     await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toMatch(reason));
-    expect(el.querySelector(".board-toast")!.textContent).toMatch(/Can't move yoke-5si\.6 to In progress/);
+    expect(el.querySelector(".board-toast")!.textContent).toMatch(/Can't move yoke-5si\.6 to (In progress|Backlog)/);
     expect(writes).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
   });
