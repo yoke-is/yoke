@@ -126,7 +126,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 }
 
 function turnEl(t: Turn): HTMLElement {
-  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, t.text))];
+  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text)))];
   for (const r of t.replies) {
     if (r.note) continue;
     parts.push(

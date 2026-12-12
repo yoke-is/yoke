@@ -31,8 +31,8 @@ export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boo
   return e.button === 0 && !e.metaKey && !e.ctrlKey;
 }
 
-/** Presses here are left alone: typing and selecting text, and the popover itself. */
-const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop";
+/** Presses here are left alone: typing and selecting text, the popover itself, and the prompt rail (a drag on it scrubs). */
+const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail";
 /** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
 const DRAGGABLE = ".pane-handle, [data-drag]";
 
@@ -97,6 +97,28 @@ export function pick(candidates: { rect: Rect; ctx: YokeContext }[], sel: Rect, 
   return out;
 }
 
+/** The most visible text a box with nothing described under it sends. */
+export const MAX_TEXT = 400;
+
+/** The visible text of the runs (text nodes and their line boxes) under the selection, as one clipped line. */
+export function textUnder(runs: { text: string; rects: Rect[] }[], sel: Rect, max = MAX_TEXT): string {
+  const words = runs
+    .filter((r) => r.rects.some((b) => b.right > b.left && b.bottom > b.top && intersects(b, sel)))
+    .map((r) => r.text.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ");
+  return clip(words, max);
+}
+
+/**
+ * What a selection sends: the described elements under it; failing those, the visible text
+ * under it; else nothing, and the drag asks nothing.
+ */
+export function selectionFor(items: YokeContext[], text: string): YokeContext[] {
+  if (items.length) return items;
+  return text ? [{ kind: "region", text }] : [];
+}
+
 const OPEN = "[Selected in Yoke]";
 const CLOSE = "[End of selection]";
 
@@ -150,6 +172,7 @@ export function describe(c: YokeContext): string {
     case "agent":
       return `agent ${c.name}`;
     case "chat-message":
+    case "region":
       return `“${clip(c.text, 36)}”`;
     case "status":
       return clip(c.problem);
@@ -167,6 +190,7 @@ const RANK: Record<string, number> = {
   bead: 0,
   epic: 1,
   "chat-message": 2,
+  region: 2,
   control: 3,
   agent: 4,
   project: 5,
