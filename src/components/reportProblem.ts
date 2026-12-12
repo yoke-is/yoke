@@ -23,11 +23,13 @@ let state: State | null = null;
 
 export function openReport() {
   if (state) return;
-  state = { el: build(), preview: null, sending: false, url: null, error: "" };
+  const s: State = { el: build(), preview: null, sending: false, url: null, error: "" };
+  state = s;
   render();
+  // Results from a dialog that was closed (and maybe reopened) since are dropped.
   void call<Preview>("report_preview").then(
-    (p) => state && ((state.preview = p), draw()),
-    () => state && ((state.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
+    (p) => state === s && ((s.preview = p), draw()),
+    () => state === s && ((s.error = "Couldn't collect diagnostics; you can still send the report without them."), draw()),
   );
 }
 
@@ -85,20 +87,21 @@ function draw() {
 }
 
 async function send(email: string, subject: string, message: string, include: boolean) {
-  if (!state || state.sending) return;
-  state.sending = true;
-  state.error = "";
+  const s = state;
+  if (!s || s.sending) return;
+  s.sending = true;
+  s.error = "";
   draw();
-  const diagnostics = include && state.preview ? state.preview.diagnostics : null;
+  const diagnostics = include && s.preview ? s.preview.diagnostics : null;
   try {
     const url = await call<string>("report_send", { report: { email, subject, message, diagnostics } });
     localStorage.setItem(EMAIL_KEY, email);
-    if (state) state.url = url;
+    s.url = url;
   } catch (e) {
-    if (state) state.error = errorText(e);
+    s.error = errorText(e);
   }
-  if (state) state.sending = false;
-  draw();
+  s.sending = false;
+  if (state === s) draw();
 }
 
 document.addEventListener("keydown", (e) => e.key === "Escape" && state && close());

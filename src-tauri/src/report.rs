@@ -49,7 +49,7 @@ fn recent() -> Vec<String> {
 /// kept in the ring. Call once, early in `run()`.
 #[cfg(unix)]
 pub fn capture_stderr() {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     let mut fds = [0; 2];
     // SAFETY: plain libc calls on fds this function owns; on any failure stderr is left as it was.
@@ -64,12 +64,17 @@ pub fn capture_stderr() {
             return;
         }
         libc::close(fds[1]);
-        let reader = BufReader::new(std::fs::File::from_raw_fd(fds[0]));
+        let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut out = std::fs::File::from_raw_fd(original);
         std::thread::spawn(move || {
-            for line in reader.split(b'\n').map_while(Result::ok) {
-                let _ = out.write_all(&line).and_then(|_| out.write_all(b"\n"));
-                record(&String::from_utf8_lossy(&line));
+            let mut lines = LineSplitter::default();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = out.write_all(&buf[..n]);
+                lines.feed(&buf[..n], record);
             }
         });
     }
@@ -77,6 +82,28 @@ pub fn capture_stderr() {
 
 #[cfg(not(unix))]
 pub fn capture_stderr() {}
+
+/// Splits a byte stream into lines, keeping at most `LINE_BYTES` of each so a line that never ends
+/// can't grow without bound.
+#[derive(Default)]
+pub struct LineSplitter {
+    pending: Vec<u8>,
+}
+
+const LINE_BYTES: usize = 2000;
+
+impl LineSplitter {
+    pub fn feed(&mut self, bytes: &[u8], mut emit: impl FnMut(&str)) {
+        for &b in bytes {
+            if b == b'\n' {
+                emit(&String::from_utf8_lossy(&self.pending));
+                self.pending.clear();
+            } else if self.pending.len() < LINE_BYTES {
+                self.pending.push(b);
+            }
+        }
+    }
+}
 
 fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("static pattern"))
@@ -104,8 +131,12 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,})")
         .replace_all(&s, R)
         .into();
-    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)[^\s"',}&]+"#)
-        .replace_all(&s, format!("${{1}}{R}"))
+    // A quoted value is redacted whole, spaces and escaped quotes included; the quotes stay.
+    s = re(&KEY_VALUE, r#"(?i)((?:api[_-]?key|secret|password|passwd|token|credential|private[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',}&]+)"#)
+        .replace_all(&s, |c: &regex::Captures| {
+            let q = if c[2].starts_with(['"', '\'']) { &c[2][..1] } else { "" };
+            format!("{}{q}{R}{q}", &c[1])
+        })
         .into();
     // Long opaque runs with both letters and digits (keys, tokens); plain words, paths and ids pass.
     re(&OPAQUE, r"[A-Za-z0-9+/_=-]{32,}")
@@ -223,6 +254,8 @@ mod tests {
             ("key sk-ant-api03-ABCDEFGH12345678 used", "key «redacted» used"),
             ("gh token ghp_ABCDEFGHIJKLMNOP1234 ok", "gh token «redacted» ok"),
             ("api_key=abc123 next", "api_key=«redacted» next"),
+            (r#"password="correct horse battery staple" ok"#, r#"password="«redacted»" ok"#),
+            (r#"secret: 'a \'quoted\' value' ok"#, "secret: '«redacted»' ok"),
             (r#"{"password": "pw-1"}"#, r#"{"password": "«redacted»"}"#),
             ("blob 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "blob «redacted»"),
             ("/Users/pat/Plow/project/file.rs:12", "~/Plow/project/file.rs:12"),
@@ -249,6 +282,18 @@ mod tests {
         assert_eq!(lines.len(), RING_LINES);
         assert_eq!(lines.first().unwrap(), "line 5");
         assert_eq!(lines.last().unwrap(), &format!("line {}", RING_LINES + 4));
+    }
+
+    #[test]
+    fn a_line_without_a_newline_is_capped() {
+        let mut lines = LineSplitter::default();
+        let mut got = Vec::new();
+        for _ in 0..1000 {
+            lines.feed(&[b'x'; 4096], |l| got.push(l.to_string()));
+        }
+        assert!(lines.pending.len() <= LINE_BYTES);
+        lines.feed(b"\nnext\n", |l| got.push(l.to_string()));
+        assert_eq!(got.iter().map(String::len).collect::<Vec<_>>(), vec![LINE_BYTES, 4]);
     }
 
     /// Writes to fd 2 directly: libtest captures `eprintln!`, but the app's stderr is the real fd.

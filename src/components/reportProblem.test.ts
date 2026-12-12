@@ -64,6 +64,22 @@ describe("report a problem", () => {
     expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
   });
 
+  it("a send that finishes after closing and reopening leaves the new dialog alone", async () => {
+    let finish!: (url: string) => void;
+    sendResult = () => new Promise((r) => (finish = r));
+    const { mod, el } = await open();
+    submit(el);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("report_send", expect.anything()));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    mod.openReport();
+    finish("https://yoke.is/support/t/#old");
+    await new Promise((r) => setTimeout(r, 0));
+    const fresh = mod.reportModal()!;
+    expect(fresh).not.toBe(el);
+    expect(fresh.querySelector(".status")!.textContent).toBe("");
+    expect(fresh.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
+  });
+
   it("Escape closes it", async () => {
     const { mod } = await open();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
