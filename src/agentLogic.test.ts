@@ -114,6 +114,26 @@ describe("statusLight", () => {
     expect(statusLight([], null)?.color).toBe("gray");
   });
 
+  it("is red when the project's board has blocked tasks, whatever its agents do", () => {
+    expect(statusLight([a("busy")], null, { blockedTasks: 3 })).toEqual({ color: "red", why: "3 tasks are blocked; 1 agent is working" });
+    expect(statusLight([a("idle")], null, { blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; no agent is working" });
+    // Known before the kitchen answers, too.
+    expect(statusLight(null, null, { blockedTasks: 2 })).toEqual({ color: "red", why: "2 tasks are blocked" });
+    expect(statusLight([a("busy")], null, { blockedTasks: 0 })?.color).toBe("green");
+  });
+
+  it("counts a shared kitchen's agents as the kitchen's, not the project's", () => {
+    const shared = { kitchen: "yoke", sharedWith: ["DROdio"] };
+    expect(statusLight([a("busy"), a("busy"), a("idle")], null, shared)).toEqual({ color: "green", why: "2 agents are working in the yoke kitchen, which this project shares with DROdio" });
+    expect(statusLight([a("busy", { reason: "permission prompt" })], null, { kitchen: "yoke", sharedWith: ["DROdio", "Site"] })).toEqual({
+      color: "red",
+      why: "1 agent is blocked in the yoke kitchen, which this project shares with DROdio and Site",
+    });
+    expect(statusLight([a("idle")], null, shared)?.why).toBe("No agent is working in the yoke kitchen, which this project shares with DROdio");
+    // Blocked tasks are the project's own, and come first.
+    expect(statusLight([a("busy")], null, { ...shared, blockedTasks: 2 })?.why).toBe("2 tasks are blocked; 1 agent is working in the yoke kitchen, which this project shares with DROdio");
+  });
+
   it("doesn't call a project blocked for an agent kitchen stopped handing tickets to", () => {
     expect(statusLight([a("blocked", GUEST_STALL.blocked)], null)?.color).toBe("gray");
   });

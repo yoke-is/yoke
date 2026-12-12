@@ -261,19 +261,37 @@ export interface Light {
   why: string;
 }
 
+/** What a project's light knows besides its kitchen's agents. */
+export interface LightFacts {
+  /** Tasks in the project's board's Blocked column. */
+  blockedTasks?: number;
+  /** The kitchen's name, and the other projects that share it: its agents can't be told apart by project. */
+  kitchen?: string;
+  sharedWith?: string[];
+}
+
 /**
- * A project's light, from its agents. Red: its kitchen can't be reached, or an
- * agent is blocked. Green: an agent is working. Gray: none is. Null when there
- * is nothing to judge by yet.
+ * A project's light. Red: its kitchen can't be reached, its board has blocked tasks, or an
+ * agent in its kitchen is blocked. Green: an agent is working. Gray: none is. Null when
+ * there is nothing to judge by yet.
  */
-export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null): Light | null {
+export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null, facts: LightFacts = {}): Light | null {
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
-  if (!agents) return null;
-  const count = (n: number, what: string) => (n === 1 ? `1 agent is ${what}` : `${n} agents are ${what}`);
+  const tasks = facts.blockedTasks ?? 0;
+  const blockedTasks = tasks ? (tasks === 1 ? "1 task is blocked" : `${tasks} tasks are blocked`) : null;
+  if (!agents) return blockedTasks ? { color: "red", why: blockedTasks } : null;
+  // A kitchen shared by several projects: say whose agents these are.
+  const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} kitchen, which this project shares with ${andList(facts.sharedWith)}` : "";
+  const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const blocked = agents.filter((a) => agentTone(a) === "blocked").length;
-  if (blocked) return { color: "red", why: count(blocked, "blocked") };
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  return working ? { color: "green", why: count(working, "working") } : { color: "gray", why: "No agent is working" };
+  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  if (blockedTasks) return { color: "red", why: `${blockedTasks}; ${line[0].toLowerCase()}${line.slice(1)}` };
+  return { color: blocked ? "red" : working ? "green" : "gray", why: line };
+}
+
+function andList(xs: string[]): string {
+  return xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 }
 
 /** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
