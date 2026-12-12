@@ -7,6 +7,7 @@ import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
+import { signedIn } from "./signin";
 
 export interface Member {
   id: string;
@@ -96,7 +97,7 @@ export function roomFacts(p: Project): HTMLElement {
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
-    const start = button("Invite someone to this project", () => run(p, () => call<RoomView>("room_create", { id: p.id })), "link");
+    const start = button("Invite someone to this project", () => signedIn("create a room", () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
     // A saved room that can't be read blocks a new one until it is forgotten.
     const forget = !unreadable.has(p.id)
       ? null
@@ -124,7 +125,7 @@ export function roomFacts(p: Project): HTMLElement {
       "div",
       {},
       r.online ? "Open · " : "Connecting… · ",
-      tag(button("Copy invite link", () => invite(p), "link"), "Copy a single-use invite link to this room"),
+      tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p)), "link"), "Copy a single-use invite link to this room"),
       " · ",
       button("Check for guests", () => act(p, "refresh"), "link"),
       " · ",
