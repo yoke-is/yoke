@@ -122,8 +122,9 @@ export async function sendMessage(p: Project, text: string, context?: string): P
     t = route(text, p, state.projects, chat.bots, cooks);
   }
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
-  // Anything but spaces and punctuation after the name is something to say, in any script.
-  if (t.kind === "cook" && t.body.replace(/[\s\p{P}]/gu, "")) return sendTo(p, t.project, text, context, t.cook);
+  // Something to say: anything after the name but spaces, punctuation and invisible characters,
+  // in any script; symbols and emoji count.
+  if (t.kind === "cook" && t.body.replace(/[\s\p{P}\p{Cf}]/gu, "")) return sendTo(p, t.project, text, context, t.cook);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
