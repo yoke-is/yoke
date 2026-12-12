@@ -76,82 +76,83 @@ pub fn save(dir: &Path, rows: Vec<Replacement>) -> io::Result<Vec<Replacement>> 
     Ok(replacements)
 }
 
-/// The table compiled for matching: one pattern over every row, so a row's written text is
-/// never matched again by another row.
+/// The table compiled for matching. `any` finds where some row might start; each row's own
+/// pattern then decides, longest first. Matching runs over the original text in one pass, so a
+/// row's written text is never matched again by another row.
 pub struct Matcher {
-    re: Option<regex::Regex>,
-    writes: Vec<String>,
+    any: Option<regex::Regex>,
+    rows: Vec<(regex::Regex, String)>,
 }
 
 impl Matcher {
     pub fn new(rows: &[Replacement]) -> Self {
-        let mut live: Vec<(Vec<&str>, &str)> = rows
-            .iter()
-            .map(|r| {
-                (
-                    r.heard.split_whitespace().collect::<Vec<_>>(),
-                    r.write.as_str(),
-                )
-            })
-            .filter(|(words, _)| !words.is_empty())
-            .collect();
-        // Longer phrases first: "Drew Dio" wins over "Drew" where both could match.
-        live.sort_by_key(|(words, _)| std::cmp::Reverse(words.join(" ").chars().count()));
-        let pattern = live
-            .iter()
-            .map(|(words, _)| {
-                let body = words
-                    .iter()
-                    .map(|w| regex::escape(w))
-                    .collect::<Vec<_>>()
-                    .join(r"\s+");
-                format!("({body})")
-            })
-            .collect::<Vec<_>>()
-            .join("|");
-        let re = if live.is_empty() {
-            None
-        } else {
-            regex::RegexBuilder::new(&pattern)
+        let build = |pattern: &str| {
+            regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
                 .build()
+                .map_err(|e| eprintln!("yoke: a text replacement won't compile: {e}"))
                 .ok()
         };
-        Matcher {
-            re,
-            writes: live.iter().map(|(_, w)| w.to_string()).collect(),
-        }
+        let mut live: Vec<(String, &str)> = rows
+            .iter()
+            .map(|r| {
+                let words: Vec<_> = r.heard.split_whitespace().map(regex::escape).collect();
+                (words.join(r"\s+"), r.write.as_str())
+            })
+            .filter(|(body, _)| !body.is_empty())
+            .collect();
+        // Longer phrases first: "Drew Dio" wins over "Drew" where both could match.
+        live.sort_by_key(|(body, _)| std::cmp::Reverse(body.chars().count()));
+        let rows: Vec<(regex::Regex, String)> = live
+            .iter()
+            .filter_map(|(body, write)| Some((build(body)?, write.to_string())))
+            .collect();
+        let any = if rows.is_empty() {
+            None
+        } else {
+            let all: Vec<_> = rows
+                .iter()
+                .map(|(re, _)| format!("(?:{})", re.as_str()))
+                .collect();
+            build(&all.join("|"))
+        };
+        Matcher { any, rows }
     }
 
     /// `text` with each heard phrase, as whole words in any capitalization and any spacing
     /// between its words, written as the table says.
     pub fn apply(&self, text: &str) -> String {
-        let Some(re) = &self.re else {
+        let Some(any) = &self.any else {
             return text.to_string();
         };
         let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let whole = |m: regex::Match| {
+            m.end() > m.start()
+                && !word(text[..m.start()].chars().next_back())
+                && !word(text[m.end()..].chars().next())
+        };
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
         let mut from = 0;
-        while from <= text.len() {
-            let Some(caps) = re.captures_at(text, from) else {
-                break;
-            };
-            let m = caps.get(0).expect("whole match");
-            let whole = !word(text[..m.start()].chars().next_back())
-                && !word(text[m.end()..].chars().next());
-            if whole && m.end() > m.start() {
-                let row = (1..caps.len())
-                    .find(|&i| caps.get(i).is_some())
-                    .expect("one row matched")
-                    - 1;
-                out.push_str(&text[last..m.start()]);
-                out.push_str(&self.writes[row]);
-                last = m.end();
-                from = m.end();
-            } else {
+        while let Some(m) = any.find_at(text, from) {
+            let at = m.start();
+            let hit = self.rows.iter().find_map(|(re, write)| {
+                re.find_at(text, at)
+                    .filter(|m| m.start() == at && whole(*m))
+                    .map(|m| (m.end(), write))
+            });
+            match hit {
+                Some((end, write)) => {
+                    out.push_str(&text[last..at]);
+                    out.push_str(write);
+                    last = end;
+                    from = end;
+                }
                 // Inside a longer word: look again one character on.
-                from = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
+                None => from = at + text[at..].chars().next().map_or(1, char::len_utf8),
+            }
+            if from > text.len() {
+                break;
             }
         }
         out.push_str(&text[last..]);
@@ -268,6 +269,19 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_row_still_matches_where_a_longer_one_runs_into_a_word() {
+        let t = rows(&[("Drew", "Andrew"), ("Drew Dio", "DROdio")]);
+        assert_eq!(apply("Drew Dioxide", &t), "Andrew Dioxide");
+        assert_eq!(apply("Drew Dio, yes", &t), "DROdio, yes");
+    }
+
+    #[test]
+    fn of_two_rows_hearing_the_same_words_the_first_wins() {
+        let t = rows(&[("yolk", "Yoke"), ("Yolk", "YOLK")]);
+        assert_eq!(apply("the yolk app", &t), "the Yoke app");
+    }
+
+    #[test]
     fn written_text_is_not_rewritten_again() {
         let t = rows(&[("alpha", "beta"), ("beta", "gamma")]);
         assert_eq!(apply("alpha beta", &t), "beta gamma");
@@ -310,5 +324,8 @@ mod tests {
         std::fs::write(d.path().join(FILE), "{not json").unwrap();
         touch(d.path(), 10);
         assert_eq!(live.apply("Drodeo"), "DROdio");
+        // Moved aside by Settings: no file means no replacements.
+        std::fs::remove_file(d.path().join(FILE)).unwrap();
+        assert_eq!(live.apply("Drodeo"), "Drodeo");
     }
 }
