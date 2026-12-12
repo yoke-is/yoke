@@ -834,55 +834,56 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
 /// bd is never left to install git hooks itself: it writes them wherever
 /// core.hooksPath resolves, which may be a global folder every repo shares.
 /// - A repo with its own (local) hooksPath gets bd's hooks there.
-/// - Any other repo gets them in `.beads/hooks`, and its local hooksPath points there.
+/// - Any other repo gets them in `.beads/hooks` (excluded from commits in
+///   `.git/info/exclude`), and its local hooksPath points there.
 ///   Each hook git ran before is kept as a call to the original, made only while it
 ///   exists, so later updates to it apply. Hooks that read stdin get it buffered, so
 ///   bd's part of the hook reads it too.
 /// - A folder outside git, or in a linked worktree (whose config its repo shares),
 ///   gets no hooks.
 ///
-/// Until the hooks are done `.beads/yoke-hooks-pending` stays (git-ignored), so a run
-/// that failed halfway is finished by the next.
+/// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
+/// the repo's git folder (never committed), so a run that failed halfway is finished
+/// by the next.
 const BD_INIT_SCRIPT: &str = r##"{
 cd "$1" || exit 1
 bd=$2
-pending=.beads/yoke-hooks-pending
+# A linked worktree shares its repo's config: a hooks path set there would point every
+# worktree at that one's folder, so only a main checkout gets hooks.
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null </dev/null)
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null </dev/null)
+[ -n "$gitdir" ] && [ "$gitdir" = "$common" ] || gitdir=
+pending=$gitdir/yoke-beads-hooks-pending
 if [ ! -d .beads ]; then
+  [ -z "$gitdir" ] || : > "$pending" || exit 1
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
-  mkdir -p .beads || exit 1
-  ignore=.beads/.gitignore
-  if ! grep -qx yoke-hooks-pending "$ignore" 2>/dev/null; then
-    [ -s "$ignore" ] && [ -n "$(tail -c1 "$ignore")" ] && echo >> "$ignore"
-    echo yoke-hooks-pending >> "$ignore" || exit 1
-  fi
-  : > "$pending" || exit 1
 fi
-[ -f "$pending" ] || exit 0
-# A linked worktree shares its repo's config: a hooks path set here would point every
-# worktree at this one's folder, so its hooks are left as they are.
-if git rev-parse --git-dir >/dev/null 2>&1 </dev/null &&
-  [ "$(git rev-parse --absolute-git-dir </dev/null)" = "$(git rev-parse --path-format=absolute --git-common-dir </dev/null)" ]; then
-  if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
-    "$bd" hooks install </dev/null || exit $?
-  else
-    src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
-    mkdir -p .beads/hooks || exit 1
-    for f in "$src"/*; do
-      [ -f "$f" ] && [ -x "$f" ] || continue
-      case "$f" in *.sample) continue ;; esac
-      h=.beads/hooks/${f##*/}
-      [ -e "$h" ] && continue
-      q=$(printf '%s' "$f" | sed "s/'/'\\\\''/g")
-      case "${f##*/}" in
-        pre-push|post-rewrite|reference-transaction)
-          printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  trap 'rm -f \"\$in\"' EXIT\n  trap 'exit 130' INT TERM\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || exit \$?\n  exec < \"\$in\"\nfi\n" "$q" "$q" ;;
-        *)
-          printf "#!/bin/sh\nif [ -x '%s' ]; then '%s' \"\$@\" || exit \$?; fi\n" "$q" "$q" ;;
-      esac > "$h" && chmod +x "$h" || exit 1
-    done
-    "$bd" hooks install --beads </dev/null || exit $?
-    git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
-  fi
+[ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
+if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
+  "$bd" hooks install </dev/null || exit $?
+else
+  src=$(git rev-parse --path-format=absolute --git-path hooks </dev/null) || exit 1
+  mkdir -p .beads/hooks || exit 1
+  for f in "$src"/*; do
+    [ -f "$f" ] && [ -x "$f" ] || continue
+    case "$f" in *.sample) continue ;; esac
+    h=.beads/hooks/${f##*/}
+    [ -e "$h" ] && continue
+    q=$(printf '%s' "$f" | sed "s/'/'\\\\''/g")
+    case "${f##*/}" in
+      pre-push|post-rewrite|reference-transaction)
+        printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  trap 'rm -f \"\$in\"' EXIT\n  trap 'rm -f \"\$in\"; exit 130' INT\n  trap 'rm -f \"\$in\"; exit 143' TERM\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || exit \$?\n  exec < \"\$in\"\n  rm -f \"\$in\"\n  trap - EXIT INT TERM\nfi\n" "$q" "$q" ;;
+      *)
+        printf "#!/bin/sh\nif [ -x '%s' ]; then '%s' \"\$@\" || exit \$?; fi\n" "$q" "$q" ;;
+    esac > "$h" && chmod +x "$h" || exit 1
+  done
+  "$bd" hooks install --beads </dev/null || exit $?
+  # The calls name this Mac's hook folders: kept out of commits.
+  exclude=$gitdir/info/exclude
+  line=/$(git rev-parse --show-prefix </dev/null).beads/hooks/
+  mkdir -p "$gitdir/info" || exit 1
+  grep -qxF "$line" "$exclude" 2>/dev/null || echo "$line" >> "$exclude" || exit 1
+  git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
 fi
 rm -f "$pending"
 }
@@ -1632,7 +1633,7 @@ HOME={home} exec /bin/sh -s
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; printf dolt/ > .beads/.gitignore ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(d.join("fail-hooks").to_str().unwrap())
             ),
@@ -1738,11 +1739,7 @@ HOME={home} exec /bin/sh -s
             fs::read_to_string(hooks.join("pre-commit")).unwrap(),
             "bd\n"
         );
-        assert!(!repo.join(".beads/yoke-hooks-pending").exists());
-        assert_eq!(
-            fs::read_to_string(repo.join(".beads/.gitignore")).unwrap(),
-            "dolt/\nyoke-hooks-pending\n"
-        );
+        assert!(!repo.join(".git/yoke-beads-hooks-pending").exists());
         let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
         assert_eq!(left.len(), 3, "the global hooks folder is untouched");
 
@@ -1771,9 +1768,12 @@ HOME={home} exec /bin/sh -s
             "#!/bin/sh\necho \"review $1\"\n"
         );
         // An original that fails stops the hook with its code.
+        let tmp = d.path().join("tmp");
+        fs::create_dir(&tmp).unwrap();
         let run_push = || {
             let mut child = std::process::Command::new("/bin/sh")
                 .arg(&wrapper)
+                .env("TMPDIR", &tmp)
                 .stdin(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -1785,6 +1785,7 @@ HOME={home} exec /bin/sh -s
         fs::remove_file(&rest).unwrap();
         assert_eq!(run_push(), Some(7));
         assert!(!rest.exists());
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "no stdin copy left");
 
         // An original that's gone no longer runs, doesn't block the hook, and leaves
         // stdin for the rest of it.
@@ -1797,6 +1798,22 @@ HOME={home} exec /bin/sh -s
         assert!(ran.status.success(), "{ran:?}");
         assert_eq!(run_push(), Some(0));
         assert_eq!(fs::read(&rest).unwrap(), refs);
+        fs::write(&push, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&push, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(run_push(), Some(0));
+        assert_eq!(fs::read(&rest).unwrap(), refs);
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "no stdin copy left");
+        assert_eq!(
+            fs::read_to_string(repo.join(".git/info/exclude"))
+                .unwrap()
+                .lines()
+                .filter(|l| *l == "/.beads/hooks/")
+                .count(),
+            1
+        );
     }
 
     #[test]
