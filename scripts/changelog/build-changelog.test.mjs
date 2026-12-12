@@ -86,6 +86,18 @@ describe("leak", () => {
     expect(leak(e("A Yoke-like flow, Yoke-wide settings, and yoke-wide defaults."))).toBeNull();
     expect(leak(e("Agents can read/write/edit/delete/rename/move files and folders."))).toBeNull();
     expect(leak(e("Undo/redo works everywhere, including drag-and-drop-between-columns-and-boards."))).toBeNull();
+    expect(leak(e("Adds one-click-setup-for-2-or-more-agents and 3-column-drag-and-drop-between-boards."))).toBeNull();
+    expect(leak(e("Runs in the yoke-app window; yoke-dqq style words pass."))).toBeNull();
+  });
+  it.each([
+    ["Token aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z", "a long token"],
+    ["Base64 QWxhZGRpbjpvcGVuIHNlc2FtZQ+/aBcD1234xyZ", "a long token"],
+    ["Fixes yoke-9m2", "a bead id"],
+    ["Fixes Yoke-01z", "a bead id"],
+    ["Fixes yoke-xlr.34", "a bead id"],
+    ["Fixes bd-a3f8.2", "a bead id"],
+  ])("still catches %s", (summary, why) => {
+    expect(leak(e(summary))).toBe(why);
   });
 });
 
@@ -109,9 +121,11 @@ describe("sync", () => {
   });
   it("emails at most 10 entries from one run, the newest; an entry with no readable date is never emailed", async () => {
     const fresh = Array.from({ length: 12 }, (_, i) => c({ sha: (i + 1).toString(16).repeat(40), date: new Date(NOW - (i + 1) * 60_000).toISOString() }));
-    const { posts } = await run(fresh);
+    const warned = [];
+    const { posts } = await run(fresh, { warn: (m) => warned.push(m) });
     const mailed = posts.filter((p) => !p.backfill).flatMap((p) => p.entries.map((e) => e.sha[0]));
     expect(mailed).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "a"]);
+    expect(warned).toEqual(["2 recent entries over this run's limit of 10 emails are stored without an email."]);
     const undated = await run([c({ date: "not a date" })]);
     expect(undated.posts.map((p) => p.backfill)).toEqual([true]);
   });
@@ -150,6 +164,12 @@ describe("callApi", () => {
     expect(waits).toEqual([7000, 30000]);
     const always = async () => new Response("down", { status: 503 });
     await expect(callApi([c()], { fetch: always, wait: async () => {}, key: "k" })).rejects.toThrow("HTTP 503");
+  });
+  it("does not retry a fault of its own", async () => {
+    let calls = 0;
+    const f = async () => { calls++; throw new RangeError("bug"); };
+    await expect(callApi([c()], { fetch: f, wait: async () => {}, key: "k" })).rejects.toThrow("bug");
+    expect(calls).toBe(1);
   });
   it("does not retry a refused request", async () => {
     let calls = 0;
