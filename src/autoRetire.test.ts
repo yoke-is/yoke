@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retiresIn, setDelay, shortTime, type AutoRetire } from "./autoRetire";
+import { DEFAULT_DELAY_MS, clockKey, loadAutoRetire, observe, retireCount, retireText, retiresIn, setDelay, shortTime, type AutoRetire } from "./autoRetire";
 import type { AgentState } from "./logic";
 
 const H = 3600_000;
@@ -91,5 +91,14 @@ describe("auto-retire", () => {
 
   it("says the time left in hours and minutes, rounding up", () => {
     expect([shortTime(80 * M), shortTime(2 * H), shortTime(9 * M - 1), shortTime(M), shortTime(35_200), shortTime(0)]).toEqual(["1h 20m", "2h", "9m", "1m", "36s", "1s"]);
+  });
+
+  it("counts down in hours to one decimal, then minutes in the last hour, then seconds", () => {
+    const [M, H] = [60_000, 3600_000];
+    expect([2 * H, 1.96 * H, H, H - 1, 36 * M + 59_000, M, M - 1, 35_200, 1].map((ms) => retireText(ms, false))).toEqual([
+      "2.0 hrs until retired", "1.9 hrs until retired", "1.0 hrs until retired", "59 min until retired", "36 min until retired",
+      "1 min until retired", "60 sec until retired", "36 sec until retired", "1 sec until retired",
+    ]);
+    expect([retireText(1.96 * H, true), retireCount(36 * M).unit]).toEqual(["1.9", "min"]);
   });
 });

@@ -5,7 +5,7 @@ import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
-import { shortTime } from "../autoRetire";
+import { retireText } from "../autoRetire";
 import { elapsed, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
@@ -167,7 +167,7 @@ export function tickClocks() {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
-    el.textContent = `Retires in ${shortTime(Math.max(0, Number(el.dataset.retiresAt) - Date.now()))}`;
+    el.textContent = retireText(Math.max(0, Number(el.dataset.retiresAt) - Date.now()), el.dataset.show === "ring");
   }
 }
 
