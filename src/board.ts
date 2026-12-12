@@ -37,6 +37,7 @@ import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { hasCanvas } from "./canvas/canvasLogic";
+import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel } from "./canvas/panel";
 import type { BeadMention } from "./thread";
 
@@ -140,6 +141,8 @@ class Board {
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
     private readonly links: ChatLinks = NO_LINKS,
+    /** Bead id → the agents on it now, read at each render. */
+    private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
   ) {
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
@@ -749,7 +752,7 @@ class Board {
         { class: "s" },
         h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
         this.pill(b),
-        b.assignee ? h("span", {}, b.assignee) : null,
+        this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
@@ -790,6 +793,16 @@ class Board {
       if (ev.key === "Enter" || ev.key === " ") open(ev);
     });
     return pill;
+  }
+
+  /** Who has the card: the agents on it and whose they are, else bd's assignee. */
+  private assignee(b: Bead): HTMLElement | null {
+    const on = this.workers().get(b.id);
+    if (on?.length) {
+      const line = workerLine(on);
+      return h("span", { class: "worker", title: line }, line);
+    }
+    return b.assignee ? h("span", {}, b.assignee) : null;
   }
 
   private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
@@ -851,6 +864,8 @@ class Board {
       const known = byId.get(b.id) ?? b;
       const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
+      const on = this.workers().get(b.id);
+      const worked = on?.length ? workerLine(on) : null;
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
         h(
@@ -862,6 +877,8 @@ class Board {
           h("dd", {}, this.pill(known)),
           h("dt", {}, "Assignee"),
           h("dd", {}, b.assignee || "nobody yet"),
+          worked ? h("dt", {}, "Agent") : null,
+          worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           b.labels.length ? h("dt", {}, "Labels") : null,
@@ -1019,10 +1036,18 @@ function mentionKeys(found: BeadMention[]): string {
 }
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void, links?: ChatLinks): HTMLElement {
+export function boardView(
+  project: Project,
+  call: Call,
+  room = false,
+  tell?: Tell,
+  onBeads?: (beads: Bead[]) => void,
+  links?: ChatLinks,
+  workers?: () => ReadonlyMap<string, Worker[]>,
+): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links);
+    current = new Board(project, call, room, tell, onBeads, links, workers);
     current.start();
   } else current.chatChanged();
   return current.el;
