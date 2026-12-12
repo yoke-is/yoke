@@ -41,9 +41,11 @@ pub const MIN_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize;
 /// Scored at most this much of a segment (its end), which bounds the work on a long segment.
 const MAX_JUDGE_SAMPLES: usize = SAMPLE_RATE as usize * 6;
 
-/// How closely an enrollment's windows must agree: the length of the mean of their unit
-/// embeddings. Windows of one speaker (cosine 0.5 or more apart) give 0.7 or more.
-const MIN_AGREEMENT: f32 = 0.5;
+/// The lowest cosine allowed between any two windows of one enrollment recording. Below it, the
+/// recording holds more than one voice (or mostly noise), and its mean would match neither. On
+/// sherpa-onnx's sample speakers, 1-6 s windows of one clip scored 0.51-0.75 against each other
+/// and windows of different speakers at most 0.42.
+pub const MIN_WINDOW_AGREEMENT: f32 = 0.45;
 
 /// Speech needed for a voiceprint.
 pub const ENROLL_SPEECH_SAMPLES: usize = SAMPLE_RATE as usize * 8;
@@ -215,11 +217,15 @@ pub fn voiceprint_from(
         mean.iter_mut().zip(e).for_each(|(m, x)| *m += x * n);
         weight += n;
     }
-    mean.iter_mut().for_each(|m| *m /= weight);
-    // The mean of unit vectors is short when they point different ways: more than one voice,
-    // or noise, in the recording.
-    let agreement = mean.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if !agreement.is_finite() || agreement < MIN_AGREEMENT {
+    if (weight as usize) < ENROLL_SPEECH_SAMPLES {
+        return Err("Yoke couldn't make a voiceprint from that recording. Try again.".into());
+    }
+    let disagree = embeddings.iter().enumerate().any(|(i, (a, _))| {
+        embeddings[i + 1..]
+            .iter()
+            .any(|(b, _)| cosine(a, b) < MIN_WINDOW_AGREEMENT)
+    });
+    if disagree {
         return Err(
             "That recording didn't sound like one voice throughout. Record again where only you are talking."
                 .into(),
@@ -329,9 +335,15 @@ mod tests {
         assert_eq!(part[0], 10.0);
     }
 
+    /// A unit vector at cosine `c` from (1, 0).
+    fn at(c: f32) -> Vec<f32> {
+        vec![c, (1.0 - c * c).sqrt()]
+    }
+
     #[test]
     fn enrollment_needs_enough_speech_and_averages_what_it_can_judge() {
-        let fake = |s: &[f32]| Some(vec![s[0], 1.0 - s[0]]);
+        // Windows of all-1.0 samples embed as (1, 0), all-0.0 ones at cosine 0.8 from it.
+        let fake = |s: &[f32]| Some(if s[0] > 0.5 { at(1.0) } else { at(0.8) });
         let short = vec![vec![1.0; ENROLL_SPEECH_SAMPLES - 1]];
         assert!(voiceprint_from(&short, fake, 0)
             .unwrap_err()
@@ -346,8 +358,38 @@ mod tests {
         let vp = voiceprint_from(&segs, fake, 7).unwrap();
         assert_eq!(vp.model, MODEL.name);
         assert_eq!(vp.enrolled_at, 7);
-        let s = std::f32::consts::FRAC_1_SQRT_2;
-        assert!((vp.embedding[0] - s).abs() < 1e-6 && (vp.embedding[1] - s).abs() < 1e-6);
+        // Halfway between the two: cosine 0.8 apart, so cos(half the angle) from each.
+        let half_angle = ((1.0 + 0.8) / 2.0f32).sqrt();
+        assert!((cosine(&vp.embedding, &at(1.0)) - half_angle).abs() < 1e-5);
+        assert!((cosine(&vp.embedding, &at(0.8)) - half_angle).abs() < 1e-5);
+    }
+
+    #[test]
+    fn windows_that_would_not_match_each_other_make_no_voiceprint() {
+        let segs = vec![
+            vec![1.0; MAX_JUDGE_SAMPLES],
+            vec![0.0; MAX_JUDGE_SAMPLES],
+            vec![0.5; MAX_JUDGE_SAMPLES],
+        ];
+        let with = |second: f32, third: f32| {
+            move |s: &[f32]| {
+                Some(match s[0] {
+                    x if x > 0.7 => at(1.0),
+                    x if x < 0.3 => at(second),
+                    _ => at(third),
+                })
+            }
+        };
+        // Two voices, as different speakers score (about 0.2): refused, even though the mean of
+        // three unit vectors would still be long.
+        assert!(voiceprint_from(&segs, with(0.95, 0.2), 0)
+            .unwrap_err()
+            .contains("one voice"));
+        // Just under and just over the bar.
+        let under = MIN_WINDOW_AGREEMENT - 0.01;
+        let over = MIN_WINDOW_AGREEMENT + 0.01;
+        assert!(voiceprint_from(&segs, with(1.0, under), 0).is_err());
+        assert!(voiceprint_from(&segs, with(1.0, over), 0).is_ok());
     }
 
     #[test]
@@ -382,17 +424,6 @@ mod tests {
             })
         };
         assert!(voiceprint_from(&segs, cancel, 0)
-            .unwrap_err()
-            .contains("one voice"));
-        // Nearly opposite: a tiny mean is not blown up into a confident print.
-        let near = |s: &[f32]| {
-            Some(if s[0] > 0.5 {
-                vec![1.0, 0.01]
-            } else {
-                vec![-1.0, 0.0]
-            })
-        };
-        assert!(voiceprint_from(&segs, near, 0)
             .unwrap_err()
             .contains("one voice"));
         let nan = |_: &[f32]| Some(vec![f32::NAN, 1.0]);
@@ -432,16 +463,19 @@ mod tests {
         let long = vec![1.0; MAX_JUDGE_SAMPLES];
         let short = vec![0.0; MIN_JUDGE_SAMPLES];
         let segs = vec![long.clone(), long, short];
-        let fake = |s: &[f32]| {
-            Some(if s[0] > 0.5 {
-                vec![1.0, 0.0]
-            } else {
-                vec![0.0, 1.0]
-            })
-        };
+        let fake = |s: &[f32]| Some(if s[0] > 0.5 { at(1.0) } else { at(0.6) });
         let vp = voiceprint_from(&segs, fake, 0).unwrap();
-        // Weighted 12 s to 1 s, not 2 windows to 1.
-        assert!((vp.embedding[1] / vp.embedding[0] - 1.0 / 12.0).abs() < 1e-4);
+        // Weighted 12 s to 1 s: (12 + 0.6, 0.8), not 2 windows to 1: (2.6, 0.8).
+        assert!((vp.embedding[1] / vp.embedding[0] - 0.8 / 12.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn speech_that_fails_to_embed_does_not_count_towards_the_eight_seconds() {
+        let segs = vec![vec![1.0; MAX_JUDGE_SAMPLES], vec![0.0; MAX_JUDGE_SAMPLES]];
+        let one = |s: &[f32]| (s[0] > 0.5).then(|| at(1.0));
+        assert!(voiceprint_from(&segs, one, 0)
+            .unwrap_err()
+            .contains("couldn't make a voiceprint"));
     }
 
     #[test]
@@ -491,7 +525,7 @@ mod tests {
             .unwrap_or_else(|_| model::default_root());
         let ex = shared_extractor(&root).expect("model");
         let dir = PathBuf::from(std::env::var("YOKE_SPEAKER_WAVS").expect("YOKE_SPEAKER_WAVS"));
-        let mut items: Vec<(String, String, Vec<f32>)> = std::fs::read_dir(&dir)
+        let mut items: Vec<(String, String, Vec<f32>, Vec<f32>)> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
             .map(|e| e.path())
@@ -507,7 +541,7 @@ mod tests {
                     s.len() as f32 / 16000.0,
                     t.elapsed()
                 );
-                (who, name, e)
+                (who, name, e, s)
             })
             .collect();
         items.sort_by(|a, b| a.1.cmp(&b.1));
@@ -524,6 +558,23 @@ mod tests {
                 );
                 if same != verdict(s).matched {
                     bad.push(format!("{} ~ {} = {s:.3}", a.1, b.1));
+                }
+            }
+        }
+        // Enrollment is one recording: a clip with enough speech makes a print, and any two
+        // speakers' clips together are refused.
+        let enough = |c: &[Vec<f32>]| {
+            enroll_windows(c).iter().map(|w| w.len()).sum::<usize>() >= ENROLL_SPEECH_SAMPLES
+        };
+        for (i, a) in items.iter().enumerate() {
+            let alone = vec![a.3.clone()];
+            if enough(&alone) && voiceprint_from(&alone, |w| ex.embed(w), 0).is_err() {
+                bad.push(format!("{} alone was refused", a.1));
+            }
+            for b in items[i + 1..].iter().filter(|b| b.0 != a.0) {
+                let mixed = vec![a.3.clone(), b.3.clone()];
+                if enough(&mixed) && voiceprint_from(&mixed, |w| ex.embed(w), 0).is_ok() {
+                    bad.push(format!("{} with {} was accepted", a.1, b.1));
                 }
             }
         }
