@@ -1,26 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
-import type { Bead } from "./boardLogic";
+import { enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, unknownTickets, workingLine } from "./agentLogic";
 import type { AgentState } from "./logic";
-
-function bead(id: string, over: Partial<Bead> = {}): Bead {
-  return {
-    id,
-    title: id,
-    description: "",
-    status: "open",
-    issue_type: "task",
-    priority: 2,
-    assignee: null,
-    labels: [],
-    parent: null,
-    dependencies: [],
-    created_at: null,
-    updated_at: null,
-    closed_at: null,
-    ...over,
-  };
-}
 
 const agent = (over: Partial<AgentState> = {}): AgentState => ({ name: "eng1", role: "eng", state: "idle", active: null, ...over });
 
@@ -117,48 +97,54 @@ describe("live header", () => {
 });
 
 describe("statusLight", () => {
-  const epic = bead("e", { issue_type: "epic", title: "Voice", priority: 1 });
+  const a = (state: string, blocked: unknown = null) => ({ state, blocked });
 
-  it("is green when nothing is blocked, and nothing to show without beads", () => {
-    expect(statusLight([epic, bead("a", { parent: "e", status: "in_progress" })], null)?.color).toBe("green");
+  it("is green when an agent is working, and nothing to show before status", () => {
+    expect(statusLight([a("idle"), a("busy")], null)).toEqual({ color: "green", why: "1 agent is working" });
     expect(statusLight(null, null)).toBeNull();
   });
 
-  it("turns orange when a bead of the top epic is blocked, green again when cleared", () => {
-    const blocked = bead("a", { parent: "e", title: "Ask for the mic", labels: ["blocked"] });
-    const working = bead("b", { parent: "e", status: "in_progress" });
-    expect(statusLight([epic, blocked, working], null)).toEqual({ color: "orange", why: "“Ask for the mic” is blocked in “Voice”" });
-    expect(statusLight([epic, { ...blocked, labels: [] }, working], null)?.color).toBe("green");
+  it("is red when an agent is blocked, even with others working, or the kitchen can't be reached", () => {
+    expect(statusLight([a("busy"), a("busy", { reason: "permission prompt" }), a("idle", "login")], null)).toEqual({ color: "red", why: "2 agents are blocked" });
+    expect(statusLight([a("busy")], "imac")).toEqual({ color: "red", why: "Can't reach imac" });
   });
 
-  it("without epics, any blocked bead makes it orange", () => {
-    expect(statusLight([bead("a", { labels: ["blocked"] }), bead("b", { status: "in_progress" })], null)?.color).toBe("orange");
-  });
-
-  it("ignores blocked beads outside the top epic", () => {
-    const other = bead("o", { issue_type: "epic", priority: 3 });
-    expect(statusLight([epic, other, bead("x", { parent: "o", labels: ["blocked"] }), bead("b", { parent: "e", status: "in_progress" })], null)?.color).toBe("green");
-  });
-
-  it("is red when every in-progress bead is blocked, or the kitchen can't be reached", () => {
-    const dep = bead("d");
-    const stuck = bead("a", { parent: "e", status: "in_progress", dependencies: [{ depends_on_id: "d", type: "blocks" }] });
-    expect(statusLight([epic, dep, stuck], null)?.color).toBe("red");
-    expect(statusLight([epic, { ...dep, status: "closed" }, stuck], null)?.color).toBe("green");
-    expect(statusLight([epic], "imac")).toEqual({ color: "red", why: "Can't reach imac" });
-  });
-
-  it("a status label on the top epic overrides the beads", () => {
-    const blocked = bead("a", { parent: "e", labels: ["blocked"] });
-    expect(statusLight([{ ...epic, labels: ["status:green"] }, blocked], null)?.color).toBe("green");
-    expect(statusLight([{ ...epic, labels: ["status:red"] }], null)?.color).toBe("red");
-    expect(statusLight([{ ...epic, labels: ["status:yellow"] }], null)).toEqual({ color: "orange", why: "Set by the Concierge on “Voice”" });
-    expect(statusLight([{ ...epic, labels: ["status:purple"] }], null)?.color).toBe("gray");
-  });
-
-  it("is gray when nothing is in progress and nothing is blocked", () => {
-    expect(statusLight([epic, bead("a", { parent: "e" }), bead("b", { parent: "e", status: "closed" })], null)).toEqual({ color: "gray", why: "Nothing in progress" });
+  it("is gray when no agent is working", () => {
+    expect(statusLight([a("idle"), a("idle")], null)).toEqual({ color: "gray", why: "No agent is working" });
     expect(statusLight([], null)?.color).toBe("gray");
+  });
+
+  it("doesn't call a project blocked for an agent kitchen stopped handing tickets to", () => {
+    expect(statusLight([a("blocked", GUEST_STALL.blocked)], null)?.color).toBe("gray");
+  });
+});
+
+/** The guest cook as `kitchen status` printed it on 2026-12-11: idle and done on screen, held by kitchen. */
+const GUEST_STALL: AgentState = {
+  active: null,
+  backend: "claude",
+  blocked: { id: "48aa6a31", reason: "Claude stopped picking up tickets; ticket requeued; restart the cook.", reported: true, since: 1797030584 },
+  name: "guest",
+  queued: 1,
+  role: "eng",
+  state: "blocked",
+};
+
+describe("an agent kitchen stopped handing tickets to", () => {
+  it("isn't shown blocked: it says it isn't taking tickets, and why, in the warning colour", () => {
+    expect(notTakingTickets(GUEST_STALL)).toBe(true);
+    expect(agentTone(GUEST_STALL)).toBe("problem");
+    expect(stateWord(GUEST_STALL)).toBe("not taking tickets");
+    expect(heldLine(GUEST_STALL)).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+  });
+
+  it("leaves a real block blocked, with kitchen's reason when it gives one", () => {
+    const prompt = { ...GUEST_STALL, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash(rm -rf build)" } };
+    expect([notTakingTickets(prompt), agentTone(prompt), stateWord(prompt)]).toEqual([false, "blocked", "blocked"]);
+    expect(heldLine(prompt)).toBe("Blocked: Claude blocked, needs approval: Bash(rm -rf build)");
+    expect(heldLine({ blocked: true })).toBe("");
+    expect(heldLine({ blocked: null })).toBe("");
+    expect(blockReason({ blocked: " waiting on a login " })).toBe("waiting on a login");
   });
 });
 
