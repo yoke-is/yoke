@@ -130,7 +130,7 @@ function due(id: string): ChatEvent[] {
   const out = thread(id);
   if (silent) return out;
   for (const e of out) {
-    if (e.type !== "sent") continue;
+    if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
     const has = (file: string) => out.some((r) => r.type === "reply" && r.file === file);
     if (age > 2000 && !has(`${e.id}.1.md`)) record(id, { type: "reply", id: e.id, at: Date.now(), file: `${e.id}.1.md`, seq: 1, is_final: false, text: "Looking into it." });
@@ -266,6 +266,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
+    case "chat_cancel":
+      record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
+      return thread(a.id);
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
