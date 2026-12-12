@@ -98,6 +98,8 @@ class Board {
     /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
     private readonly room = false,
     private readonly tell: Tell = async () => false,
+    /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
+    private readonly onBeads: (beads: Bead[]) => void = () => {},
   ) {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
@@ -134,6 +136,7 @@ class Board {
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
+      this.onBeads(beads);
       // The open card's thread: an agent answers there with `bd comment`.
       if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
     } catch (e) {
@@ -682,10 +685,10 @@ function when(iso: string): string {
 let current: Board | null = null;
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false, tell?: Tell): HTMLElement {
+export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell);
+    current = new Board(project, call, room, tell, onBeads);
     current.start();
   }
   return current.el;
