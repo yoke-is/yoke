@@ -86,7 +86,7 @@ const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id),
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
   const start = Date.now() - longThread * 15 * 60_000;
-  const asks = ["Add a dark mode toggle to Settings", "Why does the board flicker on refresh?", "Ship the voice composer behind a flag", "Write release notes for 0.1.3\nKeep them short\nOne line per fix"];
+  const asks = ["Add a dark mode toggle to Settings", "Why does the board flicker on refresh?", "Ship the voice composer behind a flag", "Write release notes for 0.1.3\nKeep them short\nOne line per fix", "Thanks", "Here is the crash log from this morning; read all of it before you change anything.\n\n" + "thread 'main' panicked at src/relay.rs:212: connection reset by peer\n".repeat(12)];
   const events: ChatEvent[] = Array.from({ length: longThread }, (_, i) => {
     const at = start + i * 15 * 60_000;
     const id = `01LONG${String(i).padStart(4, "0")}`;
