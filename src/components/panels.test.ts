@@ -48,7 +48,11 @@ describe("agents panel", () => {
     expect(el.textContent).not.toMatch(/chief of staff|sous/i);
     expect(concierge.classList.contains("idle")).toBe(true);
     expect(row(el, "app").classList.contains("ok")).toBe(true);
-    expect(row(el, "ops").classList.contains("problem")).toBe(true);
+    expect(row(el, "ops").classList.contains("blocked")).toBe(true);
+    expect(row(el, "ops").classList.contains("problem")).toBe(false);
+    const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+    expect(css).toContain(".agent.blocked .kind { color: var(--bad); }");
+    expect(css).toContain(".bar .concierge-mark.blocked .kind { color: var(--bad); }");
   });
 
   it("offers Retire on every agent but the Concierge, and retires an idle one at once", async () => {
@@ -140,6 +144,10 @@ describe("agents panel", () => {
     mark = toolbar().querySelector(".concierge-mark")!;
     expect(mark.classList.contains("ok")).toBe(true);
     expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
+    (status.agents[0] as { blocked?: unknown }).blocked = "waiting on a login";
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("blocked"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
+    delete (status.agents[0] as { blocked?: unknown }).blocked;
     // Before its status is known, or when it can't be read: a plain gray dot.
     for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
       if (st === undefined) app.state.status.delete("p");

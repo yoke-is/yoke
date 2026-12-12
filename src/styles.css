@@ -67,6 +67,7 @@ input, select { font: inherit; color: inherit; }
 .bar .concierge-mark .kind svg { width: 100%; height: 100%; }
 .bar .concierge-mark.ok .kind { color: var(--ok); }
 .bar .concierge-mark.problem .kind { color: var(--warn); }
+.bar .concierge-mark.blocked .kind { color: var(--bad); }
 .bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; }
 .bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar .spacer { flex: 1; }
