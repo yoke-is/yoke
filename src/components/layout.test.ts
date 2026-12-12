@@ -34,7 +34,10 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "room_view") return null;
   if (cmd === "accounts_list") return accounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
-  if (cmd === "account_signin_poll") return signinNext;
+  if (cmd === "account_signin_poll") {
+    if (signinNext instanceof Error) throw { kind: "failed", message: signinNext.message };
+    return signinNext;
+  }
   if (cmd === "account_signin_code" || cmd === "account_signin_cancel") return null;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
@@ -352,6 +355,14 @@ describe("toolbar", () => {
       signinNext = { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?x=1", code: null };
       vi.advanceTimersByTime(1000);
       await vi.waitFor(() => expect(withText(d, "Open in browser")).toBeDefined());
+      // A poll that fails once doesn't end the sign-in: the next one asks again.
+      const open = signinNext;
+      signinNext = new Error("timed out");
+      vi.advanceTimersByTime(1000);
+      await flush();
+      expect(withText(d, "Open in browser")).toBeDefined();
+      expect(d.querySelector(".signin")!.textContent).not.toContain("timed out");
+      signinNext = open;
       withText(d, "Open in browser")!.click();
       expect(call).toHaveBeenCalledWith("open_url", { url: "https://claude.com/cai/oauth/authorize?x=1" });
       withText(d, "Send code")!.click();
@@ -372,11 +383,34 @@ describe("toolbar", () => {
       // Started again, then the dialog goes away: the sign-in is stopped.
       signinNext = { state: "needs_name", provider: "claude" };
       start.click();
+      // Polling begins once the start call has answered.
+      await flush();
       vi.advanceTimersByTime(1000);
       await vi.waitFor(() => expect(byLabel(d, "Account name")).not.toBeNull());
       d.remove();
       vi.advanceTimersByTime(1000);
       expect(call).toHaveBeenCalledWith("account_signin_cancel");
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
+  });
+
+  it("leaves a newer tile's sign-in running when an older one's picker goes away", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      signinNext = { state: "starting", provider: "claude" };
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "Sign in to another Claude account…")!.click();
+      await flush();
+      withText(d, "CxCodexWorks in this project")!.click();
+      withText(d, "Sign in to another ChatGPT account…")!.click();
+      await flush();
+      vi.advanceTimersByTime(1000);
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel")).toEqual([]);
     } finally {
       vi.useRealTimers();
       signinNext = { state: "idle" };

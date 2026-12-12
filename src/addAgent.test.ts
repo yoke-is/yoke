@@ -135,6 +135,13 @@ describe("Add agent's account picker", () => {
     expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
     // Nothing known: this Mac's own login.
     expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
+    // This Mac's login known and busier: a saved account with more headroom, but never a signed-out one.
+    const known = [
+      acc("claude-default", "claude", { meter: meter([60, 2000]) }),
+      acc("out", "claude", { logged_in: false, meter: meter([1, 2000]) }),
+      acc("ok", "claude", { meter: meter([40, 2000]) }),
+    ];
+    expect(preselect(accountChoices(known, "claude", now), known, now)).toBe("ok");
     // This Mac's login unknown: stay on it rather than move to a known, busy account.
     const busy = [acc("claude-default", "claude"), acc("busy", "claude", { meter: meter([95, 2000]) })];
     expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
