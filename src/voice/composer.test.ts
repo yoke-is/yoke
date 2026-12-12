@@ -107,14 +107,15 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(live()).toBe("");
   });
 
-  it("a pause after typing counts down at least 10 s, paused while typing goes on", async () => {
+  it("a pause after typing counts down 3 s for a finished sentence, paused while typing goes on", async () => {
     const { vc, emit } = await mount();
     const text = vc.el.querySelector("textarea")!;
     text.value = "Ship the memo.";
     text.dispatchEvent(new Event("input"));
     emit({ type: "speech-end" });
     expect(vc.controller.view().countdown).toMatchObject({ paused: true });
-    expect(vc.controller.view().countdown!.remainingMs).toBeGreaterThanOrEqual(10_000);
+    // The composer runs on the real clock: 3 s, give or take a few milliseconds.
+    expect(Math.abs(vc.controller.view().countdown!.remainingMs - 3_000)).toBeLessThan(100);
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
     expect(vc.controller.view().countdown).toMatchObject({ paused: true });
   });

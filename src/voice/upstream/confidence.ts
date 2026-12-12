@@ -2,7 +2,8 @@
 // Original path: apps/desktop/src/voice/confidence.ts
 // Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-sparkle
 // at the repository root. "Sparkle" is a trademark of its owners; Yoke does not use it.
-// Modified for Yoke: comments rewritten; the thresholds are 3 s and 10 s instead of 2/4/7/30 s.
+// Modified for Yoke: comments rewritten; the thresholds are 3 s and 10 s instead of 2/4/7/30 s;
+// a draft ending in . ? or ! is `high` even when a splice comes before the mark.
 
 // How finished does this dictated sentence SOUND? The confidence tier behind Speak's countdown.
 //
@@ -63,6 +64,15 @@ const TRAILING_CONJUNCTIONS = new Set([
   "shall", "should", "may", "might", "must", "do", "does", "did", "have", "has", "had",
   // discourse markers that introduce the next clause
   "then", "also", "however", "therefore", "meanwhile", "besides",
+]);
+
+/**
+ * The narrow set that can't end a sentence even with a stop on it: unlike the lists around it,
+ * no "Turn it on.", "It works, though." or "Plan A." ends on one of these. Each is also in
+ * TRAILING_CONJUNCTIONS or TRAILING_FILLERS, so a draft ending on one waits on the 10 s rung.
+ */
+export const NEVER_ENDS_A_SENTENCE = new Set([
+  "and", "but", "or", "nor", "because", "although", "the", "an", "um", "uh", "erm",
 ]);
 
 /**
@@ -189,7 +199,13 @@ export function confidence(transcript: string): Confidence {
   const hasTerminal = TERMINAL_PUNCTUATION.test(trimmed);
   const endsWithQuestionMark = /[?？]$/.test(trimmed);
 
-  // verylow: mid-clause, even with a stop on the end ("let's deploy it, and."), or spliced.
+  // A sentence mark at the end outweighs a splice earlier in the text: the last sentence is
+  // finished. Not when a word that can't end a sentence sits right before the mark ("…, and.",
+  // "… um."): transcribers put stops at pauses, and that tail is still unfinished. An ellipsis is
+  // a trail-off, not a mark.
+  if (hasTerminal && !MID_CLAUSE_PUNCTUATION.test(trimmed) && !NEVER_ENDS_A_SENTENCE.has(last)) return "high";
+
+  // verylow: mid-clause (even with a stop on the end, "let's deploy it, and.") or spliced.
   if (endsMidClause(trimmed)) return "verylow";
 
   // An unclosed question: it opened like one and never got its mark.

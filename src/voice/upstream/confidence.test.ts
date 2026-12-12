@@ -14,6 +14,7 @@ import {
   endsMidThought,
   endsMidClause,
   hasInteriorSplice,
+  NEVER_ENDS_A_SENTENCE,
 } from "./confidence";
 
 /**
@@ -51,9 +52,9 @@ const CASES: Array<{ signal: string; transcript: string; tier: Confidence }> = [
   { signal: "unclosed question, short", transcript: "what happened", tier: "verylow" },
   // Interior splice: two utterances joined. The tail ends on a full stop, so without the splice
   // check these would score `high`.
-  { signal: "interior splice — long two-utterance join", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "verylow" },
-  { signal: "interior splice — capitalised 'But', no stop before it", transcript: "compress the file to less information not more But looking at the logs.", tier: "verylow" },
-  { signal: "interior splice — capitalised 'So' seam", transcript: "the build is finally green So can you confirm the release is ready.", tier: "verylow" },
+  { signal: "closing mark beats an interior splice — long two-utterance join", transcript: "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.", tier: "high" },
+  { signal: "closing mark beats an interior splice — capitalised 'But', no stop before it", transcript: "compress the file to less information not more But looking at the logs.", tier: "high" },
+  { signal: "closing mark beats an interior splice — capitalised 'So' seam", transcript: "the build is finally green So can you confirm the release is ready.", tier: "high" },
   { signal: "nothing said yet", transcript: "", tier: "verylow" },
   { signal: "whitespace only", transcript: "   \n  ", tier: "verylow" },
 ];
@@ -72,6 +73,29 @@ describe("confidence — precedence between signals", () => {
     // finished thought. Sending here truncates the user mid-sentence, which is the failure the
     // whole rail exists to avoid, so the strongest keep-waiting signal has to win outright.
     expect(confidence("let's deploy it, and.")).toBe("verylow");
+  });
+
+  it("a trailing filler before the mark still waits; a splice before it does not", () => {
+    expect(confidence("ship it, um.")).toBe("low");
+    expect(confidence("ship it, um?")).toBe("low");
+    expect(confidence("the build is green So ship it.")).toBe("high");
+    expect(confidence("let's deploy it, and...")).toBe("verylow");
+  });
+
+  it("a word that can't end a sentence holds every closing mark at the 10 s rung", () => {
+    for (const word of NEVER_ENDS_A_SENTENCE) {
+      for (const mark of [".", "?", "!"]) {
+        const tier = confidence(`let's ship it, ${word}${mark}`);
+        expect(tier, `${word}${mark}`).not.toBe("high");
+        expect(thresholdMs(tier), `${word}${mark}`).toBe(10_000);
+      }
+    }
+  });
+
+  it("a finished sentence ending on a word that only sometimes dangles is finished", () => {
+    for (const text of ["Can you do that?", "Turn it on.", "Log in.", "What's it for?", "I think so.", "It works well.", "Is this right?", "Okay.", "Not ready yet.", "It works, though.", "What if?", "Plan A.", "Hmm.", "He's in the ER."]) {
+      expect(confidence(text), text).toBe("high");
+    }
   });
 
   it("a dangling conjunction beats a closed question", () => {
@@ -208,11 +232,16 @@ describe("endsMidClause — the shared 'is this cut off' predicate", () => {
     "compress the file to less information not more But looking at the logs.",
     "the build is finally green So can you confirm the release is ready.",
   ];
+  const SPLICED_THEN_FINISHED = new Set([
+    "As a part of that work, feel free to also compress it so it has less information, not more But looking at the release notes, period, just wanna confirm that this build is not ready yet.",
+    "compress the file to less information not more But looking at the logs.",
+    "the build is finally green So can you confirm the release is ready.",
+  ]);
   for (const text of CUT_OFF) {
     it(`reads as cut off: ${JSON.stringify(text)}`, () => {
       expect(endsMidClause(text)).toBe(true);
-      // …and the countdown prices it as such.
-      expect(confidence(text)).toBe("verylow");
+      // …and the countdown prices it as such, unless a splice is all that's wrong before a closing mark.
+      expect(confidence(text)).toBe(SPLICED_THEN_FINISHED.has(text) ? "high" : "verylow");
     });
   }
 
