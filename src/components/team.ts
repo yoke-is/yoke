@@ -14,14 +14,26 @@ let asking: string | null = null;
 let working: string | null = null;
 let problem: { id: string; message: string } | null = null;
 
+/** The projects' kitchens as last checked: when they change, every offer is checked again. */
+let checkedFor = "";
+const RETRY_MS = 30_000;
+
 async function checkOffer(id: string) {
   asked.add(id);
   try {
     offers.set(id, await call<boolean>("team_offer", { id }));
   } catch {
     offers.delete(id);
+    setTimeout(() => asked.delete(id), RETRY_MS);
   }
   render();
+}
+
+function recheckWhenProjectsChange() {
+  const key = state.projects.map((p) => `${p.id}=${p.kitchen.host}/${p.kitchen.name}`).join(",");
+  if (key === checkedFor) return;
+  checkedFor = key;
+  asked.clear();
 }
 
 /** Show the latest undoable action on `id` (after Yoke added it, say). */
@@ -84,7 +96,11 @@ export function teamLine(p: Project): HTMLElement | null {
       err,
     );
   }
-  if (!asked.has(p.id)) void checkOffer(p.id);
+  recheckWhenProjectsChange();
+  if (!asked.has(p.id)) {
+    asked.add(p.id);
+    queueMicrotask(() => void checkOffer(p.id));
+  }
   if (!offers.get(p.id)) return null;
   if (working === p.id) return h("div", { class: "team-line" }, h("p", {}, `Starting ${p.name}'s own Concierge…`));
   if (asking === p.id) {

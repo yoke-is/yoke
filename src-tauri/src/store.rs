@@ -377,6 +377,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Hand an undo back: action `id` can be undone again.
+    pub fn reopen(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        a.undone = false;
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
     pub fn get_project(&self, id: &str) -> io::Result<Project> {
         self.load_projects()?
             .unwrap_or_default()
@@ -461,6 +473,41 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_action_log_keeps_actions_and_undoes_each_once() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("s"));
+        assert!(store.actions().unwrap().is_empty());
+        let a = ProjectAction {
+            id: "A1".into(),
+            at: 1,
+            project: "P".into(),
+            kind: ActionKind::OwnTeam,
+            summary: "moved".into(),
+            before: Some(KitchenRef {
+                host: LOCAL.into(),
+                name: "old".into(),
+            }),
+            after: KitchenRef {
+                host: LOCAL.into(),
+                name: "new".into(),
+            },
+            undone: false,
+        };
+        store.log_action(&a).unwrap();
+        // Another store on the same folder reads it back: it's on disk.
+        let again = Store::new(d.path().join("s"));
+        assert_eq!(again.actions().unwrap(), std::slice::from_ref(&a));
+        assert!(again.mark_undone("A1").unwrap().undone);
+        assert!(again.mark_undone("A1").is_err(), "a second undo is refused");
+        again.reopen("A1").unwrap();
+        assert!(!store.actions().unwrap()[0].undone);
+        assert_eq!(
+            store.mark_undone("nope").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn a_dev_build_keeps_its_data_apart_from_the_released_app() {

@@ -64,6 +64,15 @@ pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
             p.name
         )));
     }
+    if let Some(o) = projects
+        .iter()
+        .find(|o| o.id != p.id && o.kitchen.host == LOCAL && o.kitchen.name == k.name)
+    {
+        return Err(BridgeError::Invalid(format!(
+            "The Concierge in {}'s folder already answers for {}.",
+            p.name, o.name
+        )));
+    }
     let after = KitchenRef {
         host: LOCAL.into(),
         name: k.name.clone(),
@@ -79,14 +88,23 @@ pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         beads.words(),
         sharer(&p, &projects)
     );
+    // Logged, or not done: a move with no Undo is put back.
     log(
         b,
         &p.id,
         ActionKind::OwnTeam,
         summary,
-        Some(p.kitchen),
+        Some(p.kitchen.clone()),
         after,
     )
+    .inspect_err(|_| {
+        if let Err(e) = b
+            .store()
+            .modify_project(id, |x| x.kitchen = p.kitchen.clone())
+        {
+            eprintln!("yoke: putting {} back after a failed log: {e}", p.name);
+        }
+    })
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -101,6 +119,21 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
     if a.undone {
         return Err(BridgeError::Invalid("that was already undone".into()));
     }
+    // Claimed first, so a second Undo is refused; handed back if this one doesn't apply.
+    let claimed = b
+        .store()
+        .mark_undone(&a.id)
+        .map_err(|_| BridgeError::Invalid("that was already undone".into()))?;
+    let applied = apply_undo(b, &a);
+    if applied.is_err() {
+        if let Err(e) = b.store().reopen(&a.id) {
+            eprintln!("yoke: reopening undo {}: {e}", a.id);
+        }
+    }
+    applied.map(|()| claimed)
+}
+
+fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     let now = b.store().get_project(&a.project).ok();
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
@@ -118,7 +151,7 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
-    Ok(b.store().mark_undone(&a.id)?)
+    Ok(())
 }
 
 /// The latest action on project `id` that can still be undone, if any.
@@ -286,6 +319,64 @@ mod tests {
                 .kitchen
                 .name,
             "later"
+        );
+    }
+
+    #[test]
+    fn a_move_that_cant_be_logged_is_put_back() {
+        let rig = rig_with(&[
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("drodio", LOCAL, "yoke", "/work/chef"),
+        ]);
+        // A folder where the log file should be: the write fails.
+        std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
+        assert!(give_own_team(&rig.bridge, "drodio").is_err());
+        assert_eq!(
+            rig.bridge
+                .store()
+                .get_project("drodio")
+                .unwrap()
+                .kitchen
+                .name,
+            "yoke"
+        );
+    }
+
+    #[test]
+    fn a_kitchen_another_project_has_is_not_shared_again() {
+        let rig = rig_with(&[
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("drodio", LOCAL, "yoke", "/work/chef"),
+            proj("chef", LOCAL, "chef", "/elsewhere"),
+        ]);
+        let e = give_own_team(&rig.bridge, "drodio").unwrap_err();
+        assert!(e.to_string().contains("already answers for CHEF"), "{e}");
+        assert_eq!(
+            rig.bridge
+                .store()
+                .get_project("drodio")
+                .unwrap()
+                .kitchen
+                .name,
+            "yoke"
+        );
+    }
+
+    #[test]
+    fn an_undo_that_cant_apply_stays_undoable() {
+        let rig = rig_with(&[
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("drodio", LOCAL, "yoke", "/work/chef"),
+        ]);
+        let a = give_own_team(&rig.bridge, "drodio").unwrap();
+        rig.bridge
+            .store()
+            .modify_project("drodio", |p| p.kitchen.name = "later".into())
+            .unwrap();
+        assert!(undo(&rig.bridge, &a.id).is_err());
+        assert_eq!(
+            last_undoable(&rig.bridge, "drodio").unwrap().unwrap().id,
+            a.id
         );
     }
 
