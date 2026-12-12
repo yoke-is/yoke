@@ -7,13 +7,15 @@
 // It reads the commits since the last release tag (TAG, default the newest v* tag). A commit
 // is user-visible unless the changelog's own rule calls it a chore (choreReason). With any
 // user-visible commit, three things must have happened since that tag:
-//   docs       a yoke-is/yoke-site commit touching a docs page (public/docs/; the index's nav
-//              alone doesn't count)
+//   docs       a yoke-is/yoke-site commit touching a docs page (public/docs/). A site-wide nav
+//              edit touches every page and counts too; the report lists each commit so the
+//              person cutting the release can tell
 //   features   a yoke-site commit touching the Features page (public/features*), checked only
 //              once the page exists on yoke-site's main
 //   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
-// --waive KEY=REASON, whose reason goes into the report. Changelog gaps only warn while
+// --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
+// user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too. Changelog gaps only warn while
 // changelog-sync's latest finished run on main is not a success, since entries can't arrive
 // then; once it is green they block like the others. A check that can't run (no network, gh
 // not signed in) blocks: an unknown is not a pass. The report goes to stdout and to FILE.
@@ -28,6 +30,13 @@ const APP_REPO = "yoke-is/yoke";
 const CHANGELOG_URL = "https://yoke.is/changelog";
 export const DOCS_PATHS = ["public/docs"];
 export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
+
+// The changelog page as fetched, checked to still have entries with ids, so a markup change on
+// yoke.is fails as that, rather than as every commit missing.
+export function checkChangelogPage(html) {
+  if (!/<li class="cl-entry" id="[0-9a-f]{7}/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (li.cl-entry with a sha id)");
+  return html;
+}
 
 // Commits in RANGE (oldest last), with the files each touched.
 export function readRange(git, range) {
@@ -70,7 +79,7 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
   lines.push(`User-visible commits (${visible.length}):`, ...(visible.length ? visible.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`) : ["  none"]), "");
   lines.push(`Docs changes on ${SITE_REPO} (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
   if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
-  else lines.push("Features page: not on yoke-site yet, not checked", "");
+  else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   lines.push(gaps.length ? "Gaps:" : "Gaps: none");
   for (const g of gaps) {
@@ -128,13 +137,13 @@ async function main(argv) {
   const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
   const commits = readRange(git, `${since}..HEAD`);
   const featuresExists = featuresOnSite();
-  const res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" } });
+  const res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
   const result = evaluate({
     since, commits, waivers, featuresExists,
     docsCommits: siteCommits(sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
-    changelogHtml: await res.text(),
+    changelogHtml: checkChangelogPage(await res.text()),
     changelogStrict: changelogSyncGreen(),
   });
   console.log(result.report);

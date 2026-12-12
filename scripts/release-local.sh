@@ -84,8 +84,9 @@ rm -rf "$bundle/macos" "$bundle/dmg" "$bundle/updater"
 if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
+  rm -f "$bundle/release-gate.log"
   node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
-    || die "the release gate stopped this release (report above and in $bundle/release-gate.log)"
+    || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
 echo "==> Building and signing (team $team)…"
