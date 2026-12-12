@@ -68,6 +68,7 @@ describe("evaluate", () => {
     expect([r.blocked, r.gaps]).toEqual([false, []]);
     expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none\n\nNothing for the docs, the Features page or the changelog to catch up with\./);
     expect(r.report).not.toMatch(/NOT CHECKED|WARNING ONLY/);
+    expect(evaluate({ since: "v0.1.6", commits: [chore], waivers: parseWaivers(["docs=typo"]) }).report).toMatch(/unused waiver docs/);
   });
 });
 

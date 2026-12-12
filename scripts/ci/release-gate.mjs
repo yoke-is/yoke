@@ -67,17 +67,16 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
   const visible = commits.filter((c) => !choreReason(c));
   if (!visible.length) {
     const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
-      "Nothing for the docs, the Features page or the changelog to catch up with.", "", "Release gate passed."].join("\n");
+      "Nothing for the docs, the Features page or the changelog to catch up with.",
+      ...[...waivers.keys()].map((k) => `  (unused waiver ${k}: no such gap)`), "", "Release gate passed."].join("\n");
     return { gaps: [], blocked: false, report };
   }
   const gaps = [];
-  if (visible.length) {
-    if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
-    if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
-    for (const c of visible) {
-      const short = c.sha.slice(0, 7);
-      if (!changelogHtml.includes(entryId(short))) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
-    }
+  if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
+  if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
+  for (const c of visible) {
+    const short = c.sha.slice(0, 7);
+    if (!changelogHtml.includes(entryId(short))) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
   }
   for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
   const unused = [...waivers.keys()].filter((k) => !gaps.some((g) => g.key === k));
