@@ -188,17 +188,19 @@ describe("toolbar", () => {
     expect([...chatView(p as never).querySelectorAll(".facts dt")].map((x) => x.textContent)).not.toContain("Room");
   });
 
-  const openAddAgent = async () => {
+  /** Add agent, with Advanced's chat picker open unless `chats` is false. */
+  const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
     withText(bar, "Add agent")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    if (chats) d.querySelector<HTMLElement>(".type-tile.plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
 
   it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
-    const { d } = await openAddAgent();
+    const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
       ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
@@ -209,16 +211,24 @@ describe("toolbar", () => {
     expect(advanced.open).toBe(false);
     expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
     expect(advanced.textContent).toContain("Connect an existing chat");
-    expect(advanced.querySelector(".bots")).not.toBeNull();
+    expect(advanced.querySelector(".bots")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("list_plow_chats");
     tiles[2].click();
     expect(advanced.open).toBe(true);
+    expect(advanced.querySelector(".bots")).not.toBeNull();
+    expect(call).toHaveBeenCalledWith("list_plow_chats");
     expect(d.querySelector("form.hire")).toBeNull();
   });
 
   it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "codex-1", role: "eng", state: "idle", active: null }] }]]);
-    const { d } = await openAddAgent();
+    const { d } = await openAddAgent(false);
     document.body.append(d);
+    withText(d, "CxCodexWorks in this project")!.click();
+    (byLabel(d, "Working folder") as HTMLInputElement).value = "/typed";
+    withText(d, "CxCodexWorks in this project")!.click();
+    expect((byLabel(d, "Working folder") as HTMLInputElement).value).toBe("/typed");
+    withText(d, "ClClaudeWorks in this project")!.click();
     withText(d, "CxCodexWorks in this project")!.click();
     const name = byLabel(d, "Name") as HTMLInputElement;
     const folder = byLabel(d, "Working folder") as HTMLInputElement;
