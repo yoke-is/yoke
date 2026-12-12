@@ -1017,6 +1017,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cancel_goes_to_the_room_as_it_is() {
+        let e = Event::Cancelled {
+            id: "01M".into(),
+            at: 5,
+        };
+        assert_eq!(fit_event(e.clone()), Some(e));
+    }
+
+    #[test]
     fn a_busy_agent_that_is_still_busy_sends_no_new_agents_frame() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());

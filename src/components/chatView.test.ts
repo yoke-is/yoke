@@ -34,7 +34,11 @@ describe("cancelling a message still being worked on", () => {
     const trash = view.querySelector<HTMLButtonElement>(".working .dots-cancel .cancel")!;
     expect(trash.getAttribute("aria-label")).toBe("Cancel this message");
     trash.click();
+    // A second click while the first is in flight sends nothing more.
+    trash.click();
+    expect(chatView(p as never).querySelector<HTMLButtonElement>(".working .cancel")!.disabled).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
+    expect((app.call.mock.calls as unknown[][]).filter((c) => c[0] === "chat_cancel")).toHaveLength(1);
     expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: "m1" });
     const after = chatView(p as never);
     expect(after.querySelector(".working .dots")).toBeNull();

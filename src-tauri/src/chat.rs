@@ -151,6 +151,8 @@ pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
     polling: Mutex<HashSet<String>>,
+    /// Held through a cancel, so two at once can't both tell the Concierge.
+    cancelling: Mutex<()>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
 }
@@ -161,6 +163,7 @@ impl Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
             polling: Mutex::new(HashSet::new()),
+            cancelling: Mutex::new(()),
             outbox_errors: Mutex::new(HashMap::new()),
         }
     }
@@ -319,31 +322,47 @@ impl Threads {
         Ok(e)
     }
 
-    /// Cancel message `message` in the thread: tell its Concierge to stop and not
-    /// answer, then record that, so it is no longer polled. Returns the whole thread.
-    /// An answered, cancelled or day-old message can't be cancelled.
+    /// Cancel the host's message `message` in the thread: tell its Concierge to stop
+    /// and not answer, then record that, so it is no longer polled (a reply written
+    /// after that is left on the sous's machine, unread). Returns the whole thread.
     pub fn cancel(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
+        let _c = self.cancelling.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
-        let Some((to, text)) = events.iter().find_map(|e| match e {
-            Event::Sent { id, to, text, .. } if id == message => Some((to.clone(), text.clone())),
+        let Some((to, text, at, role)) = events.iter().find_map(|e| match e {
+            Event::Sent {
+                id,
+                to,
+                text,
+                at,
+                author,
+                ..
+            } if id == message => Some((to.clone(), text.clone(), *at, author.role)),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
         };
+        if role != Role::Host {
+            return Err(BridgeError::Invalid(
+                "only the host's own messages can be cancelled".into(),
+            ));
+        }
         if !open_messages(&events, now_ms())
             .iter()
             .any(|(id, _)| id == message)
         {
-            return Err(BridgeError::Invalid(
-                "that message is already answered or cancelled".into(),
-            ));
+            let why = if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+                "that message is more than a day old"
+            } else {
+                "that message is already answered or cancelled"
+            };
+            return Err(BridgeError::Invalid(why.into()));
         }
         bridge.cancel_to_sous(&bridge.store().get_project(&to)?, message, &text)?;
         let e = Event::Cancelled {
@@ -902,6 +921,46 @@ mod tests {
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn only_the_hosts_open_messages_can_be_cancelled() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let msg = |id: &str, at: u64, role: Role| Event::Sent {
+            id: id.into(),
+            at,
+            text: "hi".into(),
+            to: p.id.clone(),
+            label: "AD".into(),
+            context: None,
+            author: Author {
+                role,
+                ..Author::default()
+            },
+        };
+        let now = now_ms();
+        t.append(
+            &p.id,
+            &[
+                msg("01GUEST", now, Role::Guest),
+                msg("01OLD", now - POLL_FOR_MS, Role::Host),
+            ],
+        )
+        .unwrap();
+        let err = |id: &str| t.cancel(&rig.bridge, &p.id, id).unwrap_err().to_string();
+        assert!(
+            err("01GUEST").contains("only the host's"),
+            "{}",
+            err("01GUEST")
+        );
+        assert!(
+            err("01OLD").contains("more than a day old"),
+            "{}",
+            err("01OLD")
+        );
+        assert!(rig.calls().is_empty());
     }
 
     #[test]

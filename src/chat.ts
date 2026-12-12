@@ -198,13 +198,23 @@ export function tellConcierge(p: Project, text: string): Promise<boolean> {
   return sendTo(p, p.id, text);
 }
 
+const cancelling = new Set<string>();
+
+/** Whether message `id` is being cancelled right now. */
+export const isCancelling = (id: string) => cancelling.has(id);
+
 /** Cancel the human's unanswered message `t`: its Concierge is told to drop it. */
 export async function cancelMessage(p: Project, t: Turn) {
+  if (cancelling.has(t.id)) return;
+  cancelling.add(t.id);
+  render();
   chat.sendError.delete(p.id);
   try {
     replaceThread(p.id, await call<ChatEvent[]>("chat_cancel", { id: p.id, message: t.id }));
   } catch (e) {
     chat.sendError.set(p.id, `couldn't cancel: ${(e as UiError).message}`);
+  } finally {
+    cancelling.delete(t.id);
   }
   render();
 }

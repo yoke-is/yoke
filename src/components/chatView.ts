@@ -1,7 +1,7 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
 import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
-import { askAgain, cancelMessage, chat, inWindow, projectCooks, threadTurns } from "../chat";
+import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -168,6 +168,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const err = chat.pollError.get(t.id);
   // Only the host's own messages: the host's kitchen is the one told to drop it.
   const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
