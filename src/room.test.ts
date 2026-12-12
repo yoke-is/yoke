@@ -26,4 +26,24 @@ describe("room controls and the relay", () => {
     expect(app.render).toHaveBeenCalledTimes(1);
     expect(app.call).toHaveBeenCalledWith("relay_up");
   });
+
+  it("while the relay doesn't answer, asks again soon, backing off up to the hourly check", async () => {
+    vi.useFakeTimers();
+    app.state.relayUp = false;
+    app.call.mockReset();
+    app.call.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValue(true);
+    watchRelay(10_000, 1000);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(app.call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(app.call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([app.state.relayUp, app.call.mock.calls.length]).toEqual([true, 3]);
+    // Up: back to the slow check.
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(app.call).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(app.call).toHaveBeenCalledTimes(4);
+  });
 });

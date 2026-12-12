@@ -80,14 +80,20 @@ async function invite(p: Project) {
   });
 }
 
-/** Check the relay at launch and hourly, and redraw when that changes what shows. */
-export function watchRelay(every = 60 * 60 * 1000) {
+/** Check the relay at launch and hourly, and redraw when that changes what shows. While it
+ *  doesn't answer, check again after `retry`, doubling each time up to the hourly check. */
+export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
+  let wait = Math.min(retry, every);
   const check = async () => {
     const up = await call<boolean>("relay_up").catch(() => false);
-    if (up !== state.relayUp) (state.relayUp = up), render();
+    if (up !== state.relayUp) {
+      state.relayUp = up;
+      render();
+    }
+    setTimeout(check, up ? every : wait);
+    wait = up ? Math.min(retry, every) : Math.min(wait * 2, every);
   };
   void check();
-  setInterval(check, every);
 }
 
 /** A project's room: invite, members, Hold and held messages. */
