@@ -252,6 +252,39 @@ fn tap_installed(dir: &Path) -> bool {
     .unwrap_or(false)
 }
 
+/// The tap as Yoke first installed it: `$$` inside the quotes, so every run shared one
+/// temp file named `.yoke-usage.$$.tmp`.
+fn first_tap_command(dir: &Path) -> String {
+    let q = |p: PathBuf| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+    let (out, tmp) = (q(dir.join(USAGE)), q(dir.join(".yoke-usage.$$.tmp")));
+    format!("t={tmp}; cat > \"$t\"; if grep -q '\"rate_limits\"' \"$t\"; then mv -f \"$t\" {out}; else rm -f \"$t\"; fi")
+}
+
+/// Replace exactly that first tap with the current one, once. Any other status line, and a
+/// `settings.json` that is a symlink, are left alone. `dir` comes from the same account record
+/// the first tap was written from, so its spelling matches. Best effort.
+fn refresh_tap(dir: &Path) {
+    let path = dir.join("settings.json");
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return;
+    }
+    let Ok(Some(mut s)) = read_json::<Value>(&path) else {
+        return;
+    };
+    if s["statusLine"]["command"].as_str() == Some(first_tap_command(dir).as_str()) {
+        s["statusLine"]["command"] = Value::from(tap_command(dir));
+        if let Err(e) = write_json(&path, &s) {
+            eprintln!(
+                "yoke: can't update the usage tap in {}: {e}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Install the tap as the account's status line; refuses to replace someone's own status line.
 pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
     let a = load(store)?
@@ -286,6 +319,7 @@ pub fn list(store: &Store) -> io::Result<Vec<AccountView>> {
         let dir = cli_dir(acc);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
             let e = claude_email(acc);
+            refresh_tap(&dir);
             (
                 e.clone(),
                 e.is_some(),
@@ -582,6 +616,74 @@ mod tests {
             meter_on(&s, &acc.id).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
+    }
+
+    #[test]
+    fn an_outdated_tap_is_rewritten_and_someone_elses_status_line_is_not() {
+        let (_d, s) = store();
+        let (acc, _) = add(&s, "claude", "Work").unwrap();
+        let dir = Path::new(&acc.dir);
+        let settings = dir.join("settings.json");
+        let command = || -> Value {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+                ["statusLine"]["command"]
+                .clone()
+        };
+        let old = first_tap_command(dir);
+        assert!(
+            old.contains(".yoke-usage.$$.tmp'"),
+            "the shared temp file this replaces"
+        );
+        std::fs::write(
+            &settings,
+            serde_json::json!({"statusLine": {"type": "command", "command": old}, "theme": "dark"})
+                .to_string(),
+        )
+        .unwrap();
+        list(&s).unwrap();
+        assert_eq!(command(), Value::from(tap_command(dir)));
+        let kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(kept["theme"], "dark", "other settings are kept");
+        let current = std::fs::read(&settings).unwrap();
+        list(&s).unwrap();
+        assert_eq!(
+            std::fs::read(&settings).unwrap(),
+            current,
+            "a current tap is left as is"
+        );
+
+        let custom = format!("my-wrapper {}", dir.join(USAGE).display());
+        let theirs = serde_json::json!({"statusLine": {"command": custom}});
+        std::fs::write(&settings, theirs.to_string()).unwrap();
+        list(&s).unwrap();
+        assert_eq!(
+            command(),
+            Value::from(custom),
+            "a status line that reads the file is kept"
+        );
+
+        let real = dir.join("dotfiles-settings.json");
+        let first = serde_json::json!({"statusLine": {"command": first_tap_command(dir)}});
+        std::fs::write(&real, first.to_string()).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(&real, &settings).unwrap();
+        list(&s).unwrap();
+        assert!(settings
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), first.to_string());
+        std::fs::remove_file(&settings).unwrap();
+
+        std::fs::write(
+            &settings,
+            r#"{"statusLine":{"type":"command","command":"mine"}}"#,
+        )
+        .unwrap();
+        list(&s).unwrap();
+        assert_eq!(command(), Value::from("mine"));
     }
 
     #[test]
