@@ -46,6 +46,8 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
 ];
+/** Priorities changed from a card's pill, over whatever the beads say. */
+const priorities = new Map<string, number>();
 const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
@@ -228,7 +230,13 @@ mockIPC(async (cmd, args) => {
       return { events: due(a.id), errors: [] };
     case "beads_list":
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
-      return (await beads()).map((b) => bead(b as Record<string, unknown>));
+      return (await beads()).map((b) => {
+        const x = b as Record<string, unknown>;
+        return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
+      });
+    case "bead_set_priority":
+      priorities.set(a.bead, Number(a.priority));
+      return null;
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;

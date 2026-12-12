@@ -90,6 +90,14 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_a_priority_and_size_on_each_bead() {
+        let t = render("01J", &host("Pat"), "x");
+        assert!(t.contains("bd create -p N -l size:M"));
+        assert!(t.contains("P0 = stop everything and tell the user now; P1 = next, at most ~25% of work;"));
+        assert!(t.contains("size:XS up to 1h"));
+    }
+
+    #[test]
     fn asks_for_the_room_conversation_marker() {
         // The app reads replies that begin with exactly this (src/thread.ts ROOM_MARKER).
         assert!(render("01J", "P", &host("Pat"), "x").contains("start your reply with <!-- yoke:room-conversation -->"));

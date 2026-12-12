@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, toggleFilter, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, priorityLabel, sizeOf, toggleFilter, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -112,16 +112,32 @@ describe("buildBoard", () => {
     expect(buildBoard(beads, "e-2").epics.map((e) => e.epic.id)).toEqual(["e-1", "e-2"]);
   });
 
-  it("orders by priority, then most recently updated", () => {
+  it("orders by priority, then oldest first", () => {
     const m = buildBoard(
       [
-        bead("a", { priority: 3, updated_at: "2026-12-11T09:00:00Z" }),
-        bead("b", { priority: 1, updated_at: "2026-12-11T01:00:00Z" }),
-        bead("c", { priority: 3, updated_at: "2026-12-11T10:00:00Z" }),
+        bead("a", { priority: 3, created_at: "2026-12-11T10:00:00Z", updated_at: "2026-12-01T00:00:00Z" }),
+        bead("b", { priority: 1, created_at: "2026-12-11T11:00:00Z" }),
+        bead("c", { priority: 3, created_at: "2026-12-11T09:00:00Z", updated_at: "2026-12-12T00:00:00Z" }),
+        bead("d", { priority: 3, created_at: null }),
+        bead("e", { priority: null, created_at: "2026-12-01T00:00:00Z" }),
       ],
       null,
     );
-    expect(m.columns.backlog.map((b) => b.id)).toEqual(["b", "c", "a"]);
+    expect(m.columns.backlog.map((b) => b.id)).toEqual(["b", "c", "a", "d", "e"]);
+  });
+});
+
+describe("priority and size", () => {
+  it("names each priority", () => {
+    expect([0, 1, 2, 3, 4].map(priorityLabel)).toEqual(["P0 Urgent", "P1 High", "P2 Medium", "P3 Low", "P4 Someday"]);
+    expect([null, 5, -1].map(priorityLabel)).toEqual([null, null, null]);
+  });
+
+  it("reads the size from a size: label as its short code, and nothing without one", () => {
+    expect(sizeOf(bead("a", { labels: ["ui", "size:M"] }))).toEqual({ code: "M", meaning: "up to a week" });
+    expect(sizeOf(bead("a", { labels: ["size:xl"] }))?.code).toBe("XL");
+    expect(sizeOf(bead("a", { labels: ["size:huge", "sized"] }))).toBeNull();
+    expect(sizeOf(bead("a"))).toBeNull();
   });
 });
 

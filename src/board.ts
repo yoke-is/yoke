@@ -4,12 +4,15 @@ import "./board.css";
 import { Layers } from "lucide";
 import {
   COLUMNS,
+  PRIORITIES,
   STATUS_COLOR,
   blockedWhy,
   buildBoard,
   columnOf,
   isNoBeads,
+  priorityLabel,
   sameBeads,
+  sizeOf,
   toggleFilter,
   type Bead,
   type BeadDetail,
@@ -60,6 +63,10 @@ class Board {
   private generation = 0;
   /** Focus the drawer's close button only when a bead is first opened. */
   private focusDrawer = false;
+  /** The open priority menu: whose, and where in the board it sits. */
+  private menu: { id: string; top: number; left: number } | null = null;
+  /** A one-line note over the board, e.g. a priority change that failed. */
+  private flash: string | null = null;
 
   constructor(
     readonly project: Project,
@@ -67,6 +74,12 @@ class Board {
     /** A guest's room: tasks come from the host's snapshot, which has no folder or comments. */
     private readonly room = false,
   ) {
+    this.el.addEventListener("click", (ev) => {
+      if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
+    });
+    this.el.addEventListener("keydown", (ev) => {
+      if (this.menu && ev.key === "Escape") this.closeMenu();
+    });
     this.render();
   }
 
@@ -156,6 +169,7 @@ class Board {
     const model = buildBoard(this.beads, this.filter);
     this.filter = model.filter;
     const nodes: Node[] = [];
+    if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
     nodes.push(
       h(
@@ -189,6 +203,7 @@ class Board {
     if (this.beads.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
+    if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     return nodes;
   }
@@ -230,6 +245,7 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
+    const size = sizeOf(b);
     const el = h(
       "button",
       {
@@ -246,11 +262,78 @@ class Board {
         "div",
         { class: "s" },
         h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
+        this.pill(b),
         b.assignee ? h("span", {}, b.assignee) : null,
+        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
     return el;
+  }
+
+  /** The priority pill; on the host's board it opens the menu that changes it. */
+  private pill(b: Bead): HTMLElement {
+    const color = PRIORITIES.find((x) => x.p === b.priority)?.color;
+    const pill = h(
+      "span",
+      { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" },
+      priorityLabel(b.priority) ?? "No priority",
+    );
+    if (this.room) return pill;
+    pill.setAttribute("role", "button");
+    pill.setAttribute("tabindex", "0");
+    pill.setAttribute("aria-haspopup", "menu");
+    pill.title = "Change priority";
+    const open = (ev: Event) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const r = pill.getBoundingClientRect();
+      const box = this.el.getBoundingClientRect();
+      this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
+      this.render();
+      this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
+    };
+    pill.addEventListener("click", open);
+    pill.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") open(ev);
+    });
+    return pill;
+  }
+
+  private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
+    const current = this.beads?.find((b) => b.id === at.id)?.priority ?? null;
+    return h(
+      "div",
+      { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
+      ...PRIORITIES.map(({ p, color }) => {
+        const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current), style: color ? `--pc: ${color}` : "" }, priorityLabel(p)!);
+        item.addEventListener("click", () => this.setPriority(at.id, p));
+        return item;
+      }),
+    );
+  }
+
+  private closeMenu() {
+    this.menu = null;
+    this.render();
+  }
+
+  /** Shown at once; put back, with a note, if bd refuses. The next poll confirms it. */
+  private async setPriority(id: string, priority: number) {
+    this.menu = null;
+    const before = this.beads?.find((b) => b.id === id)?.priority ?? null;
+    const set = (p: number | null) => (this.beads = this.beads?.map((b) => (b.id === id ? { ...b, priority: p } : b)));
+    if (before === priority) return this.render();
+    set(priority);
+    this.flash = null;
+    this.render();
+    try {
+      await this.call("bead_set_priority", { id: this.project.id, bead: id, priority });
+    } catch (e) {
+      set(before);
+      this.flash = `Couldn't change ${id}'s priority: ${asUiError(e).message}`;
+      this.render();
+    }
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
@@ -272,6 +355,8 @@ class Board {
           {},
           h("dt", {}, "Status"),
           h("dd", {}, `${lane} (${b.status})`),
+          h("dt", {}, "Priority"),
+          h("dd", {}, this.pill(known)),
           h("dt", {}, "Assignee"),
           h("dd", {}, b.assignee || "nobody yet"),
           parent ? h("dt", {}, "Epic") : null,
