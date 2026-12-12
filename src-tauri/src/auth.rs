@@ -11,16 +11,20 @@ use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
+/// How long a browser tab can sit before sign-in gives up on it.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     NotConfigured(String),
     SignedOut,
     Refused(String),
+    Cancelled,
     Failed(String),
 }
 
@@ -30,6 +34,7 @@ impl std::fmt::Display for AuthError {
             AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
             AuthError::SignedOut => write!(f, "signed out; sign in again"),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
+            AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
         }
     }
@@ -209,13 +214,14 @@ impl Auth {
         }
     }
 
-    /// Browser sign-in: `open` shows the authorize URL; gives up after `wait`.
+    /// Browser sign-in: `open` shows the authorize URL; gives up after `wait`, or once `cancel` is set.
     pub fn sign_in(
         &mut self,
         open: impl FnOnce(&str) -> Result<(), String>,
         wait: Duration,
+        cancel: &AtomicBool,
     ) -> Result<Person, AuthError> {
-        let grant = authorize(&self.cfg, open, wait)?;
+        let grant = authorize(&self.cfg, open, wait, cancel)?;
         self.exchange(grant)
     }
 
@@ -426,6 +432,7 @@ fn authorize(
     cfg: &Config,
     open: impl FnOnce(&str) -> Result<(), String>,
     wait: Duration,
+    cancel: &AtomicBool,
 ) -> Result<(String, String, String), AuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
@@ -440,16 +447,26 @@ fn authorize(
         cfg.issuer, enc(&cfg.client_id), enc(&redirect), enc(SCOPES), challenge(&verifier), state
     );
     open(&url).map_err(AuthError::Failed)?;
-    let code = await_callback(&listener, &state, Instant::now() + wait)?;
+    let code = await_callback(&listener, &state, Instant::now() + wait, cancel)?;
     Ok((code, verifier, redirect))
 }
 
-fn await_callback(l: &TcpListener, state: &str, deadline: Instant) -> Result<String, AuthError> {
+fn await_callback(
+    l: &TcpListener,
+    state: &str,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<String, AuthError> {
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
     loop {
         let mut stream = match l.accept() {
             Ok((s, _)) => s,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock && cancel.load(Ordering::SeqCst) =>
+            {
+                return Err(AuthError::Cancelled)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -532,14 +549,48 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
     f(guard.as_mut().expect("set above"))
 }
 
+/// The cancel flag of the sign-in waiting on a browser tab, if one is.
+static PENDING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// A new sign-in supersedes one whose tab was abandoned: the old wait ends as cancelled.
+fn take_pending() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Some(old) = PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(flag.clone())
+    {
+        old.store(true, Ordering::SeqCst);
+    }
+    flag
+}
+
+fn release_pending(flag: &Arc<AtomicBool>) {
+    let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if p.as_ref().is_some_and(|f| Arc::ptr_eq(f, flag)) {
+        *p = None;
+    }
+}
+
+/// Stop waiting for the browser; the pending `sign_in()` returns `Cancelled`.
+pub fn cancel_sign_in() {
+    if let Some(f) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Sign in through the system browser; the lock is not held while the browser is open.
 pub fn sign_in() -> Result<Person, AuthError> {
     let cfg = with(|a| Ok(a.cfg.clone()))?;
+    let flag = take_pending();
     let grant = authorize(
         &cfg,
         |u| crate::links::open(u).map_err(|e| e.to_string()),
-        Duration::from_secs(300),
-    )?;
+        SIGN_IN_WAIT,
+        &flag,
+    );
+    release_pending(&flag);
+    let grant = grant?;
     with(|a| a.exchange(grant))
 }
 
@@ -693,6 +744,7 @@ mod tests {
                     Ok(())
                 },
                 Duration::from_secs(5),
+                &AtomicBool::new(false),
             )
             .unwrap();
         assert_eq!(
@@ -738,6 +790,7 @@ mod tests {
                     Ok(())
                 },
                 Duration::from_secs(5),
+                &AtomicBool::new(false),
             )
             .unwrap_err();
         assert_eq!(err, AuthError::Refused("state mismatch".into()));
@@ -856,6 +909,79 @@ mod tests {
     fn a_dev_build_keeps_its_own_refresh_token() {
         assert_eq!(keychain_service(false), "is.yoke.app.clerk");
         assert_ne!(keychain_service(true), keychain_service(false));
+    }
+
+    fn closed(redirect: &str) -> bool {
+        TcpStream::connect(
+            redirect
+                .trim_start_matches("http://")
+                .trim_end_matches("/callback"),
+        )
+        .is_err()
+    }
+
+    #[test]
+    fn an_abandoned_tab_times_out_and_frees_the_port() {
+        let (cfg, seen) = clerk_ok();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let mut redirect = String::new();
+        let started = Instant::now();
+        let err = auth
+            .sign_in(
+                |url| {
+                    redirect = param(url, "redirect_uri");
+                    Ok(())
+                },
+                Duration::from_millis(200),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            AuthError::Failed("timed out waiting for the browser".into())
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(closed(&redirect));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(SIGN_IN_WAIT, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_and_a_new_sign_in_supersedes_the_old() {
+        let (cfg, _) = clerk_ok();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let first = take_pending();
+        let canceller = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel_sign_in();
+        });
+        let mut redirect = String::new();
+        let started = Instant::now();
+        let err = auth
+            .sign_in(
+                |url| {
+                    redirect = param(url, "redirect_uri");
+                    Ok(())
+                },
+                Duration::from_secs(60),
+                &first,
+            )
+            .unwrap_err();
+        canceller.join().unwrap();
+        assert_eq!(err, AuthError::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(closed(&redirect));
+        // Starting again cancels a wait that is still pending, and finishing clears only its own flag.
+        let (old, new) = (take_pending(), take_pending());
+        assert!(old.load(Ordering::SeqCst) && !new.load(Ordering::SeqCst));
+        release_pending(&old);
+        assert!(PENDING
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(f, &new)));
+        release_pending(&new);
+        assert!(PENDING.lock().unwrap().is_none());
     }
 
     /// Writes, reads and deletes a throwaway item in the login Keychain.

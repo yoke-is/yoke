@@ -179,6 +179,12 @@ async fn auth_sign_in() -> R<auth::Person> {
     on_auth(auth::sign_in).await
 }
 
+/// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
+#[tauri::command]
+fn auth_cancel_sign_in() {
+    auth::cancel_sign_in();
+}
+
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
@@ -917,6 +923,7 @@ pub fn run() {
             auth_person,
             auth_sign_in,
             auth_sign_out,
+            auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,
             attention::notify,
