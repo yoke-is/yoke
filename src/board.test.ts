@@ -208,10 +208,12 @@ describe("priority and size on a card", () => {
   });
 
   it("changes the priority from the pill's menu with bd, without opening the card", async () => {
-    const list = [task("a", { priority: 2 })];
+    const list = [task("a", { priority: 2 }), task("z", { priority: null })];
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : undefined));
     const el = boardView(host, call as never);
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
+    const none = el.querySelector<HTMLElement>('[data-bead-id="z"] .prio')!;
+    expect([none.textContent, none.getAttribute("aria-label"), none.title]).toEqual(["P–", "Priority: none, change", "No priority · Change priority"]);
     const chip = el.querySelector<HTMLElement>(".card .prio")!;
     expect([chip.getAttribute("role"), chip.getAttribute("aria-label"), chip.title]).toEqual(["button", "Priority P2 Medium, change", "P2 Medium · Change priority"]);
     chip.click();
