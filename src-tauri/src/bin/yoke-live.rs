@@ -4,13 +4,18 @@
 //!   yoke-live peek PROJECT COOK [--json]   the cook's screen (`kitchen peek --full`)
 //!   yoke-live brief PROJECT                active tickets and last reports, as JSON
 //!   yoke-live type PROJECT COOK TEXT       Take control: type TEXT and press Enter
+//!   yoke-live accounts                     Settings > Accounts as JSON (for dev/accounts.local.json)
 
-use yoke_lib::agents;
+use yoke_lib::{accounts, agents};
 use yoke_lib::bridge::KitchenBridge;
 use yoke_lib::store::Store;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["accounts"] {
+        let v = accounts::list(&Store::new(Store::default_dir())).unwrap_or_else(|e| fail(&e));
+        return println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    }
     let bridge = KitchenBridge::open(Store::new(Store::default_dir()));
     let projects = bridge.ensure_seeded().unwrap_or_else(|e| fail(&e));
     let project = |name: &str| projects.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| fail(&format!("no project {name}")));
