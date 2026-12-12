@@ -93,7 +93,7 @@ describe("noteBeads", () => {
   it("reports a change when only what the status light reads changes", async () => {
     const { chat, noteBeads } = await import("./chat");
     const b = (labels: string[]) => ({ id: "x-1", title: "t", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
-    noteBeads("lc", [b([])]);
+    expect(noteBeads("lc", [b([])])).toBe(true);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(true);
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
