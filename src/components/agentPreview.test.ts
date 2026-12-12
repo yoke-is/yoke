@@ -219,7 +219,7 @@ describe("an agent row's live preview", () => {
     expect(row.querySelector(".live-btn")).toBeNull();
     expect(row.querySelectorAll(".acts button")).toHaveLength(0);
     const peek = preview("app").closest<HTMLButtonElement>("button.peek")!;
-    expect(peek.getAttribute("aria-label")).toBe("Live view of app");
+    expect(peek.getAttribute("aria-label")).toBe("Live view of app: working");
     expect(peek.hidden).toBe(false);
     peek.click();
     const { liveCook, closeLive } = await import("./liveView");
@@ -230,16 +230,42 @@ describe("an agent row's live preview", () => {
     closeLive();
   });
 
-  it("hides the button while a row has neither a line nor a preview, and shows the line meanwhile", async () => {
+  it("keeps the live view one click away when there's nothing to show, and says when the screen can't be read", async () => {
     screens.app = [];
     screens.rev = [];
     await panel();
-    // Idle with nothing read: no strip under the name.
-    expect(preview("rev").closest<HTMLButtonElement>("button.peek")!.hidden).toBe(true);
-    // Working: the ticket line, clickable, until the screen has lines.
-    const peek = preview("app").closest<HTMLButtonElement>("button.peek")!;
-    expect(peek.hidden).toBe(false);
-    expect(peek.querySelector(".now")!.textContent).toBe("Working on t1");
+    const peekOf = (cook: string) => preview(cook).closest<HTMLButtonElement>("button.peek")!;
+    // Idle with nothing read yet: a quiet hint, not a hidden button.
+    expect(peekOf("rev").hidden).toBe(false);
+    expect(peekOf("rev").querySelector(".hint")!.textContent).toBe("Show the live screen");
+    expect(peekOf("rev").getAttribute("aria-label")).toBe("Live view of rev: idle");
+    // Working: the ticket line until the screen has lines.
+    expect(peekOf("app").querySelector(".now")!.textContent).toBe("Working on t1");
+    expect(peekOf("app").querySelector(".hint")).toBeNull();
+    // First lines: the hint gives way to them.
+    screens.rev = ["⏺ Reviewed it"];
+    const { pollPreviews } = await import("./agentPreview");
+    await pollPreviews();
+    await panel();
+    expect(peekOf("rev").querySelector(".hint")).toBeNull();
+    expect(preview("rev").textContent).toBe("⏺ Reviewed it");
+    // Its screen stops reading: the lines go, and the hint says why.
+    call.mockImplementation(async (cmd: string, a: { cook: string }) => {
+      if (cmd === "agent_peek" && a.cook === "rev") throw { kind: "unreachable", message: "gone" };
+      return ok(cmd, a);
+    });
+    try {
+      await pollPreviews();
+      await pollPreviews();
+      await panel();
+      expect(peekOf("rev").querySelector(".hint")!.textContent).toBe("Can't read the screen");
+      peekOf("rev").click();
+      const { liveCook, closeLive } = await import("./liveView");
+      expect(liveCook()).toEqual({ project: "p", cook: "rev" });
+      closeLive();
+    } finally {
+      call.mockImplementation(ok);
+    }
   });
 
   it("keeps nothing from a peek that ends after its agent stopped being drawn", async () => {

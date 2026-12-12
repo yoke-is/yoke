@@ -31,6 +31,11 @@ export function previewOf(project: string, cook: string): string[] {
   return shown.get(keyOf(project, cook)) ?? [];
 }
 
+/** Its screen failed to read often enough that its lines were dropped. */
+export function previewFailing(project: string, cook: string): boolean {
+  return (failures.get(keyOf(project, cook)) ?? 0) >= STALE_AFTER;
+}
+
 /** The preview under an agent's name. Drawing one starts the poll. */
 export function agentPreview(project: string, cook: string): HTMLElement {
   // Spans: the preview sits inside the row's live-view button.
