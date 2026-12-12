@@ -544,12 +544,12 @@ pub fn cancel_sign_in() {
     }
 }
 
-/// Sign in through the system browser; the lock is not held while the browser is open.
 /// Whether this build has Clerk's settings, so signing in can work at all.
 pub fn configured() -> Result<(), AuthError> {
     Config::load().map(|_| ())
 }
 
+/// Sign in through the system browser; the lock is not held while the browser is open.
 pub fn sign_in() -> Result<Person, AuthError> {
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),

@@ -78,7 +78,8 @@ export function listProblem(list: ChatList | { state: "error"; message: string }
     case "signed_out":
       return "Plow isn't signed in on this Mac: run `plow setup` in Terminal, or set Plow home in Settings to your agent's folder, then click Try again.";
     case "error":
-      return `Yoke couldn't load your Plow chats (${list.message}): click Try again, or enter a chat ID manually.`;
+      // Its message is the backend's: a backquote there isn't a command to show as code.
+      return `Yoke couldn't load your Plow chats (${list.message.replace(/`/g, "'")}): click Try again, or enter a chat ID manually.`;
   }
 }
 

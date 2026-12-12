@@ -25,8 +25,9 @@ let pending: { what: string; then: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
-/** Whether this build can sign in at all: undefined until asked. */
+/** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
+let asking: Promise<void> | null = null;
 /** The launch read of the saved session; `person` stays undefined until it settles. */
 let loading: Promise<void> | null = null;
 
@@ -49,10 +50,9 @@ export function loadPerson(): Promise<void> {
 
 /** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
 function checkAvailable() {
-  if (available !== undefined) return;
-  void call<boolean>("auth_available")
-    .then((ok) => (available = ok !== false), () => (available = true))
-    .then(render);
+  asking ??= call<boolean>("auth_available")
+    .then((ok) => void (available = ok !== false), () => void (available = true))
+    .then(() => render());
 }
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
@@ -150,4 +150,5 @@ export function resetSignIn() {
   waiting = menuOpen = false;
   error = null;
   available = undefined;
+  asking = null;
 }
