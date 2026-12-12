@@ -383,8 +383,9 @@ pub fn read(
         api.moments(&conv)
     };
     let raw = finish().inspect_err(|e| {
-        // A kept import Sparkle no longer answers for is dropped, so the next read sends the chat again.
-        if resumed && !e.contains("still reading") {
+        // A kept import Sparkle no longer has is dropped, so the next read sends the chat again;
+        // any other failure keeps it, to be waited on again.
+        if resumed && e == GONE {
             forget(dir, project);
         }
     })?;
@@ -482,8 +483,12 @@ impl Http {
 }
 
 /// A failure in words a person can act on; never the response body, which could echo the request.
+/// What `Api` reports when Sparkle no longer has a conversation (404 or 410).
+pub const GONE: &str = "Sparkle no longer has this chat's last reading.";
+
 fn why(e: ureq::Error) -> String {
     match e {
+        ureq::Error::Status(404 | 410, _) => GONE.into(),
         ureq::Error::Status(401 | 403, _) => {
             "Sparkle refused the API key. Check it in Settings.".into()
         }
@@ -764,7 +769,7 @@ mod tests {
             unreachable!("the kept import is tried first")
         }
         fn ended(&self, _: &str) -> Result<bool, String> {
-            Err("Sparkle answered 404.".into())
+            Err(GONE.into())
         }
         fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
             unreachable!()
@@ -794,6 +799,65 @@ mod tests {
         api.done.set(true);
         assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
         assert_eq!(*api.imports.borrow(), 2);
+    }
+
+    struct Offline;
+    impl Api for Offline {
+        fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
+            unreachable!("the kept import is tried first")
+        }
+        fn ended(&self, _: &str) -> Result<bool, String> {
+            Err("Couldn't reach Sparkle (Dns).".into())
+        }
+        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_kept_import_survives_a_failure_that_isnt_sparkle_losing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        api.done.set(false);
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        assert!(read(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            ON
+        )
+        .is_err());
+        assert!(read(&Offline, dir.path(), "p1", "Search", &events, "", WAIT, ON).is_err());
+        api.done.set(true);
+        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
+        assert_eq!(*api.imports.borrow(), 1, "no second import");
+    }
+
+    #[test]
+    fn an_untick_that_lands_during_the_write_still_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::cell::Cell::new(0);
+        let flips: StillOn = &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        };
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        assert!(read(
+            &fake(),
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            flips
+        )
+        .is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
     }
 
     #[test]
