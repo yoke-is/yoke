@@ -120,6 +120,22 @@ describe("Speak mode composer (yoke-07q)", () => {
   });
 });
 
+describe("room-conversation notice", () => {
+  it("shows in the listening bar, as a sentence that may wrap, until Speak is clicked", async () => {
+    const { vc } = await mount("speak");
+    vc.controller.noteRoomConversation();
+    vc.controller.noteRoomConversation();
+    await flush();
+    const bar = vc.el.querySelector<HTMLElement>(".vc-listen")!;
+    expect(bar.textContent).toContain("Switched to Push to talk: I was hearing room conversation. Click Speak to turn it back on.");
+    expect(bar.hasAttribute("data-notice")).toBe(true);
+    vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.click();
+    expect(bar.hasAttribute("data-notice")).toBe(false);
+    expect(bar.textContent).not.toContain("Switched to Push to talk");
+    vc.destroy();
+  });
+});
+
 describe("Speak paused while Yoke is in the background", () => {
   const speak = (vc: { el: HTMLElement }) => vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
 

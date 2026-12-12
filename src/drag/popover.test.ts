@@ -1,0 +1,49 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+
+const app = { call: vi.fn(async () => null), render: vi.fn(), state: { projects: [] as unknown[], role: "host" } };
+vi.mock("../app", () => app);
+vi.mock("../components/composer", () => ({
+  parkComposer: async () => {},
+  unparkComposer: async (_t: unknown, release: () => Promise<void>) => release(),
+}));
+const noted = vi.fn();
+vi.mock("../voice/composer", () => ({
+  createVoiceComposer: () => ({
+    el: document.createElement("div"),
+    focus: () => {},
+    destroy: () => {},
+    controller: { noteRoomConversation: noted, release: async () => {} },
+  }),
+}));
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+
+describe("selection popover", () => {
+  it("counts its project's room-conversation answers while open, and hides the marker", async () => {
+    const { chat } = await import("../chat");
+    const { ROOM_MARKER } = await import("../thread");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const main = vi.fn();
+    chat.onRoomConversation = main;
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] x", () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    chat.onRoomConversation?.("other");
+    chat.onRoomConversation?.("p");
+    expect(noted).toHaveBeenCalledTimes(1);
+    expect(main).not.toHaveBeenCalled();
+
+    const at = Date.now() + 1000;
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at, text: "they're talking about lunch", to: "p", label: "Concierge", context: "[Selected] x" },
+      { type: "reply", id: "m1", at: at + 1, file: "m1.md", seq: null, is_final: true, text: `${ROOM_MARKER}\nRoom talk; leaving it.` },
+    ]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pop.el.textContent).toContain("Room talk; leaving it.");
+    expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
+
+    await pop.close();
+    expect(chat.onRoomConversation).toBe(main);
+  });
+});

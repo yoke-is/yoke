@@ -129,6 +129,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const bar = barState(v);
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
+    listen.toggleAttribute("data-notice", bar.caption === v.notice);
     stateText.textContent = bar.caption;
     liveEl.textContent = v.interim;
     liveEl.hidden = !v.interim;
