@@ -11,11 +11,13 @@ export interface KitchenCard {
   sous: string | null;
   sous_blocked: boolean;
   cooks_busy: number;
+  cooks_blocked: number;
   cooks_total: number;
   unread: number;
 }
 
-/** The status colour: red when someone must act, green while working, gray otherwise. */
+/** The status colour: green while working, gray when idle, orange when Yoke can't tell,
+ *  red when kitchen holds an agent and a person may have to act. */
 export type Tone = "ok" | "idle" | "problem" | "blocked";
 
 export interface CardWords {
@@ -53,7 +55,9 @@ export function cardWords(c: KitchenCard): CardWords {
   else if (c.sous === "busy") [state, tone] = ["Concierge working", "ok"];
   else if (c.sous === "idle") [state, tone] = ["Concierge idle", "idle"];
   else [state, tone] = [`Concierge ${c.sous}`, "problem"];
-  const agents = c.cooks_total ? `${c.cooks_busy} of ${plural(c.cooks_total, "agent", "agents")} working` : "No agents";
+  if (c.cooks_blocked) tone = "blocked";
+  const held = c.cooks_blocked ? `, ${c.cooks_blocked} blocked` : "";
+  const agents = c.cooks_total ? `${c.cooks_busy} of ${plural(c.cooks_total, "agent", "agents")} working${held}` : "No agents";
   const reports = c.unread ? `${plural(c.unread, "report", "reports")} unread` : "No unread reports";
   return { title, place, state, tone, agents, reports };
 }

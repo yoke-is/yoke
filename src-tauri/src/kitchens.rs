@@ -44,8 +44,10 @@ pub struct KitchenCard {
     /// kitchen holds it blocked. None until the status is read.
     pub sous: Option<String>,
     pub sous_blocked: bool,
-    /// Agents other than the Concierge: how many are working, and in all.
+    /// Agents other than the Concierge: how many are working (and not held), how many
+    /// kitchen holds blocked, and how many in all.
     pub cooks_busy: u32,
+    pub cooks_blocked: u32,
     pub cooks_total: u32,
     /// Reports waiting for the Concierge.
     pub unread: u32,
@@ -85,6 +87,7 @@ pub fn cards(projects: &[Project], hosts: &BTreeMap<String, HostRead>) -> Vec<Ki
             sous: None,
             sous_blocked: false,
             cooks_busy: 0,
+            cooks_blocked: 0,
             cooks_total: 0,
             unread: 0,
         });
@@ -124,7 +127,10 @@ pub fn cards(projects: &[Project], hosts: &BTreeMap<String, HostRead>) -> Vec<Ki
             c.folder = Some(p.folder.clone());
         }
         if let Some(Err(e)) = hosts.get(&p.kitchen.host) {
-            c.reach = Reach::Unreachable;
+            c.reach = match e {
+                BridgeError::Unreachable(_) => Reach::Unreachable,
+                _ => Reach::Error,
+            };
             c.problem = Some(e.to_string());
         }
     }
@@ -149,7 +155,9 @@ fn fill(c: &mut KitchenCard, st: &Status) {
             c.sous_blocked = a.blocked.as_ref().is_some_and(|b| !b.is_null());
         } else {
             c.cooks_total += 1;
-            if a.state == "busy" {
+            if a.blocked.as_ref().is_some_and(|b| !b.is_null()) {
+                c.cooks_blocked += 1;
+            } else if a.state == "busy" {
                 c.cooks_busy += 1;
             }
         }
@@ -189,7 +197,8 @@ fn read_host(b: &KitchenBridge, host: &str) -> HostRead {
         let reading: Vec<_> = kitchens
             .into_iter()
             .map(|k| {
-                s.spawn(move || {
+                let name = k.name.clone();
+                let t = s.spawn(move || {
                     let st = k.running.then(|| {
                         b.kitchen_call(host, "", &["status", "--kitchen-id", &k.id])
                             .and_then(|out| {
@@ -198,10 +207,26 @@ fn read_host(b: &KitchenBridge, host: &str) -> HostRead {
                             })
                     });
                     (k, st)
-                })
+                });
+                (name, t)
             })
             .collect();
-        reading.into_iter().filter_map(|t| t.join().ok()).collect()
+        reading
+            .into_iter()
+            .map(|(name, t)| {
+                // A read that died still shows its kitchen, as unreadable rather than missing.
+                t.join().unwrap_or_else(|_| {
+                    let lost = KitchenInfo {
+                        id: String::new(),
+                        name,
+                        cwd: None,
+                        running: true,
+                    };
+                    let e = BridgeError::Failed("reading the kitchen's status".into());
+                    (lost, Some(Err(e)))
+                })
+            })
+            .collect()
     }))
 }
 
@@ -258,7 +283,8 @@ mod tests {
                         {"name":"sous","role":"sous","state":"busy"},
                         {"name":"e1","role":"eng","state":"busy"},
                         {"name":"e2","role":"eng","state":"idle"},
-                        {"name":"e3","role":"eng","state":"busy"}]}"#,
+                        {"name":"e3","role":"eng","state":"busy"},
+                        {"name":"e4","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
                     ),
                 ),
                 (
@@ -292,7 +318,16 @@ mod tests {
         );
         assert_eq!(yoke.reach, Reach::Ok);
         assert_eq!(yoke.sous.as_deref(), Some("busy"));
-        assert_eq!((yoke.cooks_busy, yoke.cooks_total, yoke.unread), (2, 3, 3));
+        assert_eq!(
+            (
+                yoke.cooks_busy,
+                yoke.cooks_blocked,
+                yoke.cooks_total,
+                yoke.unread
+            ),
+            (2, 1, 4, 3),
+            "a held agent is never counted as working"
+        );
         assert_eq!(yoke.folder.as_deref(), Some("/k/yoke"));
 
         let alpha = &cs[1];
@@ -311,6 +346,19 @@ mod tests {
         assert_eq!(cs[3].folder.as_deref(), Some("/p/z"));
         assert!(cs[4].projects.is_empty());
         assert_eq!(cs[4].reach, Reach::Error);
+    }
+
+    #[test]
+    fn only_a_connection_failure_says_the_host_is_out_of_reach() {
+        let projects = [proj("y", "Yoke", LOCAL, "yoke")];
+        let mut hosts = BTreeMap::new();
+        hosts.insert(
+            LOCAL.to_string(),
+            Err(BridgeError::Failed("kitchen: command not found".into())),
+        );
+        let cs = cards(&projects, &hosts);
+        assert_eq!(cs[0].reach, Reach::Error);
+        assert!(cs[0].problem.as_deref().unwrap().contains("not found"));
     }
 
     #[test]

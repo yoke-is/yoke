@@ -12,6 +12,7 @@ const card = (over: Partial<KitchenCard> = {}): KitchenCard => ({
   sous: "busy",
   sous_blocked: false,
   cooks_busy: 2,
+  cooks_blocked: 0,
   cooks_total: 3,
   unread: 1,
   ...over,
@@ -37,6 +38,7 @@ describe("cardWords", () => {
     expect(cardWords(card({ sous_blocked: true }))).toMatchObject({ state: "Concierge blocked", tone: "blocked" });
     expect(cardWords(card({ sous: "idle" }))).toMatchObject({ state: "Concierge idle", tone: "idle" });
     expect(cardWords(card({ sous: null }))).toMatchObject({ state: "No Concierge", tone: "problem" });
+    expect(cardWords(card({ cooks_blocked: 1 }))).toMatchObject({ tone: "blocked", agents: "2 of 3 agents working, 1 blocked" });
   });
 
   it("shows no counts for a kitchen whose status wasn't read", () => {

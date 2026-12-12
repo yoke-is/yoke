@@ -269,7 +269,8 @@ button.link { text-decoration: underline; font-weight: 500; }
 .k-cards { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .k-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: 100%; box-sizing: border-box; padding: 12px 14px; text-align: left; border-radius: 8px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; }
 button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--side); }
-.k-card p { margin: 0; }
+.k-card > span { display: block; }
+.k-card > .k-head { display: flex; }
 .k-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
 .k-tag { margin-left: auto; font-size: 11px; color: var(--muted); padding: 0 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
