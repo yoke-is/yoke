@@ -229,15 +229,17 @@ const SIGNED_OUT: i32 = 12;
 
 /// Run on the kitchen's host before hiring, with `$1` the backend and `$2` the
 /// folder: is the folder there, is the runtime installed (on the PATH Yoke
-/// gives kitchen, else the login shell's) and signed in.
+/// gives kitchen, else the login shell's) and signed in. Signed out is only
+/// what the runtime itself says; a status it can't give lets the hire go on.
 const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
-case "$p" in /*) ;; *) p=$(/bin/zsh -lc "command -v $1" 2>/dev/null </dev/null | tail -n 1) ;; esac
+case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
 case "$1" in
-  codex) "$p" login status >/dev/null 2>&1 </dev/null || exit 12 ;;
-  *) "$p" auth status >/dev/null 2>&1 </dev/null || exit 12 ;;
+  codex) s=$("$p" login status 2>&1 </dev/null) ;;
+  *) s=$("$p" auth status 2>&1 </dev/null) ;;
 esac
+case "$s" in *"Not logged in"*|*'"loggedIn": false'*) exit 12 ;; esac
 exit 0
 "#;
 
@@ -791,14 +793,15 @@ mod tests {
     }
 
     /// Stub `claude` and `codex` next to the rig's tools, signed in unless a
-    /// `signed-out` file sits beside them.
+    /// `signed-out` file sits beside them; with an `old-cli` file, too old to
+    /// say either way.
     fn runtimes(rig: &Rig) {
         use std::os::unix::fs::PermissionsExt;
         for name in ["claude", "codex"] {
             let p = rig.dir.path().join(name);
             std::fs::write(
                 &p,
-                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/signed-out\" ] && exit 1\nexit 0\n",
+                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/old-cli\" ] && { echo \"error: unknown command\"; exit 1; }\n[ -e \"$(dirname \"$0\")/signed-out\" ] || exit 0\necho 'Not logged in'\necho '{ \"loggedIn\": false }'\nexit 1\n",
             )
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -878,6 +881,14 @@ mod tests {
             assert_eq!(c.as_deref(), Some(login));
         }
         assert_eq!(hires(&rig), 0);
+        // A runtime too old to say whether it's signed in: kitchen gets to try.
+        std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
+        assert_eq!(
+            hire(&rig.bridge, &p, "eng1", &folder, "codex").unwrap(),
+            Hire::Hired
+        );
+        std::fs::remove_file(rig.dir.path().join("old-cli")).unwrap();
+        assert_eq!(hires(&rig), 1);
         for (name, folder, backend) in [
             ("eng1", "relative/path", "claude"),
             ("eng1", "/", "gemini"),
@@ -888,13 +899,16 @@ mod tests {
                 Err(BridgeError::Invalid(_))
             ));
         }
-        assert_eq!(hires(&rig), 0);
+        assert_eq!(hires(&rig), 1);
     }
 
     #[test]
     fn hire_check_names_a_missing_runtime_and_a_missing_folder() {
+        let home = tempfile::tempdir().unwrap();
         let run = |args: &[&str]| {
             std::process::Command::new("/bin/sh")
+                .env("SHELL", "/bin/sh")
+                .env("HOME", home.path())
                 .args(["-c", HIRE_CHECK, "check"])
                 .args(args)
                 .status()
@@ -913,6 +927,18 @@ mod tests {
         );
         assert_eq!(c.as_deref(), Some("npm install -g @openai/codex"));
         assert_eq!(check_problem(Some(0), "codex", "/w", "box"), None);
+        for code in [None, Some(3)] {
+            let Some(Hire::Problem { message, command }) =
+                check_problem(code, "claude", "/w", "this Mac")
+            else {
+                panic!("no problem for {code:?}");
+            };
+            assert!(
+                message.starts_with("Yoke couldn't check Claude Code on this Mac"),
+                "{message}"
+            );
+            assert_eq!(command, None);
+        }
     }
 
     #[test]

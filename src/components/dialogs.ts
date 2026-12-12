@@ -61,11 +61,15 @@ export function dialogOverlay(): HTMLElement | null {
 
 /** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent opens the chat picker. */
 function addAgentForm(p: Project): HTMLElement {
-  const chats = botsForm();
-  const advanced = h("details", { class: "advanced" }, h("summary", {}, "Advanced"), h("h3", {}, "Connect an existing chat"), chats);
+  const advanced = h("details", { class: "advanced" }, h("summary", {}, "Advanced"), h("h3", {}, "Connect an existing chat"));
+  // Plow's chat list loads only for someone who opens it.
+  const showChats = () => advanced.open && !advanced.querySelector(".bots") && advanced.append(botsForm());
+  advanced.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
   const tiles: HTMLButtonElement[] = [];
   const choose = (t: AgentType, tile: HTMLButtonElement) => {
+    // Again on the chosen tile: keep what's typed in its form.
+    if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
       hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
@@ -73,6 +77,7 @@ function addAgentForm(p: Project): HTMLElement {
     } else if (t.action.kind === "plow") {
       hireBox.replaceChildren();
       advanced.open = true;
+      showChats();
       advanced.querySelector("summary")?.focus();
     }
   };
