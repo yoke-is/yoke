@@ -38,6 +38,15 @@ describe("live view", () => {
     return { lv, el, screen: el.querySelector<HTMLElement>(".screen")! };
   }
 
+  it("shows the agent's mark in its state's colour, as its row does", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "idle", active: null, backend: "claude", blocked: "login" }] });
+    const { lv, el } = await open();
+    expect(el.querySelector(".live-name")!.className).toBe("live-name blocked");
+    expect(el.querySelector(".live-name .kind svg")).not.toBeNull();
+    app.state.status.delete("p");
+    lv.closeLive();
+  });
+
   it("opens at the end of the screen and stays there when a render moves it", async () => {
     const { lv, el, screen } = await open();
     await flush();

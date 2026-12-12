@@ -1,7 +1,6 @@
 // Pure logic for agent rows, the live view and the sidebar status light.
 // No DOM, no Tauri.
 
-import { buildBoard, columnOf, isEpic, type Bead } from "./boardLogic";
 import type { AgentState, Project } from "./logic";
 
 /** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
@@ -14,10 +13,39 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
   return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
 }
 
-/** One word for an agent's state: "working", "idle", "blocked", else kitchen's own word. */
+/** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", else kitchen's own word. */
 export function stateWord(a: AgentState): string {
   const tone = agentTone(a);
-  return tone === "ok" ? "working" : tone === "idle" ? "idle" : a.blocked ? "blocked" : a.state;
+  if (tone === "ok") return "working";
+  if (tone === "idle") return "idle";
+  if (notTakingTickets(a)) return "not taking tickets";
+  return a.blocked ? "blocked" : a.state;
+}
+
+/** Kitchen's words for why it holds an agent; empty when it doesn't say. */
+export function blockReason(a: Pick<AgentState, "blocked">): string {
+  const b = a.blocked;
+  if (typeof b === "string") return b.trim();
+  const reason = b && typeof b === "object" ? (b as { reason?: unknown }).reason : null;
+  return typeof reason === "string" ? reason.trim() : "";
+}
+
+/**
+ * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
+ * tickets; ticket requeued; restart the cook."). Kitchen reports it as
+ * blocked, but nothing waits on an answer: the agent's own screen sits idle
+ * and done, and its queued work waits until it is restarted or released.
+ */
+export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
+  return !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
+}
+
+/** The row's second line for a held agent: what kitchen says is wrong. */
+export function heldLine(a: Pick<AgentState, "blocked">): string {
+  if (!a.blocked) return "";
+  const reason = blockReason(a);
+  if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
+  return reason ? `Blocked: ${reason}` : "";
 }
 
 /** A ticket in progress or queued: retiring it now loses work. */
@@ -43,9 +71,9 @@ export function retireQuestion(name: string, a: Pick<AgentState, "state" | "acti
 
 export type Tone = "ok" | "idle" | "blocked" | "problem";
 
-/** Green working, gray idle, red blocked, orange for anything else kitchen reports (paused, gone). */
+/** Green working, gray idle, red blocked, orange for anything else kitchen reports (paused, gone, not taking tickets). */
 export function agentTone(a: Pick<AgentState, "state" | "blocked">): Tone {
-  if (a.blocked) return "blocked";
+  if (a.blocked) return notTakingTickets(a) ? "problem" : "blocked";
   if (a.state === "busy") return "ok";
   return a.state === "idle" ? "idle" : "problem";
 }
@@ -188,7 +216,7 @@ export function shouldFollow(scrollTop: number, clientHeight: number, scrollHeig
   return scrollHeight - (scrollTop + clientHeight) < 24;
 }
 
-export type LightColor = "green" | "gray" | "orange" | "red";
+export type LightColor = "green" | "gray" | "red";
 
 export interface Light {
   color: LightColor;
@@ -196,32 +224,17 @@ export interface Light {
   why: string;
 }
 
-const OVERRIDE = /^status:(red|orange|yellow|green|gray)$/;
-
 /**
- * A project's light. Red: its kitchen can't be reached, or every in-progress
- * bead is blocked. Orange: an open bead of the top epic (any bead, when there
- * are no epics) is blocked. Green: work in progress; gray: none. A
- * `status:<color>` label on the top epic overrides what the beads say (yellow
- * reads as orange). Null when there is nothing to judge by.
+ * A project's light, from its agents. Red: its kitchen can't be reached, or an
+ * agent is blocked. Green: an agent is working. Gray: none is. Null when there
+ * is nothing to judge by yet.
  */
-export function statusLight(beads: Bead[] | null, unreachable: string | null): Light | null {
+export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null): Light | null {
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
-  if (!beads) return null;
-  const byId = new Map(beads.map((b) => [b.id, b]));
-  const top = buildBoard(beads, null).epics[0]?.epic ?? null;
-  const set = top?.labels.map((l) => OVERRIDE.exec(l)?.[1]).find(Boolean);
-  if (set) return { color: set === "yellow" ? "orange" : (set as LightColor), why: `Set by the Concierge on “${top!.title}”` };
-  const blocked = (b: Bead) => columnOf(b, byId) === "blocked";
-  const started = beads.filter((b) => !isEpic(b) && b.status === "in_progress");
-  if (started.length && started.every(blocked)) {
-    return { color: "red", why: started.length === 1 ? "The work in progress is blocked" : `All ${started.length} in-progress tasks are blocked` };
-  }
-  const watched = beads.filter((b) => !isEpic(b) && b.status !== "closed" && (top ? b.parent === top.id : true));
-  const stuck = watched.filter(blocked);
-  if (stuck.length) {
-    const where = top ? ` in “${top.title}”` : "";
-    return { color: "orange", why: stuck.length === 1 ? `“${stuck[0].title}” is blocked${where}` : `${stuck.length} tasks are blocked${where}` };
-  }
-  return started.length ? { color: "green", why: "All going" } : { color: "gray", why: "Nothing in progress" };
+  if (!agents) return null;
+  const count = (n: number, what: string) => (n === 1 ? `1 agent is ${what}` : `${n} agents are ${what}`);
+  const blocked = agents.filter((a) => agentTone(a) === "blocked").length;
+  if (blocked) return { color: "red", why: count(blocked, "blocked") };
+  const working = agents.filter((a) => agentTone(a) === "ok").length;
+  return working ? { color: "green", why: count(working, "working") } : { color: "gray", why: "No agent is working" };
 }

@@ -22,8 +22,14 @@ describe("route", () => {
     expect(to("ask @ap about it", yoke, all)).toBe("I");
   });
   it("knows projects without a chief name by their slug", () => {
-    expect(route("@side-thing hi", yoke, all)).toEqual({ kind: "kitchen", project: "P", label: "Side Thing" });
+    expect(route("@side-thing hi", yoke, all)).toEqual({ kind: "kitchen", project: "P", label: "Concierge" });
     expect(to("@pool-house-imac hi", yoke, all)).toBe("I");
+  });
+  it("names an unnamed Concierge \"Concierge\", never after its project, and @Concierge means this project's", () => {
+    const other: Project = { ...plain, id: "Q", name: "Zight M&A" };
+    expect(mentionables([other])[0]).toEqual({ handle: "Concierge", project: "Q", label: "Concierge" });
+    expect(to("@Concierge hi", plain, [other, plain])).toBe("P");
+    expect(to("@Concierge hi", other, [other, plain])).toBe("Q");
   });
   it("reads a mention before punctuation", () => {
     expect(to("Ask @AP.", yoke, all)).toBe("I");

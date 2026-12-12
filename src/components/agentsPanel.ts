@@ -1,8 +1,8 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
-import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, retireAgent } from "../agents";
+import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, hasWork, kindOf, retireQuestion, stateWord, workingLine } from "../agentLogic";
+import { agentName, agentTone, hasWork, heldLine, kindOf, retireQuestion, stateWord, workingLine } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
@@ -30,7 +30,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const kind = kindOf(a.backend);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const line = workingLine(a, agents.briefs.get(p.id)?.tickets);
+  const line = heldLine(a) || workingLine(a, agents.briefs.get(p.id)?.tickets);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   // Live view and Take control act with the host's own sign-ins (D9).
@@ -70,7 +70,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, sous ? h("span", { class: "name" }, shown) : nameCell(p, a.name, shown), r.role ? h("span", { class: "role" }, r.role) : null),
+    h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, live),
     line ? h("span", { class: "now" }, line) : null,
     hover,
@@ -116,16 +116,17 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
 
-function nameCell(p: Project, cook: string, shown: string): HTMLElement {
+/** The name, a button that renames it: the Concierge's name is the project's, any other agent's its own. */
+function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   if (state.role === "guest") return h("span", { class: "name" }, shown);
-  const b = button(shown, () => startRename(p, cook, shown), "name");
-  b.setAttribute("title", shown === cook ? "Rename" : `Rename (kitchen name: ${cook})`);
+  const b = button(shown, () => startRename(p, cook, shown, sous), "name");
+  b.setAttribute("title", sous || shown === cook ? "Rename" : `Rename (kitchen name: ${cook})`);
   return b;
 }
 
-function startRename(p: Project, cook: string, shown: string) {
-  const input = h("input", { value: shown, "aria-label": `Name for ${cook}`, maxlength: "40" });
+function startRename(p: Project, cook: string, shown: string, sous: boolean) {
+  const input = h("input", { value: shown, "aria-label": `Name for ${sous ? shown : cook}`, maxlength: "40" });
   const form = h("form", { class: "agent-rename" }, input);
   let done = false;
   const finish = async (save: boolean) => {
@@ -133,8 +134,8 @@ function startRename(p: Project, cook: string, shown: string) {
     done = true;
     const value = input.value.trim();
     if (save && value !== shown) {
-      const err = await renameAgent(p.id, cook, value);
-      if (err) showNotice(`Couldn't rename ${cook}: ${err.message}`);
+      const err = sous ? await renameConcierge(p.id, value) : await renameAgent(p.id, cook, value);
+      if (err) showNotice(`Couldn't rename ${shown}: ${err.message}`);
     }
     editing = null;
     render();
