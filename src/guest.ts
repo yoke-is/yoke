@@ -5,7 +5,7 @@
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, render, state, type GuestView, type Pending } from "./app";
-import { chat, threadTurns } from "./chat";
+import { chat, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
@@ -119,7 +119,7 @@ async function refreshGuest() {
   if (!v) return;
   state.joined = v;
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
-  if (thread.status === "fulfilled") chat.threads.set(v.room, thread.value);
+  if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);
   render();
 }

@@ -2,7 +2,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "./app";
-import { chat } from "./chat";
+import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
@@ -65,7 +65,7 @@ async function load(id: string) {
 export function watchRooms() {
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
-    chat.threads.set(id, await call<ChatEvent[]>("chat_history", { id }));
+    replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
     await load(id);
   });
 }
