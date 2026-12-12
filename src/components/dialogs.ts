@@ -8,7 +8,7 @@ import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, aliasFor, andList, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
 import { closeX } from "./closeX";
 import { codeChip, withCode } from "./codeSnippet";
 import { startChatForm } from "./startChat";
@@ -122,11 +122,13 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  const account = accountPicker(backend);
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
+    account.el,
     h("div", { class: "actions" }, add),
     out,
   );
@@ -139,14 +141,15 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     busy = add.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
-      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend });
+      const on = account.chosen();
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, account: on.id });
       if (r.state === "hired") {
         // Added on purpose: auto-retire leaves it be until the human says otherwise.
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
         name.value = nextCookName(backend, taken);
-        say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
+        say(`Added ${n} on ${on.text}. It's starting up and shows under Agents when it's ready.`);
       } else {
         say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
       }
@@ -157,6 +160,125 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     }
   });
   return form;
+}
+
+/** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
+ * to add one. Nothing is chosen for the person: the picker starts on the account with the most
+ * headroom, and Add confirms it. */
+function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => { id: string; text: string } } {
+  const select = h("select", { name: "account", "aria-label": "Account" });
+  const panel = h("div", { class: "signin", role: "status" });
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const show = (accounts: PickableAccount[], pick?: string) => {
+    const choices = accountChoices(accounts, backend, nowSec());
+    select.replaceChildren(
+      ...choices.map((c) => {
+        const o = h("option", { value: c.id }, c.disabled ? `${c.text} (${c.disabled})` : c.text);
+        o.disabled = c.disabled !== null;
+        return o;
+      }),
+    );
+    select.value = pick && choices.some((c) => c.id === pick && !c.disabled) ? pick : preselect(choices, accounts, nowSec());
+  };
+  const fill = async (pick?: string) => {
+    let accounts: PickableAccount[] = [];
+    try {
+      const listed = await call<PickableAccount[] | null>("accounts_list");
+      if (Array.isArray(listed)) accounts = listed;
+    } catch {
+      // This Mac's own login is still offered.
+    }
+    show(accounts, pick);
+  };
+  // This Mac's login until the saved accounts load.
+  show([]);
+  void fill();
+
+  let timer: number | undefined;
+  const stop = () => {
+    window.clearInterval(timer);
+    timer = undefined;
+  };
+  const act = async (cmd: string, args: Record<string, unknown> = {}) => {
+    try {
+      draw(await call<Signin>(cmd, args));
+    } catch (e) {
+      draw({ state: "failed", provider: backend, message: (e as UiError).message });
+    }
+  };
+  const poll = () => {
+    // The dialog closed mid-sign-in: stop it, so nothing waits on a browser tab no one sees.
+    if (!panel.isConnected) {
+      stop();
+      void call("account_signin_cancel").catch(() => {});
+      return;
+    }
+    void act("account_signin_poll");
+  };
+  const begin = () => {
+    stop();
+    shown = "";
+    void act("account_signin_start", { provider: backend }).then(() => (timer = window.setInterval(poll, 1000)));
+  };
+  const cancel = () => {
+    stop();
+    void call("account_signin_cancel").catch(() => {});
+    shown = "";
+    panel.replaceChildren();
+  };
+  const signIn = button(`Sign in to another ${backend === "claude" ? "Claude" : "ChatGPT"} account…`, begin, "btn");
+
+  /** What the panel shows now, so a poll with nothing new leaves typing and "Link copied" alone. */
+  let shown = "";
+  function draw(s: Signin) {
+    const key = s.state === "open" ? `open ${s.url} ${s.code}` : s.state;
+    if (key === shown && (s.state === "open" || s.state === "needs_name" || s.state === "starting")) return;
+    shown = key;
+    const note = h("p", { class: s.state === "failed" ? "notice" : "muted" }, signinText(s));
+    const cancelBtn = button("Cancel", cancel, "btn");
+    switch (s.state) {
+      case "idle":
+        stop();
+        shown = "";
+        return panel.replaceChildren();
+      case "starting":
+        return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
+      case "open": {
+        const copy = button("Copy link", () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
+        }, "btn");
+        const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch((e) => draw({ state: "failed", provider: s.provider, message: (e as UiError).message })), "btn primary");
+        const parts: Node[] = [note];
+        if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));
+        parts.push(h("div", { class: "row" }, open, copy, cancelBtn));
+        if (s.provider === "claude") {
+          const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: "Code, if the page shows one" });
+          const send = button("Send code", () => void act("account_signin_code", { code: code.value }).then(poll), "btn");
+          parts.push(h("div", { class: "row" }, code, send));
+        }
+        return panel.replaceChildren(...parts);
+      }
+      case "needs_name": {
+        stop();
+        const label = h("input", { name: "signin-label", "aria-label": "Account name", autocomplete: "off", placeholder: "e.g. you@example.com" });
+        const save = button("Save account", () => (label.value.trim() ? void act("account_signin_name", { label: label.value }) : label.focus()), "btn primary");
+        return panel.replaceChildren(note, h("div", { class: "row" }, label, save, cancelBtn));
+      }
+      case "saved":
+        stop();
+        void fill(s.account.id);
+        return panel.replaceChildren(note);
+      case "failed":
+        stop();
+        return panel.replaceChildren(note, h("div", { class: "row" }, button("Try again", begin, "btn")));
+    }
+  }
+
+  const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
+  return {
+    el,
+    chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
+  };
 }
 
 type Bots = { aliases: Record<string, string>; plow_home: string | null };

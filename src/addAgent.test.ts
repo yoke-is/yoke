@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TYPES, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -86,12 +86,62 @@ describe("chats with people in them", () => {
 describe("the agent types Add agent offers", () => {
   it("starts Claude and Codex cooks, opens Plow chats, and offers nothing for the rest yet", () => {
     expect(AGENT_TYPES.map((t) => [t.label, t.action.kind === "hire" ? t.action.backend : t.action.kind])).toEqual([
-      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "soon"], ["Hermes", "soon"], ["Muse", "soon"],
+      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "soon"], ["Muse", "soon"],
     ]);
   });
 
   it("names a new cook after its runtime, with the first number not taken", () => {
     expect(nextCookName("claude", [])).toBe("claude-1");
     expect(nextCookName("codex", ["codex-1", "codex-3", "claude-2"])).toBe("codex-2");
+  });
+});
+
+describe("Add agent's account picker", () => {
+  const now = 1000;
+  const acc = (id: string, provider: string, over: Partial<PickableAccount> = {}): PickableAccount => ({
+    id, provider, label: id, dir: id.endsWith("-default") ? "" : `/acc/${id}`, email: null, logged_in: true, meter: null, ...over,
+  });
+  const meter = (...used: [number, number][]) => ({ windows: used.map(([used_percent, resets_at]) => ({ used_percent, resets_at })) });
+  const accounts = [
+    acc("claude-default", "claude", { label: "This Mac's Claude login", meter: meter([70, 2000]) }),
+    acc("work", "claude", { label: "Work", email: "w@x.com", meter: meter([20, 2000], [55, 9000]) }),
+    acc("home", "claude", { label: "h@x.com", email: "h@x.com", meter: meter([10, 2000], [30, 9000]) }),
+    acc("stale", "claude", { meter: meter([5, 500]) }),
+    acc("gone", "claude", { logged_in: false, meter: meter([0, 2000]) }),
+    acc("codex-default", "codex", { label: "This Mac's Codex login" }),
+    acc("cx2", "codex", { label: "Second ChatGPT" }),
+  ];
+
+  it("lists this Mac's login first, then each saved account of that kind with its usage", () => {
+    expect(accountChoices(accounts, "claude", now)).toEqual([
+      { id: "claude-default", text: "This Mac's Claude login · 70% used", disabled: null },
+      { id: "work", text: "Work (w@x.com) · 55% used", disabled: null },
+      { id: "home", text: "h@x.com · 30% used", disabled: null },
+      { id: "stale", text: "stale", disabled: null },
+      { id: "gone", text: "gone · 0% used", disabled: "signed out" },
+    ]);
+  });
+
+  it("offers a second Codex account only as something kitchen can't run yet", () => {
+    expect(accountChoices(accounts, "codex", now).map((c) => [c.id, c.disabled])).toEqual([
+      ["codex-default", null],
+      ["cx2", "not yet usable by agents"],
+    ]);
+  });
+
+  it("starts on the usable account with the most headroom, never a signed-out one", () => {
+    const choices = accountChoices(accounts, "claude", now);
+    expect(preselect(choices, accounts, now)).toBe("home");
+    expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
+    // Nothing known: this Mac's own login.
+    expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
+  });
+
+  it("tells the person what each step of a sign-in needs from them", () => {
+    expect(signinText({ state: "open", provider: "claude", url: "https://x", code: null })).toContain("copy the link");
+    expect(signinText({ state: "open", provider: "codex", url: "https://x", code: "AB-CD" })).toContain("enter the code");
+    expect(signinText({ state: "failed", provider: "claude", message: "It timed out." })).toBe("It timed out.");
+    expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
+    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once kitchen supports a second Codex account");
   });
 });

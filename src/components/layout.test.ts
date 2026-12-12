@@ -7,6 +7,7 @@ let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
+let accounts: unknown = null;
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
@@ -29,6 +30,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return started;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "accounts_list") return accounts;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -65,6 +67,7 @@ const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>
 const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
 
 beforeEach(() => {
+  accounts = null;
   vi.resetModules();
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
@@ -242,7 +245,7 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Muse", true],
     ]);
     expect(tiles.slice(3).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
     // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
@@ -283,8 +286,8 @@ describe("toolbar", () => {
     const add = withText(d, "Add")!;
     expect(add.className).toBe("btn primary");
     add.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2. It's starting up and shows under Agents when it's ready."));
-    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex" });
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2 on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
+    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
     expect(app.refreshProject).toHaveBeenCalledWith("p");
     expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:codex-2");
     expect(name.value).toBe("codex-3");
@@ -309,6 +312,28 @@ describe("toolbar", () => {
     expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(calls);
   });
 
+  it("hires on the saved account with the most headroom unless the person picks another", async () => {
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const acc = (id: string, label: string, used: number, logged_in = true) => ({ id, provider: "claude", label, dir: id.endsWith("-default") ? "" : `/a/${id}`, email: null, logged_in, meter: { windows: [{ used_percent: used, resets_at: future }] } });
+    accounts = [acc("claude-default", "This Mac's Claude login", 80), acc("work", "work@x.com", 20), acc("gone", "gone@x.com", 0, false)];
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    const pick = byLabel(d, "Account") as HTMLSelectElement;
+    await vi.waitFor(() => expect(pick.value).toBe("work"));
+    expect([...pick.options].map((o) => [o.textContent, o.disabled])).toEqual([
+      ["This Mac's Claude login · 80% used", false],
+      ["work@x.com · 20% used", false],
+      ["gone@x.com · 0% used (signed out)", true],
+    ]);
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "work" }));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added claude-1 on work@x.com. It's starting up and shows under Agents when it's ready."));
+    pick.value = "claude-default";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
   it("starts Claude agents without a folder picker on another Mac", async () => {
     const remote = { ...p, kitchen: { host: "imac", name: "yoke" } };
     const { dialogOverlay, openDialog } = await import("./dialogs");
@@ -321,7 +346,7 @@ describe("toolbar", () => {
       expect(withText(d, "Choose…")).toBeUndefined();
       expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
       withText(d, "Add")!.click();
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "claude-default" }));
     } finally {
       app.selectedProject = () => p;
     }
