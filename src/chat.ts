@@ -7,6 +7,8 @@ import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bo
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
+import { agents } from "./agents";
+import { cooksOf } from "./agentLogic";
 import { HOST, mergePolled, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
@@ -112,13 +114,15 @@ export async function sendMessage(p: Project, text: string, context?: string): P
   text = continueHelp(text, threadTurns(p.id));
   // A guest's message goes to the room's own sous, whatever it @-mentions.
   if (state.role === "guest") return sendTo(p, p.id, text, context);
-  let t = route(text, p, state.projects, chat.bots);
+  const cooks = projectCooks(p);
+  let t = route(text, p, state.projects, chat.bots, cooks);
   if (t.kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
-    t = route(text, p, state.projects, chat.bots);
+    t = route(text, p, state.projects, chat.bots, cooks);
   }
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
+  if (t.kind === "cook") return sendTo(p, t.project, text, context, t.cook);
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat in Settings.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
@@ -193,15 +197,20 @@ export function tellConcierge(p: Project, text: string): Promise<boolean> {
   return sendTo(p, p.id, text);
 }
 
-/** Send the same text again to the same chief of staff. */
+/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
 export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text, t.context);
+  void sendTo(p, t.to, t.text, t.context, t.cook);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string): Promise<boolean> {
+/** `p`'s cooks as its agents panel lists them (not the Concierge), for @-mentions. */
+export function projectCooks(p: Project) {
+  return cooksOf(state.status.get(p.id), agents.aliases[p.id]);
+}
+
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    const e = await call<ChatEvent | null>("chat_send", context ? { id: p.id, to, text, context } : { id: p.id, to, text });
+    const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
     else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;

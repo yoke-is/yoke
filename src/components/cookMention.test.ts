@@ -1,0 +1,111 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: a!.cook ? "Builder" : "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
+  return null;
+});
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const status = {
+  kitchen_id: "k",
+  agents: [
+    { name: "sous", role: "sous", state: "idle", active: null },
+    { name: "codex-1", role: "eng", state: "busy", active: "t9" },
+    { name: "claude-1", role: "eng", state: "idle", active: null },
+  ],
+};
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+async function load() {
+  const chat = await import("../chat");
+  const { agents } = await import("../agents");
+  agents.aliases = { p: { "codex-1": "Builder" } };
+  const view = await import("./chatView");
+  return { ...chat, draw: () => view.chatView(p as never) };
+}
+
+describe("@ a cook", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    app.state.role = "host";
+    app.state.status = new Map([["p", status]]);
+    document.body.replaceChildren();
+  });
+
+  it("sends a message that starts with @cook to that cook, and the rest to the Concierge", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    expect(await m.sendMessage(p as never, "@codex-1 fix the flaky test")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix the flaky test", cook: "codex-1" });
+    await m.sendMessage(p as never, "ask @codex-1 how it's going");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask @codex-1 how it's going" });
+    // The Concierge is reached by its own name, never as a cook.
+    await m.sendMessage(p as never, "@sous hi");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@sous hi" });
+  });
+
+  it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    let el = m.draw();
+    expect(el.querySelector(".working")!.textContent).toMatch(/^Waiting for Builder, who is busy, /);
+    expect(el.querySelector(".bubble .mention")!.textContent).toBe("@codex-1");
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Fixed in yoke-42." },
+    ]);
+    el = m.draw();
+    const reply = [...el.querySelectorAll(".msg")].at(-1)!;
+    expect(reply.querySelector(".who b")!.textContent).toBe("Builder");
+    expect(reply.textContent).toContain("Fixed in yoke-42.");
+    expect(el.querySelector(".working")).toBeNull();
+  });
+
+  it("says so when the cook left the kitchen before answering", async () => {
+    app.state.status = new Map([["p", { ...status, agents: status.agents.filter((a) => a.name !== "codex-1") }]]);
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Builder isn't in this project's kitchen any more, /);
+  });
+
+  it("asks the same cook again", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
+    again.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
+  });
+
+  it("offers this project's cooks, not the Concierge, when typing @", async () => {
+    await load();
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector("textarea")!;
+    text.value = "@c";
+    text.selectionStart = text.selectionEnd = 2;
+    text.dispatchEvent(new Event("input"));
+    const rows = [...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent);
+    expect(rows).toEqual(["@codex-1 Builder, agent here", "@claude-1 Agent here"]);
+    text.value = "@s";
+    text.selectionStart = text.selectionEnd = 2;
+    text.dispatchEvent(new Event("input"));
+    expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual([]);
+  });
+});

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { cookMentionables, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -50,6 +50,23 @@ describe("route", () => {
     const lab: Project = { ...plain, id: "G", name: "Grok Lab" };
     expect(to("@grok-lab hi", yoke, [...all, lab])).toBe("G");
     expect(to("@AD hi", yoke, all, { aliases: { ad: "cht_x" }, plow_home: null })).toBe("Y");
+  });
+  it("sends a message that starts with a cook's name to that cook, ahead of a bot with the same name", () => {
+    const cooks = [{ name: "codex-1", label: "Builder" }, { name: "grok", label: "grok" }];
+    const bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    expect(route("@codex-1 fix the test", yoke, all, bots, cooks)).toEqual({ kind: "cook", project: "Y", cook: "codex-1", label: "Builder" });
+    expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
+    expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
+    // Only mentioned along the way: the Concierge gets it.
+    expect(route("ask @codex-1 to fix it", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    // A Concierge's handle still wins.
+    expect(to("@AP hi", yoke, all, bots, [{ name: "ap", label: "ap" }])).toBe("I");
+    expect(splitMentions("@codex-1 hi", cookMentionables("Y", cooks))[0]).toEqual({ text: "@codex-1", mention: true });
+  });
+  it("keeps the cook a message went to on its turn", () => {
+    const [t] = turns([{ type: "sent", id: "m", at: 1, text: "@codex-1 hi", to: "Y", label: "Builder", cook: "codex-1" }]);
+    expect([t.cook, t.label, t.to]).toEqual(["codex-1", "Builder", "Y"]);
+    expect(turns([{ type: "sent", id: "m", at: 1, text: "hi", to: "Y", label: "AD" }])[0].cook).toBeUndefined();
   });
   it("ignores unknown mentions and e-mail addresses", () => {
     expect(to("@nobody hi", yoke, all)).toBe("Y");

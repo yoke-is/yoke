@@ -4,12 +4,12 @@
 
 import { render, setMode, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, sendMessage } from "../chat";
+import { chat, projectCooks, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, mentionables, mentionAt } from "../thread";
+import { completions, cookMentionables, mentionables, mentionAt } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -28,10 +28,14 @@ function choicesFor(query: string): Choice[] {
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
   const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
+  // This project's cooks, as its agents panel lists them.
+  const cooks = current
+    ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
+    : [];
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...bots];
+  return [...kitchens, ...cooks, ...bots];
 }
 
 interface Built {

@@ -1039,6 +1039,7 @@ mod tests {
             text: "make the button blue".into(),
             to: "P".into(),
             label: "AD".into(),
+            cook: None,
             context: None,
             author: crate::chat::Author::guest("m1", "Sam"),
         };
@@ -1179,6 +1180,7 @@ mod tests {
                 text: text.into(),
                 to: "P".into(),
                 label: "AD".into(),
+                cook: None,
                 context: None,
                 author: author.clone(),
             };
