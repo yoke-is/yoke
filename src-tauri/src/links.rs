@@ -16,7 +16,9 @@ pub fn is_web_url(url: &str) -> bool {
 /// Hand an http(s) URL to macOS `open`; anything else is refused.
 pub fn open(url: &str) -> Result<(), BridgeError> {
     if !is_web_url(url) {
-        return Err(BridgeError::Invalid("only http and https links open".into()));
+        return Err(BridgeError::Invalid(
+            "only http and https links open".into(),
+        ));
     }
     let args = [url.to_string()];
     let out = exec::run(Spec {
@@ -59,6 +61,9 @@ mod tests {
 
     #[test]
     fn refuses_before_running_anything() {
-        assert!(matches!(open("file:///etc/passwd"), Err(BridgeError::Invalid(_))));
+        assert!(matches!(
+            open("file:///etc/passwd"),
+            Err(BridgeError::Invalid(_))
+        ));
     }
 }

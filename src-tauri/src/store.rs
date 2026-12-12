@@ -198,7 +198,12 @@ impl Store {
         Ok(read_json::<SeedFile>(&self.path("seed.json"))?.map(|f| f.projects))
     }
 
-    pub fn add_project(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+    pub fn add_project(
+        &self,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut all = self.load_projects()?.unwrap_or_default();
         let p = Project {
@@ -218,10 +223,17 @@ impl Store {
 
     /// Apply `change` to the stored project `id` (re-read under the lock, so a
     /// concurrent edit to other fields is never undone) and return the result.
-    pub fn modify_project(&self, id: &str, change: impl FnOnce(&mut Project)) -> io::Result<Project> {
+    pub fn modify_project(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Project),
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut all = self.load_projects()?.unwrap_or_default();
-        let slot = all.iter_mut().find(|x| x.id == id).ok_or_else(|| not_found(id))?;
+        let slot = all
+            .iter_mut()
+            .find(|x| x.id == id)
+            .ok_or_else(|| not_found(id))?;
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
@@ -231,7 +243,12 @@ impl Store {
     }
 
     /// New name, and a new subtitle when one is given (blank clears it).
-    pub fn rename_project(&self, id: &str, name: &str, subtitle: Option<&str>) -> io::Result<Project> {
+    pub fn rename_project(
+        &self,
+        id: &str,
+        name: &str,
+        subtitle: Option<&str>,
+    ) -> io::Result<Project> {
         self.modify_project(id, |p| {
             p.name = name.trim().to_string();
             if let Some(s) = subtitle {
@@ -301,9 +318,12 @@ fn not_found(id: &str) -> io::Error {
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {e}", path.display()),
+            )
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -357,16 +377,28 @@ mod tests {
         let (d, s) = store();
         let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
         let b = s.add_project("Beta", "/tmp/b", local("b")).unwrap();
-        s.rename_project(&a.id, "  Alpha 2 ", Some(" the mic work ")).unwrap();
+        s.rename_project(&a.id, "  Alpha 2 ", Some(" the mic work "))
+            .unwrap();
         s.remove_project(&b.id).unwrap();
 
         let reopened = Store::new(d.path().join("is.yoke.app"));
         let all = reopened.load_projects().unwrap().unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!((all[0].name.as_str(), all[0].subtitle.as_str()), ("Alpha 2", "the mic work"));
+        assert_eq!(
+            (all[0].name.as_str(), all[0].subtitle.as_str()),
+            ("Alpha 2", "the mic work")
+        );
         // A rename that names no subtitle keeps it; a blank one clears it.
-        assert_eq!(s.rename_project(&a.id, "Alpha 3", None).unwrap().subtitle, "the mic work");
-        assert_eq!(s.rename_project(&a.id, "Alpha 3", Some(" ")).unwrap().subtitle, "");
+        assert_eq!(
+            s.rename_project(&a.id, "Alpha 3", None).unwrap().subtitle,
+            "the mic work"
+        );
+        assert_eq!(
+            s.rename_project(&a.id, "Alpha 3", Some(" "))
+                .unwrap()
+                .subtitle,
+            ""
+        );
         assert_eq!(all[0].id, a.id);
     }
 
@@ -384,13 +416,21 @@ mod tests {
     #[test]
     fn remote_agent_choice_persists_and_old_files_have_none() {
         let (d, s) = store();
-        let a = s.add_project("Pool House iMac", "/Users/me/Plow/agents/ph", local("a")).unwrap();
+        let a = s
+            .add_project("Pool House iMac", "/Users/me/Plow/agents/ph", local("a"))
+            .unwrap();
         assert_eq!(a.remote_agent, None);
         assert!(!serde_json::to_string(&a).unwrap().contains("remote_agent"));
         s.set_remote_agent(&a.id, true).unwrap();
         let reopened = Store::new(d.path().join("is.yoke.app"));
-        assert_eq!(reopened.get_project(&a.id).unwrap().remote_agent, Some(true));
-        assert_eq!(s.set_remote_agent(&a.id, false).unwrap().remote_agent, Some(false));
+        assert_eq!(
+            reopened.get_project(&a.id).unwrap().remote_agent,
+            Some(true)
+        );
+        assert_eq!(
+            s.set_remote_agent(&a.id, false).unwrap().remote_agent,
+            Some(false)
+        );
     }
 
     #[test]
@@ -417,7 +457,10 @@ mod tests {
     fn removing_unknown_id_is_an_error() {
         let (_d, s) = store();
         s.save_projects(&[]).unwrap();
-        assert_eq!(s.remove_project("nope").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            s.remove_project("nope").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -428,7 +471,13 @@ mod tests {
             ..Default::default()
         };
         c.tools.kitchen = Some("/x/kitchen".into());
-        c.remote_tools.insert("imac".into(), ToolPaths { bd: Some("/y/bd".into()), ..Default::default() });
+        c.remote_tools.insert(
+            "imac".into(),
+            ToolPaths {
+                bd: Some("/y/bd".into()),
+                ..Default::default()
+            },
+        );
         s.save_config(&c).unwrap();
         assert_eq!(s.load_config().unwrap(), c);
     }
@@ -458,8 +507,10 @@ mod tests {
                 let s = s.clone();
                 let id = base.id.clone();
                 std::thread::spawn(move || {
-                    s.add_project(&format!("P{i}"), "/tmp/p", local("p")).unwrap();
-                    s.modify_project(&id, |p| p.folder = format!("/tmp/f{i}")).unwrap();
+                    s.add_project(&format!("P{i}"), "/tmp/p", local("p"))
+                        .unwrap();
+                    s.modify_project(&id, |p| p.folder = format!("/tmp/f{i}"))
+                        .unwrap();
                 })
             })
             .collect();
@@ -478,9 +529,13 @@ mod tests {
         let stale = p.clone();
         s.rename_project(&p.id, "New", None).unwrap();
         // A writer holding a stale copy only changes the field it owns.
-        s.modify_project(&stale.id, |q| q.kitchen.name = "found".into()).unwrap();
+        s.modify_project(&stale.id, |q| q.kitchen.name = "found".into())
+            .unwrap();
         let now = s.get_project(&p.id).unwrap();
-        assert_eq!((now.name.as_str(), now.kitchen.name.as_str()), ("New", "found"));
+        assert_eq!(
+            (now.name.as_str(), now.kitchen.name.as_str()),
+            ("New", "found")
+        );
     }
 
     #[test]
@@ -503,6 +558,9 @@ mod tests {
         let (_d, s) = store();
         fs::create_dir_all(s.dir()).unwrap();
         fs::write(s.dir().join("projects.json"), "{not json").unwrap();
-        assert_eq!(s.load_projects().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            s.load_projects().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

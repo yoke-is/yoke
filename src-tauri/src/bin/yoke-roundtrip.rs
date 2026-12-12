@@ -20,7 +20,14 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--project" => names.push(args.next().expect("--project NAME")),
-            "--timeout" => timeout = Duration::from_secs(args.next().expect("--timeout SECS").parse().expect("seconds")),
+            "--timeout" => {
+                timeout = Duration::from_secs(
+                    args.next()
+                        .expect("--timeout SECS")
+                        .parse()
+                        .expect("seconds"),
+                )
+            }
             "--text" => text = args.next().expect("--text TEXT"),
             other => {
                 eprintln!("unknown argument {other}");
@@ -44,7 +51,10 @@ fn main() {
         let k = bridge.kitchen_of(p).unwrap_or_else(|e| fail(&e));
         match bridge.send_to_sous(p, &text) {
             Ok(s) => {
-                println!("[{}] sent message {} to sous of kitchen '{}' on {} (ticket: {})", p.name, s.message_id, k.name, k.host, s.ticket);
+                println!(
+                    "[{}] sent message {} to sous of kitchen '{}' on {} (ticket: {})",
+                    p.name, s.message_id, k.name, k.host, s.ticket
+                );
                 sent.push((p.clone(), s.message_id));
             }
             Err(e) => println!("[{}] SEND FAILED: {e}", p.name),
@@ -60,8 +70,18 @@ fn main() {
             Ok(replies) => {
                 let files: Vec<String> = replies.iter().map(|r| r.file.clone()).collect();
                 for r in &replies {
-                    let label = if r.is_final { "REPLY".to_string() } else { format!("progress {}", r.seq.unwrap_or(0)) };
-                    println!("[{}] {label} after {}s ({}):\n{}\n", p.name, start.elapsed().as_secs(), r.file, r.text);
+                    let label = if r.is_final {
+                        "REPLY".to_string()
+                    } else {
+                        format!("progress {}", r.seq.unwrap_or(0))
+                    };
+                    println!(
+                        "[{}] {label} after {}s ({}):\n{}\n",
+                        p.name,
+                        start.elapsed().as_secs(),
+                        r.file,
+                        r.text
+                    );
                 }
                 if let Err(e) = bridge.ack_replies(p, id, &files) {
                     println!("[{}] could not move shown replies: {e}", p.name);
@@ -75,7 +95,11 @@ fn main() {
         });
     }
     for (p, id) in &pending {
-        println!("[{}] NO REPLY to {id} within {}s", p.name, timeout.as_secs());
+        println!(
+            "[{}] NO REPLY to {id} within {}s",
+            p.name,
+            timeout.as_secs()
+        );
         failed += 1;
     }
     std::process::exit(if failed == 0 { 0 } else { 1 });

@@ -24,7 +24,10 @@ struct State {
 }
 
 fn load(dir: &Path) -> State {
-    read_json(&dir.join(FILE)).ok().flatten().unwrap_or_default()
+    read_json(&dir.join(FILE))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn change(dir: &Path, f: impl FnOnce(&mut State)) {
@@ -35,7 +38,10 @@ fn change(dir: &Path, f: impl FnOnce(&mut State)) {
 
 /// Keeps the notes of the update about to be installed, for the first launch after it.
 pub fn save(dir: &Path, version: &str, notes: Option<&str>) {
-    let saved = notes.filter(|n| !n.trim().is_empty()).map(|n| WhatsNew { version: version.into(), notes: n.into() });
+    let saved = notes.filter(|n| !n.trim().is_empty()).map(|n| WhatsNew {
+        version: version.into(),
+        notes: n.into(),
+    });
     change(dir, |s| s.saved = saved);
 }
 
@@ -46,7 +52,12 @@ pub fn mark_seen(dir: &Path, version: &str) {
 /// The notes to show for `current`: at launch (`again` false) only if it differs from the last
 /// version seen; from the version label (`again` true) always. A fresh install (nothing seen and
 /// no projects yet) records its version and shows nothing; so does a version with no notes.
-pub fn pending(dir: &Path, current: &str, again: bool, fetch: impl FnOnce(&str) -> Option<String>) -> Option<WhatsNew> {
+pub fn pending(
+    dir: &Path,
+    current: &str,
+    again: bool,
+    fetch: impl FnOnce(&str) -> Option<String>,
+) -> Option<WhatsNew> {
     let s = load(dir);
     if !again {
         let fresh = s.seen.is_none() && !dir.join("projects.json").exists();
@@ -58,47 +69,67 @@ pub fn pending(dir: &Path, current: &str, again: bool, fetch: impl FnOnce(&str) 
         }
     }
     let saved = s.saved.filter(|w| w.version == current).map(|w| w.notes);
-    let notes = saved.or_else(|| fetch(current)).map(|n| highlights(&n)).filter(|n| !n.trim().is_empty());
+    let notes = saved
+        .or_else(|| fetch(current))
+        .map(|n| highlights(&n))
+        .filter(|n| !n.trim().is_empty());
     if notes.is_none() && !again {
         mark_seen(dir, current);
     }
-    notes.map(|notes| WhatsNew { version: current.into(), notes })
+    notes.map(|notes| WhatsNew {
+        version: current.into(),
+        notes,
+    })
 }
 
 /// The "What's new" section of a release body when it has one, else the whole body.
 pub fn highlights(body: &str) -> String {
-    let mut lines = body.lines().skip_while(|l| !l.to_ascii_lowercase().starts_with("## what's new"));
+    let mut lines = body
+        .lines()
+        .skip_while(|l| !l.to_ascii_lowercase().starts_with("## what's new"));
     if lines.next().is_none() {
         return body.trim().to_string();
     }
-    lines.take_while(|l| !l.starts_with("## ")).collect::<Vec<_>>().join("\n").trim().to_string()
+    lines
+        .take_while(|l| !l.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 fn github_body(version: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/yoke-is/yoke/releases/tags/v{version}");
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(15))
+        .build();
     let release: serde_json::Value = agent.get(&url).call().ok()?.into_json().ok()?;
     release["body"].as_str().map(str::to_string)
 }
 
 #[tauri::command]
-pub async fn whats_new<R: tauri::Runtime>(app: tauri::AppHandle<R>, again: bool) -> Result<Option<WhatsNew>, ()> {
+pub async fn whats_new<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    again: bool,
+) -> Option<WhatsNew> {
     let current = app.package_info().version.to_string();
-    let found = tauri::async_runtime::spawn_blocking(move || pending(&Store::default_dir(), &current, again, github_body));
-    Ok(found.await.ok().flatten())
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        pending(&Store::default_dir(), &current, again, github_body)
+    });
+    found.await.ok().flatten()
 }
 
 #[tauri::command]
-pub async fn whats_new_seen(version: String) -> Result<(), ()> {
+pub async fn whats_new_seen(version: String) {
     mark_seen(&Store::default_dir(), &version);
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BODY: &str = "Intro.\n\n## What's new in v0.2.0\n\n- **Faster.** Much.\n\n## Download\n\nGet it.";
+    const BODY: &str =
+        "Intro.\n\n## What's new in v0.2.0\n\n- **Faster.** Much.\n\n## Download\n\nGet it.";
     fn none(_: &str) -> Option<String> {
         None
     }
@@ -113,7 +144,12 @@ mod tests {
     #[test]
     fn a_fresh_install_records_its_version_and_shows_nothing() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(pending(d.path(), "0.2.0", false, |_| panic!("no fetch on a fresh install")), None);
+        assert_eq!(
+            pending(d.path(), "0.2.0", false, |_| panic!(
+                "no fetch on a fresh install"
+            )),
+            None
+        );
         assert_eq!(load(d.path()).seen.as_deref(), Some("0.2.0"));
     }
 
@@ -121,9 +157,20 @@ mod tests {
     fn an_upgrade_shows_the_saved_notes_until_dismissed() {
         let d = upgraded();
         save(d.path(), "0.2.0", Some(BODY));
-        let shown = pending(d.path(), "0.2.0", false, |_| panic!("saved notes need no fetch"));
-        assert_eq!(shown, Some(WhatsNew { version: "0.2.0".into(), notes: "- **Faster.** Much.".into() }));
-        assert!(pending(d.path(), "0.2.0", false, |_| None).is_some(), "not dismissed yet: shown again");
+        let shown = pending(d.path(), "0.2.0", false, |_| {
+            panic!("saved notes need no fetch")
+        });
+        assert_eq!(
+            shown,
+            Some(WhatsNew {
+                version: "0.2.0".into(),
+                notes: "- **Faster.** Much.".into()
+            })
+        );
+        assert!(
+            pending(d.path(), "0.2.0", false, |_| None).is_some(),
+            "not dismissed yet: shown again"
+        );
         mark_seen(d.path(), "0.2.0");
         assert_eq!(pending(d.path(), "0.2.0", false, |_| panic!("seen")), None);
     }
@@ -132,7 +179,9 @@ mod tests {
     fn skipped_versions_show_the_newest_and_github_is_the_fallback() {
         let d = upgraded();
         save(d.path(), "0.1.5", Some("old notes"));
-        let shown = pending(d.path(), "0.3.0", false, |v| (v == "0.3.0").then(|| BODY.to_string()));
+        let shown = pending(d.path(), "0.3.0", false, |v| {
+            (v == "0.3.0").then(|| BODY.to_string())
+        });
         assert_eq!(shown.map(|w| w.notes), Some("- **Faster.** Much.".into()));
     }
 
@@ -148,7 +197,10 @@ mod tests {
         let d = upgraded();
         save(d.path(), "0.2.0", Some("Plain notes."));
         mark_seen(d.path(), "0.2.0");
-        assert_eq!(pending(d.path(), "0.2.0", true, none).map(|w| w.notes), Some("Plain notes.".into()));
+        assert_eq!(
+            pending(d.path(), "0.2.0", true, none).map(|w| w.notes),
+            Some("Plain notes.".into())
+        );
     }
 
     #[test]

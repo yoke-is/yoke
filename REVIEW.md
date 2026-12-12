@@ -1,0 +1,43 @@
+# Reviewing Yoke
+
+Read this before the diff. It holds what is true of this repo and nothing that would be
+true of any repo. Where a fact already lives elsewhere (`README.md`, `CONTRIBUTING.md`, the
+CI workflow), this file points at it instead of repeating it: one copy of each fact, and a
+citation everywhere else.
+
+## Who it is for
+
+Yoke is a Mac app where a team of people, some of them not technical, works with a swarm
+of coding agents. It shows what is being built, what needs a person and what just
+landed. A leaked implementation detail (a terminal, a branch name, a raw error) on a
+user-facing surface is a defect against that premise, not a style nit: judge copy by
+"would a non-technical teammate know what to do next?".
+
+## Light by design
+
+- Yoke is a viewer and a messenger. Kitchen runs the agents, beads holds the work graph,
+  and the sous does the thinking. Code that starts running, nudging or reviving agents
+  itself, or that calls a model API, is in the wrong place.
+- Sized for a handful of people, not thousands. Flags, parallel modes and defensive
+  handling for cases nobody has hit are a cost. A fix that removes lines beats one that
+  adds them.
+- Commands are `async`; nothing slow runs on the main thread.
+
+## Rules a change must keep
+
+1. **Nothing on screen that isn't true.** Every status, count and light states something
+   measured. When the app can't tell, it says so; it never guesses "fine".
+2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
+   applies to it; caps are only for rows that need nothing. If that makes a list tall,
+   it scrolls.
+3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
+   If a call only queued the work, its result and its UI say "queued", and there is a
+   way to see whether it landed.
+4. **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
+   (`src/contrast.test.ts`). Amber is for marks and fills, never for text.
+
+## Checks
+
+CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
+`cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
+with them green.
