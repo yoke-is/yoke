@@ -72,6 +72,23 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
+const longThread = Number(params.get("prompts") ?? 0);
+if (longThread && !thread(seed[0].id).length) {
+  const start = Date.now() - longThread * 15 * 60_000;
+  const asks = ["Add a dark mode toggle to Settings", "Why does the board flicker on refresh?", "Ship the voice composer behind a flag", "Write release notes for 0.1.3\nKeep them short\nOne line per fix"];
+  const events: ChatEvent[] = Array.from({ length: longThread }, (_, i) => {
+    const at = start + i * 15 * 60_000;
+    const id = `01LONG${String(i).padStart(4, "0")}`;
+    const text = `#${i + 1}: ${asks[i % asks.length]}`;
+    const answer = i % 3 ? "Done." : "Done. Here is what changed:\n\n- one\n- two\n- three";
+    return [
+      { type: "sent", id, at, text, to: seed[0].id, label: "AD" },
+      { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer },
+    ] as ChatEvent[];
+  }).flat();
+  localStorage.setItem(threadKey(seed[0].id), JSON.stringify(events));
+}
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
