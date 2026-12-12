@@ -162,6 +162,11 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   return { epics, columns, filter };
 }
 
+/** How many tasks the board's Blocked column holds, with no epic filter. */
+export function blockedCount(all: Bead[]): number {
+  return buildBoard(all, null).columns.blocked.length;
+}
+
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
 export const PRIORITIES = [
   { p: 0, name: "Urgent", color: "var(--bad, #a61b1b)" },
