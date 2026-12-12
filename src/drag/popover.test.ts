@@ -7,6 +7,8 @@ vi.mock("../components/composer", () => ({
   parkComposer: async () => {},
   unparkComposer: async (_t: unknown, release: () => Promise<void>) => release(),
 }));
+const sent = vi.fn(async (..._args: unknown[]) => true);
+vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 const noted = vi.fn();
 vi.mock("../voice/composer", () => ({
   createVoiceComposer: () => ({
@@ -53,5 +55,32 @@ describe("selection popover", () => {
 
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
+  });
+
+  it("asks the opening question at once with the selection, and keeps the box for follow-ups", async () => {
+    const { openPopover, OPENING_QUESTION } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] y", () => {});
+    expect(OPENING_QUESTION).toBe("Tell me about this.");
+    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
+    expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
+    // Wide enough for the controls in one row, Auto-send included.
+    expect(pop.el.style.width).toBe("520px");
+    await pop.close();
+  });
+
+  it("says so when the opening question can't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockImplementationOnce(async () => (chat.sendError.set("p", "Kitchen is down."), false));
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] z", () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pop.el.textContent).toContain("Couldn't ask “Tell me about this.”: Kitchen is down.");
+    expect(chat.sendError.has("p")).toBe(false);
+    await pop.close();
   });
 });
