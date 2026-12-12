@@ -771,6 +771,34 @@ describe("Push to talk", () => {
     expect(c.view().draft).toBe("Ship the memo to Bob Yeah.");
   });
 
+  it("an abandoned hold's words don't count toward the next hold", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Mm-hmm." });
+    c.pttAbandon();
+    await flush();
+    fb.emit({ type: "final", text: "Mm-hmm." });
+    await flush();
+    await holdSaying(c, fb, "Yeah.", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("words that arrive after the release, before the last of them, are judged with the hold", async () => {
+    const { c, fb, sent } = await setup("ptt");
+    c.pttDown();
+    await flush();
+    fb.emit({ type: "partial", text: "Ship" });
+    c.pttUp();
+    await flush();
+    fb.emit({ type: "partial", text: "the memo." });
+    fb.emit({ type: "final", text: "Ship the memo." });
+    await flush();
+    await flush();
+    expect(sent).toEqual(["Ship the memo."]);
+  });
+
   it("logs each release with how long it was held and how many words it heard, never the words", async () => {
     const { c, fb, advance } = await setup("ptt");
     await holdSaying(c, fb, "Is the build green?", advance, 1_200);
