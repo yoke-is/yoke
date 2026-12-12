@@ -71,10 +71,13 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+  { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock" },
 ];
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
+/** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
+const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
@@ -235,7 +238,9 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: a.kitchen } };
+      // On this Mac the project gets its own kitchen, named after its folder.
+      const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
       return p;
     }
@@ -312,6 +317,18 @@ mockIPC(async (cmd, args) => {
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
+    case "canvas_load":
+      return localStorage.getItem(CANVAS_KEY + a.bead);
+    case "canvas_save": {
+      const had = localStorage.getItem(CANVAS_KEY + a.bead) !== null;
+      if (a.empty && !had) return "skipped";
+      localStorage.setItem(CANVAS_KEY + a.bead, String(a.scene));
+      if ((args as { linked?: boolean }).linked) return "updated";
+      const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
+      if (b) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
+      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
+      return "linked";
+    }
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;

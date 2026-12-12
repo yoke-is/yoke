@@ -13,7 +13,8 @@ export type Block =
   | { kind: "p"; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
-  | { kind: "code"; text: string };
+  /** `lang`: the fence's language tag (```sh), when it has one. */
+  | { kind: "code"; text: string; lang?: string };
 
 /** The URL if it is a plain http(s) one, else null: the same rules the backend opens by. */
 export function safeHref(href: string): string | null {
@@ -88,7 +89,7 @@ const TRAILING = /[.,;:!?'*_~]/;
 // Typographic quotes, dashes and the ellipsis end a URL: in a real one they'd be percent-encoded.
 const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
 
-const FENCE = /^\s*(```|~~~)/;
+const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
@@ -152,7 +153,8 @@ function parseBlocks(src: string): Block[] {
       const marker = fence[1] ?? "```";
       const body: string[] = [];
       for (i++; i < lines.length && !(lines[i] ?? "").trim().startsWith(marker); i++) body.push(lines[i] ?? "");
-      blocks.push({ kind: "code", text: body.join("\n") });
+      const lang = fence[2] ?? "";
+      blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
       continue;
     }
     const heading = HEADING.exec(line);
