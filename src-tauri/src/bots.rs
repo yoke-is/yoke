@@ -218,18 +218,13 @@ pub fn normalize_handle(handle: &str) -> Result<String> {
 }
 
 /// The idempotency key for starting a chat with `handle`: the same for the
-/// same handle, so a retry or a second Add never texts twice, and different
-/// for different handles (every byte but a letter or digit is `_` and its hex).
+/// same handle, so a retry or a second Add never texts twice, and short,
+/// plain and different for different handles (its SHA-256, in hex).
 fn start_key(handle: &str) -> String {
-    let mut key = String::from("yoke-add-");
-    for b in handle.bytes() {
-        if b.is_ascii_alphanumeric() {
-            key.push(b as char);
-        } else {
-            key.push_str(&format!("_{b:02x}"));
-        }
-    }
-    key
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(handle.as_bytes());
+    let hex: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("yoke-add-{hex}")
 }
 
 /// What starting a chat came to: the chat as Add agent lists it, and whether
@@ -826,7 +821,10 @@ esac
         let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
         assert_eq!(
             log.trim_end(),
-            "PLOW_HOME=/tmp/plow-home|chat|create|--member|+14155550100|--idempotency-key|yoke-add-_2b14155550100|-|"
+            format!(
+                "PLOW_HOME=/tmp/plow-home|chat|create|--member|+14155550100|--idempotency-key|{}|-|",
+                start_key("+14155550100")
+            )
         );
         assert_eq!(
             fs::read_to_string(dir.path().join("stdin.log")).unwrap(),
@@ -876,7 +874,11 @@ esac
         assert_ne!(start_key("john.smith@x.com"), start_key("john-smith@x.com"));
         assert_ne!(start_key("a@b.c.com"), start_key("a@b-c.com"));
         assert_ne!(start_key("a_2e@x.com"), start_key("a.@x.com"));
-        assert_eq!(start_key("+14155550100"), "yoke-add-_2b14155550100");
+        assert_eq!(start_key("+14155550100"), start_key("+14155550100"));
+        assert_eq!(start_key("atlas@example.com").len(), "yoke-add-".len() + 32);
+        assert!(start_key("atlas@example.com")
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
     }
 
     #[test]

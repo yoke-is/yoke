@@ -464,7 +464,7 @@ describe("toolbar", () => {
 
   it.each([
     ["an agent: added under its name", "agent", "Added @atlas. Type @atlas in any chat to talk to Atlas.", true],
-    ["a person: texted but not added", "people", "Plow texted +1 415 555 0100, but Plow doesn't know it as an agent, so Yoke didn't add it.", false],
+    ["a person: texted but not added", "people", "Plow doesn't know +1 415 555 0100 as an agent, so Yoke didn't add it.", false],
   ])("starts a chat from the Plow agent tile with %s", async (_, kind, note, adds) => {
     started = { chat: { uid: "cht_new", name: "Atlas", members: ["You", "Atlas"], kind, people: kind === "people" ? ["Atlas"] : [] }, created: true };
     const { d } = await openAddAgent();
@@ -480,7 +480,7 @@ describe("toolbar", () => {
 
   it.each([
     ["an agent already added: keeps its name", { atlas: "cht_new" }, "", "Atlas is already added as @atlas."],
-    ["a name that won't save: says the text went out", {}, "disk full", "Texted +1 415 555 0100, but couldn't add it: disk full. Click Text this agent again: it won't text twice."],
+    ["a name that won't save: says the chat started", {}, "disk full", "The chat with +1 415 555 0100 started, but Yoke couldn't add it: disk full. Click Text this agent again: it won't text twice."],
   ])("starts a chat with %s", async (_, had, fails, note) => {
     bots = { ...had };
     aliasFails = fails;
