@@ -237,6 +237,8 @@ export class VoiceController {
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
    *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
+  /** The words of each segment held as not the owner's voice, oldest first. */
+  private heldTexts: string[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -440,8 +442,6 @@ export class VoiceController {
     this.clearHeld();
     this.changed();
   }
-
-  private heldTexts: string[] = [];
 
   private showHeld(): void {
     const n = this.heldTexts.length;
@@ -766,7 +766,7 @@ export class VoiceController {
         const want = this.wantMic();
         // Speak scores each segment's voice; Push to talk doesn't need to.
         const judge = this.s.mode === "speak";
-        const stale = want && this.s.listening && this.judging !== judge;
+        const stale = want && this.s.listening && judge && !this.judging;
         if (want && !this.s.listening) {
           this.s.starting = true;
           this.changed();
@@ -786,7 +786,7 @@ export class VoiceController {
           this.s.starting = false;
           this.s.model = null;
         } else if ((!want || stale) && this.s.listening) {
-          // A session opened for the other mode is reopened, so Speak never runs unjudged.
+          // A session opened for Push to talk is reopened, so Speak never runs unjudged.
           if (stale) this.resync = true;
           // Registered before stopping: Tauri doesn't order events against command replies.
           const final = this.waitForFinal();
