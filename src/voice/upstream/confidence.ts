@@ -72,7 +72,7 @@ const TRAILING_CONJUNCTIONS = new Set([
  * TRAILING_CONJUNCTIONS or TRAILING_FILLERS, so a draft ending on one waits on the 10 s rung.
  */
 export const NEVER_ENDS_A_SENTENCE = new Set([
-  "and", "but", "or", "nor", "because", "although", "the", "an", "um", "uh", "erm", "er",
+  "and", "but", "or", "nor", "because", "although", "the", "an", "um", "uh", "erm",
 ]);
 
 /**
