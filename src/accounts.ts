@@ -80,6 +80,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       "div",
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Turn on meter", () => act("account_meter_on", { id: a.id }, `Meter on for ${a.label}.`), "primary") : null,
+      a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );

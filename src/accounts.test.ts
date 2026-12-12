@@ -51,6 +51,15 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_meter_on", { id: "w" }]));
   });
 
+  it("accepts a folder's new login from its warning", async () => {
+    const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".warn")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Use x@y.z")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_accept", { id: "claude-default" }]));
+  });
+
   it("tells you to close the Terminal sign-in when removing an account still signing in", async () => {
     const list: AccountView[] = [{ ...base, id: "p", label: "Work", dir: "/a/p", logged_in: false, email: null, pending: true }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
