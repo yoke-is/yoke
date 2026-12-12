@@ -856,7 +856,9 @@ common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null </dev
 pending=$gitdir/yoke-beads-hooks-pending
 if [ ! -d .beads ]; then
   [ -z "$gitdir" ] || : > "$pending" || exit 1
-  "$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
+  # A failed init leaves nothing behind: the .beads it began is this run's own.
+  "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
+    { rc=$?; rm -rf .beads; rm -f "$pending"; exit $rc; }
 fi
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
@@ -882,7 +884,10 @@ else
   exclude=$gitdir/info/exclude
   line=/$(git rev-parse --show-prefix </dev/null).beads/hooks/
   mkdir -p "$gitdir/info" || exit 1
-  grep -qxF "$line" "$exclude" 2>/dev/null || echo "$line" >> "$exclude" || exit 1
+  if ! grep -qxF "$line" "$exclude" 2>/dev/null; then
+    [ -s "$exclude" ] && [ -n "$(tail -c1 "$exclude")" ] && echo >> "$exclude"
+    printf '%s\n' "$line" >> "$exclude" || exit 1
+  fi
   git config --local core.hooksPath "$PWD/.beads/hooks" </dev/null || exit 1
 fi
 rm -f "$pending"
@@ -1633,9 +1638,10 @@ HOME={home} exec /bin/sh -s
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
-                sh_quote(d.join("fail-hooks").to_str().unwrap())
+                sh_quote(d.join("fail-hooks").to_str().unwrap()),
+                fail = sh_quote(d.join("fail").to_str().unwrap())
             ),
         )
         .unwrap();
@@ -1661,7 +1667,7 @@ HOME={home} exec /bin/sh -s
             .unwrap();
         assert_eq!(
             out.status.success(),
-            !d.join("fail-hooks").exists(),
+            !d.join("fail-hooks").exists() && !d.join("fail-init").exists(),
             "{out:?}"
         );
         fs::read_to_string(&log)
@@ -1825,8 +1831,16 @@ HOME={home} exec /bin/sh -s
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
         fs::write(d.path().join("fail-hooks"), "").unwrap();
+        let marker = repo.join(".git/yoke-beads-hooks-pending");
+        // A failed init leaves no half-made beads and no marker.
+        fs::write(d.path().join("fail-init"), "").unwrap();
         bd_init_in(d.path(), &repo, &global);
-        assert!(repo.join(".beads").is_dir());
+        assert!(!repo.join(".beads").exists() && !marker.exists());
+        fs::remove_file(d.path().join("fail-init")).unwrap();
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+
+        bd_init_in(d.path(), &repo, &global);
+        assert!(repo.join(".beads").is_dir() && marker.exists());
         assert_eq!(
             git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
             ""
@@ -1838,6 +1852,7 @@ HOME={home} exec /bin/sh -s
             ["hooks install --beads"],
             "no second init"
         );
+        assert!(!marker.exists());
         assert_eq!(
             git(&repo, &["config", "--local", "--get", "core.hooksPath"]),
             repo.join(".beads/hooks").to_str().unwrap()
