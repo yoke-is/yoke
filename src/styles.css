@@ -229,6 +229,11 @@ input, select { font: inherit; color: inherit; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
 .working .dots i:nth-child(2) { opacity: .6; }
 .working .dots i:nth-child(3) { opacity: .3; }
+.working .dots-cancel { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; margin: -4px 0; }
+.working .dots-cancel .cancel { position: absolute; inset: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--bad, #a61b1b); opacity: 0; cursor: pointer; }
+.working .dots-cancel:hover .dots, .working .dots-cancel:focus-within .dots { visibility: hidden; }
+.working .dots-cancel:hover .cancel, .working .dots-cancel .cancel:focus-visible { opacity: 1; }
+.working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
 .msg .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }

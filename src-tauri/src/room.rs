@@ -777,18 +777,24 @@ fn fit_event(mut e: Event) -> Option<Event> {
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
-    | Event::Bot { text, .. }) = &mut e;
+    | Event::Bot { text, .. }) = &mut e
+    else {
+        // A cancel has no text and always fits.
+        return Some(e);
+    };
     let whole = std::mem::take(text);
     *text = notes.clone();
     if size(&e) > MAX_PLAIN {
         return None;
     }
     let with_notes = |e: &mut Event, body: &str, notes: &str| {
-        let (Event::Sent { text, .. }
+        if let Event::Sent { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::Bot { text, .. }) = e;
-        *text = format!("{body}{notes}");
+        | Event::Bot { text, .. } = e
+        {
+            *text = format!("{body}{notes}");
+        }
     };
     with_notes(&mut e, &whole, &notes);
     if size(&e) <= MAX_PLAIN {

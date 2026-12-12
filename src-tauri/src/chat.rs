@@ -135,6 +135,8 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
+    Cancelled { id: String, at: u64 },
 }
 
 /// A thread after a poll: everything recorded, plus the messages whose
@@ -317,6 +319,44 @@ impl Threads {
         Ok(e)
     }
 
+    /// Cancel message `message` in the thread: tell its Concierge to stop and not
+    /// answer, then record that, so it is no longer polled. Returns the whole thread.
+    /// An answered, cancelled or day-old message can't be cancelled.
+    pub fn cancel(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+    ) -> Result<Vec<Event>> {
+        let events = self.load(thread)?;
+        let Some((to, text)) = events.iter().find_map(|e| match e {
+            Event::Sent { id, to, text, .. } if id == message => Some((to.clone(), text.clone())),
+            _ => None,
+        }) else {
+            return Err(BridgeError::Invalid(
+                "no such message in this thread".into(),
+            ));
+        };
+        if !open_messages(&events, now_ms())
+            .iter()
+            .any(|(id, _)| id == message)
+        {
+            return Err(BridgeError::Invalid(
+                "that message is already answered or cancelled".into(),
+            ));
+        }
+        bridge.cancel_to_sous(&bridge.store().get_project(&to)?, message, &text)?;
+        let e = Event::Cancelled {
+            id: message.to_string(),
+            at: now_ms(),
+        };
+        {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            self.append(thread, std::slice::from_ref(&e))?;
+        }
+        Ok(self.load(thread)?)
+    }
+
     /// Record a bot-exchange line the UI saw (kitchen events come only from
     /// `send` and `poll`).
     pub fn record(&self, thread: &str, e: &Event) -> io::Result<()> {
@@ -460,7 +500,8 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
         .filter_map(|e| match e {
             Event::Reply {
                 id, is_final: true, ..
-            } => Some(id.as_str()),
+            }
+            | Event::Cancelled { id, .. } => Some(id.as_str()),
             _ => None,
         })
         .collect();
@@ -829,6 +870,63 @@ mod tests {
             posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(),
             2
         );
+    }
+
+    #[test]
+    fn a_cancelled_message_tells_the_concierge_and_is_no_longer_polled() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Rewrite the relay").unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        assert!(matches!(events.last(), Some(Event::Cancelled { id: c, .. }) if *c == id));
+        assert!(open_messages(&events, now_ms()).is_empty());
+        // A notice: the Concierge is told without being asked to reply.
+        let calls = rig.calls();
+        let argv = calls.last().unwrap();
+        assert_eq!(
+            &argv[..6],
+            &["ticket", "--kitchen", "k", "--notice", "--", "sous"]
+        );
+        assert!(
+            argv[6].contains(&id) && argv[6].contains("> Rewrite the relay"),
+            "{:?}",
+            argv[6]
+        );
+        // Only once, and only for a message in this thread.
+        assert!(t.cancel(&rig.bridge, &p.id, &id).is_err());
+        assert!(t.cancel(&rig.bridge, &p.id, "01NOPE").is_err());
+        assert_eq!(rig.calls().len(), calls.len());
+        // Read back as written.
+        assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn a_cancel_the_concierge_never_heard_is_not_recorded() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let down = rig.project("down", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let id = "01DOWN".to_string();
+        t.append(
+            &p.id,
+            &[Event::Sent {
+                id: id.clone(),
+                at: now_ms(),
+                text: "hi".into(),
+                to: down.id.clone(),
+                label: "AD".into(),
+                context: None,
+                author: Author::default(),
+            }],
+        )
+        .unwrap();
+        // The send went out; the host is down by the time of the cancel.
+        assert!(t.cancel(&rig.bridge, &p.id, &id).is_err());
+        assert_eq!(open_messages(&t.load(&p.id).unwrap(), now_ms()).len(), 1);
     }
 
     #[test]

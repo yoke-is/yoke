@@ -57,7 +57,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block && t.at >= openedAt);
   function refresh() {
     const turns = mine();
-    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered]));
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
     if (key !== shown) {
       shown = key;
       thread.replaceChildren(...turns.map(turnEl));
@@ -138,7 +138,8 @@ function turnEl(t: Turn): HTMLElement {
       ),
     );
   }
-  if (!t.answered) {
+  if (t.cancelled && !t.answered) parts.push(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if (!t.answered) {
     parts.push(
       h(
         "div",
