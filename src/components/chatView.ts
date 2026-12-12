@@ -173,9 +173,7 @@ function waitingLine(lead: string, since: number, problem: string | null): HTMLE
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
   const columns = chat.beadColumns.get(p.id);
-  const blocks = markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)));
-  // A code block gets its own copy button, kept outside the <pre> so it doesn't scroll away.
-  return blocks.map((b) => (b.tagName === "PRE" ? h("div", { class: "code-block" }, b, copyButton(() => b.textContent ?? "", "Copy code")) : b));
+  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)));
 }
 
 /** A bead pill with its column's status dot; clicking it opens the card on the board. */

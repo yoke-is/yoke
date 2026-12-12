@@ -86,6 +86,7 @@ const GUEST_SAFE: &[&str] = &[
     // Signing in, the relay and the room the guest joined.
     "relay_up",
     "auth_person",
+    "auth_available",
     "auth_sign_in",
     "auth_sign_out",
     "auth_cancel_sign_in",
@@ -208,8 +209,18 @@ async fn relay_up() -> bool {
         .unwrap_or(false)
 }
 
+/// What the window says when this build can't sign in; the reason goes only to the log.
+const SIGN_IN_UNAVAILABLE: &str = "Sign-in isn't available yet. We'll turn it on soon.";
+
 impl From<auth::AuthError> for UiError {
     fn from(e: auth::AuthError) -> Self {
+        if let auth::AuthError::NotConfigured(_) = e {
+            eprintln!("yoke: {e}");
+            return UiError {
+                kind: "not_configured".into(),
+                message: SIGN_IN_UNAVAILABLE.into(),
+            };
+        }
         let kind = if e == auth::AuthError::Cancelled {
             "cancelled"
         } else {
@@ -238,6 +249,12 @@ async fn on_auth<T: Send + 'static>(
 #[tauri::command]
 async fn auth_person() -> Option<auth::Person> {
     on_auth(auth::person).await.ok().flatten()
+}
+
+/// Whether signing in can work in this build (false when Clerk isn't set up).
+#[tauri::command]
+async fn auth_available() -> bool {
+    on_auth(auth::configured).await.is_ok()
 }
 
 /// Sign in through the system browser; returns once the person is back, or fails.
@@ -1063,6 +1080,7 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             relay_up,
             auth_person,
+            auth_available,
             auth_sign_in,
             auth_sign_out,
             auth_cancel_sign_in,
@@ -1159,7 +1177,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{guest_may, team_url, GUEST_SAFE, HOST_ONLY};
+    use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn sign_in_not_set_up_says_so_plainly_without_the_settings_it_needs() {
+        let e = UiError::from(crate::auth::AuthError::NotConfigured(
+            "set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write /x/clerk.json".into(),
+        ));
+        assert_eq!(e.kind, "not_configured");
+        assert_eq!(
+            e.message,
+            "Sign-in isn't available yet. We'll turn it on soon."
+        );
+        let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
+        assert_eq!(other.kind, "auth");
+    }
 
     #[test]
     fn manage_team_opens_the_account_portal_of_the_same_instance() {

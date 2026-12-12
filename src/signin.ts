@@ -5,6 +5,10 @@
 import { call, render } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
+import { closeX } from "./components/closeX";
+
+/** What the Sign in step says when this build can't sign in; the reason is in the log. */
+export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
 
 export interface Person {
   user_id: string;
@@ -21,6 +25,9 @@ let pending: { what: string; then: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
+/** Whether this build can sign in at all: undefined until asked, and the one ask. */
+let available: boolean | undefined;
+let asking: Promise<void> | null = null;
 /** The launch read of the saved session; `person` stays undefined until it settles. */
 let loading: Promise<void> | null = null;
 
@@ -34,10 +41,18 @@ export function shownName(p: Person | null): string {
 
 /** Read the saved session at launch; an unreadable one counts as signed out. */
 export function loadPerson(): Promise<void> {
+  void checkAvailable();
   return (loading = (async () => {
     person = await call<Person | null>("auth_person").catch(() => null);
     render();
   })());
+}
+
+/** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
+function checkAvailable() {
+  asking ??= call<boolean>("auth_available")
+    .then((ok) => void (available = ok !== false), () => void (available = true))
+    .then(() => render());
 }
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
@@ -48,6 +63,7 @@ export function signedIn(what: string, then: () => void) {
   pending = { what, then };
   error = null;
   render();
+  checkAvailable();
 }
 
 async function signIn() {
@@ -61,8 +77,9 @@ async function signIn() {
     pending = null;
     next?.then();
   } catch (e) {
+    if ((e as UiError).kind === "not_configured") available = false;
     // After Cancel the step is gone, and so is anything to say.
-    if (pending) error = (e as UiError).message;
+    else if (pending) error = (e as UiError).message;
   } finally {
     waiting = false;
     render();
@@ -79,19 +96,20 @@ function cancel() {
 /** The Sign in step, over whatever asked for it. */
 export function signInOverlay(): HTMLElement | null {
   if (!pending) return null;
-  const go = button(waiting ? "Waiting for your browser…" : "Sign in", () => void signIn(), "btn primary");
-  go.disabled = waiting;
-  return h(
-    "div",
-    { class: "whats-new-scrim" },
+  const frame = (...body: (Node | null)[]) =>
     h(
       "div",
-      { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign in" },
-      h("h2", {}, `Sign in to ${pending.what}`),
-      h("p", { class: "help" }, "Your browser opens Yoke's sign-in page. Sign in there and pick your team, then come back here."),
-      error ? h("p", { class: "error" }, error) : null,
-      h("div", { class: "actions" }, button("Cancel", cancel, "btn"), go),
-    ),
+      { class: "whats-new-scrim" },
+      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign in" }, closeX(cancel), h("h2", {}, `Sign in to ${pending!.what}`), ...body),
+    );
+  // Nothing to offer but closing: a Sign in button here couldn't work.
+  if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
+  const go = button(waiting ? "Waiting for your browser…" : "Sign in", () => void signIn(), "btn primary");
+  go.disabled = waiting;
+  return frame(
+    h("p", { class: "help" }, "Your browser opens Yoke's sign-in page. Sign in there and pick your team, then come back here."),
+    error ? h("p", { class: "error" }, error) : null,
+    h("div", { class: "actions" }, button("Cancel", cancel, "btn"), go),
   );
 }
 
@@ -131,4 +149,6 @@ export function resetSignIn() {
   pending = null;
   waiting = menuOpen = false;
   error = null;
+  available = undefined;
+  asking = null;
 }

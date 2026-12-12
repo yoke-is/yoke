@@ -120,6 +120,12 @@ if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")
   record(seed[0].id, { type: "posted", id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
 }
 
+// `?code`: a Concierge post with inline code and a code block, as commands show in chat.
+if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
+  const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
+  record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
+}
+
 function due(id: string): ChatEvent[] {
   const out = thread(id);
   if (silent) return out;
@@ -191,8 +197,11 @@ mockIPC(async (cmd, args) => {
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
+    // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
     case "auth_person":
       return person;
+    case "auth_available":
+      return !params.has("nosignin");
     case "auth_sign_in":
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);

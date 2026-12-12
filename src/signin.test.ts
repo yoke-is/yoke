@@ -136,6 +136,41 @@ describe("sign-in", () => {
     expect(calls()).not.toContain("room_create");
   });
 
+  it("when this build can't sign in, says so plainly and offers only Close", async () => {
+    await loadRoom(null, "p6");
+    resetSignIn();
+    app.call.mockClear();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_available" ? false : null));
+    await loadPerson();
+    await settle();
+    click(roomFacts({ ...project, id: "p6" }), "Invite someone to this project");
+    const step = signInOverlay()!;
+    expect(step.querySelector("h2")!.textContent).toBe("Sign in to create a room");
+    expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
+    expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
+    expect(step.textContent).not.toMatch(/YOKE_|clerk|\.json|\//i);
+    step.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_sign_in");
+    // Asked once, at launch, not again by the step.
+    expect(calls().filter((c) => c === "auth_available")).toHaveLength(1);
+  });
+
+  it("a Sign in that finds sign-in isn't set up switches to the plain message", async () => {
+    await loadRoom(null, "p7");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_sign_in") throw { kind: "not_configured", message: "Sign-in isn't available yet. We'll turn it on soon." };
+      return null;
+    });
+    click(roomFacts({ ...project, id: "p7" }), "Invite someone to this project");
+    click(signInOverlay()!, "Sign in");
+    await settle();
+    const step = signInOverlay()!;
+    expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
+    expect(step.querySelector(".error")).toBeNull();
+    expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
+  });
+
   it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
     await signInFrom();
     const chip = personChip()!;
