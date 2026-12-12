@@ -60,6 +60,7 @@ jobs:
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
+          bash scripts/tests/no-app-window.test.sh
       - name: Build the bundled tmux
         if: matrix.ui
         run: scripts/build-tmux.sh
