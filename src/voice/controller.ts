@@ -75,7 +75,8 @@ export interface VoiceView {
    *  away a long time; only Send or more speech will. */
   pauseWontSend: boolean;
   /** Speech Speak held because it wasn't in the owner's voice: the latest segment's words and
-   *  how many segments are held. Never sent; "It was me" moves the latest into the draft. */
+   *  how many segments are held. Never sent; "It was me" moves the latest into the draft, and
+   *  the one before it shows next. */
   held: { text: string; count: number } | null;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
@@ -361,7 +362,7 @@ export class VoiceController {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.notice = null;
-    this.s.held = null;
+    this.clearHeld();
     this.roomReplies = [];
     this.s.mode = mode;
     this.command = null;
@@ -417,23 +418,39 @@ export class VoiceController {
     void this.doSend();
   }
 
-  /** "It was me": the latest held words go into the draft, where they wait for Send. */
+  /** "It was me": the latest held words go into the draft, where they wait for Send; a
+   *  countdown already running for the draft stops. */
   claimHeld(): void {
-    const held = this.s.held;
-    if (!held) return;
-    this.s.held = null;
+    const text = this.heldTexts.pop();
+    if (text === undefined) return;
+    this.showHeld();
     this.log("held-claimed");
-    this.s.draft = joinTranscript(this.s.draft, held.text);
+    this.s.draft = joinTranscript(this.s.draft, text);
     this.utteranceFrom = null;
+    this.command = null;
     this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
     this.o.onDraftReplaced?.(this.s.draft);
     this.changed();
   }
 
   dismissHeld(): void {
     if (!this.s.held) return;
-    this.s.held = null;
+    this.clearHeld();
     this.changed();
+  }
+
+  private heldTexts: string[] = [];
+
+  private showHeld(): void {
+    const n = this.heldTexts.length;
+    this.s.held = n ? { text: this.heldTexts[n - 1], count: n } : null;
+  }
+
+  private clearHeld(): void {
+    this.heldTexts = [];
+    this.s.held = null;
   }
 
   /**
@@ -464,7 +481,7 @@ export class VoiceController {
     const draft = this.s.draft;
     this.s.draft = "";
     // Held words were heard in the old conversation.
-    this.s.held = null;
+    this.clearHeld();
     this.utteranceFrom = null;
     this.lastGestureAt = null;
     this.command = null;
@@ -616,7 +633,8 @@ export class VoiceController {
         // holding the key says who is talking.
         if (this.s.mode === "speak" && e.voice && !e.voice.matched) {
           this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
-          this.s.held = { text: e.text.trim(), count: (this.s.held?.count ?? 0) + 1 };
+          this.heldTexts.push(e.text.trim());
+          this.showHeld();
           break;
         }
         this.utteranceFrom ??= this.s.draft.length;
@@ -746,11 +764,15 @@ export class VoiceController {
       do {
         this.resync = false;
         const want = this.wantMic();
+        // Speak scores each segment's voice; Push to talk doesn't need to.
+        const judge = this.s.mode === "speak";
+        const stale = want && this.s.listening && this.judging !== judge;
         if (want && !this.s.listening) {
           this.s.starting = true;
           this.changed();
           try {
-            await this.o.backend.start();
+            await this.o.backend.start({ judge });
+            this.judging = judge;
             this.s.listening = true;
             if (this.s.problem?.kind !== "silent-mic") this.s.problem = null;
           } catch (e) {
@@ -763,7 +785,9 @@ export class VoiceController {
           }
           this.s.starting = false;
           this.s.model = null;
-        } else if (!want && this.s.listening) {
+        } else if ((!want || stale) && this.s.listening) {
+          // A session opened for the other mode is reopened, so Speak never runs unjudged.
+          if (stale) this.resync = true;
           // Registered before stopping: Tauri doesn't order events against command replies.
           const final = this.waitForFinal();
           try {
@@ -788,6 +812,8 @@ export class VoiceController {
   }
 
   private idleWaiters: (() => void)[] = [];
+  /** Whether the open session scores voices (it was opened for Speak). */
+  private judging = false;
   private whenIdle(): Promise<void> {
     return new Promise((r) => this.idleWaiters.push(r));
   }

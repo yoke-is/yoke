@@ -23,6 +23,9 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
+/** A recording in progress. Module-wide, so Settings closed and opened mid-recording shows it. */
+let recordingNow: Promise<VoiceprintInfo> | null = null;
+
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 /** The section, hidden in a build without voice. It keeps its own state across Settings redraws. */
@@ -33,18 +36,27 @@ export function voiceprintSection(call: Call): HTMLElement {
   let recording = false;
   let status = "";
 
-  const record = async () => {
+  const follow = async (run: Promise<VoiceprintInfo>) => {
     recording = true;
     status = "";
     draw();
     try {
-      print = await call<VoiceprintInfo>("voice_enroll");
+      print = await run;
       status = "Saved. Speak now holds speech that isn't in your voice.";
     } catch (e) {
       status = message(e);
     }
     recording = false;
     draw();
+  };
+
+  const record = () => {
+    const run = call<VoiceprintInfo>("voice_enroll");
+    recordingNow = run;
+    void run.finally(() => {
+      if (recordingNow === run) recordingNow = null;
+    }).catch(() => {});
+    void follow(run);
   };
 
   const forget = async () => {
@@ -65,7 +77,7 @@ export function voiceprintSection(call: Call): HTMLElement {
       h(
         "p",
         { class: "help" },
-        "With your voice recorded, Speak sends only what you say. Record a short sample once: Yoke compares each thing it hears with it, on this Mac, and holds speech in other voices under a “Not you” note instead of sending it. The sample never leaves this Mac.",
+        "Record a short sample once, and Speak holds what it hears in other voices under a “Not you” note instead of sending it. Yoke compares each thing it hears with your sample on this Mac; the sample never leaves it. Remarks under a second are too short to tell apart and follow the usual rules.",
       ),
       recording
         ? h(
@@ -80,7 +92,7 @@ export function voiceprintSection(call: Call): HTMLElement {
       h(
         "div",
         { class: "row" },
-        recording ? h("button", { type: "button", disabled: "" }, "Listening…") : btn(print ? "Record again" : "Record my voice", () => void record()),
+        recording ? h("button", { type: "button", disabled: "" }, "Listening…") : btn(print ? "Record again" : "Record my voice", record),
         print && !recording ? btn("Forget my voice", () => void forget()) : null,
       ),
     ];
@@ -92,7 +104,8 @@ export function voiceprintSection(call: Call): HTMLElement {
       await call("voice_status");
       print = await call<VoiceprintInfo | null>("voice_voiceprint");
       el.hidden = false;
-      draw();
+      if (recordingNow) void follow(recordingNow);
+      else draw();
     } catch {
       // No voice in this build.
     }

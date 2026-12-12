@@ -48,8 +48,9 @@ export interface VoiceBackend {
   /** Rejects when this build has no voice (cargo feature `voice` off). */
   status(): Promise<VoiceStatus>;
   prepare(): Promise<void>;
-  /** Opens the mic; resolves with the input device's name. */
-  start(): Promise<string>;
+  /** Opens the mic; resolves with the input device's name. `judge`: score each segment against
+   *  the owner's voiceprint (Speak). */
+  start(opts?: { judge?: boolean }): Promise<string>;
   /** Closes the mic; resolves after the last `partial` and `final`. */
   stop(): Promise<string>;
   openSettings(): Promise<void>;
@@ -74,9 +75,9 @@ export function toVoiceError(e: unknown, fallback = "It didn't work."): VoiceErr
 }
 
 export function tauriVoiceBackend(): VoiceBackend {
-  const call = async <T>(cmd: string): Promise<T> => {
+  const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
     try {
-      return await invoke<T>(cmd);
+      return await invoke<T>(cmd, args);
     } catch (e) {
       throw toVoiceError(e);
     }
@@ -84,7 +85,7 @@ export function tauriVoiceBackend(): VoiceBackend {
   return {
     status: () => call<VoiceStatus>("voice_status"),
     prepare: () => call<void>("voice_prepare"),
-    start: () => call<string>("voice_start"),
+    start: (opts) => call<string>("voice_start", { judge: opts?.judge ?? false }),
     stop: () => call<string>("voice_stop"),
     openSettings: () => call<void>("voice_open_settings"),
     onEvent: (cb) => listen<VoiceEvent>(VOICE_EVENT, (e) => cb(e.payload)),

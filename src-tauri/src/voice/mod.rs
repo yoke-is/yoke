@@ -156,11 +156,17 @@ async fn voice_prepare(app: AppHandle) -> Result<(), UiError> {
     .map_err(|e| err("failed", e.to_string()))?
 }
 
-/// Open the mic and start listening. Returns the input device's name.
+/// Open the mic and start listening. Returns the input device's name. With `judge` (Speak), each
+/// closed segment is also scored against the owner's voiceprint.
 #[tauri::command]
-async fn voice_start(app: AppHandle, state: State<'_, Arc<VoiceState>>) -> Result<String, UiError> {
+async fn voice_start(
+    app: AppHandle,
+    state: State<'_, Arc<VoiceState>>,
+    judge: Option<bool>,
+) -> Result<String, UiError> {
     let state = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || start(app, &state))
+    let judge = judge.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || start(app, &state, judge))
         .await
         .map_err(|e| err("failed", e.to_string()))?
 }
@@ -182,7 +188,7 @@ fn rewrite(ev: VoiceEvent, table: &mut crate::replacements::Live) -> VoiceEvent 
     }
 }
 
-fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
+fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiError> {
     let gen = state.generation.load(Ordering::SeqCst);
     let _starting = state.starting.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = state
@@ -208,20 +214,17 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
         &crate::store::Store::default_dir(),
     ));
     let sink: engine::Sink = Arc::new(move |ev| {
-        if sink_live.load(Ordering::SeqCst) && !hidden_while_enrolling(&ev) {
+        if sink_live.load(Ordering::SeqCst) {
             let ev = rewrite(ev, &mut replace.lock().unwrap_or_else(|e| e.into_inner()));
             emit(&sink_app, UiEvent::Voice(ev))
         }
     });
-    let checker: engine::Checker = Arc::new(|segment: &[f32]| {
-        speaker::check(
-            &crate::store::Store::default_dir(),
-            &model::default_root(),
-            segment,
-        )
+    let checker = judge.then(|| {
+        let (data, models) = (crate::store::Store::default_dir(), model::default_root());
+        Arc::new(move |segment: &[f32]| speaker::check(&data, &models, segment)) as engine::Checker
     });
-    let mut pipeline = Pipeline::with_checker(&paths, decoder, sink, Some(checker))
-        .map_err(|m| err("model", m))?;
+    let mut pipeline =
+        Pipeline::with_checker(&paths, decoder, sink, checker).map_err(|m| err("model", m))?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
     let capture = capture::Capture::start(frames_tx, move |message| {
@@ -234,7 +237,7 @@ fn start(app: AppHandle, state: &VoiceState) -> Result<String, UiError> {
         .name("yoke-voice-pipeline".into())
         .spawn(move || {
             for frame in frames_rx {
-                pipeline.push(&frame);
+                pipeline.push(&heard_by_speak(frame));
             }
             let _ = done_tx.send(pipeline.finish());
         })
@@ -298,14 +301,21 @@ fn stop(state: &VoiceState) -> Result<String, UiError> {
 /// Set while Settings records the owner's voice: the passage they read must never reach the
 /// draft of a Speak session that is listening at the same time.
 static ENROLLING: AtomicBool = AtomicBool::new(false);
+/// What a listening session hears in place of the mic while enrolling: quiet, so the VAD closes
+/// any open segment and opens none, but not exact zeros, which read as a dead mic.
+const ENROLLING_QUIET: f32 = 1e-6;
 /// One recording at a time.
 static ENROLL_LOCK: Mutex<()> = Mutex::new(());
 /// The most an enrollment recording waits for enough speech.
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn hidden_while_enrolling(ev: &VoiceEvent) -> bool {
-    ENROLLING.load(Ordering::SeqCst)
-        && matches!(ev, VoiceEvent::Partial { .. } | VoiceEvent::Interim { .. })
+/// A mic frame as a listening session gets it. Replacing the audio itself, as it arrives, keeps
+/// the passage out of every segment, including any still being decoded when the recording ends.
+fn heard_by_speak(mut frame: Vec<f32>) -> Vec<f32> {
+    if ENROLLING.load(Ordering::SeqCst) {
+        frame.fill(ENROLLING_QUIET);
+    }
+    frame
 }
 
 /// Clears [`ENROLLING`] however the recording ends.
@@ -364,8 +374,13 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
     let mut vad = transcribe::VadSession::new(&paths).map_err(|m| err("model", m))?;
     let _enrolling = Enrolling::start();
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
-    let capture = capture::Capture::start(tx, |m| eprintln!("yoke voice: enrollment: {m}"))
-        .map_err(|m| err("no-mic", m))?;
+    let failure: Arc<Mutex<Option<String>>> = Arc::default();
+    let failed = Arc::clone(&failure);
+    let capture = capture::Capture::start(tx, move |m| {
+        eprintln!("yoke voice: enrollment: {m}");
+        *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+    })
+    .map_err(|m| err("no-mic", m))?;
     let deadline = Instant::now() + ENROLL_TIMEOUT;
     let mut segments: Vec<Vec<f32>> = Vec::new();
     let judged = |segs: &[Vec<f32>]| -> usize {
@@ -375,7 +390,15 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(frame) => segments.extend(vad.accept(&frame)),
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                capture.stop();
+                let why = failure.lock().unwrap_or_else(|e| e.into_inner()).take();
+                return Err(err(
+                    "no-mic",
+                    why.unwrap_or_else(|| "The microphone stopped while recording.".into()),
+                ));
+            }
         }
     }
     capture.stop();
@@ -586,20 +609,26 @@ mod tests {
     }
 
     #[test]
-    fn transcripts_are_hidden_only_while_enrolling() {
-        let partial = VoiceEvent::Partial {
-            text: "The quick brown fox".into(),
-            voice: None,
-        };
-        let interim = VoiceEvent::Interim { text: "The".into() };
-        assert!(!hidden_while_enrolling(&partial));
+    fn a_listening_session_hears_quiet_only_while_enrolling() {
+        let said = vec![0.3, -0.2, 0.1];
+        assert_eq!(heard_by_speak(said.clone()), said);
         {
             let _e = Enrolling::start();
-            assert!(hidden_while_enrolling(&partial));
-            assert!(hidden_while_enrolling(&interim));
-            assert!(!hidden_while_enrolling(&VoiceEvent::SpeechEnd));
+            let heard = heard_by_speak(said.clone());
+            assert_eq!(heard, vec![ENROLLING_QUIET; 3]);
+            // Not exact zeros: the meter would call the mic dead.
+            assert!(heard.iter().all(|s| *s != 0.0));
         }
-        assert!(!hidden_while_enrolling(&interim));
+        assert_eq!(heard_by_speak(said.clone()), said);
+    }
+
+    #[test]
+    fn a_second_recording_is_refused_while_one_runs() {
+        let _one = ENROLL_LOCK.lock().unwrap();
+        let Err(e) = enroll() else {
+            panic!("a second recording must not start")
+        };
+        assert_eq!(e.kind, "busy");
     }
 
     #[test]
