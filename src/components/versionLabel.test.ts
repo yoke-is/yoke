@@ -1,0 +1,69 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const notes = { version: "0.2.0", notes: "- **Faster.** Much." };
+let backend: { whats_new: (a: { again: boolean }) => unknown };
+const call = vi.fn(async (cmd: string, a?: unknown) => {
+  if (cmd === "app_version") return "0.2.0";
+  if (cmd === "update_schedule") return { e2e_restart_ms: null };
+  if (cmd === "whats_new") return backend.whats_new(a as { again: boolean });
+  if (cmd === "update_check") return { kind: "up-to-date" };
+  return null;
+});
+vi.mock("../app", () => ({ call, render: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+async function launch() {
+  const mod = await import("./versionLabel");
+  await mod.startUpdates();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("whats_new", { again: false }));
+  await Promise.resolve();
+  return mod;
+}
+
+describe("what's new", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    backend = { whats_new: ({ again }) => (again ? notes : null) };
+  });
+
+  it("shows nothing at launch when the backend has nothing new", async () => {
+    const { whatsNewModal } = await launch();
+    expect(whatsNewModal()).toBeNull();
+  });
+
+  it("shows the notes after an update, and Got it records the version as seen", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const modal = whatsNewModal()!;
+    expect(modal.querySelector("h2")?.textContent).toBe("What's new in Yoke v0.2.0");
+    expect(modal.querySelector("li strong")?.textContent).toBe("Faster.");
+    [...modal.querySelectorAll("button")].find((b) => b.textContent === "Got it")!.click();
+    expect(whatsNewModal()).toBeNull();
+    expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
+  });
+
+  it("closes on Escape and on a click outside, but not on a click inside", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(whatsNewModal()).toBeNull();
+    backend.whats_new = () => notes;
+    const again = await launch();
+    const scrim = again.whatsNewModal()!;
+    (scrim.querySelector(".notes") as HTMLElement).click();
+    expect(again.whatsNewModal()).not.toBeNull();
+    scrim.click();
+    expect(again.whatsNewModal()).toBeNull();
+  });
+
+  it("the version label reopens this version's notes and still checks for an update", async () => {
+    const { whatsNewModal, versionLabel } = await launch();
+    expect(whatsNewModal()).toBeNull();
+    (versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
+    expect(call).toHaveBeenCalledWith("whats_new", { again: true });
+    expect(call).toHaveBeenCalledWith("update_check");
+  });
+});

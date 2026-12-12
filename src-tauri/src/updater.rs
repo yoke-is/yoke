@@ -153,6 +153,7 @@ fn report(held: Option<String>, found: Result<Option<String>, String>) -> Outcom
 pub async fn update_restart<R: Runtime>(app: AppHandle<R>, staged: State<'_, Staged>) -> Result<(), String> {
     let slot = staged.update.lock().await;
     let (update, bytes) = slot.clone().ok_or("no update is ready")?;
+    crate::whatsnew::save(&crate::store::Store::default_dir(), &update.version, update.body.as_deref());
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| e.to_string())?
