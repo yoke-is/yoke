@@ -137,8 +137,15 @@ export function wordCount(text: string): number {
 /** Words said while listening, not asking: a draft of only these is stray speech. */
 const FILLER = new Set(["yeah", "yes", "yep", "yup", "mm", "mmm", "hm", "hmm", "mhm", "mhmm", "mm-hm", "mm-hmm", "uh-huh", "uh", "huh", "um", "umm", "okay", "ok", "right", "sure", "oh", "ah"]);
 
+/** The words of `text` with filler set aside, lowercased, apostrophes kept ("what's"). */
+function contentWords(text: string): string[] {
+  return (text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}'-]+/gu) ?? [])
+    .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w) && !FILLER.has(w));
+}
+
 export function fillerOnly(text: string): boolean {
-  return text.toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).every((w) => FILLER.has(w.replace(/^-+|-+$/g, "")));
+  return contentWords(text).length === 0;
 }
 
 export function tooShortToAutoSend(draft: string): boolean {
@@ -150,33 +157,32 @@ export const UNPROMPTED_SEND_WORDS = 4;
 
 /** Words that open a question or a request: a shorter draft must start with one (or end in "?")
  *  to send on a pause. Fixed on purpose: room talk is as short as a real ask, so the line is
- *  drawn once here rather than tuned per miss. */
+ *  drawn once here rather than tuned per miss. English only, like the speech model. */
 const REQUEST_WORDS = new Set([
   "what", "what's", "whats", "how", "how's", "why", "when", "where", "who", "who's", "which",
   "can", "could", "would", "will", "should", "is", "are", "do", "does", "did", "have", "has",
   "tell", "show", "open", "close", "send", "ship", "merge", "push", "pull", "deploy", "stop",
   "cancel", "pause", "continue", "go", "start", "run", "retry", "check", "fix", "make", "add",
   "remove", "delete", "update", "change", "explain", "summarize", "find", "search", "look",
-  "give", "write", "read", "list", "try", "use", "ignore", "undo", "approve", "reply", "answer",
-  "please", "let's", "lets", "yoke",
+  "give", "write", "read", "list", "try", "use", "ignore", "undo", "approve", "approved", "reply",
+  "answer", "please", "let's", "lets", "wait", "hold", "revert", "redo", "rerun", "no", "don't",
+  "never",
 ]);
 
-/** The draft's words with filler set aside, lowercased, apostrophes kept ("what's"). */
-function contentWords(text: string): string[] {
-  return (text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}'-]+/gu) ?? [])
-    .map((w) => w.replace(/^['-]+|['-]+$/g, ""))
-    .filter((w) => w && !FILLER.has(w));
-}
+/** Said before a request without changing it: "hey, stop", "so can you", "now ship it". */
+const LEAD_INS = new Set(["hey", "hi", "so", "now", "and", "then", "but"]);
 
 /**
  * Whether a Speak draft reads as said to Yoke, so a pause may send it: long enough to be a
- * message on its own, or short but a question or a request. Short talk that is neither
- * ("That one.", "So I'm tired.") is as likely to be said to someone in the room.
+ * message on its own, or short but a question, a request, or addressed to Yoke by name. Short
+ * talk that is none of these ("That one.", "So I'm tired.") is as likely to be said to someone
+ * in the room.
  */
 export function readsAsRequest(draft: string): boolean {
   const words = contentWords(draft);
   if (words.length >= UNPROMPTED_SEND_WORDS) return true;
-  return /\?\s*$/.test(draft) || REQUEST_WORDS.has(words[0] ?? "");
+  if (/[?？]["'”’)\]]*\s*$/.test(draft) || words.includes("yoke")) return true;
+  return REQUEST_WORDS.has(words.find((w) => !LEAD_INS.has(w)) ?? "");
 }
 
 /** Every event and field name the voice log takes; the Rust side reads the same lists from

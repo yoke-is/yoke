@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
+import { joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -314,13 +314,34 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(c.view().draft).toBe(text);
   });
 
-  const ASKS = ["Are you there?", "tell me about this", "What's this?", "Okay. Why?", "ignore both", "Merge it.", "Can you check", "Let's ship it.", "Yoke, status."];
+  const ASKS = ["Are you there?", "tell me more", "What's this?", "Okay. Why?", "ignore both", "Merge it.", "Can you check", "Let's ship it.", "Yoke, status."];
   it.each(ASKS)("auto-sends a short question or request: %j", async (text) => {
     const { fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text });
     fb.emit({ type: "speech-end" });
     advance(31_000);
     expect(sent).toEqual([text]);
+  });
+
+  it.each([
+    ["Stop.", true],
+    ["Wait, hold on.", true],
+    ["Hey Yoke, status.", true],
+    ["So, can you", true],
+    ["Now ship it", true],
+    ["what’s up", true],
+    ["Let’s go.", true],
+    ["Status, Yoke.", true],
+    ["Done？", true],
+    ['He said "why?"', true],
+    ["Mm-hmm. Okay.", false],
+    ["", false],
+    ["- 'cool' -", false],
+    ["Bye. Stop.", false],
+    ["So I'm tired.", false],
+    ["Uh-huh, the header looks wrong", true],
+  ] as const)("readsAsRequest(%j) is %s", (text, want) => {
+    expect(readsAsRequest(text)).toBe(want);
   });
 
   it("auto-sends four words or more without needing a request word", async () => {
@@ -336,10 +357,10 @@ describe("hands-free sends (yoke-07q)", () => {
     fb.emit({ type: "partial", text: "That one." });
     fb.emit({ type: "speech-end" });
     expect(c.view().countdown).toBeNull();
-    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "partial", text: "Why?" });
     fb.emit({ type: "speech-end" });
     advance(3_100);
-    expect(sent).toEqual(["That one. Ship it."]);
+    expect(sent).toEqual(["That one. Why?"]);
   });
 
   it("arms once the draft grows past one word", async () => {
