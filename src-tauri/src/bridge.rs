@@ -849,9 +849,13 @@ bd=$2
 pending=.beads/yoke-hooks-pending
 if [ ! -d .beads ]; then
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null || exit $?
-  mkdir -p .beads && : > "$pending" || exit 1
-  grep -qx yoke-hooks-pending .beads/.gitignore 2>/dev/null ||
-    echo yoke-hooks-pending >> .beads/.gitignore || exit 1
+  mkdir -p .beads || exit 1
+  ignore=.beads/.gitignore
+  if ! grep -qx yoke-hooks-pending "$ignore" 2>/dev/null; then
+    [ -s "$ignore" ] && [ -n "$(tail -c1 "$ignore")" ] && echo >> "$ignore"
+    echo yoke-hooks-pending >> "$ignore" || exit 1
+  fi
+  : > "$pending" || exit 1
 fi
 [ -f "$pending" ] || exit 0
 # A linked worktree shares its repo's config: a hooks path set here would point every
@@ -868,10 +872,10 @@ if git rev-parse --git-dir >/dev/null 2>&1 </dev/null &&
       case "$f" in *.sample) continue ;; esac
       h=.beads/hooks/${f##*/}
       [ -e "$h" ] && continue
-      q=$(printf '%s' "$f" | sed "s/'/'\\''/g")
+      q=$(printf '%s' "$f" | sed "s/'/'\\\\''/g")
       case "${f##*/}" in
         pre-push|post-rewrite|reference-transaction)
-          printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || { rc=\$?; rm -f \"\$in\"; exit \$rc; }\n  exec < \"\$in\"\n  rm -f \"\$in\"\nfi\n" "$q" "$q" ;;
+          printf "#!/bin/sh\nif [ -x '%s' ]; then\n  in=\$(mktemp) || exit 1\n  trap 'rm -f \"\$in\"' EXIT\n  trap 'exit 130' INT TERM\n  cat > \"\$in\"\n  '%s' \"\$@\" < \"\$in\" || exit \$?\n  exec < \"\$in\"\nfi\n" "$q" "$q" ;;
         *)
           printf "#!/bin/sh\nif [ -x '%s' ]; then '%s' \"\$@\" || exit \$?; fi\n" "$q" "$q" ;;
       esac > "$h" && chmod +x "$h" || exit 1
@@ -1628,7 +1632,7 @@ HOME={home} exec /bin/sh -s
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; printf dolt/ > .beads/.gitignore ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(d.join("fail-hooks").to_str().unwrap())
             ),
@@ -1681,7 +1685,8 @@ HOME={home} exec /bin/sh -s
     #[test]
     fn bd_init_puts_hooks_in_the_repo_and_keeps_the_global_ones_running() {
         let d = tempfile::tempdir().unwrap();
-        let global = d.path().join("global-hooks");
+        // An apostrophe in the path, as in a home folder like /Users/O'Brien.
+        let global = d.path().join("O'Brien hooks");
         fs::create_dir(&global).unwrap();
         let review = global.join("post-commit");
         fs::write(&review, "#!/bin/sh\necho \"review $1\"\n").unwrap();
@@ -1734,9 +1739,10 @@ HOME={home} exec /bin/sh -s
             "bd\n"
         );
         assert!(!repo.join(".beads/yoke-hooks-pending").exists());
-        assert!(fs::read_to_string(repo.join(".beads/.gitignore"))
-            .unwrap()
-            .contains("yoke-hooks-pending\n"));
+        assert_eq!(
+            fs::read_to_string(repo.join(".beads/.gitignore")).unwrap(),
+            "dolt/\nyoke-hooks-pending\n"
+        );
         let left: Vec<_> = fs::read_dir(&global).unwrap().collect();
         assert_eq!(left.len(), 3, "the global hooks folder is untouched");
 
@@ -1764,13 +1770,33 @@ HOME={home} exec /bin/sh -s
             fs::read_to_string(&review).unwrap(),
             "#!/bin/sh\necho \"review $1\"\n"
         );
-        // An original that's gone no longer runs, and doesn't block the hook.
+        // An original that fails stops the hook with its code.
+        let run_push = || {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg(&wrapper)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs).unwrap();
+            drop(child.stdin.take());
+            child.wait().unwrap().code()
+        };
+        fs::write(&push, "#!/bin/sh\nexit 7\n").unwrap();
+        fs::remove_file(&rest).unwrap();
+        assert_eq!(run_push(), Some(7));
+        assert!(!rest.exists());
+
+        // An original that's gone no longer runs, doesn't block the hook, and leaves
+        // stdin for the rest of it.
         fs::remove_file(&review).unwrap();
+        fs::remove_file(&push).unwrap();
         let ran = std::process::Command::new("/bin/sh")
             .arg(hooks.join("post-commit"))
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(run_push(), Some(0));
+        assert_eq!(fs::read(&rest).unwrap(), refs);
     }
 
     #[test]
