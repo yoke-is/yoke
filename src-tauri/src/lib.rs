@@ -144,6 +144,63 @@ async fn relay_up() -> bool {
         .unwrap_or(false)
 }
 
+impl From<auth::AuthError> for UiError {
+    fn from(e: auth::AuthError) -> Self {
+        UiError {
+            kind: "auth".into(),
+            message: e.to_string(),
+        }
+    }
+}
+
+async fn on_auth<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, auth::AuthError> + Send + 'static,
+) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
+/// Who is signed in to Clerk; a missing or unreadable session is signed out.
+#[tauri::command]
+async fn auth_person() -> Option<auth::Person> {
+    on_auth(auth::person).await.ok().flatten()
+}
+
+/// Sign in through the system browser; returns once the person is back, or fails.
+#[tauri::command]
+async fn auth_sign_in() -> R<auth::Person> {
+    on_auth(auth::sign_in).await
+}
+
+#[tauri::command]
+async fn auth_sign_out() -> R<()> {
+    on_auth(auth::sign_out).await
+}
+
+/// Open the organization's page in Clerk's Account Portal, where the team is managed.
+#[tauri::command]
+fn auth_manage_team() -> R<()> {
+    let cfg = auth::Config::load()?;
+    Ok(links::open(&team_url(&cfg.issuer))?)
+}
+
+/// The Account Portal's organization page for a Frontend API URL: `clerk.<domain>` in
+/// production becomes `accounts.<domain>`, and a development `<slug>.clerk.accounts.dev`
+/// becomes `<slug>.accounts.dev`.
+fn team_url(issuer: &str) -> String {
+    let host = issuer.trim_start_matches("https://").trim_end_matches('/');
+    let portal = match host.strip_suffix(".clerk.accounts.dev") {
+        Some(slug) => format!("{slug}.accounts.dev"),
+        None => format!("accounts.{}", host.strip_prefix("clerk.").unwrap_or(host)),
+    };
+    format!("https://{portal}/organization")
+}
+
 #[tauri::command]
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
@@ -832,6 +889,10 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             relay_up,
+            auth_person,
+            auth_sign_in,
+            auth_sign_out,
+            auth_manage_team,
             list_projects,
             add_project,
             rename_project,
@@ -914,7 +975,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::HOST_ONLY;
+    use super::{team_url, HOST_ONLY};
+
+    #[test]
+    fn manage_team_opens_the_account_portal_of_the_same_instance() {
+        assert_eq!(
+            team_url("https://clerk.yoke.is"),
+            "https://accounts.yoke.is/organization"
+        );
+        assert_eq!(
+            team_url("https://happy-fox-12.clerk.accounts.dev/"),
+            "https://happy-fox-12.accounts.dev/organization"
+        );
+    }
 
     #[test]
     fn every_command_that_acts_on_the_hosts_agents_is_host_only() {
