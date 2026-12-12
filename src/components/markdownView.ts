@@ -2,7 +2,7 @@
 // node; links open in the default browser through the backend, never in this window.
 import { call } from "../app";
 import { h, type Child } from "../dom";
-import { linksIn, parseMarkdown, type Inline } from "../markdown";
+import { parseMarkdown, type Inline } from "../markdown";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
@@ -46,9 +46,4 @@ export function link(href: string, children: Child[]): HTMLElement {
     if (e.key === "Enter") open();
   });
   return a;
-}
-
-/** Plain text with its links (bare URLs and Markdown links) made clickable; nothing else is formatted. */
-export function linkedText(text: string): Child[] {
-  return linksIn(text).map((x) => (x.kind === "link" ? link(x.href, x.children.map((c) => (c.kind === "text" ? c.text : ""))) : x.kind === "text" ? x.text : ""));
 }
