@@ -6,9 +6,13 @@ let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
+let aliasFails = "";
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
-  if (cmd === "set_bot_alias") return void (bots[a!.alias] = a!.chat);
+  if (cmd === "set_bot_alias") {
+    if (aliasFails) throw { kind: "failed", message: aliasFails };
+    return void (bots[a!.alias] = a!.chat);
+  }
   if (cmd === "rename_bot_alias") {
     if (a!.to in bots) throw { kind: "invalid", message: `@${a!.to} is already taken` };
     return void ((bots[a!.to] = bots[a!.from]), delete bots[a!.from]);
@@ -65,6 +69,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
+  aliasFails = "";
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   app.state.status = new Map();
@@ -471,6 +476,24 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("start_plow_chat", { handle: "+1 415 555 0100", text: "Hi! This chat connects you to Yoke. Requests for you will come here." });
     expect(call.mock.calls.some(([c]) => c === "set_bot_alias")).toBe(adds);
     if (adds) await vi.waitFor(() => expect(d.querySelector(".aliases")?.textContent).toBe("@atlasAtlasRemove"));
+  });
+
+  it.each([
+    ["an agent already added: keeps its name", { atlas: "cht_new" }, "", "Atlas is already added as @atlas."],
+    ["a name that won't save: says the text went out", {}, "disk full", "Texted +1 415 555 0100, but couldn't add it: disk full. Click Text this agent again: it won't text twice."],
+  ])("starts a chat with %s", async (_, had, fails, note) => {
+    bots = { ...had };
+    aliasFails = fails;
+    started = { chat: { uid: "cht_new", name: "Atlas", members: ["You", "Atlas"], kind: "agent", people: [] }, created: false };
+    const { d } = await openAddAgent();
+    const form = d.querySelector<HTMLFormElement>("form.start-chat")!;
+    const input = byLabel(d, "Agent's number or email") as HTMLInputElement;
+    input.value = "+1 415 555 0100";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(form.querySelector("[role=status]")!.textContent).toBe(note));
+    expect(call.mock.calls.filter(([c]) => c === "set_bot_alias").length).toBe(fails ? 1 : 0);
+    // The handle stays for a retry only when the name wasn't saved.
+    expect(input.value).toBe(fails ? "+1 415 555 0100" : "");
   });
 
   it("says why a chat couldn't start, and texts nothing more", async () => {

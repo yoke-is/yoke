@@ -182,6 +182,7 @@ pub fn normalize_handle(handle: &str) -> Result<String> {
         let ok = match e.split_once('@') {
             Some((user, domain)) => {
                 !user.is_empty()
+                    && !user.starts_with('-')
                     && domain.contains('.')
                     && !domain.starts_with('.')
                     && !domain.ends_with('.')
@@ -217,13 +218,18 @@ pub fn normalize_handle(handle: &str) -> Result<String> {
 }
 
 /// The idempotency key for starting a chat with `handle`: the same for the
-/// same handle, so a retry or a second Add never texts twice.
+/// same handle, so a retry or a second Add never texts twice, and different
+/// for different handles (every byte but a letter or digit is `_` and its hex).
 fn start_key(handle: &str) -> String {
-    let safe: String = handle
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    format!("yoke-add-{safe}")
+    let mut key = String::from("yoke-add-");
+    for b in handle.bytes() {
+        if b.is_ascii_alphanumeric() {
+            key.push(b as char);
+        } else {
+            key.push_str(&format!("_{b:02x}"));
+        }
+    }
+    key
 }
 
 /// What starting a chat came to: the chat as Add agent lists it, and whether
@@ -483,7 +489,8 @@ impl Plow {
             .ok_or_else(|| BridgeError::Parse("plow chat create: no chat in its answer".into()))?;
         Ok(Started {
             chat,
-            created: v.get("created").and_then(Value::as_bool).unwrap_or(true),
+            // Unsaid, it isn't claimed as a new chat.
+            created: v.get("created").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -819,7 +826,7 @@ esac
         let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
         assert_eq!(
             log.trim_end(),
-            "PLOW_HOME=/tmp/plow-home|chat|create|--member|+14155550100|--idempotency-key|yoke-add--14155550100|-|"
+            "PLOW_HOME=/tmp/plow-home|chat|create|--member|+14155550100|--idempotency-key|yoke-add-_2b14155550100|-|"
         );
         assert_eq!(
             fs::read_to_string(dir.path().join("stdin.log")).unwrap(),
@@ -864,10 +871,12 @@ esac
         ] {
             assert!(normalize_handle(bad).is_err(), "{bad:?}");
         }
+        assert!(normalize_handle("-x@example.com").is_err());
         assert_ne!(start_key("+14155550100"), start_key("atlas@example.com"));
-        assert!(start_key("atlas@example.com")
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        assert_ne!(start_key("john.smith@x.com"), start_key("john-smith@x.com"));
+        assert_ne!(start_key("a@b.c.com"), start_key("a@b-c.com"));
+        assert_ne!(start_key("a_2e@x.com"), start_key("a.@x.com"));
+        assert_eq!(start_key("+14155550100"), "yoke-add-_2b14155550100");
     }
 
     #[test]

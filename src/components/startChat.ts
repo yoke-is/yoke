@@ -6,7 +6,17 @@ import { aliasFor } from "../addAgent";
 import { loadBots } from "../chat";
 import { h } from "../dom";
 import type { UiError } from "../logic";
-import { START_TEXT, startedNote, type Added, type Started } from "../startChatLogic";
+import { START_TEXT, startedNote, unsavedNote, type Added, type Started } from "../startChatLogic";
+
+/** The alias the started chat already has, else a new one saved for it. */
+async function addAlias(s: Started): Promise<Added> {
+  const { aliases } = (await call<{ bots: { aliases: Record<string, string> } }>("get_settings")).bots;
+  const existing = Object.entries(aliases).find(([, uid]) => uid === s.chat.uid)?.[0];
+  if (existing) return { alias: existing, existing: true };
+  const alias = aliasFor(s.chat, Object.keys(aliases));
+  await call("set_bot_alias", { alias, chat: s.chat.uid });
+  return { alias, existing: false };
+}
 
 /** The form; `onAdded` runs after a new alias is saved. */
 export function startChatForm(onAdded: () => void): HTMLElement {
@@ -42,13 +52,12 @@ export function startChatForm(onAdded: () => void): HTMLElement {
         const s = await call<Started>("start_plow_chat", { handle: who, text: START_TEXT });
         let added: Added | null = null;
         if (s.chat.kind === "agent") {
-          const { aliases } = (await call<{ bots: { aliases: Record<string, string> } }>("get_settings")).bots;
-          const existing = Object.entries(aliases).find(([, uid]) => uid === s.chat.uid)?.[0];
-          if (existing) added = { alias: existing, existing: true };
-          else {
-            const alias = aliasFor(s.chat, Object.keys(aliases));
-            await call("set_bot_alias", { alias, chat: s.chat.uid });
-            added = { alias, existing: false };
+          try {
+            added = await addAlias(s);
+          } catch (err) {
+            return say(unsavedNote(who, (err as UiError).message));
+          }
+          if (!added.existing) {
             void loadBots();
             onAdded();
           }
