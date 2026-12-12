@@ -7,7 +7,14 @@ const app = vi.hoisted(() => {
 });
 vi.mock("./app", () => app);
 
-const { LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { chat } = await import("./chat");
+
+/** Kitchen status answers from `status`, in turn; beads from `beads`. */
+function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () => []) {
+  app.call.mockImplementation((async (cmd: string) => (cmd === "beads_list" ? beads() : (status.shift() ?? (() => Promise.reject({ kind: "failed", message: "no answer" })))())) as never);
+}
+const busy = { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] };
 
 afterEach(() => vi.useRealTimers());
 
@@ -17,12 +24,39 @@ describe("status lights", () => {
     const p = app.state.projects[0] as never;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] });
     expect(lightOf(p)?.color).toBe("green");
+    answer([() => Promise.reject({ kind: "failed", message: "bd broke" }), () => Promise.reject({ kind: "unreachable", message: "can't reach imac" })]);
     startLights();
-    app.call.mockRejectedValueOnce({ kind: "failed", message: "bd broke" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)?.color).toBe("green");
-    app.call.mockRejectedValueOnce({ kind: "unreachable", message: "can't reach imac" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
+  it("turns red when the project's board has a blocked task, read every few rounds", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    const blocked = [{ id: "b1", title: "b1", description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }];
+    let beads: unknown[] = [];
+    answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => beads);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)?.color).toBe("green");
+    beads = blocked;
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
+    expect(chat.blocked.get("p")).toBe(1);
+  });
+
+  it("says a kitchen's agents are shared when another project uses the same kitchen", () => {
+    const yoke = { id: "y", name: "Yoke", kitchen: { host: "local", name: "yoke" }, folder: "/y" };
+    const site = { id: "d", name: "DROdio", kitchen: { host: "local", name: "yoke" }, folder: "/d" };
+    const other = { id: "o", name: "Other", kitchen: { host: "imac", name: "yoke" }, folder: "/o" };
+    app.state.projects = [yoke, site, other] as never;
+    app.state.status.set("y", busy);
+    app.state.status.set("o", busy);
+    expect(lightOf(yoke as never)?.why).toBe("1 agent is working in the yoke kitchen, which this project shares with DROdio");
+    // Same kitchen name on another Mac is another kitchen.
+    expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });
 });
