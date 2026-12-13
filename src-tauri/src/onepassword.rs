@@ -61,8 +61,25 @@ impl Default for Gate {
     }
 }
 
-/// The app's gate. The global stop isn't built yet; when it is, it stops and resumes this.
+/// The app's gate, which the global stop shuts and opens (see `follow`).
 pub static GATE: Gate = Gate::new();
+
+/// Keep `gate` shut while `stop` is stopped: from now, as after a relaunch while
+/// stopped, and on each stop and resume after.
+pub fn follow(stop: &crate::stop::Stop, gate: &'static Gate) {
+    if stop.is_stopped() {
+        gate.stop();
+    }
+    stop.subscribe(
+        move |stopped| {
+            if stopped {
+                gate.stop()
+            } else {
+                gate.resume()
+            }
+        },
+    );
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
@@ -382,6 +399,22 @@ pub fn is_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_global_stop_stops_and_resumes_the_gate_and_a_launch_stopped_starts_stopped() {
+        static G: Gate = Gate::new();
+        let d = tempfile::tempdir().unwrap();
+        let before = crate::stop::Stop::load(d.path());
+        before.stop("key");
+        // Relaunched while stopped: the gate starts shut.
+        let s = crate::stop::Stop::load(d.path());
+        follow(&s, &G);
+        assert!(G.is_stopped());
+        s.resume().unwrap();
+        assert!(!G.is_stopped());
+        s.stop("button");
+        assert!(G.is_stopped());
+    }
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
