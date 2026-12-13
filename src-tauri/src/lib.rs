@@ -1036,9 +1036,10 @@ async fn memory_read(
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
+        let http = sparkle::Http::new(key);
         Ok(
             match sparkle::read(
-                &sparkle::Http::new(key),
+                &http,
                 b.store().dir(),
                 &id,
                 &p.name,
@@ -1047,7 +1048,19 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Ok(moments) => {
+                    // A read that found no memories may be one that can't: Sparkle has no built-in
+                    // memory kind. Asked only then, so a working setup costs no extra call; a
+                    // failed check says nothing rather than guess.
+                    let missing = if moments.iter().any(|m| m.kind == "memory") {
+                        Vec::new()
+                    } else {
+                        http.custom_moments()
+                            .map(|d| sparkle::missing_kinds(&d))
+                            .unwrap_or_default()
+                    };
+                    sparkle::MemoryState::Ready { moments, missing }
+                }
                 Err(message) => sparkle::MemoryState::Error { message },
             },
         )
