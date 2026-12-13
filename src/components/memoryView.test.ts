@@ -102,6 +102,22 @@ describe("the Memory view", () => {
     expect(memoryView(p).querySelector('.mem-timeline [data-id="crawl-cap"]')?.classList.contains("on")).toBe(false);
   });
 
+  it("reveals and selects the full found-memory id requested from another tab", async () => {
+    const id = "m03-full-found-memory-id";
+    memory = { state: "ready", moments: [moment(id, "memory", "A found memory below the viewport", "person:Pat", 1000, "Pat")] };
+    const { render } = await import("../app");
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+    try {
+      focusMemory(id);
+      document.body.replaceChildren(memoryView(p));
+      await flush();
+      expect(document.querySelector(`.mem-timeline [data-id="${id}"].on`)).not.toBeNull();
+      expect(scroll.mock.contexts.some((row) => (row as HTMLElement).dataset.id === id)).toBe(true);
+      expect(document.querySelector(".mem-edit")).toBeNull();
+    } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
+  });
+
   it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
