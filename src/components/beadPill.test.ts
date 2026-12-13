@@ -70,7 +70,7 @@ describe("bead pills in a reply", () => {
       expect(view.textContent).toContain("Memory saved mem-confirmed");
       expect(view.textContent).not.toContain("Memory saved mem-missing");
       expect(view.textContent).toContain("per mem-confirmed");
-      expect(view.querySelector('[title*="mem-leak"]')?.textContent).toBe("mem-leak");
+      expect(view.querySelector('[title*="mem-leak"]')).toBeNull();
     } finally {
       resetMemory();
       app.call.mockResolvedValue(null);

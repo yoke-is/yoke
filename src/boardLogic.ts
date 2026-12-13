@@ -1,5 +1,6 @@
-import { beadReferences } from "./beadReferenceLogic";
 // Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
+
+import { beadReferences } from "./beadReferenceLogic";
 
 export interface Dep {
   depends_on_id: string;

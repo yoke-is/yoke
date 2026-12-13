@@ -28,9 +28,15 @@ it("renders typed and stray canonical ids by looked-up kind, even inside bold pr
 it("renders typed memory and full message references as clickable pills", async () => {
  const { chat } = await import("../chat");
  const { chatView } = await import("./chatView");
+ const { resetMemory } = await import("./memoryView");
+ resetMemory();
+ app.call.mockResolvedValue([{key:"release-rule",text:"Release rule",priority:null,said:null}] as never);
  const id="01M9R1DFEHMFYJGSZP7BT3DPGM";
  chat.threads.set("p", [{ type:"sent",id,at:1,text:`See **mem-release-rule** and msg-${id}.`,to:"p",label:"Concierge" }] as never);
+ chatView(project as never);
+ await new Promise(resolve=>setTimeout(resolve,0));
  const view=chatView(project as never);
  expect(view.querySelector("strong .mem-pill")?.textContent).toBe("mem-release-rule");
  expect(view.querySelector(".msg-pill")?.textContent).toBe("msg-BT3DPGM");
+ resetMemory(); app.call.mockResolvedValue(null);
 });

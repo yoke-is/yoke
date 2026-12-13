@@ -229,10 +229,11 @@ export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
 const MEM_KEY = /(^|[^\w:-])mem[:-]([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
 
 /** `text` split around its `mem:<key>` references. */
-export function splitMemoryKeys(text: string): { text: string; key?: string }[] {
+export function splitMemoryKeys(text: string, known: (key: string) => boolean = () => false): { text: string; key?: string }[] {
   const out: { text: string; key?: string }[] = [];
   let last = 0;
   for (const m of text.matchAll(MEM_KEY)) {
+    if (m[0].slice(m[1].length).startsWith("mem-") && !known(m[2])) continue;
     const at = m.index! + m[1].length;
     if (at > last) out.push({ text: text.slice(last, at) });
     out.push({ text: `mem:${m[2]}`, key: m[2] });
