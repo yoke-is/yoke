@@ -8,7 +8,8 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { ownerLine, ownerTitle } from "../ownerLogic";
+import { rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { signedInPerson } from "../signin";
 import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -82,8 +83,8 @@ function row(p: Project, a: AgentState): HTMLElement {
     peek!.setAttribute("title", "Open the live view");
     if (watching) peek!.setAttribute("aria-pressed", "true");
   }
-  const owned = ownerLine(a.owner);
-  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner) }, owned) : null;
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
+  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p.id, a);
