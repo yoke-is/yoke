@@ -45,6 +45,25 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });
 
+  it("keeps the reader's place in the notes when the window renders again", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const notesEl = (m: HTMLElement) => m.querySelector<HTMLElement>(".notes")!;
+    const first = whatsNewModal()!;
+    document.body.replaceChildren(first);
+    notesEl(first).scrollTop = 40;
+    notesEl(first).dispatchEvent(new Event("scroll"));
+    // A render (every second while voice counts down) takes the dialog out and puts it back,
+    // and a browser resets the scroll of a box taken out of the page.
+    first.remove();
+    notesEl(first).scrollTop = 0;
+    const again = whatsNewModal()!;
+    document.body.replaceChildren(again);
+    await Promise.resolve();
+    expect(notesEl(again).scrollTop).toBe(40);
+    document.body.replaceChildren();
+  });
+
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
