@@ -280,6 +280,26 @@ describe("terminal drawer", () => {
       expect(FakeTerminal.made[0].pasted).toEqual(["pwd"]);
     });
 
+    it("gives each agent's attach line a tab of its own, and pastes nothing more into it", async () => {
+      td.toggleTerminal(here as never);
+      await flush();
+      const attach = async (line: string) => {
+        const r = td.runInTerminal(here as never, line, { ownTab: true });
+        await flush();
+        return r;
+      };
+      expect((await (await attach("kitchen attach a"))).ok).toBe(true);
+      // Once Return is pressed this tab shows agent A, whose input box takes a paste as a message.
+      FakeTerminal.made[1].modes.bracketedPasteMode = true;
+      expect((await (await attach("kitchen attach b"))).ok).toBe(true);
+      expect(opened()).toHaveLength(3);
+      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([[], ["kitchen attach a"], ["kitchen attach b"]]);
+      // A command block, with B's tab on screen, goes to the plain shell.
+      expect((await (await run("pwd"))).ok).toBe(true);
+      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([["pwd"], ["kitchen attach a"], ["kitchen attach b"]]);
+      expect(opened()).toHaveLength(3);
+    });
+
     it("pastes several lines only when the shell takes them as one paste", async () => {
       expect(await (await run("cd app\nnpm ci"))).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
       expect(FakeTerminal.made[0].pasted).toEqual([]);

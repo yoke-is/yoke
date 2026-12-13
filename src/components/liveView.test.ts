@@ -54,7 +54,7 @@ describe("live view", () => {
     call.mockImplementation(async (cmd: string) => (cmd === "agent_attach_command" ? REMOTE_LINE : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null));
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE));
+    await vi.waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE, { ownTab: true }));
     expect(call).toHaveBeenCalledWith("agent_attach_command", { id: "p", cook: "app" });
     runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
