@@ -12,4 +12,4 @@ Recovery checks the persisted global Stop before reading and pressing, during bo
 
 `dev/mock.html?remote-recovery` previews a fake worker and explicitly states that no Mac was contacted. Backend regressions replace both SSH and kitchen with temporary executables. No real worker Mac is part of the test.
 
-A recovery failure before dispatch is recorded as definitely not delivered. Agent requests receive a terminal Yoke result and are not polled as unanswered or resent automatically. Stop adds no recovery attention row; repeated host recovery failures share one attention row until recovery progresses. Recovery locks are per remote host, swarm and agent; unrelated agents can still receive messages.
+A recovery failure before dispatch is recorded as definitely not delivered. Agent requests receive a terminal Yoke result and are not polled as unanswered or resent automatically. Stop adds no recovery attention row; repeated host recovery failures share one attention row for one minute, ending early after observed prompt clearance or a successful project delivery. Recovery locks are per remote host, swarm and agent; unrelated agents can still receive messages.

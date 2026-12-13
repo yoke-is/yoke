@@ -310,6 +310,23 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     assert!(text.contains("was not delivered"));
     assert!(!text.contains("could not confirm delivery"));
     assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
+    let request = first
+        .iter()
+        .find_map(|event| match event {
+            crate::chat::Event::AgentChat {
+                id, reply_to: None, ..
+            } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    fs::remove_file(
+        rig.bridge
+            .store()
+            .dir()
+            .join("threads/agent-dispatches")
+            .join(format!("{request}.json")),
+    )
+    .unwrap();
     fs::write(outbox.join("request.md"), payload).unwrap();
     assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events, first);
     assert!(rig
@@ -331,4 +348,87 @@ fn guest_message_never_declines_a_remote_prompt() {
         .calls()
         .iter()
         .all(|c| c[0] != "press" && c[0] != "peek"));
+}
+
+#[test]
+fn a_stuck_prompt_does_not_repeat_attention_after_each_escape() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    waiting(&rig);
+    let t = Threads::new(rig.bridge.store().dir());
+    for _ in 0..2 {
+        assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
+    }
+    let events = t.load(&p.id).unwrap();
+    assert_eq!(events.iter().filter(|e| matches!(e, crate::chat::Event::AgentChat { text, .. } if text.starts_with("<!-- yoke:needs-answer -->"))).count(), 1);
+    assert_eq!(
+        rig.calls().iter().filter(|c| c[0] == "press").count(),
+        2,
+        "each actual Escape remains logged"
+    );
+}
+
+#[test]
+fn successful_delivery_allows_a_later_failure_to_get_attention() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    let path = rig.dir.path().join("peek.json");
+    let blocked =
+        json!({"agent":"sous","state":"blocked","lines":["Permission required"]}).to_string();
+    fs::write(&path, &blocked).unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    assert!(t.send(&rig.bridge, &p.id, &p, "first").is_err());
+    fs::remove_file(&path).unwrap();
+    t.send(&rig.bridge, &p.id, &p, "second").unwrap();
+    fs::write(&path, &blocked).unwrap();
+    assert!(t.send(&rig.bridge, &p.id, &p, "third").is_err());
+    assert_eq!(t.load(&p.id).unwrap().iter().filter(|e| matches!(e, crate::chat::Event::AgentChat { text, .. } if text.starts_with("<!-- yoke:needs-answer -->"))).count(), 2);
+}
+
+#[test]
+fn different_attention_and_expiry_remain_visible() {
+    use crate::chat::{AgentPeer, Event};
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", "/");
+    let t = Threads::new(rig.bridge.store().dir());
+    let event = |at: u64, action: &str| Event::AgentChat {
+        id: format!("attention-{at}"),
+        at,
+        from: AgentPeer {
+            name: "Yoke".into(),
+            project: p.id.clone(),
+        },
+        to: AgentPeer {
+            name: "AP".into(),
+            project: p.id.clone(),
+        },
+        text: format!("<!-- yoke:needs-answer -->\n{action}"),
+        file: None,
+        reply_to: Some("recovery".into()),
+        is_final: true,
+        request_hash: None,
+    };
+    t.recovery_activity(&p.id, &event(1, "Review the prompt"))
+        .unwrap();
+    t.recovery_activity(&p.id, &event(2, "Reconnect the worker"))
+        .unwrap();
+    assert_eq!(
+        t.load(&p.id).unwrap().len(),
+        2,
+        "a different action cannot be hidden"
+    );
+    t.recovery_activity(&p.id, &event(60_001, "Review the prompt"))
+        .unwrap();
+    assert_eq!(
+        t.load(&p.id).unwrap().len(),
+        3,
+        "suppression expires after one minute"
+    );
+    t.recovery_activity(&p.id, &event(0, "Review the prompt"))
+        .unwrap();
+    assert_eq!(
+        t.load(&p.id).unwrap().len(),
+        4,
+        "a clock moving backward cannot hide attention indefinitely"
+    );
 }
