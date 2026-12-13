@@ -144,6 +144,66 @@ impl Live {
         Ok(())
     }
 
+    pub(crate) fn final_ids(
+        &self,
+        id: &str,
+        active: &dyn Fn() -> bool,
+    ) -> Result<HashSet<String>, String> {
+        checked(id)?;
+        let mut ids = HashSet::new();
+        let mut cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..1000 {
+            if !active() {
+                return Err("Memory delivery was interrupted.".into());
+            }
+            let mut request = self
+                .agent
+                .get(&format!("{}/conversations/{id}/turns", self.base))
+                .set("X-API-Key", &self.key)
+                .query("limit", "100");
+            if let Some(cursor) = &cursor {
+                request = request.query("cursor", cursor);
+            }
+            let value: serde_json::Value = success(request.call().map_err(why)?)?
+                .into_json()
+                .map_err(|_| "Sparkle returned an unreadable turn list.".to_string())?;
+            let items = value["items"]
+                .as_array()
+                .ok_or("Sparkle returned no turn list.")?;
+            for item in items {
+                let id = item["client_turn_id"]
+                    .as_str()
+                    .ok_or("Sparkle returned a turn without an id.")?;
+                let final_turn = item["final"]
+                    .as_bool()
+                    .ok_or("Sparkle returned a turn without final status.")?;
+                if final_turn {
+                    ids.insert(id.to_string());
+                }
+            }
+            match value
+                .pointer("/page_info/has_next_page")
+                .and_then(|v| v.as_bool())
+            {
+                Some(false) => return Ok(ids),
+                Some(true) => {
+                    let next = value
+                        .pointer("/page_info/end_cursor")
+                        .and_then(|v| v.as_str())
+                        .ok_or("Sparkle returned no next turn page.")?
+                        .to_string();
+                    if !cursors.insert(next.clone()) {
+                        break;
+                    }
+                    cursor = Some(next);
+                }
+                None => break,
+            }
+        }
+        Err("Sparkle's turn list did not end; delivery was kept for retry.".into())
+    }
+
     /// End conversation `id` now; Sparkle sends its last moments, then `conversation.ended`.
     pub fn end(&self, id: &str) -> Result<(), String> {
         checked(id)?;
@@ -178,6 +238,20 @@ impl Live {
         seen: &mut HashSet<String>,
         stop: &AtomicBool,
         wait: Duration,
+        on: impl FnMut(Event),
+    ) -> Result<Stopped, String> {
+        self.follow_when(id, after, seen, stop, wait, &|| true, on)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn follow_when(
+        &self,
+        id: &str,
+        after: Option<&str>,
+        seen: &mut HashSet<String>,
+        stop: &AtomicBool,
+        wait: Duration,
+        active: &dyn Fn() -> bool,
         mut on: impl FnMut(Event),
     ) -> Result<Stopped, String> {
         checked(id)?;
@@ -190,7 +264,15 @@ impl Live {
         if let Some(a) = after {
             req = req.set("Last-Event-ID", a);
         }
-        let r = success(req.call().map_err(why)?)?;
+        let r = match req.call() {
+            Ok(response) => success(response)?,
+            Err(ureq::Error::Transport(_)) => {
+                return Ok(Stopped::Dropped {
+                    last: after.map(String::from),
+                })
+            }
+            Err(error) => return Err(why(error)),
+        };
         if !r.content_type().eq_ignore_ascii_case("text/event-stream") {
             return Err("Sparkle sent something unexpected (not an event stream).".into());
         }
@@ -198,7 +280,7 @@ impl Live {
         let mut last = after.map(String::from);
         let mut frames = Frames::new(reader);
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Relaxed) || !active() {
                 return Ok(Stopped::Asked { last });
             }
             let frame = match frames.next() {
@@ -417,8 +499,8 @@ mod tests {
                     headers,
                     body: String::from_utf8(body).unwrap(),
                 };
+                seen.lock().unwrap().push(req.clone());
                 let (code, kind, out) = answer(&req);
-                seen.lock().unwrap().push(req);
                 let _ = write!(
                     r.get_mut(),
                     "HTTP/1.1 {code} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
@@ -797,6 +879,7 @@ mod tests {
             "Ana",
             Duration::from_secs(1),
             &|| true,
+            &|| false,
         )
     }
 
@@ -949,6 +1032,11 @@ mod tests {
         assert_eq!(body["turns"].as_array().unwrap().len(), 301);
         assert_eq!(body["turns"][0]["id"], "sent-new-0");
         assert_eq!(body["turns"][300]["id"], "sent-new-300");
+        let times = body["turns"].as_array().unwrap();
+        for pair in times.windows(2) {
+            assert!(pair[0]["start"].as_f64().unwrap() < pair[0]["end"].as_f64().unwrap());
+            assert!(pair[0]["end"].as_f64().unwrap() <= pair[1]["start"].as_f64().unwrap());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1025,6 +1113,314 @@ mod tests {
         for field in ["text", "speaker", "name"] {
             assert_eq!(body["turns"][0][field], crate::secrets::MARKER);
         }
+    }
+
+    #[test]
+    fn slow_stream_headers_do_not_prevent_new_turn_delivery() {
+        let (live, log) = fake(|request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                (
+                    201,
+                    JSON,
+                    r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                        .into(),
+                )
+            } else if request.line.starts_with("GET ") {
+                std::thread::sleep(Duration::from_millis(350));
+                (200, SSE, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        let mut events = vec![];
+        chat_read(&history, &live, &dir, &events).unwrap();
+        events.push(chat_event("one", "One"));
+        chat_read(&history, &live, &dir, &events).unwrap();
+        events.push(chat_event("two", "Two"));
+        chat_read(&history, &live, &dir, &events).unwrap();
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.line.contains("/turns "))
+                .count(),
+            2
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_turns_recover_after_the_conversation_ends_without_rebilling_an_accepted_prefix() {
+        use std::sync::atomic::AtomicUsize;
+        let adds = Arc::new(AtomicUsize::new(0));
+        let calls = adds.clone();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let created = opens.clone();
+        let (live, log) = fake(move |request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                let n = created.fetch_add(1, Ordering::Relaxed) + 1;
+                (
+                    201,
+                    JSON,
+                    format!(
+                        r#"{{"conversation":{{"id":"cnv_{n}","started_at":"2026-12-13T06:00:00Z"}}}}"#
+                    ),
+                )
+            } else if request.line.starts_with("POST /conversations/cnv_1/turns ") {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                (if n == 0 { 500 } else { 409 }, JSON, String::new())
+            } else if request.line.starts_with("GET /conversations/cnv_1/stream ")
+                && calls.load(Ordering::Relaxed) > 1
+            {
+                (200, SSE, "id: ended\ndata: {\"id\":\"ended\",\"type\":\"conversation.ended\",\"data\":{\"reason\":\"idle\"}}\n\n".into())
+            } else if request.line.starts_with("GET /conversations/cnv_1/turns?") {
+                (200, JSON, r#"{"items":[{"id":"trn_sparkle_id","client_turn_id":"sent-one","final":true}],"page_info":{"has_next_page":false}}"#.into())
+            } else if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        chat_read(&history, &live, &dir, &[]).unwrap();
+        let events = vec![chat_event("one", "One"), chat_event("two", "Two")];
+        assert!(chat_read(&history, &live, &dir, &events).is_err());
+        chat_read(&history, &live, &dir, &events).unwrap();
+        let requests = log.lock().unwrap();
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+            .collect();
+        assert_eq!(writes.len(), 3);
+        assert_eq!(
+            writes[0].header("Idempotency-Key"),
+            writes[1].header("Idempotency-Key")
+        );
+        assert_ne!(
+            writes[1].header("Idempotency-Key"),
+            writes[2].header("Idempotency-Key")
+        );
+        assert!(writes[2].line.contains("cnv_2"));
+        let body: serde_json::Value = serde_json::from_str(&writes[2].body).unwrap();
+        assert_eq!(body["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(body["turns"][0]["id"], "sent-two");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opt_out_during_delivery_removes_both_caches_and_stop_retains_delivery_state() {
+        for opt_out in [true, false] {
+            let on = Arc::new(AtomicBool::new(true));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let enabled = on.clone();
+            let held = stopped.clone();
+            let (live, _) = fake(move |request| {
+                if request.line == "POST /conversations HTTP/1.1" {
+                    (
+                        201,
+                        JSON,
+                        r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                            .into(),
+                    )
+                } else if request.line.starts_with("GET ") {
+                    if opt_out {
+                        enabled.store(false, Ordering::Relaxed);
+                    } else {
+                        held.store(true, Ordering::Relaxed);
+                    }
+                    (200, SSE, ": keep-alive\n\n".into())
+                } else {
+                    (202, JSON, String::new())
+                }
+            });
+            let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+            let history = History(std::cell::Cell::new(0));
+            chat_read(&history, &live, &dir, &[]).unwrap();
+            let result = crate::sparkle_chat::read(
+                &history,
+                &live,
+                &dir,
+                "p",
+                "Project",
+                &[chat_event("one", "One")],
+                "Ana",
+                Duration::from_secs(1),
+                &|| on.load(Ordering::Relaxed),
+                &|| stopped.load(Ordering::Relaxed),
+            );
+            assert!(result.is_err());
+            assert_eq!(dir.join("memory/p.live.json").exists(), !opt_out);
+            assert!(!dir.join("memory/p.json").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn ambiguous_legacy_boundary_and_corrupt_live_state_refuse_to_reupload() {
+        let (live, log) = fake(|_| panic!("no request should be sent"));
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        crate::store::write_json(
+            &dir.join("memory/p.json"),
+            &serde_json::json!({"turn_ids":["sent-gone"],"moments":[]}),
+        )
+        .unwrap();
+        assert!(chat_read(&history, &live, &dir, &[chat_event("unknown", "Unknown")]).is_err());
+        std::fs::write(dir.join("memory/p.live.json"), "broken state").unwrap();
+        assert!(chat_read(&history, &live, &dir, &[]).is_err());
+        assert_eq!(history.0.get(), 0);
+        assert!(log.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_legacy_import_is_retired_without_importing_its_turns_again() {
+        struct Missing;
+        impl crate::sparkle::Api for Missing {
+            fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
+                panic!("must not re-import")
+            }
+            fn ended(&self, _: &str) -> Result<bool, String> {
+                Err(crate::sparkle::GONE.into())
+            }
+            fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
+                panic!("gone import")
+            }
+        }
+        let (live, log) = fake(|_| panic!("no live turns"));
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        crate::store::write_json(
+            &dir.join("memory/p.json"),
+            &serde_json::json!({
+                "turn_ids":["sent-old"],"moments":[],"pending":"cnv_gone"
+            }),
+        )
+        .unwrap();
+        let events = [chat_event("old", "Already sent")];
+        let read = || {
+            crate::sparkle_chat::read(
+                &Missing,
+                &live,
+                &dir,
+                "p",
+                "Project",
+                &events,
+                "Ana",
+                Duration::from_secs(1),
+                &|| true,
+                &|| false,
+            )
+        };
+        assert!(read().is_err());
+        assert!(read().unwrap().is_empty());
+        assert!(log.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_disappeared_initial_import_keeps_the_live_delivery_checkpoint() {
+        struct Vanished {
+            imports: std::cell::Cell<usize>,
+            gone: std::cell::Cell<bool>,
+        }
+        impl crate::sparkle::Api for Vanished {
+            fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
+                self.imports.set(self.imports.get() + 1);
+                Ok("cnv_initial".into())
+            }
+            fn ended(&self, _: &str) -> Result<bool, String> {
+                if self.gone.get() {
+                    Err(crate::sparkle::GONE.into())
+                } else {
+                    Ok(false)
+                }
+            }
+            fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
+                panic!("not finished")
+            }
+        }
+        let (live, log) = fake(|_| panic!("old turns must not be delivered again"));
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = Vanished {
+            imports: std::cell::Cell::new(0),
+            gone: std::cell::Cell::new(false),
+        };
+        let events = [chat_event("old", "Before enabling")];
+        let read = || {
+            crate::sparkle_chat::read(
+                &history,
+                &live,
+                &dir,
+                "p",
+                "Project",
+                &events,
+                "Ana",
+                Duration::ZERO,
+                &|| true,
+                &|| false,
+            )
+        };
+        assert!(read().is_err());
+        history.gone.set(true);
+        assert!(read().is_err());
+        assert!(read().unwrap().is_empty());
+        assert_eq!(history.imports.get(), 1);
+        assert!(log.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_stream_with_keepalives_returns_within_the_short_read_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = Live::at(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fake".into(),
+        );
+        let workers = std::thread::spawn(move || {
+            let mut children = vec![];
+            for socket in listener.incoming().take(2) {
+                let mut socket = socket.unwrap();
+                children.push(std::thread::spawn(move || {
+                    let mut request = BufReader::new(socket.try_clone().unwrap());
+                    loop { let mut line = String::new(); request.read_line(&mut line).unwrap(); if line == "\r\n" { break; } }
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while std::time::Instant::now() < deadline {
+                        if socket.write_all(b": keep-alive\n\n").is_err() { break; }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }));
+            }
+            for worker in children {
+                worker.join().unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        crate::store::write_json(&dir.join("memory/p.live.json"), &serde_json::json!({
+            "sent":[],"moments":[],"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z","after":null},
+            "opening":null,"pending":null
+        })).unwrap();
+        let history = History(std::cell::Cell::new(0));
+        let started = std::time::Instant::now();
+        crate::sparkle_chat::read(
+            &history,
+            &live,
+            &dir,
+            "p",
+            "Project",
+            &[],
+            "Ana",
+            Duration::from_secs(90),
+            &|| true,
+            &|| false,
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        workers.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Against Sparkle itself with a test key (`SPARKLE_TEST_KEY`, `spk_test_…`): two made-up

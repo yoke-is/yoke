@@ -527,7 +527,7 @@ pub fn read(
         // A kept import Sparkle no longer has is dropped, so the next read sends the chat again;
         // any other failure keeps it, to be waited on again.
         if resumed && e == GONE {
-            forget(dir, project);
+            let _ = std::fs::remove_file(&path);
         }
     })?;
     let moments = place(raw, &origins);
