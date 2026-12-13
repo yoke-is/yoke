@@ -4,7 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
-import { agentMock, defaultInstructions, setDefaultInstructions } from "./mockAgents";
+import { agentMock, conciergeAtPrompt, defaultInstructions, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -19,6 +19,8 @@ const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+/** The last drawing the Canvas saved, as base64 PNG. */
+let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
@@ -61,10 +63,6 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
-// Grok (xAI API): `?grokkey=missing` (until a key is saved), `?grokkey=1password` or `?grokkey=error`;
-// `?grokask=badkey` makes xAI refuse the key. Answers are canned and echo how much context went.
-const grokKeyMode = params.get("grokkey") ?? "keychain";
-let grokKeySaved = false;
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -141,7 +139,10 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
+const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
+  ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
+  ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
+]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
@@ -456,7 +457,8 @@ mockIPC(async (cmd, args) => {
       const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio }));
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)) };
+      const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
@@ -504,17 +506,23 @@ mockIPC(async (cmd, args) => {
       priorities.set(a.bead, Number(a.priority));
       return null;
     case "canvas_load":
-      return localStorage.getItem(CANVAS_KEY + a.bead);
+      return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     case "canvas_save": {
-      const had = localStorage.getItem(CANVAS_KEY + a.bead) !== null;
+      const canvas = a.canvas ?? "canvas";
+      const key = `${CANVAS_KEY}${a.bead}/${canvas}`;
+      const had = localStorage.getItem(key) !== null;
       if (a.empty && !had) return "skipped";
-      localStorage.setItem(CANVAS_KEY + a.bead, String(a.scene));
+      localStorage.setItem(key, String(a.scene));
       if ((args as { linked?: boolean }).linked) return "updated";
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
-      if (b) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
-      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
+      if (b && !(b.labels as string[] | undefined)?.includes("canvas")) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
+      const rel = `.yoke/canvas/${a.bead}/${canvas}`;
+      const text = `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at ${rel}.png when Yoke could draw one.`;
+      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text, created_at: new Date().toISOString() }]);
       return "linked";
     }
+    case "canvas_picture":
+      return null;
     case "open_in_app": {
       // `?apps=missing`: neither desktop app is installed.
       if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };
@@ -682,7 +690,9 @@ mockIPC(async (cmd, args) => {
       if (!v.projects.includes(a.id)) return { state: "off" };
       if (!v.has_key) return { state: "no_key" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
-      return { state: "ready", moments: hooliMoments() };
+      // ?memory=undefined: the organization has no live "memory" moment, so none are found.
+      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
+      return { state: "ready", moments: hooliMoments(), missing: [] };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
@@ -778,29 +788,6 @@ mockIPC(async (cmd, args) => {
     case "bot_poll":
       botPolls += 1;
       return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
-    case "grok_status":
-      await new Promise((r) => setTimeout(r, 300));
-      if (grokKeyMode === "error") throw { kind: "failed", message: "Keychain read failed (-25293)" };
-      if (grokKeyMode === "missing" && !grokKeySaved) return { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
-      return { state: "ready", source: grokKeyMode === "1password" ? "1password" : "keychain" };
-    case "grok_save_key":
-      if (!/^\S{8,}$/.test(a.key.trim())) throw { kind: "invalid", message: "that doesn't look like an xAI API key: paste the whole key, with no spaces" };
-      grokKeySaved = true;
-      return { state: "ready", source: "keychain" };
-    case "grok_add": {
-      const b = bots();
-      if (a.alias in b.aliases) throw { kind: "invalid", message: `@${a.alias} is already taken` };
-      b.aliases[a.alias] = "xai";
-      saveBots(b);
-      return b;
-    }
-    case "grok_ask": {
-      await new Promise((r) => setTimeout(r, 1200));
-      if (params.get("grokask") === "badkey") throw { kind: "invalid", message: "xAI didn't accept the API key (401). Make a new one at console.x.ai, then save it with Add agent → Grok" };
-      const msgs = a.messages as unknown as { role: string; content: string }[];
-      const q = msgs[msgs.length - 1].content;
-      return { text: `Grok here. You asked: **${q}**\n\nI can see ${msgs.length - 2} earlier lines of this thread.`, model: "grok-4.7" };
-    }
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
@@ -841,9 +828,14 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    case "drawing_save":
+      drawn = String(a.png);
+      return `/tmp/yoke-shots/Drawing-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
-      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb: mockThumb() } : {}) };
+      // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
+      const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
+      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb } : {}) };
     }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };

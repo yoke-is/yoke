@@ -4,6 +4,8 @@ import { defineConfig } from "vitest/config";
 
 // A local keypair stands in for the Clerk instance's signing key.
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+// And a P-256 key for the team's APNs auth key.
+const apns = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 export default defineConfig({
   plugins: [
@@ -19,6 +21,11 @@ export default defineConfig({
           CLERK_SECRET_KEY: "sk_test_not_a_real_key",
           CLERK_API_URL: "https://api.clerk.test",
           TEST_JWT_PRIVATE: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          APNS_KEY: apns.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          APNS_KEY_ID: "KEYID12345",
+          APNS_TEAM_ID: "TEAMID1234",
+          APNS_TOPIC: "is.yoke.ios",
+          TEST_APNS_PUBLIC: apns.publicKey.export({ type: "spki", format: "pem" }).toString(),
         },
       },
     }),

@@ -9,7 +9,7 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ownerLine, ownerTitle } from "../ownerLogic";
-import { Ellipsis, Pencil } from "lucide";
+import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
@@ -18,6 +18,7 @@ import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { openInstructions } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
+import { menuItem, menuNote, rowMenu } from "./rowMenu";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -89,29 +90,30 @@ function row(p: Project, a: AgentState): HTMLElement {
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
-  // agent's question says what it loses.
+  // agent's question says what it loses, on a line of its own.
   const host = state.role !== "guest" && !sous;
-  // The ⋯ menu changes how the agent works: the host's too, and never the Concierge's.
-  const more = host ? moreMenu(p, a.name, shown) : null;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
-  // Auto-retire, on hover only: the time left in place of the name line, and in place of the mark
-  // its number inside a ring that empties over the delay. The ring moves with the minute sweep;
-  // a row that shows work now shows no countdown.
+  const asking = !!retire?.classList.contains("ask-del");
+  // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
+  // inside a ring that empties over the delay. A row that shows work now shows no countdown.
   const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  // The hover actions share the name's cell and are opaque, so a row being renamed shows none:
-  // they would cover the box, and a click on them would end the rename.
-  const renaming = editing?.project === p.id && editing.cook === a.name;
-  const hover = !renaming && retire?.classList.contains("retire")
-    ? h(
-        "span",
-        { class: "hover-acts" },
-        left !== null ? h("span", { "data-retires-at": at }, retireText(left, false)) : null,
-        left !== null ? withContext(button("Keep", () => keepAgent(p.id, a.name, true), "link"), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
-        kept ? withContext(button("Kept", () => keepAgent(p.id, a.name, false), "link"), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-        withContext(button("Rename", () => startRename(p, a.name, shown, sous), "link"), controlContext(`Rename ${shown}`, p)),
-        retire,
+  // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
+  // renames. The host's only, and never the Concierge's.
+  const more = host
+    ? rowMenu(
+        `${p.id}:${a.name}`,
+        shown,
+        [
+          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+          kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+          menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
+          menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
+          retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+        ],
+        p,
       )
     : null;
   return h(
@@ -125,63 +127,9 @@ function row(p: Project, a: AgentState): HTMLElement {
     more?.menu,
     owner,
     peek,
-    hover,
     // Retire's question takes a line of its own.
-    retire?.classList.contains("ask-del") ? retire : null,
+    asking ? retire : null,
   );
-}
-
-/** The agent whose ⋯ menu is open, as `project:cook`. */
-let menuFor: string | null = null;
-
-function closeMenu() {
-  if (menuFor === null) return;
-  menuFor = null;
-  render();
-}
-
-document.addEventListener("click", (e) => {
-  if (menuFor !== null && !(e.target as Element).closest?.(".agent-menu, .more-btn")) closeMenu();
-});
-// Capture, so Escape closes the menu before anything under it sees the key.
-document.addEventListener(
-  "keydown",
-  (e) => {
-    if (e.key !== "Escape" || menuFor === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    closeMenu();
-  },
-  true,
-);
-
-/** ⋯ beside an agent: Edit instructions and Reset to default. */
-function moreMenu(p: Project, cook: string, shown: string): { button: HTMLElement; menu: HTMLElement | null } {
-  const key = `${p.id}:${cook}`;
-  const isOpen = menuFor === key;
-  const b = withContext(
-    button(icon(Ellipsis, 15), () => {
-      menuFor = isOpen ? null : key;
-      render();
-    }, "more-btn"),
-    controlContext(`More for ${shown}`, p),
-  );
-  b.setAttribute("aria-label", `More for ${shown}`);
-  b.setAttribute("title", "More");
-  b.setAttribute("aria-haspopup", "menu");
-  b.setAttribute("aria-expanded", String(isOpen));
-  const item = (label: string, reset: boolean) => {
-    const i = button(label, () => {
-      menuFor = null;
-      openInstructions(p.id, cook, shown, reset);
-    });
-    i.setAttribute("role", "menuitem");
-    return i;
-  };
-  const menu = isOpen
-    ? h("div", { class: "agent-menu", role: "menu", "aria-label": `${shown}'s instructions` }, item("Edit instructions", false), item("Reset to default", true))
-    : null;
-  return { button: b, menu };
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */

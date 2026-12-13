@@ -91,7 +91,8 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 ## Releasing
 A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` from a fresh clone of main, after a version-bump PR. Publishing it is irreversible, so it asks first. Every release also updates the docs, the yoke.is Features page and the changelog:
 - Before publishing, list which features changed, which docs pages and Features sections changed with them, and which changelog entries cover them. `release-local.sh` runs the release gate (`scripts/ci/release-gate.mjs`) before building; it prints that list and stops the release when user-visible changes have no docs change, no Features page change, or no changelog entry.
-- Fix a gap in yoke-is/yoke-site, or let it through with `--waive KEY=REASON` (`docs`, `features`, `changelog:SHA7`) and a reason a reader would accept. The reason is kept in the gate's report (`release-gate.log` next to the bundle).
+- Fix a gap in yoke-is/yoke-site, or let it through with `--waive KEY=REASON` (`docs`, `docs-release`, `features`, `changelog:SHA7`) and a reason a reader would accept. The reason is kept in the gate's report (`release-gate.log` next to the bundle).
+- The docs page must say it covers the release being cut ("These docs cover the current release, vX.Y.Z"); a stale version there is a `docs-release` gap.
 - Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, so it needs a `changelog:SHA7` waiver.
 - The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
 

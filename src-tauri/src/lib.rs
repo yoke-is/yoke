@@ -3,6 +3,7 @@ pub mod account_signin;
 pub mod accounts;
 pub mod agents;
 pub mod applog;
+pub mod asks;
 pub mod attention;
 pub mod auth;
 pub mod beads;
@@ -17,7 +18,6 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
-pub mod grok;
 pub mod guest;
 pub mod hired_on;
 pub mod instructions;
@@ -65,6 +65,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "screenshot_open_settings",
+    "drawing_save",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -89,6 +90,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "canvas_load",
     "canvas_save",
+    "canvas_picture",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -98,15 +100,13 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "bot_send",
     "bot_poll",
-    "grok_status",
-    "grok_save_key",
-    "grok_add",
-    "grok_ask",
     "set_agent_alias",
     "agent_peek",
     "agent_brief",
     "agent_type",
     "agent_press",
+    "agent_prompts",
+    "agent_answer",
     "agent_retire",
     "agent_hire",
     "agent_instructions",
@@ -114,6 +114,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_reset",
     "set_default_instructions",
     "agent_paste_image",
+    "agent_attach_command",
     "room_view",
     "room_create",
     "room_invite",
@@ -836,31 +837,47 @@ async fn bead_write(
     .await
 }
 
-/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+/// A bead's canvas scene (its first canvas unless `canvas` names another), or
+/// null when nothing has been drawn on it yet.
 #[tauri::command]
-async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+async fn canvas_load(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: Option<String>,
+) -> R<Option<String>> {
     blocking(&b, move |b| {
-        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+        let canvas = canvas.as_deref().unwrap_or(canvas::FIRST);
+        Ok(canvas::load_named(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            canvas,
+        )?)
     })
     .await
 }
 
-/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+/// Save a bead's canvas scene as the host (its first canvas unless `canvas`
+/// names another), linking it from a bead that doesn't name it yet. Its old
+/// picture goes; `canvas_picture` writes the new one.
 #[tauri::command]
 async fn canvas_save(
     b: State<'_, Bridge>,
     id: String,
     bead: String,
+    canvas: Option<String>,
     scene: String,
     empty: bool,
     linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(canvas::save(
+        Ok(canvas::save_named(
             b,
             &b.store().get_project(&id)?,
             &bead,
+            canvas.as_deref().unwrap_or(canvas::FIRST),
             &scene,
             empty,
             linked,
@@ -868,6 +885,38 @@ async fn canvas_save(
         )?)
     })
     .await
+}
+
+/// Replace a canvas's picture with `png` (base64), a picture of the scene whose
+/// SHA-256 is `of`, or remove it with none.
+#[tauri::command]
+async fn canvas_picture(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: String,
+    png: Option<String>,
+    of: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let png = decode_png(png)?;
+        Ok(canvas::save_picture(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &canvas,
+            png.as_deref(),
+            &of,
+        )?)
+    })
+    .await
+}
+
+fn decode_png(png: Option<String>) -> Result<Option<Vec<u8>>, BridgeError> {
+    use base64::Engine;
+    png.map(|p| base64::engine::general_purpose::STANDARD.decode(p))
+        .transpose()
+        .map_err(|e| BridgeError::Invalid(format!("canvas picture isn't base64: {e}")))
 }
 
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
@@ -1305,9 +1354,10 @@ async fn memory_read(
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
+        let http = sparkle::Http::new(key);
         Ok(
             match sparkle::read(
-                &sparkle::Http::new(key),
+                &http,
                 b.store().dir(),
                 &id,
                 &p.name,
@@ -1316,7 +1366,19 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Ok(moments) => {
+                    // A read that found no memories may be one that can't: Sparkle has no built-in
+                    // memory kind. Asked only while none are found; a check that fails, or a list
+                    // it can't read whole, says nothing rather than guess.
+                    let missing = if moments.iter().any(|m| m.kind == "memory") {
+                        Vec::new()
+                    } else {
+                        http.custom_moments()
+                            .map(|d| sparkle::missing_kinds(&d))
+                            .unwrap_or_default()
+                    };
+                    sparkle::MemoryState::Ready { moments, missing }
+                }
                 Err(message) => sparkle::MemoryState::Error { message },
             },
         )
@@ -1327,26 +1389,6 @@ async fn memory_read(
 #[tauri::command]
 async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::set_alias(b.store(), &alias, &chat)?)).await
-}
-
-#[tauri::command]
-async fn grok_status(b: State<'_, Bridge>) -> R<grok::KeyStatus> {
-    blocking(&b, |_| Ok(grok::status(tauri::is_dev())?)).await
-}
-
-#[tauri::command]
-async fn grok_save_key(b: State<'_, Bridge>, key: String) -> R<grok::KeyStatus> {
-    blocking(&b, move |_| Ok(grok::save_key(tauri::is_dev(), &key)?)).await
-}
-
-#[tauri::command]
-async fn grok_add(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
-    blocking(&b, move |b| Ok(bots::add_grok(b.store(), &alias)?)).await
-}
-
-#[tauri::command]
-async fn grok_ask(b: State<'_, Bridge>, messages: Vec<grok::Message>) -> R<grok::Answer> {
-    blocking(&b, move |_| Ok(grok::ask(tauri::is_dev(), &messages)?)).await
 }
 
 #[tauri::command]
@@ -1778,6 +1820,34 @@ async fn screenshot_take() -> R<Option<String>> {
     }
 }
 
+/// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
+#[tauri::command]
+async fn drawing_save(png: String) -> R<String> {
+    use base64::Engine;
+    if capture::drawing_too_big(png.len()) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: format!(
+                "That drawing is too big to attach: at most {} MB.",
+                capture::MAX_DRAWING >> 20
+            ),
+        });
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|_| UiError {
+            kind: "invalid".into(),
+            message: "That drawing couldn't be read.".into(),
+        })?;
+    let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })??;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
@@ -1805,6 +1875,48 @@ async fn agent_paste_image(
             &cook,
             &base64,
             &ext,
+        )?)
+    })
+    .await
+}
+
+/// The numbered choice each named cook's screen is stopped at, if any.
+#[tauri::command]
+async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
+    blocking(&b, move |b| {
+        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+    })
+    .await
+}
+/// Press one option of a prompt `agent_prompts` found, if it is still the one on screen.
+#[tauri::command]
+async fn agent_answer(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    ask: String,
+    option: usize,
+) -> R<agents::Answered> {
+    blocking(&b, move |b| {
+        Ok(agents::answer_prompt(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &ask,
+            option,
+        )?)
+    })
+    .await
+}
+
+/// The `kitchen attach` line for `cook`, for the live view to paste into the person's terminal.
+#[tauri::command]
+async fn agent_attach_command(b: State<'_, Bridge>, id: String, cook: String) -> R<String> {
+    blocking(&b, move |b| {
+        Ok(agents::attach_command(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
         )?)
     })
     .await
@@ -1960,6 +2072,7 @@ pub fn run() {
             bead_write,
             canvas_load,
             canvas_save,
+            canvas_picture,
             open_url,
             open_in_app,
             get_settings,
@@ -1980,10 +2093,6 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
-            grok_status,
-            grok_save_key,
-            grok_add,
-            grok_ask,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -2018,6 +2127,8 @@ pub fn run() {
             agent_brief,
             agent_type,
             agent_press,
+            agent_prompts,
+            agent_answer,
             agent_retire,
             agent_hire,
             agent_instructions,
@@ -2025,6 +2136,7 @@ pub fn run() {
             agent_instructions_reset,
             set_default_instructions,
             agent_paste_image,
+            agent_attach_command,
             room_view,
             room_create,
             room_invite,
@@ -2047,6 +2159,7 @@ pub fn run() {
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
+            drawing_save,
             screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
