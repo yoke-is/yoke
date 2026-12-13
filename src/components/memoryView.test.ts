@@ -375,3 +375,100 @@ describe("the Memory view", () => {
     expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(1);
   });
 });
+
+describe("unsaved memory drafts", () => {
+  function select(key: string) {
+    memoryView(p).querySelector<HTMLButtonElement>(`.mem-saved [data-id="mem:${key}"] .mem-pill`)!.click();
+    return memoryView(p);
+  }
+  function type(el: HTMLElement, value: string, priority = "2") {
+    const text = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+    text.value = value; text.dispatchEvent(new Event("input"));
+    const select = el.querySelector<HTMLSelectElement>(".mem-edit select")!;
+    select.value = priority; select.dispatchEvent(new Event("change"));
+  }
+  it("keeps both text and priority through selecting saved and found memories", async () => {
+    memory = { state: "ready", moments: [moment("found-draft-test", "memory", "Found thought", "person:Pat", 1000, "Pat")] };
+    focusMemory("crawl-cap"); type(await drawn(), "First unsaved draft", "0");
+    type(select("never-idle"), "Second unsaved draft", "3");
+    memoryView(p).querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
+    expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
+    const first = select("crawl-cap");
+    expect(first.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("First unsaved draft");
+    expect(first.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("0");
+    const second = select("never-idle");
+    expect(second.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Second unsaved draft");
+    expect(second.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("3");
+  });
+  it("isolates drafts for the same memory key in different projects", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap"); type(await drawn(), "Search draft");
+    const other = { ...p, id: "p2", name: "Other" };
+    memoryView(other); await flush(); focusMemory("crawl-cap");
+    const next = memoryView(other);
+    expect(next.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).not.toBe("Search draft");
+    type(next, "Other project draft");
+    memoryView(p); await flush(); focusMemory("crawl-cap");
+    expect(memoryView(p).querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Search draft");
+  });
+  it("Cancel discards only the selected draft and a late save keeps newer typing", async () => {
+    memory = { state: "no_key" };
+    const before = saved.map((m) => ({ ...m }));
+    let land = () => {};
+    try {
+      focusMemory("crawl-cap"); const el = await drawn();
+      const original = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value;
+      type(el, "Discard this draft"); type(select("never-idle"), "Keep this draft");
+      const again = select("crawl-cap");
+      [...again.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Cancel")!.click();
+      expect(select("crawl-cap").querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe(original);
+      const kept = select("never-idle");
+      expect(kept.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Keep this draft");
+      holdSave = new Promise((r) => (land = r));
+      [...kept.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      type(kept, "Typed after clicking Save", "1");
+      land(); await flush();
+      const current = memoryView(p);
+      expect(current.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Typed after clicking Save");
+      expect(current.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("1");
+      expect(saved.find((m) => m.key === "never-idle")!.text).toBe("Keep this draft");
+    } finally { land(); holdSave = null; saved = before; }
+  });
+});
+
+it("shows updated saved values when an untouched editor is reopened", async () => {
+  const before = saved.map((m) => ({ ...m }));
+  try {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap"); await drawn();
+    focusMemory("never-idle"); memoryView(p);
+    saved = saved.map((m) => m.key === "crawl-cap" ? { ...m, text: "Updated elsewhere", priority: 3 } : m);
+    const { leaveMemory } = await import("./memoryView");
+    leaveMemory(); focusMemory("crawl-cap");
+    const next = await drawn();
+    expect(next.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Updated elsewhere");
+    expect(next.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("3");
+  } finally { saved = before; }
+});
+
+it("keeps newer typing back to the original value while a save is pending", async () => {
+  const before = saved.map((m) => ({ ...m }));
+  let land = () => {};
+  try {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap"); const el = await drawn();
+    const text = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+    const original = text.value;
+    text.value = "Submitted change"; text.dispatchEvent(new Event("input"));
+    holdSave = new Promise((r) => (land = r));
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+    await flush();
+    text.value = original; text.dispatchEvent(new Event("input"));
+    land(); await flush();
+    const after = memoryView(p).querySelector<HTMLTextAreaElement>(".mem-edit textarea");
+    expect(after).not.toBeNull();
+    expect(after!.value).toBe(original);
+    expect(saved.find((m) => m.key === "crawl-cap")!.text).toBe("Submitted change");
+  } finally { land(); holdSave = null; saved = before; }
+});

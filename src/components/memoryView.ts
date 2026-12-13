@@ -41,8 +41,9 @@ let picked: string | null = null;
 let editing: string | null = null;
 let focusKey: string | null = null;
 let saveError: string | null = null;
-/** What's typed in the open editor, kept across redraws (chat polls redraw the window). */
-let draft: { key: string; text: string; priority: number | null } | null = null;
+/** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
+const drafts = new Map<string, { text: string; priority: number | null }>();
+const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;
@@ -50,7 +51,6 @@ let session = 0;
 function edit(key: string | null) {
   session += 1;
   editing = key;
-  draft = null;
   saveError = null;
 }
 
@@ -94,16 +94,25 @@ async function load(p: Project, redraw = true) {
 /** Each project's saves, one after another: bd applies writes in the order they finish, and
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
+const pendingDrafts = new Map<string, Set<symbol>>();
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const id = draftKey(p.id, key);
+  const pending = pendingDrafts.get(id) ?? new Set<symbol>();
+  const request = Symbol();
+  pending.add(request);
+  pendingDrafts.set(id, pending);
   const run = () => write(p, key, text, priority, mine);
   // One that went wrong still lets the next one through.
   const next = (saving.get(p.id) ?? Promise.resolve()).then(run, run);
   saving.set(p.id, next);
-  void next.then(() => {
+  const settled = () => {
+    pending.delete(request);
+    if (!pending.size && pendingDrafts.get(id) === pending) pendingDrafts.delete(id);
     if (saving.get(p.id) === next) saving.delete(p.id);
-  });
+  };
+  void next.then(settled, settled);
   return next;
 }
 
@@ -120,8 +129,12 @@ async function write(p: Project, key: string, text: string, priority: number | n
     render();
     return;
   }
-  // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
-  if (session === mine) edit(null);
+  const id = draftKey(p.id, key);
+  const current = drafts.get(id);
+  const unchanged = !current || (current.text === text && current.priority === priority);
+  // A completed save must not consume typing done after the person pressed Save.
+  if (unchanged) drafts.delete(id);
+  if (session === mine && unchanged) edit(null);
   loaded.get(p.id)?.failed?.delete(key);
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
@@ -230,13 +243,20 @@ function savedRow(it: Item): HTMLElement {
 }
 
 function editor(p: Project, it: Item): HTMLElement {
-  const d = (draft ??= { key: it.key!, text: it.text, priority: it.priority ?? null });
+  const id = draftKey(p.id, it.key!);
+  const d = drafts.get(id) ?? { text: it.text, priority: it.priority ?? null };
+  const remember = () => {
+    // The original value can be new unsaved work while a different value is being saved.
+    if (!pendingDrafts.has(id) && d.text === it.text && d.priority === (it.priority ?? null)) drafts.delete(id);
+    else drafts.set(id, d);
+  };
+  if (drafts.has(id)) remember();
   const text = h("textarea", { rows: "3", "aria-label": `Text of mem:${it.key}` });
   text.value = d.text;
-  text.addEventListener("input", () => (d.text = text.value));
+  text.addEventListener("input", () => { d.text = text.value; remember(); });
   const pri = h("select", { "aria-label": "Priority" }, ...PRIORITIES.map((n) => h("option", { value: n === null ? "" : String(n) }, pLabel(n))));
   pri.value = d.priority === null ? "" : String(d.priority);
-  pri.addEventListener("change", () => (d.priority = pri.value === "" ? null : Number(pri.value)));
+  pri.addEventListener("change", () => { d.priority = pri.value === "" ? null : Number(pri.value); remember(); });
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
@@ -246,8 +266,14 @@ function editor(p: Project, it: Item): HTMLElement {
       "div",
       { class: "row" },
       pri,
-      button("Save", () => void save(p, it.key!, text.value, pri.value === "" ? null : Number(pri.value)), "primary"),
+      button("Save", () => {
+        d.text = text.value;
+        d.priority = pri.value === "" ? null : Number(pri.value);
+        remember();
+        void save(p, it.key!, d.text, d.priority);
+      }, "primary"),
       button("Cancel", () => {
+        drafts.delete(id);
         edit(null);
         render();
       }),
@@ -357,6 +383,7 @@ function timeline(items: Item[]): HTMLElement {
 
 /** For tests. */
 export function resetMemory() {
+  drafts.clear();
   loaded.clear();
   filter = "all";
   picked = null;
@@ -366,4 +393,5 @@ export function resetMemory() {
   forPills.clear();
   asking.clear();
   saving.clear();
+  pendingDrafts.clear();
 }
