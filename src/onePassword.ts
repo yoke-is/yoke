@@ -202,7 +202,9 @@ export function onePasswordSection(call: Call): HTMLElement | null {
         ];
       }
       case "ready": {
-        // Rows read from another vault would claim backups this one doesn't hold.
+        // Rows read from another vault would claim backups this one doesn't hold. Every way the
+        // choice changes (a save, Undo, another Mac's save seen on a check) ends in this step, and
+        // envsFor makes a redraw of the same choice a no-op.
         const key = `${step.choice.account}/${step.choice.vault.id}`;
         if (envs && envsFor && envsFor.key !== key) envs.vaultChanged(envsFor.name);
         envsFor = { key, name: step.choice.vault.name };
