@@ -338,11 +338,27 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
 
 /// The organization the signed-in person picked at sign-in: a room belongs to one.
 fn signed_in_org() -> Result<String, String> {
-    match crate::auth::person().map_err(|e| e.to_string())? {
+    org_of(crate::auth::person().map_err(|e| e.to_string())?)
+}
+
+/// A person on no team yet can't fix that themselves: the team's owner adds their
+/// sign-in email, then a fresh sign-in offers the team to pick.
+fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
+    match p {
         None => Err("Sign in first to open a room.".into()),
-        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
-            "Your sign-in has no organization. Sign out, sign in again and pick your team's organization.".into()
-        }),
+        Some(p) => match p.org.filter(|o| !o.is_empty()) {
+            Some(org) => Ok(org),
+            None => {
+                let who = if p.email.is_empty() {
+                    "the email you signed in with".to_string()
+                } else {
+                    p.email
+                };
+                Err(format!(
+                    "You're signed in, but not on a team yet. Ask the team's owner to add {who} to the team, then sign out, sign in again and pick the team."
+                ))
+            }
+        },
     }
 }
 
@@ -351,6 +367,32 @@ mod tests {
     use super::*;
     use crate::store::{KitchenRef, Project};
     use std::net::TcpListener;
+
+    fn person(org: Option<&str>) -> crate::auth::Person {
+        crate::auth::Person {
+            user_id: "user_1".into(),
+            name: "Ada".into(),
+            email: "ada@example.com".into(),
+            org: org.map(String::from),
+            org_name: None,
+        }
+    }
+
+    #[test]
+    fn a_person_on_no_team_is_told_who_to_ask_and_with_which_email() {
+        assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
+        for org in [None, Some("")] {
+            let e = org_of(Some(person(org))).unwrap_err();
+            assert!(e.contains("Ask the team's owner"), "{e}");
+            assert!(e.contains("ada@example.com"), "{e}");
+            assert!(e.contains("sign in again"), "{e}");
+        }
+        let mut no_email = person(None);
+        no_email.email.clear();
+        let e = org_of(Some(no_email)).unwrap_err();
+        assert!(e.contains("add the email you signed in with"), "{e}");
+        assert!(org_of(None).unwrap_err().contains("Sign in first"));
+    }
 
     fn project(id: &str) -> Project {
         Project {

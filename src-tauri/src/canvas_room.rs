@@ -1,7 +1,8 @@
-//! The canvas on the room wire. Each bead's canvas is a Yjs document that the
-//! host's and guests' windows keep in step; this side only carries and checks
-//! the pieces. A message (`sync1`: a state vector, `sync2` or `update`: a Yjs
-//! update) travels as base64 split into parts that each fit one relay frame,
+//! The canvas on the room wire. Each canvas added to a bead is a Yjs document
+//! that the host's and guests' windows keep in step; this side only carries and
+//! checks the pieces. A message (`sync1`: a state vector, `sync2` or `update`: a
+//! Yjs update, `list`: a guest asking which canvases a bead has, or the host's
+//! answer) travels as base64 split into parts that each fit one relay frame,
 //! sealed as `yjs` frames like everything else in the room. Only the host's
 //! window reads or writes the canvas file.
 
@@ -23,7 +24,7 @@ const ID_MAX: usize = 40;
 /// One part of a canvas message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
-    /// The bead whose canvas this is.
+    /// The canvas, as `bead/canvas`; for `list`, the bead alone.
     pub doc: String,
     pub op: String,
     /// The message's id, the same in each of its parts.
@@ -42,12 +43,23 @@ pub struct Incoming {
 }
 
 impl Part {
-    /// Refuses a part that names no bead, or is malformed or too big.
+    /// The bead the part is about.
+    pub fn bead(&self) -> &str {
+        self.doc.split_once('/').map_or(&self.doc, |(bead, _)| bead)
+    }
+
+    /// Refuses a part that names no bead or canvas, or is malformed or too big.
     pub fn check(&self) -> Result<(), String> {
-        crate::canvas::rel_path(&self.doc).map_err(|_| format!("bad canvas id {:?}", self.doc))?;
-        if !matches!(self.op.as_str(), "sync1" | "sync2" | "update") {
-            return Err(format!("unknown canvas op {:?}", self.op));
+        let bad = || format!("bad canvas id {:?}", self.doc);
+        match self.op.as_str() {
+            "list" => crate::canvas::rel_path(&self.doc).map(|_| ()),
+            "sync1" | "sync2" | "update" => {
+                let (bead, canvas) = self.doc.split_once('/').ok_or_else(bad)?;
+                crate::canvas::canvas_path(bead, canvas).map(|_| ())
+            }
+            op => return Err(format!("unknown canvas op {op:?}")),
         }
+        .map_err(|_| bad())?;
         if self.id.len() > ID_MAX || !crate::seal::valid_id(&self.id) {
             return Err("bad canvas message id".into());
         }
@@ -112,9 +124,10 @@ pub fn push<T>(inbox: &mut Vec<T>, item: T) {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn part(doc: &str, data: &str) -> Part {
+    /// An update to `bead`'s canvas `c1`.
+    pub(crate) fn part(bead: &str, data: &str) -> Part {
         Part {
-            doc: doc.into(),
+            doc: format!("{bead}/c1"),
             op: "update".into(),
             id: "c1".into(),
             part: 0,
@@ -142,6 +155,24 @@ pub(crate) mod tests {
         let mut op = part("yoke-1", "AAEC");
         op.op = "draw".into();
         assert!(op.check().is_err());
+        let mut doc = part("yoke-1", "AAEC");
+        for bad in [
+            "yoke-1",
+            "yoke-1/",
+            "yoke-1/../x",
+            "yoke-1/Big",
+            "yoke-1/a/b",
+        ] {
+            doc.doc = bad.into();
+            assert!(doc.check().is_err(), "{bad}");
+        }
+        let mut list = part("yoke-1", "");
+        list.op = "list".into();
+        assert!(list.check().is_err(), "a list names the bead alone");
+        list.doc = "yoke-1".into();
+        assert!(list.check().is_ok());
+        assert_eq!(list.bead(), "yoke-1");
+        assert_eq!(part("yoke-1", "").bead(), "yoke-1");
     }
 
     #[test]

@@ -173,7 +173,7 @@ impl Redeem for RelayRedeem {
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
                     (401, _) => "The room's relay didn't accept your sign-in. Sign out and sign in again.".into(),
-                    (403, "not_member") => "You aren't in the host's organization yet. Ask the host to add you to their team, then open the link again.".into(),
+                    (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
                     (409, _) => "This is your own room: open it from the project instead.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
@@ -1249,7 +1249,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].from.as_str(), got[0].part.doc.as_str()),
-            ("m1", "yoke-1")
+            ("m1", "yoke-1/c1")
         );
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         // The relay's backlog replays it after a reconnect: taken once.
@@ -2040,7 +2040,7 @@ mod tests {
             .redeem(&invite(&base), "typed", "tok-1")
             .unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("organization"), "{err}");
+        assert!(err.contains("email you signed in with"), "{err}");
     }
 
     #[test]
@@ -2059,7 +2059,7 @@ mod tests {
         let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("organization"), "{err}");
+        assert!(err.contains("email you signed in with"), "{err}");
     }
 
     #[test]

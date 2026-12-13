@@ -2,9 +2,15 @@
 // keeps one CanvasRoom per project with a room; a guest keeps one for the room
 // it joined. Parts arrive through Rust (room_canvas_take, guest_canvas_take)
 // when it says some came in, and go out through room_canvas_send or
-// guest_canvas_send.
+// guest_canvas_send. Only a canvas already added to its bead is shared: the
+// host refuses any other, so a guest can't make files on the host's Mac.
+import { loadAdapter } from "./adapter";
+import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import type { Call, LivePanel } from "./panel";
+
+/** A picture of a canvas the room saved, as a canvas tab draws one. */
+const PICTURE_PX = 2400;
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
@@ -13,16 +19,49 @@ let hostOnline = true;
 const listeners = new Set<(message: string) => void>();
 const problem = (message: string) => listeners.forEach((f) => f(message));
 
+/** `bead/canvas` as its parts. */
+function key(doc: string): { bead: string; canvas: string } {
+  const at = doc.indexOf("/");
+  return { bead: doc.slice(0, at), canvas: doc.slice(at + 1) };
+}
+
+/** The canvases added to `bead` of project `id`: the ones its comments name. */
+async function added(id: string, call: Call, bead: string): Promise<string[]> {
+  const d = await call<{ comments: { text: string }[] }>("bead_show", { id, bead });
+  return attachedCanvases(bead, d.comments);
+}
+
+/** Save a canvas no tab shows, then a picture of it for agents; the save already took the old picture away. */
+async function saveShared(id: string, call: Call, doc: string, scene: string, empty: boolean) {
+  const k = key(doc);
+  await call("canvas_save", { id, ...k, scene, empty, linked: true });
+  if (empty) return;
+  try {
+    const blob = await (await loadAdapter()).preview(scene, PICTURE_PX);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    await call("canvas_picture", { id, ...k, png: btoa(text) });
+  } catch {
+    /* no picture beats a wrong one: the scene is saved */
+  }
+}
+
 function hostRoom(id: string, call: Call): CanvasRoom {
   let r = hosts.get(id);
   if (!r) {
     r = new CanvasRoom(
       { send: (parts) => call("room_canvas_send", { id, parts }) },
       "host",
-      (bead) => call<string | null>("canvas_load", { id, bead }),
-      // `linked: false` has Rust read the bead and link only what is missing.
-      async (bead, scene, empty) => void (await call("canvas_save", { id, bead, scene, empty, linked: false })),
+      async (doc) => {
+        const k = key(doc);
+        if (!(await added(id, call, k.bead)).includes(k.canvas)) throw new Error("that canvas isn't added to its task");
+        return call<string | null>("canvas_load", { id, ...k });
+      },
+      (doc, scene, empty) => saveShared(id, call, doc, scene, empty),
       problem,
+      true,
+      (bead) => added(id, call, bead),
     );
     hosts.set(id, r);
   }
@@ -58,14 +97,14 @@ export function guestHostOnline(on: boolean) {
   guest?.setHostOnline(on);
 }
 
-function panel(room: CanvasRoom, bead: string, saves: boolean): LivePanel {
+function panel(room: CanvasRoom, doc: string, saves: boolean): LivePanel {
   let canvas: SharedCanvas | null = null;
   let shown = false;
   return {
     saves,
     async initial() {
-      canvas = await room.open(bead);
-      room.show(bead, true);
+      canvas = await room.open(doc);
+      room.show(doc, true);
       shown = true;
       return canvas.elements.size || canvas.files.size ? canvas.text() : null;
     },
@@ -86,18 +125,23 @@ function panel(room: CanvasRoom, bead: string, saves: boolean): LivePanel {
       return () => listeners.delete(f);
     },
     close() {
-      if (shown) room.show(bead, false);
+      if (shown) room.show(doc, false);
       shown = false;
     },
   };
 }
 
-/** A canvas tab on the host's Mac for a project with a room. */
-export function hostPanel(id: string, call: Call, bead: string): LivePanel {
-  return panel(hostRoom(id, call), bead, true);
+/** A tab on the host's Mac showing canvas `canvas` of `bead`, added to it, in a project with a room. */
+export function hostPanel(id: string, call: Call, bead: string, canvas: string): LivePanel {
+  return panel(hostRoom(id, call), `${bead}/${canvas}`, true);
 }
 
 /** A canvas tab on a guest's Mac. */
-export function guestPanel(call: Call, bead: string): LivePanel {
-  return panel(guestRoom(call), bead, false);
+export function guestPanel(call: Call, bead: string, canvas: string): LivePanel {
+  return panel(guestRoom(call), `${bead}/${canvas}`, false);
+}
+
+/** On a guest's Mac: the canvases added to `bead`, as the host says, or null when it didn't answer. */
+export function guestCanvases(call: Call, bead: string): Promise<string[] | null> {
+  return guestRoom(call).canvases(bead);
 }

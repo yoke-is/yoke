@@ -1,9 +1,10 @@
-// A bead's canvas shared live in a room. Each canvas is a Yjs document (Yjs,
+// A bead's canvases shared live in a room. Each canvas is a Yjs document (Yjs,
 // MIT; see LICENSES/MIT-yjs.txt): a map of Excalidraw elements by id and a map
 // of pasted files by id. Peers swap state vectors (sync1), the updates the
 // other lacks (sync2), and each edit (update), split into parts small enough
 // for one relay frame. Only the host seeds a document from its file and writes
-// it back; a guest holds it in memory.
+// it back; a guest holds it in memory. A document is named `bead/canvas`; a
+// guest asks which canvases a bead has with `list`, which names the bead alone.
 import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 
@@ -21,9 +22,10 @@ export interface FileData {
 }
 export type Files = Record<string, FileData>;
 
-export type Op = "sync1" | "sync2" | "update";
+export type Op = "sync1" | "sync2" | "update" | "list";
 /** One part of a message, as the Rust side carries it. */
 export interface Part {
+  /** `bead/canvas`, or for `list` the bead. */
   doc: string;
   op: Op;
   id: string;
@@ -225,23 +227,46 @@ interface Entry {
   saver?: SaveQueue;
 }
 
+/** How long a guest waits for the host to say which canvases a bead has. */
+export const LIST_MS = 8000;
+
 /** Every canvas of one room, on the host's Mac or a guest's. */
 export class CanvasRoom {
   private docs = new Map<string, Entry>();
   private assembler = new Assembler();
+  /** Guest: who waits for the host's list of each bead's canvases. */
+  private asking = new Map<string, ((ids: string[]) => void)[]>();
   constructor(
     private readonly wire: RoomWire,
     private readonly role: "host" | "guest",
-    /** Host only: the bead's canvas file, or null. */
-    private readonly load: (bead: string) => Promise<string | null> = async () => null,
+    /** Host only: the canvas's file (`doc` is `bead/canvas`), or null. Throws for one not added to its bead. */
+    private readonly load: (doc: string) => Promise<string | null> = async () => null,
     /** Host only: write the file of a canvas no tab has open. */
-    private readonly save: (bead: string, text: string, empty: boolean) => Promise<void> = async () => {},
+    private readonly save: (doc: string, text: string, empty: boolean) => Promise<void> = async () => {},
     private readonly problem: (message: string) => void = () => {},
     /** Guest: whether the host is online now. */
     private hostOnline = true,
+    /** Host only: the canvases added to a bead. */
+    private readonly list: (bead: string) => Promise<string[]> = async () => [],
   ) {}
 
-  /** The canvas for `bead`; the host reads its file first, a guest asks the host for it. */
+  /** Guest: the canvases added to `bead`, as the host says; null when it doesn't answer in time. */
+  canvases(bead: string, ms = LIST_MS): Promise<string[] | null> {
+    return new Promise((resolve) => {
+      const done = (ids: string[] | null) => {
+        clearTimeout(timer);
+        const left = (this.asking.get(bead) ?? []).filter((f) => f !== done);
+        if (left.length) this.asking.set(bead, left);
+        else this.asking.delete(bead);
+        resolve(ids);
+      };
+      const timer = setTimeout(() => done(null), ms);
+      this.asking.set(bead, [...(this.asking.get(bead) ?? []), done]);
+      this.post(bead, "list", new Uint8Array());
+    });
+  }
+
+  /** The canvas `doc` (`bead/canvas`); the host reads its file first, a guest asks the host for it. */
   open(bead: string): Promise<SharedCanvas> {
     const known = this.docs.get(bead);
     if (known) return known.ready;
@@ -287,6 +312,10 @@ export class CanvasRoom {
       try {
         const m = this.assembler.add(p, "from" in p ? p.from : "");
         if (!m) continue;
+        if (m.op === "list") {
+          await this.listed(m.doc, m.data);
+          continue;
+        }
         const canvas = await this.open(m.doc).catch(() => null);
         if (!canvas) continue;
         if (m.op === "sync1") {
@@ -302,6 +331,17 @@ export class CanvasRoom {
     }
   }
 
+  /** Host: answer a guest asking for `bead`'s canvases. Guest: hand the host's answer to whoever asked. */
+  private async listed(bead: string, data: Uint8Array) {
+    if (this.role === "host") {
+      const ids = await this.list(bead);
+      return this.post(bead, "list", new TextEncoder().encode(JSON.stringify(ids)));
+    }
+    const ids: unknown = JSON.parse(new TextDecoder().decode(data));
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string")) return;
+    for (const f of this.asking.get(bead) ?? []) f(ids);
+  }
+
   private sync(bead: string, canvas: SharedCanvas) {
     this.post(bead, "sync1", Y.encodeStateVector(canvas.doc));
   }
@@ -310,7 +350,7 @@ export class CanvasRoom {
     if (origin === SEED) return;
     if (this.role === "host" && !e.shown) {
       e.saver ??= new SaveQueue((s) => this.save(bead, s.text, s.empty), (s) => {
-        if (s.kind === "failed") this.problem(`Couldn't save the canvas for ${bead}: ${s.message}`);
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${bead.split("/")[0]}: ${s.message}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
     }
