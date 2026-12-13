@@ -63,6 +63,19 @@ cat "$1" > "$t"
 mv -f "$t" "$2"
 [ -z "${3:-}" ] || rm -f "$3""#;
 
+/// Puts the uploaded picture `$1` at `$2` only while scene `$3` is the one it shows
+/// (SHA-256 `$4`), checked just before the rename, so a write that outlived its call
+/// (an ssh timeout) leaves at most that instant for a newer scene to land. Exits 4
+/// when it isn't the scene shown.
+const SAVE_PICTURE: &str = r#"set -e
+trap 'rm -f "$1" "$t"' EXIT
+t="$2.tmp.$$"
+cat "$1" > "$t"
+h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
+[ -n "$h" ] || { echo "can't hash the scene: it's unreadable, or there's no shasum or sha256sum" >&2; exit 5; }
+[ "$h" = "$4" ] || exit 4
+mv -f "$t" "$2""#;
+
 /// The scene in `bead`'s canvas `canvas`, or `None` when it has no file yet.
 pub fn load_named(
     b: &KitchenBridge,
@@ -121,6 +134,7 @@ pub fn save_named(
         return Ok(Saved::Skipped);
     }
     let picture = format!("{stem}.png");
+    let _writing = b.canvas_lock();
     // A picture of the scene before is never left beside this one; `save_picture` adds the new one.
     put(
         b,
@@ -130,6 +144,7 @@ pub fn save_named(
         &rel,
         Some(&picture),
     )?;
+    drop(_writing);
     if linked {
         return Ok(Saved::Updated);
     }
@@ -159,9 +174,11 @@ pub fn save_picture(
     bead: &str,
     canvas: &str,
     png: Option<&[u8]>,
+    of: &str,
 ) -> Result<()> {
     let stem = stem(bead, canvas)?;
     let picture = format!("{stem}.png");
+    let _writing = b.canvas_lock();
     let Some(png) = png else {
         return remove(b, project, &picture);
     };
@@ -172,7 +189,25 @@ pub fn save_picture(
             "that canvas has no saved scene to picture".into(),
         ));
     }
-    put(b, project, "png", png, &picture, None)
+    let name = format!("yoke-canvas-{}.png", ulid::Ulid::new());
+    let tmp = b.put_temp_file(&project.kitchen.host, &name, png)?;
+    let out = sh(b, project, SAVE_PICTURE, &[&tmp, &picture, &scene, of])?;
+    match out.code {
+        Some(0) => Ok(()),
+        // The scene there now isn't the one pictured: a newer save took the old
+        // picture away, and its own picture follows.
+        Some(4) => Ok(()),
+        _ => Err(failed("saving", &picture, &out.stderr)),
+    }
+}
+
+/// The SHA-256 of `scene`, in lowercase hex: which scene a picture shows.
+pub fn scene_sha(scene: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(scene.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether `rel` is a file in the project folder. `[ -f ]` answers 1 for a
@@ -396,34 +431,95 @@ esac
         let p = rig.project("local", "chef", &folder);
         let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
         save(&rig, &p, "c1", SCENE, false);
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
         assert_eq!(fs::read(&pic).unwrap(), PNG);
         let two: &[u8] = b"\x89PNG\r\n\x1a\ntwo";
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(two)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(two), &scene_sha(SCENE)).unwrap();
         assert_eq!(fs::read(&pic).unwrap(), two);
-        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", None, "").unwrap();
         assert!(!pic.exists());
         // Removing a picture that isn't there is fine.
-        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", None, "").unwrap();
         // A new scene takes the old picture away; a picture of the new one follows.
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
         save(&rig, &p, "c1", &SCENE.replace("rectangle", "ellipse"), true);
         assert!(!pic.exists());
+    }
+
+    #[test]
+    fn a_scene_is_named_by_the_sha256_the_ui_sends() {
+        // boardCanvas.test.ts expects the same value for "drawn".
+        assert_eq!(
+            scene_sha("drawn"),
+            "8b6df8c11847ada8266bad5b8737f94c208c411a3ebe18e27aad31bfb7eb8767"
+        );
+    }
+
+    #[test]
+    fn a_late_picture_of_a_scene_saved_over_since_is_dropped() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
+        let newer = SCENE.replace("rectangle", "ellipse");
+        save(&rig, &p, "c1", SCENE, false);
+        save(&rig, &p, "c1", &newer, true);
+        // The first scene's picture arrives after the newer scene's save.
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
+        assert!(!pic.exists());
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(&newer)).unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), PNG);
+    }
+
+    #[test]
+    fn a_picture_goes_only_beside_the_scene_it_shows() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
+        fs::create_dir_all(&dir).unwrap();
+        // A scene this run of the app never saved, as after a restart.
+        fs::write(dir.join("c1.excalidraw"), SCENE).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
+        assert_eq!(fs::read(dir.join("c1.png")).unwrap(), PNG);
+        fs::remove_file(dir.join("c1.png")).unwrap();
+        // An edit made outside Yoke since the picture was drawn.
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha("other")).unwrap();
+        assert!(!dir.join("c1.png").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        // A scene that can't be hashed is an error, not a changed scene.
+        use std::os::unix::fs::PermissionsExt;
+        let scene = dir.join("c1.excalidraw");
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE));
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("c1.excalidraw: Permission denied"), "{err}");
+        assert!(!dir.join("c1.png").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
     }
 
     #[test]
     fn a_picture_that_isnt_a_png_is_too_big_or_has_no_scene_is_refused() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap_err();
+        let err =
+            save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap_err();
         assert!(err.to_string().contains("no saved scene"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke").exists());
         save(&rig, &p, "c1", SCENE, true);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(b"GIF89a")).unwrap_err();
+        let err = save_picture(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            Some(b"GIF89a"),
+            &scene_sha(SCENE),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("isn't a PNG"), "{err}");
         let mut big = PNG.to_vec();
         big.resize(MAX_SCENE + 1, 0);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(&big)).unwrap_err();
+        let err =
+            save_picture(&rig.bridge, &p, "b-1", "c1", Some(&big), &scene_sha(SCENE)).unwrap_err();
         assert!(err.to_string().contains("picture is over 20 MB"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png").exists());
     }
@@ -434,7 +530,7 @@ esac
         let p = rig.project("down", "chef", &folder);
         let erased = save_named(&rig.bridge, &p, "b-1", "c1", "{}", true, true, "Pat");
         assert!(erased.is_err(), "{erased:?}");
-        assert!(save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).is_err());
+        assert!(save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).is_err());
     }
 
     #[test]
@@ -466,6 +562,25 @@ esac
             );
             let on_disk = fs::read_to_string(format!("{folder}/{}", rel_path("b-1").unwrap()));
             assert_eq!(on_disk.unwrap(), SCENE, "{host}");
+            save_picture(&rig.bridge, &p, "b-1", FIRST, Some(PNG), &scene_sha(SCENE)).unwrap();
+            let pic = fs::read(format!("{folder}/.yoke/canvas/b-1/{FIRST}.png"));
+            assert_eq!(pic.unwrap(), PNG, "{host}");
+            let two: &[u8] = b"\x89PNG\r\n\x1a\ntwo";
+            save_picture(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                Some(two),
+                &scene_sha("other"),
+            )
+            .unwrap();
+            let pic = fs::read(format!("{folder}/.yoke/canvas/b-1/{FIRST}.png"));
+            assert_eq!(
+                pic.unwrap(),
+                PNG,
+                "a picture of another scene is skipped: {host}"
+            );
         }
     }
 
