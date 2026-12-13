@@ -20,6 +20,7 @@ import {
   moveComment,
   moveTicket,
   moveTo,
+  epicRankOrder,
   isNoBeads,
   rankWrites,
   undoRankWrites,
@@ -454,8 +455,9 @@ class Board {
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter);
     this.filter = model.filter;
-    // A closed epic shown as the filter isn't counted: #N is a place among open epics.
-    const open = model.epics.filter((e) => e.epic.status !== "closed").map((e) => e.epic.id);
+    // #N is a place in the stored rank among open epics: a closed epic shown as the filter
+    // isn't counted, and an epic shown first for its P0 keeps its own number.
+    const open = epicRankOrder(this.beads);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
@@ -542,12 +544,13 @@ class Board {
         "aria-pressed": String(on),
         "data-epic": s.epic.id,
         ...(movable ? { "data-drag": "" } : {}),
+        ...(s.p0 ? { "data-p0": "" } : {}),
         title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
       ranked ? this.rankBadge(s.epic, index + 1) : null,
       // The epic's layered icon in its status colour, as its pills in chat draw it.
-      h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic"),
+      h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
       h(
         "div",
@@ -605,7 +608,8 @@ class Board {
 
   /** #1…#N, each with the epic that holds it now; picking one moves the epic there. */
   private rankChoices(at: { id: string; top: number; left: number }, epics: EpicSummary[]): HTMLElement {
-    const order = epics.filter((e) => e.epic.status !== "closed");
+    const byId = new Map(epics.map((e) => [e.epic.id, e]));
+    const order = this.epicOrder().flatMap((id) => byId.get(id) ?? []);
     return h(
       "div",
       { class: "rank-menu", role: "menu", "aria-label": "Rank", style: `top: ${at.top}px; left: ${Math.max(0, at.left)}px` },
@@ -625,11 +629,9 @@ class Board {
     );
   }
 
-  /** Open epics, top to bottom, as the column shows them. */
+  /** Open epics in rank order (the column shows those holding a P0 above the rest). */
   private epicOrder(): string[] {
-    return buildBoard(this.beads ?? [], null)
-      .epics.filter((e) => e.epic.status !== "closed")
-      .map((e) => e.epic.id);
+    return epicRankOrder(this.beads ?? []);
   }
 
   /** Move epic `id` to place `to` (0 is the top) and store every rank that changes. */
@@ -689,11 +691,12 @@ class Board {
     let ghost: HTMLElement | null = null;
     let to = -1;
     const others = () => [...this.el.querySelectorAll<HTMLElement>(".epics .epic[data-drag]")].filter((e) => e.dataset.epic !== epic.id);
-    const mark = (at: number) => {
+    /** Marks where the drop lands: above `below`, or after the last epic when it's null. */
+    const mark = (below: HTMLElement | null | undefined) => {
       const list = others();
       list.forEach((e, i) => {
-        e.classList.toggle("drop-before", i === at);
-        e.classList.toggle("drop-after", at === list.length && i === list.length - 1);
+        e.classList.toggle("drop-before", e === below);
+        e.classList.toggle("drop-after", below === null && i === list.length - 1);
       });
     };
     const moveAt = (e: PointerEvent) => {
@@ -707,12 +710,16 @@ class Board {
         document.documentElement.classList.add("yk-card-drag");
       }
       ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
-      // The place is how many of the others sit above the pointer.
-      to = others().filter((o) => {
-        const r = o.getBoundingClientRect();
-        return r.top + r.height / 2 < e.clientY;
-      }).length;
-      mark(to);
+      // The epic it lands above sets the place. The column shows epics holding a P0 first, out
+      // of rank order, so landing among them means the top; among the rest, the rank order.
+      const below =
+        others().find((o) => {
+          const r = o.getBoundingClientRect();
+          return r.top + r.height / 2 >= e.clientY;
+        }) ?? null;
+      const rest = this.epicOrder().filter((id) => id !== epic.id);
+      to = below === null ? rest.length : below.hasAttribute("data-p0") ? 0 : rest.indexOf(below.dataset.epic!);
+      mark(below);
     };
     /** Ends the drag either way; only a drop (not a cancelled gesture) moves the epic. */
     const end = (drop: boolean) => {
@@ -723,7 +730,7 @@ class Board {
       ghost.remove();
       card.classList.remove("lifted");
       document.documentElement.classList.remove("yk-card-drag");
-      mark(-1);
+      mark(undefined);
       if (!drop) return;
       // The click this drag ends in would toggle the filter.
       const stop = (c: Event) => c.stopPropagation();
