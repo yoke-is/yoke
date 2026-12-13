@@ -373,14 +373,18 @@ describe("toolbar", () => {
     expect(name.value).toBe("codex-3");
   });
 
-  it("says what to fix, with the command to run, when the agent can't be added", async () => {
-    hired = { state: "problem", message: "Codex isn't signed in on this Mac. Sign in in Terminal, then click Add again.", command: "codex login" };
+  it("says what to fix, each command to run in its own block with a copy button, when the agent can't be added", async () => {
+    hired = { state: "problem", message: "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null };
     const { d } = await openAddAgent();
     document.body.append(d);
     withText(d, "CxCodexWorks in this project")!.click();
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status code")?.textContent).toBe("codex login"));
-    expect(d.querySelector(".hire-status")!.textContent).toContain("isn't signed in on this Mac");
+    await vi.waitFor(() => expect(d.querySelectorAll(".hire-status .code-block").length).toBe(2));
+    const blocks = [...d.querySelectorAll(".hire-status .code-block")];
+    expect(blocks.map((b) => b.querySelector("code")!.textContent)).toEqual(["npm install -g @openai/codex", "codex login"]);
+    expect(blocks.every((b) => b.querySelector("button.code-copy"))).toBe(true);
+    expect(d.querySelector(".hire-status .notice")!.textContent).toContain("run these in Terminal on box");
+    expect(d.querySelector(".hire-status .notice code")).toBeNull();
     hired = new Error("kitchen hire on local: no running kitchen");
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("kitchen hire on local: no running kitchen"));
@@ -390,6 +394,28 @@ describe("toolbar", () => {
     await flush();
     expect(d.querySelector(".hire-status")!.textContent).toBe("A name is letters, digits, - or _, with no spaces.");
     expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(calls);
+  });
+
+  it("offers Host setup's own step as a button, with no command, where Yoke can do it", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    expect(d.querySelector(".hire-status code")).toBeNull();
+    withText(d, "Sign in to Claude…")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Sign in in the Terminal window that opened, then click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+  });
+
+  it("shows plow setup in its own block when Plow isn't installed", async () => {
+    chatList = { state: "no_plow" };
+    const { d } = await openAddAgent();
+    await vi.waitFor(() => expect(d.querySelector(".code-block code")?.textContent).toBe("plow setup"));
+    const notice = d.querySelector(".code-block")!.parentElement!.querySelector(".notice")!;
+    expect(notice.textContent).toContain("run this in Terminal");
+    expect(notice.querySelector("code")).toBeNull();
   });
 
   it("hires on the saved account with the most headroom unless the person picks another", async () => {
@@ -764,7 +790,8 @@ describe("toolbar", () => {
     expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
     expect(dialogOverlay()).toBe(d);
     withText(d, "Enter a chat ID manually")!.click();
-    expect(d.querySelector(".manual code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .code-block code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .help code")).toBeNull();
     (byLabel(d, "Name") as HTMLInputElement).value = "grok";
     (byLabel(d, "Chat ID") as HTMLInputElement).value = "cht_1";
     d.querySelector(".manual form")!.dispatchEvent(new Event("submit", { cancelable: true }));
