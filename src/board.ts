@@ -167,6 +167,7 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  private drawnStartReason: string | null = null;
 
   constructor(
     readonly project: Project,
@@ -179,6 +180,7 @@ class Board {
     private readonly links: ChatLinks = NO_LINKS,
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
+    private readonly startReason: () => string | null = () => null,
   ) {
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
@@ -215,7 +217,7 @@ class Board {
       const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey;
+      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
@@ -626,6 +628,7 @@ class Board {
   render() {
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
+    this.drawnStartReason = this.startReason();
     const scrollers = () => this.el.querySelectorAll<HTMLElement>(".epics, .lane-cards");
     const scroll = [...scrollers()].map((l) => l.scrollTop);
     const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
@@ -1078,10 +1081,17 @@ class Board {
     this.reread();
   }
 
+  private startAvailability(b: Bead): HTMLElement | null {
+    if (this.room || b.assignee || b.issue_type === "epic" || b.status === "closed" || this.onCards.get(b.id)?.length) return null;
+    const why = this.startReason();
+    return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
+  }
+
   private readonly starting = new Set<string>();
 
   /** An unassigned task starts through the same move path as the board's In progress lane. */
   private assigneeRow(b: Bead): Node | string {
+    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
     const waiting = b.status === "in_progress";
     const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
@@ -1111,6 +1121,7 @@ class Board {
       const b = data.bead;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
+      const assignee = { ...known, assignee: b.assignee || known.assignee };
       const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
@@ -1129,7 +1140,7 @@ class Board {
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, this.assigneeRow({ ...known, assignee: b.assignee || known.assignee })),
+          h("dd", {}, this.assigneeRow(assignee), this.startAvailability(assignee)),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
@@ -1298,6 +1309,11 @@ class Board {
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
+    if (this.startReason() !== this.drawnStartReason) {
+      this.drawnStartReason = this.startReason();
+      if (this.detail) this.render();
+      return;
+    }
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
@@ -1416,10 +1432,11 @@ export function boardView(
   onBeads?: (beads: Bead[]) => void,
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
+  startReason?: () => string | null,
 ): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason);
     current.start();
   } else current.chatChanged();
   return current.el;

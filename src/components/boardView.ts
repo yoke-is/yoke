@@ -6,6 +6,7 @@ import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard } from "../board";
 import { h } from "../dom";
+import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
 import { showInChat } from "./chatView";
@@ -39,5 +40,5 @@ export function boardView(p: Project): HTMLElement {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
-  }, () => workers(p)));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id))));
 }
