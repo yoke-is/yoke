@@ -119,6 +119,11 @@ describe("What's new with demos", () => {
 });
 
 describe("pencil artwork", () => {
+  it("keeps each live shared-canvas pointer named in the mobile design scene", () => {
+    const art = demo("shared-canvas")!;
+    expect([...art.querySelectorAll("svg text")].map(label => label.textContent)).toEqual(["Maya", "Jon"]);
+    expect(art.getAttribute("aria-label")).toContain("live, each with their own pointer and name");
+  });
   it("gives every section an inline deterministic banner, including new headings", () => {
     const keys = notesParts(WHATS_NEW_NOTES).map(p => p.section).filter(Boolean);
     const shownNotes = shown(WHATS_NEW_NOTES);
