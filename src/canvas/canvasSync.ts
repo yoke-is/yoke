@@ -267,26 +267,26 @@ export class CanvasRoom {
   }
 
   /** The canvas `doc` (`bead/canvas`); the host reads its file first, a guest asks the host for it. */
-  open(bead: string): Promise<SharedCanvas> {
-    const known = this.docs.get(bead);
+  open(doc: string): Promise<SharedCanvas> {
+    const known = this.docs.get(doc);
     if (known) return known.ready;
     const canvas = new SharedCanvas();
     const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0 };
-    this.docs.set(bead, entry);
+    this.docs.set(doc, entry);
     if (this.role === "host") {
-      entry.ready = this.load(bead).then((text) => {
+      entry.ready = this.load(doc).then((text) => {
         canvas.seed(text);
         return canvas;
       });
-      entry.ready.catch(() => this.docs.delete(bead));
-    } else this.sync(bead, canvas);
-    canvas.doc.on("update", (u: Uint8Array, origin: unknown) => this.changed(bead, entry, u, origin));
+      entry.ready.catch(() => this.docs.delete(doc));
+    } else this.sync(doc, canvas);
+    canvas.doc.on("update", (u: Uint8Array, origin: unknown) => this.changed(doc, entry, u, origin));
     return entry.ready;
   }
 
   /** A tab shows this canvas and saves it; while it does, the room doesn't. */
-  show(bead: string, on: boolean) {
-    const e = this.docs.get(bead);
+  show(doc: string, on: boolean) {
+    const e = this.docs.get(doc);
     if (e) e.shown = Math.max(0, e.shown + (on ? 1 : -1));
   }
 
@@ -299,9 +299,9 @@ export class CanvasRoom {
 
   /** Guest: sync every canvas with the host, as after a reconnect; what was waiting to go goes with it. */
   resync() {
-    for (const [bead, e] of this.docs) {
+    for (const [doc, e] of this.docs) {
       e.pending = [];
-      this.sync(bead, e.canvas);
+      this.sync(doc, e.canvas);
     }
   }
 
@@ -342,15 +342,15 @@ export class CanvasRoom {
     for (const f of this.asking.get(bead) ?? []) f(ids);
   }
 
-  private sync(bead: string, canvas: SharedCanvas) {
-    this.post(bead, "sync1", Y.encodeStateVector(canvas.doc));
+  private sync(doc: string, canvas: SharedCanvas) {
+    this.post(doc, "sync1", Y.encodeStateVector(canvas.doc));
   }
 
-  private changed(bead: string, e: Entry, update: Uint8Array, origin: unknown) {
+  private changed(doc: string, e: Entry, update: Uint8Array, origin: unknown) {
     if (origin === SEED) return;
     if (this.role === "host" && !e.shown) {
-      e.saver ??= new SaveQueue((s) => this.save(bead, s.text, s.empty), (s) => {
-        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${bead.split("/")[0]}: ${s.message}`);
+      e.saver ??= new SaveQueue((s) => this.save(doc, s.text, s.empty), (s) => {
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
     }
@@ -358,19 +358,19 @@ export class CanvasRoom {
     if (origin === REMOTE && this.role === "guest") return;
     e.pending.push(update);
     if (this.role === "guest" && !this.hostOnline) return;
-    e.timer ??= setTimeout(() => this.flush(bead, e), BATCH_MS);
+    e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
   }
 
-  private flush(bead: string, e: Entry) {
+  private flush(doc: string, e: Entry) {
     e.timer = undefined;
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);
     e.pending = [];
-    this.post(bead, "update", update);
+    this.post(doc, "update", update);
   }
 
-  private post(bead: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
-    const parts = split(bead, op, data);
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
+    const parts = split(doc, op, data);
     if (!parts) return this.problem(tooBig);
     this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.

@@ -93,7 +93,9 @@ describe("a guest's live canvas tab", () => {
     const fromGuest = sent.splice(0).map((p) => ({ ...p, from: "m1" }));
     await live.hostTake("p1", call as never);
     await new Promise((r) => setTimeout(r, 1200));
-    expect(cmds).toContain("bead_show");
+    // The guest's sync1 and its update: one read of the bead between them.
+    expect(fromGuest.length).toBeGreaterThan(1);
+    expect(cmds.filter((c) => c === "bead_show")).toHaveLength(1);
     expect(cmds).not.toContain("canvas_load");
     expect(cmds).not.toContain("canvas_save");
     expect(sent).toEqual([]);

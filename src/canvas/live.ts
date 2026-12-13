@@ -7,10 +7,11 @@
 import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
-import type { Call, LivePanel } from "./panel";
+import { picture, type Call, type LivePanel } from "./panel";
 
-/** A picture of a canvas the room saved, as a canvas tab draws one. */
-const PICTURE_PX = 2400;
+/** How long the host trusts what a bead's comments said about its canvases. */
+const ADDED_MS = 5000;
+const addedCache = new Map<string, { at: number; ids: Promise<string[]> }>();
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
@@ -25,26 +26,33 @@ function key(doc: string): { bead: string; canvas: string } {
   return { bead: doc.slice(0, at), canvas: doc.slice(at + 1) };
 }
 
-/** The canvases added to `bead` of project `id`: the ones its comments name. */
-async function added(id: string, call: Call, bead: string): Promise<string[]> {
-  const d = await call<{ comments: { text: string }[] }>("bead_show", { id, bead });
-  return attachedCanvases(bead, d.comments);
+/** The canvases added to `bead` of project `id`: the ones its comments name. Read
+ *  at most every few seconds, so a stream of parts for a canvas it lacks costs one read. */
+function added(id: string, call: Call, bead: string): Promise<string[]> {
+  const k = `${id}/${bead}`;
+  const hit = addedCache.get(k);
+  if (hit && Date.now() - hit.at < ADDED_MS) return hit.ids;
+  const ids = call<{ comments: { text: string }[] }>("bead_show", { id, bead }).then((d) => attachedCanvases(bead, d.comments));
+  addedCache.set(k, { at: Date.now(), ids });
+  ids.catch(() => addedCache.delete(k));
+  return ids;
 }
 
-/** Save a canvas no tab shows, then a picture of it for agents; the save already took the old picture away. */
+/** A canvas was just added to `bead`: read its comments afresh next time. */
+export function forgetAdded(id: string, bead: string) {
+  addedCache.delete(`${id}/${bead}`);
+}
+
+/** Save a canvas no tab shows. Its picture for agents follows on its own, so a slow
+ *  one never holds up the next save; the save already took the old picture away. */
 async function saveShared(id: string, call: Call, doc: string, scene: string, empty: boolean) {
   const k = key(doc);
   await call("canvas_save", { id, ...k, scene, empty, linked: true });
   if (empty) return;
-  try {
-    const blob = await (await loadAdapter()).preview(scene, PICTURE_PX);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let text = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    await call("canvas_picture", { id, ...k, png: btoa(text) });
-  } catch {
-    /* no picture beats a wrong one: the scene is saved */
-  }
+  void loadAdapter()
+    .then((lib) => picture(lib, scene))
+    .then((png) => png && call("canvas_picture", { id, ...k, png }))
+    .catch(() => {});
 }
 
 function hostRoom(id: string, call: Call): CanvasRoom {

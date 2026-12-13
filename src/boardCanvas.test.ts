@@ -497,6 +497,26 @@ describe("a card's canvases in a room", () => {
     expect(editor.mounts[1].link).toBeUndefined();
   });
 
+  it("on the host's Mac, a canvas added while a room is open opens again shared live", async () => {
+    hosting = true;
+    // A guest asked which canvases the task has just before: none then.
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const { hostTake } = await import("./canvas/live");
+    const asked = new Promise<Part[]>((r) => void new CanvasRoom({ send: async (parts) => r(parts) }, "guest").canvases("t-1", 50));
+    const parts = (await asked).map((p) => ({ ...p, from: "m1" }));
+    await hostTake("p1", (async (cmd: string, a: Record<string, unknown>) => (cmd === "room_canvas_take" ? parts : call(cmd, a))) as never);
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(editor.mounts[0].link).toBeUndefined();
+    editor.mounts[0].onChange({ text: JSON.stringify({ type: "excalidraw", elements: [box], files: {} }), empty: false });
+    addButton(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(2), { timeout: 5000 });
+    expect(editor.mounts[0].destroyed).toBe(true);
+    expect(editor.mounts[1].link).toBeDefined();
+    expect(JSON.parse(editor.mounts[1].initial!).elements.map((e: { id: string }) => e.id)).toEqual(["box"]);
+  });
+
   it("on a guest's Mac, lists the host's canvases, opens one shared live, and never reads or writes a file", async () => {
     const { CanvasRoom } = await import("./canvas/canvasSync");
     const { guestTake } = await import("./canvas/live");
