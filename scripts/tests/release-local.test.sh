@@ -66,7 +66,8 @@ check "a key path that isn't a file stops the release" "1 yes no" \
 
 # A whole run past the build: a copy of release-local.sh and notary.sh in a scratch repo, with
 # stand-ins for the build, the bundle checks and every tool that signs or reaches Apple. The
-# fake xcrun accepts each upload (or rejects it, with FAKE_NOTARY=Invalid) and logs every call.
+# fake xcrun accepts each upload and logs every call; FAKE_NOTARY (every upload) or FAKE_NOTARY_DMG
+# (the DMG's) names another status, and FAKE_NOTARY_EXIT makes notarytool fail.
 # It runs under /bin/bash, macOS's bash 3.2, as a release on a stock Mac does.
 repo="$tmp/repo" log="$tmp/calls"
 mkdir -p "$repo/scripts" "$tmp/fake"
@@ -88,13 +89,14 @@ cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
 # Tauri's create-dmg script: makes the DMG named next to last, from the app named last.
 printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
 chmod +x "$tmp/bundle_dmg.sh"
-stub "$tmp/fake/xcrun" 'case "$1 $2" in
-  "notarytool submit") echo "{\"id\":\"1\",\"status\":\"${FAKE_NOTARY:-Accepted}\"}" ;;
-esac'
+stub "$tmp/fake/xcrun" 'if [ "$1 $2" = "notarytool submit" ]; then
+  s="${FAKE_NOTARY:-Accepted}"; case "$3" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac
+  echo "{\"id\":\"1\",\"status\":\"$s\"}"; exit "${FAKE_NOTARY_EXIT:-0}"
+fi'
 release() { # VAR=…: run the copy with those settings; prints its exit code
   : > "$log"
   env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
-    -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY \
+    -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY -u FAKE_NOTARY_DMG -u FAKE_NOTARY_EXIT \
     PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
     TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/notes.md" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=pw \
     YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@" \
@@ -115,15 +117,31 @@ $staged" "$(release)
 $(apple)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
+# The notary and updater credentials the build was handed, if any.
+leaked() { grep -oE '^(APPLE_(API_[A-Z_]+|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*)=' "$tmp/build-env"; }
+check "the build never sees the updater key" "" "$(leaked)"
 K="--key $tmp/AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0
 ${staged//$P yoke-notary/$K}
-no" "$(release APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8")
+" "$(release APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8")
 $(apple)
-$(grep -q '^APPLE_API' "$tmp/build-env" && echo yes || echo no)"
+$(leaked)"
+A="--apple-id a@b.c --password pw --team-id T"
+check "an Apple ID notarizes both, and the build never sees it" "0
+${staged//$P yoke-notary/$A}
+" "$(release APPLE_ID=a@b.c APPLE_PASSWORD=pw APPLE_TEAM_ID=T)
+$(apple)
+$(leaked)"
 check "Apple rejecting the app stops the release before anything is stapled" "1 yes" \
   "$(release FAKE_NOTARY=Invalid) $(said 'Apple did not accept')"
 check "and nothing was stapled" "" "$(grep stapler "$log")"
+check "notarytool failing stops it the same way, whatever it printed" "1 yes" \
+  "$(release FAKE_NOTARY_EXIT=1) $(said 'Apple did not accept')"
+check "and nothing was stapled" "" "$(grep stapler "$log")"
+check "Apple rejecting the DMG stops the release with the DMG unstapled" "1 yes" \
+  "$(release FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')"
+check "after only the app was stapled, and nothing checked as notarized" \
+  "xcrun stapler staple src-tauri/target/release/bundle/macos/Yoke.app" "$(grep -E 'stapler|--notarized' "$log")"
 stub "$tmp/fake/xcrun" '[ "$2" = history ] && exit 1; exit 0'
 check "a notary profile that's rejected stops it before any upload" "1 yes" "$(release) $(said 'NOT NOTARIZED')"
 check "and nothing went to Apple" "" "$(grep 'notarytool submit' "$log")"
