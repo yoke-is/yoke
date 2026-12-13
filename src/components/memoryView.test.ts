@@ -62,7 +62,7 @@ afterEach(() => {
 
 describe("the Memory view", () => {
   it("labels saved and found memories with brain pills and opens a saved pill", async () => {
-    memory = { state: "ready", moments: [moment("found-one", "memory", "A found memory", "person:Pat", 1000, "Pat")] };
+    memory = { state: "ready", moments: [moment("found-one", "memory", "A found memory", "person:Pat", 1000, "Pat"), moment("decision", "decision", "A decision", "person:Pat", 2000, "Pat")] };
     const el = await drawn();
     const pill = el.querySelector<HTMLButtonElement>('.mem-saved .mem-pill')!;
     expect(pill.textContent).toBe("mem-crawl-cap");
@@ -70,6 +70,8 @@ describe("the Memory view", () => {
     expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe("mem-found-one");
     el.querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
     expect(memoryView(p).querySelector('.mem-row[data-id="found-one"]')?.classList.contains("on")).toBe(true);
+    expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
+    expect(el.querySelector('[data-id="decision"] .mem-pill')).toBeNull();
     pill.click();
     expect(memoryView(p).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
   });
