@@ -87,7 +87,7 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
-  /** The request needs a plain-language explanation before it can be acted on. */
+  /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
 }
 
