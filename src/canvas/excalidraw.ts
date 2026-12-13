@@ -8,7 +8,12 @@ import type { CanvasAdapter } from "./adapter";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
-type Api = { refresh(): void };
+type Api = {
+  refresh(): void;
+  getSceneElements(): Elements;
+  getAppState(): Parameters<typeof serializeAsJSON>[1];
+  getFiles(): Files;
+};
 
 /** A PNG of the scene on its own background, as the editor shows it. */
 function png(elements: Elements, appState: Partial<Parameters<typeof serializeAsJSON>[1]>, files: Files, maxWidthOrHeight?: number): Promise<Blob> {
@@ -63,6 +68,7 @@ export const adapter: CanvasAdapter = {
     // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
+      toPng: () => (api ? png(api.getSceneElements(), api.getAppState(), api.getFiles()) : Promise.reject(new Error("The canvas isn't ready yet."))),
       destroy: () => {
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);

@@ -62,6 +62,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "screenshot_open_settings",
+    "drawing_save",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -1560,6 +1561,34 @@ async fn screenshot_take() -> R<Option<String>> {
     }
 }
 
+/// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
+#[tauri::command]
+async fn drawing_save(png: String) -> R<String> {
+    use base64::Engine;
+    if capture::drawing_too_big(png.len()) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: format!(
+                "That drawing is too big to attach: at most {} MB.",
+                capture::MAX_DRAWING >> 20
+            ),
+        });
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|_| UiError {
+            kind: "invalid".into(),
+            message: "That drawing couldn't be read.".into(),
+        })?;
+    let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })??;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
@@ -1865,6 +1894,7 @@ pub fn run() {
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
+            drawing_save,
             screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
