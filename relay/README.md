@@ -246,3 +246,9 @@ calls Clerk's user deletion endpoint for the same subject. If Sparkle refuses th
 purge, Clerk is left intact for retry. Provisioning checks Clerk user existence
 before minting, because a JWT can remain unexpired after account deletion.
 No account or partner secrets are returned, logged, or accepted from a client.
+
+The public `/api/health` response advertises `memory_provisioning: false` when the
+partner key or Clerk backend secret is absent. The desktop treats a missing field
+from older deployments as disabled too. New unenrolled accounts keep the manual
+key flow without minting or surfacing provisioning errors. The capability result
+is cached per relay for the app launch, including false or failed probes.

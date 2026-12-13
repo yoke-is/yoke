@@ -15,12 +15,13 @@ const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./s
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
-const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
+const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null; memory_managed?: boolean } = {
   user_id: "user_1",
   name: "Ana Lee",
   email: "ana@example.com",
   org: "org_9",
   org_name: "Zight hackathon",
+  memory_managed: true,
 };
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
@@ -318,4 +319,13 @@ it("keeps the real session visible when sign-out fails before forgetting it", as
   click(personChip()!, "Sign out"); await settle();
   expect(personChip()).not.toBeNull();
   expect(personChip()!.textContent).toContain("Keychain is unavailable.");
+});
+
+it("keeps the pre-provisioning person menu when the partner service is unavailable", async () => {
+  app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { ...ANA, memory_managed: false } : true);
+  await loadPerson(); personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+  const menu = personChip()!;
+  expect(menu.textContent).toContain("Sign out");
+  expect(menu.textContent).not.toContain("Remove this device");
+  expect(menu.textContent).not.toContain("Delete account");
 });

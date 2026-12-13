@@ -1,6 +1,6 @@
 # Memory accounts and devices
 
-Signing in to Yoke sets up Memory for that person's projects. The relay provisions
+When the relay advertises configured provisioning, signing in to Yoke sets up Memory for that person's projects. The relay provisions
 a Sparkle member with its configured monthly allowance (300 minutes by default)
 and returns a key for this device. The partner credential is a relay secret; it
 never reaches the app. The app keeps the device key in a person-scoped Keychain
@@ -11,6 +11,16 @@ person turn a project off; this choice survives sign-out, restart and signing in
 again. New projects are enabled for an initialized account. A failed setup leaves
 Memory pending, with a retry button in Settings, without failing Clerk sign-in.
 The global stop defers automatic setup until the person resumes and retries.
+
+If the relay has no partner secret, is an older deployment without the capability
+field, or cannot answer the capability check, a person who has never started
+managed enrollment keeps the existing manual-key flow even while signed in:
+manual key entry, opt-in projects and the legacy cache. No provisioning error is
+shown, and no mint request is made. The public capability is checked once per
+relay per app launch, with negative results cached too, so redraws and reads do
+not retry it in a loop. Restart after configuring the service to discover its
+new capability. Existing managed credentials and pending mint recovery never
+switch to a different key or cache during an outage.
 
 Normal sign-out retains the key. Signing in again uses it, and the app mints only
 when the Keychain entry is missing. A stable device id in the person's settings

@@ -472,12 +472,19 @@ async fn on_auth<T: Send + 'static>(
         .map_err(UiError::from)
 }
 
+#[derive(Serialize)]
+struct SignedInPerson {
+    #[serde(flatten)]
+    person: auth::Person,
+    memory_managed: bool,
+}
+
 /// Who is signed in to Clerk; a missing or unreadable session is signed out.
 #[tauri::command]
 async fn auth_person(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
-) -> R<Option<auth::Person>> {
+) -> R<Option<SignedInPerson>> {
     let b = Arc::clone(b.inner());
     let s = Arc::clone(s.inner());
     on_auth(move || {
@@ -485,10 +492,14 @@ async fn auth_person(
         let _ =
             memory_account::cleanup_requested_deletions(b.store().dir(), &memory_account::Keychain);
         let p = auth::person()?;
-        if p.is_some() && !s.is_stopped() {
+        let managed = p.is_some() && memory_managed(&b).unwrap_or(false);
+        if managed && !s.is_stopped() {
             let _ = with_memory(&b, |a| a.ensure());
         }
-        Ok(p)
+        Ok(p.map(|person| SignedInPerson {
+            person,
+            memory_managed: managed,
+        }))
     })
     .await
 }
@@ -501,16 +512,20 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<auth::Person> {
+async fn auth_sign_in(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<SignedInPerson> {
     let b = Arc::clone(b.inner());
     let s = Arc::clone(s.inner());
     on_auth(move || {
         let p = auth::sign_in()?;
         // A provisioning outage must not turn a successful Clerk sign-in into a failure.
-        if !s.is_stopped() {
+        let managed = memory_managed(&b).unwrap_or(false);
+        if managed && !s.is_stopped() {
             let _ = with_memory(&b, |a| a.ensure());
         }
-        Ok(p)
+        Ok(SignedInPerson {
+            person: p,
+            memory_managed: managed,
+        })
     })
     .await
 }
@@ -547,6 +562,22 @@ fn memory_person() -> Result<Option<auth::Person>, auth::AuthError> {
         Err(auth::AuthError::NotConfigured(_)) | Err(auth::AuthError::SignedOut) => Ok(None),
         other => other,
     }
+}
+
+fn memory_managed(b: &KitchenBridge) -> Result<bool, auth::AuthError> {
+    let Some(p) = memory_person()? else {
+        return Ok(false);
+    };
+    // Capability discovery is public and does not need a token refresh.
+    let relay = memory_account::Http::new(relay::base(), String::new());
+    memory_account::Account::new(
+        b.store().dir(),
+        &p.user_id,
+        &memory_account::Keychain,
+        &relay,
+    )
+    .and_then(|a| a.managed())
+    .map_err(auth::AuthError::Failed)
 }
 
 #[tauri::command]
@@ -1282,7 +1313,7 @@ struct SparkleView {
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
-        let managed = memory_person()?.is_some();
+        let managed = memory_managed(b)?;
         let sparkle = if managed {
             with_memory(b, |a| {
                 let projects = b
@@ -1365,7 +1396,7 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
 async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        if memory_person()?.is_some() {
+        if memory_managed(b)? {
             Ok(with_memory(b, |a| {
                 a.set_enabled(&id, on)?;
                 let projects = b
@@ -1693,10 +1724,11 @@ async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> 
 }
 
 #[tauri::command]
-async fn set_sparkle_key(key: String) -> R<()> {
+async fn set_sparkle_key(b: State<'_, Bridge>, key: String) -> R<()> {
+    let b = Arc::clone(b.inner());
     // one-shot: saves one key in the Keychain
     let r = tauri::async_runtime::spawn_blocking(move || {
-        if memory_person().map_err(|e| e.to_string())?.is_some() {
+        if memory_managed(&b).map_err(|e| e.to_string())? {
             return Err(
                 "Signed-in Memory keys are managed by Yoke. Sign out before using your own key."
                     .into(),
@@ -1753,8 +1785,8 @@ async fn memory_read(
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        let person = memory_person()?;
-        let (root, key, user) = if person.is_some() {
+        let managed = memory_managed(b)?;
+        let (root, key, user) = if managed {
             match with_memory(b, |a| {
                 a.ensure()?;
                 Ok((
@@ -1803,7 +1835,7 @@ async fn memory_read(
                     if let Some(user) = &user {
                         with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?)).unwrap_or(false)
                     } else {
-                        matches!(memory_person(), Ok(None))
+                        matches!(memory_managed(b), Ok(false))
                             && b.config().sparkle_projects.contains(&id)
                     }
                 },
