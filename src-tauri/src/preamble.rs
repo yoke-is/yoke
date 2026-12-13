@@ -375,6 +375,12 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_the_needs_answer_marker() {
+        // The app reads messages that begin with exactly this (src/thread.ts NEEDS_ANSWER_MARKER).
+        assert!(render("01J", "P", &host("Pat"), "x").contains("<!-- yoke:needs-answer -->"));
+    }
+
+    #[test]
     fn message_text_is_not_template_expanded() {
         let t = render("01J", "P", &host("Pat"), "literal {{id}} and {{user}}");
         assert!(t.ends_with("literal {{id}} and {{user}}\n"));

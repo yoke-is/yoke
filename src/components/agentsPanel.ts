@@ -9,12 +9,14 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import type { Column } from "../boardLogic";
+import { ownerLine, ownerTitle } from "../ownerLogic";
 import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
+import { markColor } from "./agentColor";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
@@ -79,9 +81,13 @@ function row(p: Project, a: AgentState): HTMLElement {
     peek!.setAttribute("title", "Open the live view");
     if (watching) peek!.setAttribute("aria-pressed", "true");
   }
+  const owned = ownerLine(a.owner);
+  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner) }, owned) : null;
   const tone = agentTone(a);
+  // The mark takes the project square's colours, its task bead's state included.
+  const { color, why } = markColor(p.id, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${stateWord(a)}`);
+  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses.
   const host = state.role !== "guest" && !sous;
@@ -108,12 +114,13 @@ function row(p: Project, a: AgentState): HTMLElement {
     : null;
   return h(
     "li",
-    { class: `agent ${r.busy ? "busy" : "idle"} ${tone}` },
+    { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, pill),
+    owner,
     peek,
     hover,
     // Retire's question takes a line of its own.

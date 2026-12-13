@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn() }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search" }, { id: "p2", name: "Mail" }] } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
@@ -11,7 +11,7 @@ describe("Settings guidelines", () => {
   it("shows the saved guidelines and saves an edit", async () => {
     let saved = "Lead with what needs me.";
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved, sparkle: { projects: [], has_key: false } };
       if (cmd === "set_guidelines") saved = String(a?.text);
       if (cmd === "accounts_list") return [];
       return null;
@@ -134,5 +134,45 @@ describe("Settings text replacements, edge cases", () => {
     for (let i = 0; i < 5; i++) await flush();
     expect(order).toEqual(["start 1", "end 1", "start 0", "end 0"]);
     el.remove();
+  });
+});
+
+describe("Settings: Memory", () => {
+  it("sends no project's chat until its box is ticked, and keeps the key out of the page", async () => {
+    const sparkle = { projects: [] as string[], has_key: false };
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", sparkle: { ...sparkle } };
+      if (cmd === "set_sparkle") sparkle.projects = a?.on ? [String(a.id)] : [];
+      if (cmd === "set_sparkle_key") sparkle.has_key = !!a?.key;
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never, () => {});
+    document.body.append(el);
+    try {
+      await flush();
+      const box = el.querySelector<HTMLInputElement>('input[name="sparkle_p1"]')!;
+      expect(box.checked).toBe(false);
+      expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_sparkle", { id: "p1", on: true });
+      expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p1"]')!.checked).toBe(true);
+
+      const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
+      expect(key.type).toBe("password");
+      key.value = "spk_test_abc";
+      [...key.parentElement!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "spk_test_abc" });
+      expect(key.value).toBe("");
+      expect(el.textContent).not.toContain("spk_test_abc");
+      expect(key.placeholder).toBe("Saved in your Keychain");
+    } finally {
+      el.remove();
+    }
   });
 });

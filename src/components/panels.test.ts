@@ -52,8 +52,8 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
     // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
-    for (const [tone, colour] of [["ok", "--ok"], ["problem", "--warn"], ["blocked", "--bad"]]) {
-      expect(css).toContain(`.agent.${tone} .kind, .live-name.${tone} .kind { color: var(${colour}); }`);
+    for (const [tone, color, colour] of [["ok", "green", "--ok"], ["problem", "amber", "--warn"], ["blocked", "red", "--bad"]]) {
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind { color: var(${colour}); }`);
       expect(css).toContain(`.bar .concierge-mark.${tone} .kind { color: var(${colour}); }`);
     }
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
@@ -148,6 +148,48 @@ describe("agents panel", () => {
     expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
   });
 
+  it("colours each agent's mark by its state and its task bead, as the project square, live view included", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents.push({ name: "asker", role: "eng", state: "busy", active: "t3" }, { name: "stuck", role: "eng", state: "idle", active: null });
+    const { agents } = await import("../agents");
+    agents.briefs.set("p", { tickets: { t1: "yoke-1: build", t3: "yoke-3: needs a token" }, last_reports: {} });
+    const { chat } = await import("../chat");
+    chat.beadIds.set("p", new Set(["yoke-1", "yoke-3", "yoke-4"]));
+    chat.beadColumns.set("p", new Map([["yoke-1", "in_progress"], ["yoke-3", "in_progress"], ["yoke-4", "blocked"]]));
+    chat.beadClaims.set("p", new Map([["stuck", "yoke-4"]]));
+    chat.beadNeedsYou.set("p", new Set(["yoke-3"]));
+    const el = await panel();
+    const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
+    expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
+    expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
+    expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
+    // A question the Concierge asked in the thread waits on the person's answer.
+    const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
+    chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
+    const asked = await panel();
+    expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+    expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
+    // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
+    const cookAsked = await panel();
+    expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
+    chat.threads.delete("p");
+    const lv = await import("./liveView");
+    lv.openLive(p as never, "stuck");
+    expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
+    lv.closeLive();
+  });
+
+  it("counts a change in which beads need you as news", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const b = (id: string, labels: string[]) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    noteBeads("n", [b("n-1", ["needs-you"]), b("n-2", [])]);
+    expect(noteBeads("n", [b("n-1", ["needs-you"]), b("n-2", [])])).toBe(false);
+    // Same count, another bead.
+    expect(noteBeads("n", [b("n-1", []), b("n-2", ["needs-you"])])).toBe(true);
+    expect([...chat.beadNeedsYou.get("n")!]).toEqual(["n-2"]);
+  });
+
   it("keeps a ticket's words after its bead id, whatever separates them", async () => {
     const { ticketWords } = await import("./agentsPanel");
     expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
@@ -168,6 +210,24 @@ describe("agents panel", () => {
     expect(guest.querySelector(".kind")!.getAttribute("title")).toBe("Claude Code, not taking tickets");
     expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
+  });
+
+  it("shows whose agent each one is under its name, and no line while the owner is unknown", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "DROdio", this_mac: false };
+    st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
+    const el = await panel();
+    const owner = (name: string) => row(el, name).querySelector(".owner");
+    expect(owner("Concierge")!.textContent).toBe("DROdio's agent");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("app")!.textContent).toBe("Dan Rodio's agent · this Mac");
+    expect(owner("rev")).toBeNull();
+    // Under the name, above what it's doing (the live preview, or its line).
+    const kids = [...row(el, "app").children].map((c) => c.className);
+    const doing = kids.findIndex((c) => c === "now" || c === "peek");
+    expect(kids.indexOf("owner")).toBeGreaterThan(kids.indexOf("who"));
+    expect(doing).toBeGreaterThan(-1);
+    expect(kids.indexOf("owner")).toBeLessThan(doing);
   });
 
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
@@ -361,6 +421,7 @@ describe("remote agents", () => {
     const r = group.querySelector(".agent")!;
     expect([r.querySelector(".name")!.textContent, r.querySelector(".badge")!.textContent, r.querySelector(".now")!.textContent]).toEqual(["Pool House iMac", "remote", "AP · imac"]);
     expect(r.classList.contains("ok")).toBe(true);
+    expect(r.classList.contains("mark-green")).toBe(true);
     // Messaging works as before: it opens the agent's own chat.
     click(r.querySelector("button.name"));
     expect(app.select).toHaveBeenCalledWith("ph");

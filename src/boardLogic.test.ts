@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, epicRankOrder, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
-import { citedMessages } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -256,5 +255,21 @@ describe("helpers", () => {
   it("recognises bd's missing-database error", () => {
     expect(isNoBeads("command failed: bd list: Error: no beads database found")).toBe(true);
     expect(isNoBeads("can't reach imac")).toBe(false);
+  });
+});
+
+describe("lightCounts", () => {
+  it("counts blocked and in-progress tasks as the board shows them, and open beads that need the person", () => {
+    const beads = [
+      bead("a", { status: "in_progress" }),
+      bead("b", { status: "in_progress", dependencies: [blocks("c")] }),
+      bead("c"),
+      bead("e", { issue_type: "epic", status: "in_progress", labels: ["needs-you"] }),
+      bead("f", { labels: ["needs-you"] }),
+      bead("g", { status: "closed", labels: ["needs-you"] }),
+    ];
+    // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
+    expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
+    expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
   });
 });

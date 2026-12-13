@@ -6,6 +6,7 @@ import { button, h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
+import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { composerShown, dropComposers } from "./components/composer";
 import { chat, loadBots, startPolling } from "./chat";
@@ -64,12 +65,14 @@ function render() {
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "board") main = boardView(p);
+  else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else {
     main = chatView(p);
     panel = agentsPanel(p);
   }
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board")) stopBoard();
+  if (!main.classList.contains("memory")) leaveMemory();
   if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
