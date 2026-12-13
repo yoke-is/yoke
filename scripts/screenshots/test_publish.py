@@ -1,0 +1,104 @@
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("publish", Path(__file__).with_name("publish.py"))
+publisher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(publisher)
+
+
+class PublishTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.repo = root / "app"
+        self.remote = root / "remote.git"
+        self.images = root / "images"
+        self.images.mkdir()
+        subprocess.run(["git", "init", "--bare", str(self.remote)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
+        hooks = root / "hooks"
+        hooks.mkdir()
+        self.git("config", "core.hooksPath", str(hooks))
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("remote", "add", "origin", str(self.remote))
+        self.first = self.commit("first")
+        self.write_images(self.first)
+
+    def git(self, *args):
+        return publisher.git(self.repo, *args)
+
+    def commit(self, words):
+        (self.repo / "app.txt").write_text(words)
+        self.git("add", "app.txt")
+        self.git("commit", "-m", words)
+        return self.git("rev-parse", "HEAD")
+
+    def write_images(self, source, names=("chat.png", "demo-memory.png")):
+        for name in names:
+            (self.images / name).write_bytes(b"mock PNG " + source.encode())
+        (self.images / "manifest.json").write_text(json.dumps({"source": source, "dirty": False, "images": [{"file": f} for f in names]}))
+
+    def published(self):
+        return self.git("ls-remote", "origin", "refs/heads/app-screenshots").split()[0]
+
+    def test_first_publish_is_isolated_and_repeat_is_noop(self):
+        self.assertEqual(publisher.publish(self.repo, self.images), "published")
+        head = self.published()
+        paths = self.git("ls-tree", "--name-only", head).splitlines()
+        self.assertEqual(paths, [".generated-screenshots", "chat.png", "demo-memory.png", "manifest.json"])
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(publisher.publish(self.repo, self.images), "already published")
+        self.assertEqual(self.published(), head)
+
+    def test_new_source_advances_and_retires_only_generated_images(self):
+        publisher.publish(self.repo, self.images)
+        old = self.published()
+        second = self.commit("second")
+        self.write_images(second, ("chat.png", "board.png"))
+        self.assertEqual(publisher.publish(self.repo, self.images), "published")
+        new = self.published()
+        self.assertEqual(self.git("rev-parse", new + "^"), old)
+        self.assertNotIn("demo-memory.png", self.git("ls-tree", "--name-only", new))
+        self.assertIn("board.png", self.git("ls-tree", "--name-only", new))
+
+    def test_slow_older_capture_cannot_overwrite_newer_source(self):
+        publisher.publish(self.repo, self.images)
+        second = self.commit("second")
+        self.write_images(second)
+        publisher.publish(self.repo, self.images)
+        newest = self.published()
+        self.git("checkout", "--detach", self.first)
+        self.write_images(self.first)
+        self.assertEqual(publisher.publish(self.repo, self.images), "superseded by a newer app commit")
+        self.assertEqual(self.published(), newest)
+
+    def test_mismatched_source_and_unsafe_names_refused(self):
+        self.write_images("a" * 40)
+        with self.assertRaisesRegex(ValueError, "checked-out"):
+            publisher.publish(self.repo, self.images)
+        data = {"source": self.first, "dirty": False, "images": [{"file": "../outside.png"}]}
+        (self.images / "manifest.json").write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "flat PNG"):
+            publisher.publish(self.repo, self.images)
+
+    def test_dirty_source_cannot_be_published(self):
+        (self.repo / "uncommitted.txt").write_text("local edits")
+        with self.assertRaisesRegex(ValueError, "clean app checkout"):
+            publisher.publish(self.repo, self.images)
+
+    def test_existing_unowned_branch_refused(self):
+        self.git("push", "origin", "HEAD:refs/heads/app-screenshots")
+        with self.assertRaises(subprocess.CalledProcessError):
+            publisher.publish(self.repo, self.images)
+        self.assertEqual(self.published(), self.first)
+
+
+if __name__ == "__main__":
+    unittest.main()

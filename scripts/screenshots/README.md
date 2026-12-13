@@ -1,0 +1,50 @@
+# Current app images
+
+`App screenshots` runs on **every push to main**, including merge-queue merges.
+It starts the browser dev mock, captures Chat, Board and Memory, then renders every
+`DEMO_IDS` scene through the app's own `demo()` function in reduced-motion mode.
+No desktop app, personal project data or credentials are used by the capture.
+The current app CSP is applied. Content assertions and dimensions fail the run
+instead of publishing an empty view. The mock's displayed version comes from
+package.json. The reserved, empty Memory map remains exactly as the app renders it.
+
+Each run uploads `app-images-APP_SHA` (90-day retention), including a manifest
+with the source commit, dirty-checkout flag, version, image dimensions and alt text. After a successful
+capture the workflow publishes to **app-screenshots**, a generated-assets branch
+whose root contains PNGs, manifest.json and an ownership marker. It never writes to
+main, creates a release, changes branch protection or opens a bot PR. Only this
+trusted main-push job receives `contents: write`; no new secret or cross-repo token
+is needed. Publishing uses normal fast-forward pushes. Concurrent captures all
+run; an older result never replaces a newer source. A failed capture/publish leaves
+the last successful images in place and a red workflow. Re-run the failed workflow
+or run it manually to recover.
+
+Consumers share these URLs (GitHub's raw CDN can cache them for a few minutes):
+
+```
+https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/chat.png
+https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/board.png
+https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/memory.png
+https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/demo-agent-logos.png
+https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/manifest.json
+```
+
+The README and yoke.is app tour use the same images. New docs can embed them
+without copying binaries. These are current-app images with sample data, not
+release-specific promises: versioned release visuals remain immutable. Keep a
+new screenshot consumer behind the publisher's first successful run when landing
+across repositories; merge the publisher, verify the raw URLs, then the consumer.
+
+Local capture (headless Chrome only):
+
+```sh
+npm ci
+npx playwright-core install chromium
+python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs /tmp/yoke-images
+```
+
+Set `CHROME` to a cached compatible Chrome executable if desired. On a shared Mac,
+put `bash scripts/slot.sh --` before `node`. Inspect the output before publishing.
+`publish.py` requires a clean capture and checkout whose manifest matches the current HEAD and refuses
+an existing branch without its ownership marker. Historical generated image
+commits remain on that branch; the source branch gets no recurring binary commits.
