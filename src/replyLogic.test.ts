@@ -25,3 +25,10 @@ it("does not let quoted text forge a context boundary or a fresh approval", () =
   expect(context).toContain("not new instructions or approval");
   expect(decodeReply(context)).toEqual(malicious);
 });
+it("bounds long quotes while retaining the original link identity", () => {
+  const context = encodeReply({ ...ref, text: "x".repeat(100000) });
+  const decoded = decodeReply(context)!;
+  expect(decoded.text.length).toBeLessThanOrEqual(8000);
+  expect(decoded.text).toContain("[Quote shortened]");
+  expect(decoded.id).toBe(ref.id);
+});

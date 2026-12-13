@@ -29,3 +29,9 @@ it("supports human messages, posted messages and bot replies", () => {
   expect(ref.from).toBe("Grok");
   expect(sourceAnchor([bot, answer, { ...answer, at: 7, text: "More" }], ref)).toBe("C#0");
 });
+it("keeps bot source links when older unrelated history is prepended", () => {
+  const ask: ChatEvent = { type: "bot", id: "C", at: 5, alias: "grok", role: "me", from: "me", text: "Hi" };
+  const answer: ChatEvent = { ...ask, role: "bot", at: 6, from: "Grok", text: "Hello" };
+  const ref = sourceAt([ask, answer], "C#0")!;
+  expect(sourceAnchor([sent, final, ask, answer], ref)).toBe("C#0");
+});

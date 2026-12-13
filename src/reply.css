@@ -11,7 +11,7 @@
 .msg .message-reply { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity .12s; }
 .msg .message-reply:hover { color: var(--ink); background: var(--side); }
 .msg:hover .message-reply, .msg .message-reply:focus-visible { opacity: 1; }
-.msg.me .bubble > .message-reply { position: absolute; top: -9px; right: 18px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble > .message-reply { position: absolute; top: -9px; right: 18px; background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
 .msg.me .bubble > .msg-menu { right: 45px; }
 .msg.me:has(> .reply-quote) { flex-direction: column; align-items: flex-end; }
 .msg.me > .reply-quote { box-sizing: border-box; width: 70%; margin-bottom: 6px; }
