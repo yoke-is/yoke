@@ -35,14 +35,18 @@ retire_process() {
 }
 # The auth group outlived its watchdog: end it while it is provably ours, then
 # wait for it to empty. Its leader proves that while alive; once the leader is
-# gone, a group ID can't be reused while any member remains, so members still
-# in that group are the attempt's own. Signal 0 to a group of unreaped zombies
+# gone, a group ID can't be reused while any member remains, and the watchdog
+# deletes the record once it sees the group empty, so members still in a
+# recorded group are the attempt's own. Signal 0 to a group of unreaped zombies
 # fails with EPERM on macOS, which also means nothing in it still runs.
 retire_group() {
   identity "$1" || return 1
   [ -n "$pid" ] || return 0
   if ! same "$pid" "$start"; then
-    ! kill -0 "$pid" 2>/dev/null || return 0
+    if kill -0 "$pid" 2>/dev/null; then
+      [ -n "$(started "$pid")" ] || return 1
+      return 0
+    fi
     kill -0 -"$pid" 2>/dev/null || return 0
   fi
   kill -KILL -"$pid" 2>/dev/null || :

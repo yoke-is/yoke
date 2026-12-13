@@ -67,7 +67,12 @@ function finish(code) {
   let forced = false;
   if (!groupGone()) signalChild('SIGTERM');
   (function drain() {
-    if (groupGone()) { process.exitCode = code === 0 ? 0 : 1; return; }
+    if (groupGone()) {
+      // An empty group's ID can be reused; drop its record so nothing signals it later.
+      if (process.argv[2]) { try { fs.unlinkSync(path.join(process.argv[2], 'group')); } catch (_) {} }
+      process.exitCode = code === 0 ? 0 : 1;
+      return;
+    }
     const waited = Date.now() - began;
     if (waited >= 5000) { process.exitCode = 1; return; }
     if (!forced && waited >= 2000) { forced = true; signalChild('SIGKILL'); }
