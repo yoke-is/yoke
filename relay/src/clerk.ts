@@ -41,7 +41,8 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
   try {
     const k = await key(env);
     // The OAuth app is named in client_id (RFC 9068) or azp; each one present must be this app.
-    // aud appears only when the client asks for a resource.
+    // aud appears only when the client asks for a resource. The app asks for none, so Clerk may
+    // fill in its own issuer; with iss and the app pinned above, that is still a token for this app.
     const { payload } = await jwtVerify(token, k as CryptoKey, {
       issuer: env.CLERK_ISSUER,
       typ: "at+jwt",
@@ -51,8 +52,16 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
     if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
     if (payload.client_id !== undefined && payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
     if (payload.azp !== undefined && payload.azp !== env.CLERK_AUDIENCE) return refused(token, "azp isn't this app");
-    if (payload.aud !== undefined && ![payload.aud].flat().includes(env.CLERK_AUDIENCE)) {
-      return refused(token, "aud doesn't name this app");
+    if (payload.aud !== undefined) {
+      const auds = [payload.aud].flat();
+      const issuer = env.CLERK_ISSUER.replace(/\/+$/, "");
+      const matched = auds.includes(env.CLERK_AUDIENCE)
+        ? "this app"
+        : auds.some((a) => typeof a === "string" && a.replace(/\/+$/, "") === issuer)
+          ? "the issuer"
+          : null;
+      if (!matched) return refused(token, "aud doesn't name this app");
+      console.info(`relay: sign-in token accepted; aud matched ${matched}`);
     }
     return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : refused(token, "sub isn't a user");
   } catch (e) {
