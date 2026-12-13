@@ -42,6 +42,23 @@ const mockChats = [
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
 const hiredCooks: { name: string; backend: string }[] = [];
+// Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
+// name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
+const signinMode = params.get("signin") ?? "ok";
+let signin: { provider: string; polls: number; coded: boolean } | null = null;
+const nowSec = () => Math.floor(Date.now() / 1000);
+const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
+  id, provider, label, dir: id.endsWith("-default") ? "" : `/Users/me/Library/Application Support/is.yoke.app/accounts/${id}`,
+  expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
+});
+const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
+const savedAccounts: Record<string, unknown>[] = params.has("accounts")
+  ? [
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(62, 81) }),
+      mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) }),
+      mockAccount("codex-default", "codex", "This Mac's Codex login"),
+    ]
+  : [];
 // Grok (xAI API): `?grokkey=missing` (until a key is saved), `?grokkey=1password` or `?grokkey=error`;
 // `?grokask=badkey` makes xAI refuse the key. Answers are canned and echo how much context went.
 const grokKeyMode = params.get("grokkey") ?? "keychain";
@@ -479,8 +496,35 @@ mockIPC(async (cmd, args) => {
     // Accounts: `dev/accounts.local.json` (a real `yoke-live accounts`, not in git), else none.
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
-      return r?.ok ? r.json() : [];
+      // Vite answers a missing file with its HTML page.
+      return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
+    case "account_signin_start":
+      signin = { provider: a.provider, polls: 0, coded: false };
+      return { state: "starting", provider: a.provider };
+    case "account_signin_poll": {
+      if (!signin) return { state: "idle" };
+      const s = signin;
+      s.polls += 1;
+      if (s.polls < 2) return { state: "starting", provider: s.provider };
+      if (!s.coded && s.polls < 12) {
+        return s.provider === "claude"
+          ? { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A61592%2Fcallback", code: null }
+          : { state: "open", provider: "codex", url: "https://auth.openai.com/codex/device", code: "YCIC-LFHTS" };
+      }
+      if (signinMode === "fail") return { state: "failed", provider: s.provider, message: "Claude's sign-in ended without a token. Start it again, and sign in with a Pro or Max plan." };
+      if (signinMode === "noemail" || s.provider === "codex") return { state: "needs_name", provider: s.provider };
+      return saveSignin("new@example.com");
+    }
+    case "account_signin_code":
+      if (signin) signin.coded = true;
+      return null;
+    case "account_signin_name":
+      if (!a.label.trim()) throw { kind: "invalid", message: "Name the account" };
+      return saveSignin(a.label.trim());
+    case "account_signin_cancel":
+      signin = null;
+      return null;
     case "get_settings":
       return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
@@ -600,5 +644,13 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
 }, { shouldMockEvents: true });
+
+function saveSignin(label: string) {
+  const provider = signin?.provider ?? "claude";
+  const acc = mockAccount(`01jnew${savedAccounts.length}`, provider, label, { email: provider === "claude" && label.includes("@") ? label : null });
+  savedAccounts.push(acc);
+  signin = null;
+  return { state: "saved", account: acc };
+}
 
 await import("../src/main");
