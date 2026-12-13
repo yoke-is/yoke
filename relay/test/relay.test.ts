@@ -97,11 +97,11 @@ describe("a refused token", () => {
         Promise.resolve(`e30.${btoa(JSON.stringify({ sub: "x", "\nrelay: accepted": 1 })).replace(/=+$/, "")}.x`),
       ],
     ];
-    for (const [why, t] of cases) {
+    for (const [i, [why, t]] of cases.entries()) {
       warn.mockClear();
       const jwt = await t;
       // Its own address: room creation is rate-limited per address, and the other tests share one.
-      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" }, from: "203.0.113.77" })).status).toBe(401);
+      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" }, from: `203.0.113.${i + 1}` })).status).toBe(401);
       const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
       expect(logged).not.toContain("\n");
       expect(logged, why).toContain(why);
