@@ -2,7 +2,7 @@ import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, generateKeyPair, importPKCS8 } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, MEMBER_TTL_MS, Room } from "../src/room";
+import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -644,6 +644,30 @@ describe("sockets", () => {
       );
     }
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
+  });
+
+  it("a burst of yjs updates can't push other frames out of the backlog", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const host = await authed(room, hostToken);
+    for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
+    for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    const total = 3 + YJS_BACKLOG_MAX + 5;
+    let kinds: Msg[] = [];
+    for (const until = Date.now() + 10_000; Date.now() < until; ) {
+      await new Promise((r) => setTimeout(r, 20));
+      const hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi);
+      if (hi !== total) continue;
+      kinds = await runInDurableObject(stub, (_: Room, state) => [
+        ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, min(seq) lo FROM frames GROUP BY 1 ORDER BY 1"),
+      ]);
+      break;
+    }
+    expect(kinds).toEqual([
+      { type: "event", n: 3, lo: 1 },
+      { type: "yjs", n: YJS_BACKLOG_MAX, lo: total - YJS_BACKLOG_MAX + 1 },
+    ]);
   });
 
   it("revoke also silences a socket that was already closing", async () => {
