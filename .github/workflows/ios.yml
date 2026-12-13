@@ -32,6 +32,10 @@ jobs:
       # Two Tauri apps live in this repo: point the CLI (and the Xcode build's call back into it) at the phone's.
       TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
       TAURI_FRONTEND_PATH: ${{ github.workspace }}
+      # Clerk's issuer and OAuth client id are public repository variables, compiled into the app
+      # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
+      YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
+      YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
