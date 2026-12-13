@@ -1,8 +1,8 @@
 //! `KitchenBridge`: every call Yoke makes to `kitchen` and `bd`, on this Mac or
 //! on another one over ssh.
 //!
-//! Remote calls run `ssh <host> /bin/sh -s` and send the command on stdin, so
-//! the remote login shell only ever sees that fixed string and every argument is
+//! Remote calls load the account's login environment before running `/bin/sh -s`.
+//! SSH sees only a fixed wrapper; every command argument arrives on stdin and is
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
@@ -504,7 +504,7 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
+    /// Run `script` with `/bin/sh -s` in the remote login environment, over shared ssh.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         self.no_guest()?;
         let ssh = self
@@ -1240,7 +1240,9 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
         "-T".into(),
         "--".into(),
         host.to_string(),
-        "/bin/sh -s".into(),
+        // Profiles may print or read stdin. Preserve the payload's channels separately,
+        // then close those extra descriptors before executing any command from it.
+        r#"/bin/sh -c 'exec 3>&1 4<&0; exec "${SHELL:-/bin/sh}" -lc "exec /bin/sh -s <&4 >&3 3>&- 4<&-" </dev/null >/dev/null'"#.into(),
     ]
 }
 
@@ -1638,7 +1640,14 @@ pub(crate) mod tests {
         assert!(j.contains("BatchMode=yes"));
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
-        assert_eq!(&a[a.len() - 3..], &["--", "imac", "/bin/sh -s"]);
+        assert_eq!(
+            &a[a.len() - 3..],
+            &[
+                "--",
+                "imac",
+                r#"/bin/sh -c 'exec 3>&1 4<&0; exec "${SHELL:-/bin/sh}" -lc "exec /bin/sh -s <&4 >&3 3>&- 4<&-" </dev/null >/dev/null'"#,
+            ]
+        );
     }
 
     #[test]
@@ -1797,6 +1806,12 @@ esac
                     dir = sh_quote(d.to_str().unwrap())
                 ),
             );
+            // A login shell must keep this fake host's runtimes ahead of installed tools.
+            fs::write(
+                d.join(".profile"),
+                format!("export PATH={}:\"$PATH\"\n", sh_quote(d.to_str().unwrap())),
+            )
+            .unwrap();
             let ssh = write(
                 "ssh",
                 format!(
@@ -1805,7 +1820,8 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
-HOME={home} exec /bin/sh -s
+shift
+HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
                 ),
@@ -1892,6 +1908,62 @@ HOME={home} exec /bin/sh -s
                 "host {host}"
             );
         }
+    }
+
+    #[test]
+    fn remote_resume_inherits_the_login_path_for_agent_children() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let home = rig.dir.path();
+        let bins = home.join("agent tools ' bin");
+        fs::create_dir(&bins).unwrap();
+        let agent = bins.join("claude");
+        fs::write(&agent, "#!/bin/sh\nprintf 'fake Claude ready\\n'\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            home.join(".zprofile"),
+            format!(
+                "printf 'login startup noise\\n'\ncat >/dev/null\nexport PATH={}:\"$PATH\"\n",
+                sh_quote(bins.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        fs::write(
+            home.join("ssh"),
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME={h} ZDOTDIR={h} SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin exec /bin/sh -c \"$1\"\n",
+                h = sh_quote(home.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let kitchen = home.join("kitchen");
+        let original = fs::read_to_string(&kitchen).unwrap();
+        let resumed = home.join("resumed");
+        let check = format!(
+            "if [ \"$1\" = open ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            sh_quote(resumed.to_str().unwrap())
+        );
+        fs::write(
+            &kitchen,
+            original.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{check}"), 1),
+        )
+        .unwrap();
+        rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(resumed).unwrap(), "fake Claude ready\n");
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
     }
 
     #[test]
