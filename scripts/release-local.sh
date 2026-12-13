@@ -11,6 +11,9 @@
 #       xcrun notarytool store-credentials yoke-notary --key AuthKey_ID.p8 --key-id ID --issuer ISSUER
 #       xcrun notarytool store-credentials yoke-notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
 #     (the second asks for an app-specific password from account.apple.com);
+#     or, with NOTARY_PROFILE unset, an App Store Connect key in APPLE_API_KEY, APPLE_API_ISSUER
+#     and APPLE_API_KEY_PATH (or the APPLE_ID trio), as scripts/notary.sh takes them. The keychain
+#     profile can't be read while the screen is locked; a key file can;
 #   - the updater signing key, ~/.yoke-release/updater.key unless TAURI_SIGNING_PRIVATE_KEY_PATH
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
@@ -40,7 +43,6 @@ cd "$(dirname "$0")/.."
 # ends up in a signed release.
 export CARGO_BUILD_BUILD_DIR='{workspace-root}/target'
 
-PROFILE="${NOTARY_PROFILE:-yoke-notary}"
 install=0 test_config="" update_url="" notes="" waivers=()
 usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--notes FILE] [--waive KEY=REASON]... [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -58,6 +60,28 @@ test_build=""
 [ -n "$test_config$update_url" ] && test_build=1 && echo "release-local: TEST BUILD (--test-config / --update-url): not for release" >&2
 
 die() { echo "release-local: $*" >&2; exit 1; }
+
+# Notarize with the keychain profile, unless NOTARY_PROFILE is unset and the environment holds
+# an App Store Connect key (any of its three variables: a partial key stops here) or a whole
+# Apple ID trio. A lone APPLE_ID or APPLE_TEAM_ID, common in a shell, keeps the profile.
+if [ -z "${NOTARY_PROFILE:-}" ] && { [ -n "${APPLE_API_KEY:-}${APPLE_API_ISSUER:-}${APPLE_API_KEY_PATH:-}" ] \
+  || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; }; }; then
+  route="$(env -u NOTARY_PROFILE scripts/notary.sh route)" || die "fix the notary credentials above"
+  case "$route" in
+    api-key) notary_desc="App Store Connect key" ;;
+    *) notary_desc="Apple ID credentials" ;;
+  esac
+  notary() { env -u NOTARY_PROFILE scripts/notary.sh "$@"; }
+  notary_fix="Check the APPLE_* variables named at the top of this script, then run it again."
+else
+  PROFILE="${NOTARY_PROFILE:-yoke-notary}"
+  notary_desc="keychain profile '$PROFILE'"
+  notary() { NOTARY_PROFILE="$PROFILE" scripts/notary.sh "$@"; }
+  notary_fix="Create the profile once, then run this script again:
+  xcrun notarytool store-credentials $PROFILE --key AuthKey_ID.p8 --key-id ID --issuer ISSUER
+  xcrun notarytool store-credentials $PROFILE --apple-id YOU@EXAMPLE.COM --team-id TEAMID"
+fi
+echo "release-local: notarizing with the $notary_desc" >&2
 [ -z "$notes" ] || [ -s "$notes" ] || die "no release notes in $notes"
 [ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
@@ -90,8 +114,8 @@ if [ -z "$updater_pw" ]; then
 fi
 
 # Checked again before notarizing; said now so a missing profile isn't news after the build.
-if ! NOTARY_PROFILE="$PROFILE" scripts/notary.sh history >/dev/null 2>&1; then
-  echo "release-local: WARNING: notarytool profile '$PROFILE' is missing or rejected; this run will" >&2
+if ! notary history >/dev/null 2>&1; then
+  echo "release-local: WARNING: the $notary_desc is missing or rejected; this run will" >&2
   echo "release-local: build and sign, then stop before notarizing. See the top of this script." >&2
 fi
 
@@ -109,7 +133,7 @@ fi
 echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
 # Only the keychain identity: Tauri signs and skips its own notarization, which this
-# script does from the keychain profile below. CI=true makes Tauri's DMG script skip the
+# script does with the notary credentials chosen above. CI=true makes Tauri's DMG script skip the
 # Finder layout step, which needs Automation permission for Finder.
 env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
   -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
@@ -128,27 +152,25 @@ app="${apps[0]}" dmg="${dmgs[0]}"
 echo "==> Checking the signature…"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 
-echo "==> Notarizing with keychain profile '$PROFILE'…"
-if ! err="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh history 2>&1 >/dev/null)"; then
+echo "==> Notarizing with the $notary_desc…"
+if ! err="$(notary history 2>&1 >/dev/null)"; then
   cat >&2 <<EOF
 
-release-local: NOT NOTARIZED. The notarytool keychain profile '$PROFILE' is missing or rejected:
+release-local: NOT NOTARIZED. The $notary_desc is missing or rejected:
   ${err//$'\n'/$'\n'  }
 
 The app and DMG above are signed but not notarized, so Gatekeeper will refuse them on
-other Macs. Create the profile once, then run this script again:
-  xcrun notarytool store-credentials $PROFILE --key AuthKey_ID.p8 --key-id ID --issuer ISSUER
-  xcrun notarytool store-credentials $PROFILE --apple-id YOU@EXAMPLE.COM --team-id $team
+other Macs. $notary_fix
 EOF
   exit 1
 fi
 
 notarize() { # file
   local rc=0 result
-  result="$(NOTARY_PROFILE="$PROFILE" scripts/notary.sh submit "$1" --wait --output-format json)" || rc=$?
+  result="$(notary submit "$1" --wait --output-format json)" || rc=$?
   echo "$result"
   if [ "$rc" != 0 ] || ! grep -q '"status" *: *"Accepted"' <<<"$result"; then
-    die "Apple did not accept $1; for the reasons, with the id from the result above: NOTARY_PROFILE=$PROFILE scripts/notary.sh log <id>"
+    die "Apple did not accept $1; for the reasons, with the id from the result above: scripts/notary.sh log <id>, with the same notary settings as this run"
   fi
 }
 
