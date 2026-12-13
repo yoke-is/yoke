@@ -174,7 +174,8 @@ describe("a card's Canvas tab", () => {
     const [first] = saves();
     const canvas = first.canvas as string;
     expect(canvas).toMatch(/^[a-z0-9][a-z0-9-]*$/);
-    expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", png: btoa("drawn"), empty: false, linked: false });
+    expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", empty: false, linked: false });
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Saved in the project folder.");
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     expect(tell.mock.calls[0][0]).toContain(`Pat commented on`);
@@ -182,7 +183,7 @@ describe("a card's Canvas tab", () => {
     editor.mounts[0].onChange({ text: "more", empty: false });
     await vi.waitFor(() => expect(saves()).toHaveLength(2), { timeout: 3000 });
     expect(saves()[1]).toEqual({ id: "p1", bead: "t-1", canvas, scene: "more", empty: false, linked: true });
-    await vi.waitFor(() => expect(pictures()).toEqual([btoa("more")]));
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn"), btoa("more")]));
   });
 
   it("keeps a drawing that isn't added from closing unasked; Close without adding drops it", async () => {
@@ -255,7 +256,7 @@ describe("a card's added canvases", () => {
     await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
   });
 
-  it("adds a canvas without a picture when drawing one takes too long", async () => {
+  it("adds a canvas at once and goes without a picture when drawing one takes too long", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const el = await openCard("t-1");
@@ -264,44 +265,61 @@ describe("a card's added canvases", () => {
       editor.drawn = new Promise<void>(() => {});
       editor.mounts[0].onChange({ text: "drawn", empty: false });
       addButton(el).click();
-      await vi.advanceTimersByTimeAsync(9_000);
-      expect(saves()).toEqual([]);
-      await vi.advanceTimersByTimeAsync(1_500);
       await vi.waitFor(() => expect(saves()).toHaveLength(1));
-      expect(saves()[0].png).toBeUndefined();
       await vi.waitFor(() => expect(addButton(el).hidden).toBe(true));
+      // Closing waits for the picture only until drawing it gives up.
+      tab(el, "Details").click();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(editor.mounts[0].destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+      expect(pictures()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("closes only once its last picture is written, so a reopened canvas's picture can't be overwritten", async () => {
+  it("writes a picture after the last of its saves, and none for a scene saved since", async () => {
     added("t-1", "c1");
     const el = await openCard("t-1");
     await openAdded(el, "c1");
     let draw = () => {};
     editor.drawn = new Promise<void>((r) => (draw = r));
-    editor.mounts[0].onChange({ text: "drawn", empty: false });
-    tab(el, "Details").click();
+    editor.mounts[0].onChange({ text: "one", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(saves()).toHaveLength(1));
-    await new Promise((r) => setTimeout(r, 50));
+    editor.mounts[0].onChange({ text: "two", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(saves()).toHaveLength(2));
+    expect(pictures()).toEqual([]);
+    draw();
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("two")]));
+    // A canvas closes only once its last picture is written, so a reopened one's can't be overwritten.
+    editor.drawn = new Promise<void>((r) => (draw = r));
+    editor.mounts[0].onChange({ text: "three", empty: false });
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(saves()).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 0));
     expect(editor.mounts[0].destroyed).toBe(false);
     draw();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
-    expect(pictures()).toEqual([btoa("drawn")]);
+    expect(pictures()).toEqual([btoa("two"), btoa("three")]);
   });
 
-  it("removes the picture of a canvas that is erased, or can't be drawn, so it never shows what was there", async () => {
+  it("sends no picture for a canvas that is erased or can't be drawn (saving it took the old one away)", async () => {
     added("t-1", "c1");
     const el = await openCard("t-1");
     await openAdded(el, "c1");
     editor.mounts[0].onChange({ text: "{}", empty: true });
     window.dispatchEvent(new Event("pagehide"));
-    await vi.waitFor(() => expect(pictures()).toEqual([null]));
+    await vi.waitFor(() => expect(saves()).toHaveLength(1));
     editor.breaks = "bad";
     editor.mounts[0].onChange({ text: "bad scene", empty: false });
     window.dispatchEvent(new Event("pagehide"));
-    await vi.waitFor(() => expect(pictures()).toEqual([null, null]));
+    await vi.waitFor(() => expect(saves()).toHaveLength(2));
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+    expect(pictures()).toEqual([]);
   });
 
   it("tries a thumbnail that couldn't be drawn again when the card opens again", async () => {
