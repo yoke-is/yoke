@@ -37,7 +37,7 @@ impl Status {
     }
 }
 
-fn endpoint(base: &str) -> Result<String, String> {
+pub(crate) fn endpoint(base: &str) -> Result<String, String> {
     let invalid = || "Credits are unavailable. Try again shortly.".to_string();
     let url = tauri::Url::parse(base).map_err(|_| invalid())?;
     let local_test = cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");

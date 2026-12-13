@@ -27,6 +27,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+mod memory_credits;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -1610,15 +1611,21 @@ async fn memory_read(
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
         }
-        let key = match sparkle::key() {
-            Ok(Some(k)) => k,
-            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        if b.config().no_ai_enabled {
+            return Ok(sparkle::paused(
+                b.store().dir(),
+                &id,
+                "AI Enabled is off on this Mac.",
+            ));
+        }
+        let enabled = || !b.config().no_ai_enabled && b.config().sparkle_projects.contains(&id);
+        let http = match memory_credits::Funded::authorize(&enabled) {
+            Ok(http) => http,
+            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
         };
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
-        let http = sparkle::Http::new(key);
         Ok(
             match sparkle::read(
                 &http,
@@ -1637,17 +1644,16 @@ async fn memory_read(
                     let missing = if moments.iter().any(|m| m.kind == "memory") {
                         Vec::new()
                     } else {
-                        http.custom_moments()
-                            .map(|d| sparkle::missing_kinds(&d))
-                            .unwrap_or_default()
+                        http.missing()
                     };
                     sparkle::MemoryState::Ready {
                         moments,
                         missing,
                         reading,
+                        notice: None,
                     }
                 }
-                Err(message) => sparkle::MemoryState::Error { message },
+                Err(message) => sparkle::paused(b.store().dir(), &id, &message),
             },
         )
     })

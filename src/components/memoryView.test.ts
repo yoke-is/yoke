@@ -63,6 +63,12 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("shows the credit pause while keeping previously found moments", async () => {
+    memory = { state: "ready", moments: [moment("kept-credit", "memory", "Kept while paused", "person:Pat", 1000, "Pat")], notice: "AI Enabled is off on this Mac." };
+    const el = await drawn();
+    expect(el.textContent).toContain("AI Enabled is off on this Mac.");
+    expect(el.textContent).toContain("Kept while paused");
+  });
   it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
     const { chat } = await import("../chat");
     chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
@@ -144,10 +150,10 @@ describe("the Memory view", () => {
     }
   });
 
-  it("says where to add the Sparkle key when none is saved", async () => {
+  it("guides an older no-key response to sign-in and funded AI settings", async () => {
     memory = { state: "no_key" };
     const el = await drawn();
-    expect(el.querySelector(".mem-notice")!.textContent).toContain("Add a Sparkle API key in Settings, under Memory");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sign in to Yoke and check AI Enabled and your credits");
   });
 
   it("lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
