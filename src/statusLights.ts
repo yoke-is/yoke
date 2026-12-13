@@ -21,7 +21,7 @@ export function lightOf(p: Project): Light | null {
   const facts = {
     waiting: waitingNames(p),
     waitingAgents: waitingAgents(p),
-    blockedTasks: chat.blocked.get(p.id) ?? 0,
+    blockedTasks: chat.waiting.get(p.id) ?? 0,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer),
     inProgress: chat.inProgress.get(p.id),

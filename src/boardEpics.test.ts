@@ -43,7 +43,17 @@ it("explains an epic-only Needs you label instead of silently dropping the reque
   const el = boardView(room, vi.fn(async () => [epic]) as never, true);
   await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
   openBead(epic.id);
-  expect(el.querySelector('[aria-label="Epic decision"]')?.textContent).toContain("Label the specific task");
+  expect(el.querySelector('[aria-label="Epic decision"]')?.textContent).toContain("label the task requiring a decision");
+});
+
+it("keeps an epic decision visible on its card and preserves its dependency instructions", async () => {
+  const epic = { ...beads[0], id: "yoke-e", issue_type: "epic", status: "blocked", labels: ["needs-you"] };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [epic] : { bead: epic, comments: [{ author: "agent", text: "Unblock: wait for the release checks.", created_at: null }] });
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+  openBead(epic.id);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .how")?.textContent ?? "").toContain("release checks"));
+  expect(el.querySelector(".epic-decision-note")?.textContent).toContain("Needs you");
 });
 
 describe("the board's layout", () => {

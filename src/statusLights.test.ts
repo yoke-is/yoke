@@ -22,6 +22,7 @@ afterEach(() => {
   app.state.projects = [...initial];
   app.state.status.clear();
   chat.blocked.clear();
+  chat.waiting.clear();
   chat.needsYou.clear();
   chat.inProgress.clear();
   chat.beadClaims.clear();
@@ -140,4 +141,12 @@ describe("status lights", () => {
     // Same kitchen name on another Mac is another kitchen.
     expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });
+});
+
+it("reports only nonhuman dependency waits beside the human-task count", () => {
+  const b = (id: string, labels: string[] = [], dependencies: { depends_on_id: string; type: string }[] = []) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 1, assignee: null, labels, parent: null, dependencies, created_at: null, updated_at: null, closed_at: null });
+  const dep = [{ depends_on_id: "base", type: "blocks" }];
+  noteBeads("p", [b("base"), b("human", ["needs-you"], dep), b("ci", [], dep)]);
+  app.state.status.set("p", busy);
+  expect(lightOf(app.state.projects[0] as never)?.why).toBe("1 task is blocked; 1 task needs you; 1 agent is working");
 });
