@@ -91,11 +91,13 @@ export async function loadBeadIds(projectId: string) {
   try {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    // No beads (yet): replies show plain ids. Counts and which agent has which task can't be
-    // read again, so they aren't shown. Columns, marks and cited messages stay as last read:
-    // dropping them would turn every filed ask into "Not filed yet".
-    const hadClaims = chat.beadClaims.delete(projectId);
-    if (forgetLightFacts(projectId) || hadClaims) render();
+    // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
+    // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
+    // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
+    // last read: dropping them would turn every filed ask into "Not filed yet".
+    let had = forgetLightFacts(projectId);
+    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority]) had = m.delete(projectId) || had;
+    if (had) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);

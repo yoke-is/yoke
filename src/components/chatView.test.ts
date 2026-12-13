@@ -45,14 +45,18 @@ describe("cancelling a message still being worked on", () => {
     expect(after.querySelector(".working.note.cancelled")?.textContent).toBe("Cancelled");
   });
 
-  it("offers no trash on a message to a cook, which a kitchen notice can't reach", async () => {
+  it("offers the trash on a message to a cook too", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
     chat.threads.set("p", [{ ...sent, cook: "eng1" }]);
+    app.call.mockImplementation((async () => [{ ...sent, cook: "eng1" }, { type: "cancelled", id: "m1", at: Date.now() }]) as never);
     const view = chatView(p as never);
     expect(view.querySelector(".working .dots")).not.toBeNull();
-    expect(view.querySelector(".working .cancel")).toBeNull();
+    view.querySelector<HTMLButtonElement>(".working .cancel")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: "m1" });
+    expect(chatView(p as never).querySelector(".working.note.cancelled")?.textContent).toBe("Cancelled");
   });
 
   it("offers no trash on someone else's message", async () => {

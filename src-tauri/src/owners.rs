@@ -445,6 +445,7 @@ mod tests {
             name: name.into(),
             email: email.into(),
             org: None,
+            org_name: None,
         }
     }
 

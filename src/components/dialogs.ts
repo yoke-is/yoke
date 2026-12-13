@@ -6,9 +6,9 @@ import { call, refreshProject, render, selectedProject, showNotice, state } from
 import { keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import type { KitchenStatus, Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
@@ -228,6 +228,15 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   return form;
 }
 
+/** Agents with work on each account, across this Mac's kitchens as last refreshed. */
+function busyOnThisMac(): Record<string, number> {
+  const local = state.projects
+    .filter((p) => p.kitchen.host === "local")
+    .map((p) => state.status.get(p.id))
+    .filter((st): st is KitchenStatus => typeof st === "object" && st !== null && "agents" in st);
+  return busyByAccount(local);
+}
+
 /** The picker whose sign-in the backend's one session belongs to now. */
 let signinOwner: object | null = null;
 
@@ -252,7 +261,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
       }),
     );
     const usable = (id?: string) => id !== undefined && choices.some((c) => c.id === id && !c.disabled);
-    select.value = usable(pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec());
+    select.value = usable(pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec(), busyOnThisMac());
   };
   const fill = async (pick?: string) => {
     let accounts: PickableAccount[] = [];

@@ -1,6 +1,6 @@
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
-import { becomeGuest, watchGuest, welcome } from "./guest";
+import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
@@ -118,6 +118,7 @@ async function boot() {
   });
   if (state.role === "fresh") render();
   else start();
+  void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates();
