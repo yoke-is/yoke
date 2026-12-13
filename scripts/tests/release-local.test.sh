@@ -41,4 +41,26 @@ clerk GH_ANSWERS= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "Cle
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x; check "half the Clerk settings in the environment stops the release" yes "$(said 'set both')"
 clerk GH_ANSWERS=1 YOKE_CLERK_CLIENT_ID=y; check "the other half alone stops it too" yes "$(said 'set both')"
 
+# Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
+# (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
+notary() { env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
+  -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_SIGNING_IDENTITY "$@" \
+  scripts/release-local.sh --notes "$tmp/notes.md" >/dev/null 2>"$tmp/err"; echo $?; }
+: > "$tmp/AuthKey.p8"
+check "no notary settings use the keychain profile yoke-notary" "1 yes yes" \
+  "$(notary) $(said "keychain profile 'yoke-notary'") $(said "$stopped")"
+check "NOTARY_PROFILE names the profile" "1 yes" "$(notary NOTARY_PROFILE=other) $(said "keychain profile 'other'")"
+check "an App Store Connect key replaces the profile" "1 yes no yes" \
+  "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8") $(said 'App Store Connect key') $(said 'keychain profile') $(said "$stopped")"
+check "NOTARY_PROFILE wins over a key" "1 yes no" \
+  "$(notary NOTARY_PROFILE=p APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8") $(said "keychain profile 'p'") $(said 'App Store Connect key')"
+check "half an App Store Connect key stops the release" "1 yes no" \
+  "$(notary APPLE_API_KEY=ABC) $(said 'incomplete App Store Connect key') $(said "$stopped")"
+check "a stray APPLE_ID or APPLE_TEAM_ID keeps the profile" "1 yes yes" \
+  "$(notary APPLE_ID=a@b.c APPLE_TEAM_ID=T) $(said "keychain profile 'yoke-notary'") $(said "$stopped")"
+check "a whole Apple ID trio replaces the profile" "1 yes no" \
+  "$(notary APPLE_ID=a@b.c APPLE_PASSWORD=pw APPLE_TEAM_ID=T) $(said 'Apple ID credentials') $(said 'keychain profile')"
+check "a key path that isn't a file stops the release" "1 yes no" \
+  "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/none.p8") $(said 'not a file') $(said "$stopped")"
+
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
