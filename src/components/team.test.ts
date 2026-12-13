@@ -38,4 +38,24 @@ describe("the own-team line", () => {
     expect(app.call).toHaveBeenCalledWith("dismiss_project_action", { action: "A1" });
     expect(teamLine(d as never)).toBeNull();
   });
+
+  it("never brings back an Undo closed while an older read was on its way", async () => {
+    const { teamLine, noteLatest } = await import("./team");
+    const e = { ...d, id: "e", name: "Eve" };
+    app.state.projects = [yoke, e];
+    let release: (a: unknown) => void = () => undefined;
+    const eAction = { ...action, id: "A2", project: "e" };
+    app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? eAction : cmd === "team_offer" ? false : null)) as never);
+    teamLine(e as never);
+    await settle();
+    // A second read starts and is held, then the person closes the Undo.
+    app.call.mockImplementation(((cmd: string) =>
+      cmd === "last_project_action" ? new Promise((r) => (release = r)) : Promise.resolve(cmd === "team_offer" ? false : null)) as never);
+    const late = noteLatest("e");
+    [...teamLine(e as never)!.querySelectorAll("button")].find((b) => b.textContent === "Done")!.click();
+    await settle();
+    release(eAction);
+    await late;
+    expect(teamLine(e as never)).toBeNull();
+  });
 });
