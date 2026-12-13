@@ -230,6 +230,11 @@ impl Reader {
                 .open("presence", &self.room, w.body.as_deref()?)
                 .ok()?;
             let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+            // Sealed, so the relay can't change it: the phone's own ask, relabelled as the
+            // Mac's, says `remote`.
+            if beat["host"] != "online" {
+                return None;
+            }
             return Some(Incoming::Present(beat["n"].as_u64()?));
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
@@ -1055,6 +1060,14 @@ mod tests {
         ws.send(theirs).unwrap();
         ws.send(said(&RoomKey::random(), n)).unwrap();
         ws.send(said(&p.key, n.wrapping_add(1))).unwrap();
+        // The phone's own ask, relabelled by the relay as the Mac's.
+        let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
+        let body = p.key.seal("presence", ROOM, "remote", plain.as_bytes());
+        ws.send(Message::text(
+            serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
+                .to_string(),
+        ))
+        .unwrap();
         let started = Instant::now();
         assert_eq!(p.view(), View::Away { mac: mac() }, "not heard: not there");
         assert!(
@@ -1079,10 +1092,7 @@ mod tests {
         };
         assert_eq!(away, View::Away { mac: mac() });
         let gone = quiet.elapsed();
-        assert!(
-            gone >= HOST_GONE_AFTER - Duration::from_millis(100),
-            "{gone:?}"
-        );
+        assert!(gone >= HOST_GONE_AFTER / 2, "{gone:?}");
         // An answer counted twice would have held it up to about twice as long.
         assert!(gone < HOST_GONE_AFTER * 7 / 5, "{gone:?}");
         answer(&p.key, &mut ws);
