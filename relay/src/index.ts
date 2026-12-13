@@ -32,6 +32,8 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
+    return json({ error: "rate_limited" }, 429);
   const body = await request.json<{ org?: unknown; kind?: unknown; scope?: unknown }>().catch(() => null);
   const kind = body?.kind ?? "project";
   if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);

@@ -106,12 +106,20 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
   void check();
 }
 
-/** The Invite people action resumes the same project after sign-in. */
 const creating = new Set<string>();
+/** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
   try {
-    if (!rooms.has(p.id)) rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }));
-  } catch { return; }
+    if (!rooms.has(p.id)) {
+      const view = await call<RoomView | null>("room_view", { id: p.id });
+      if (!rooms.has(p.id)) rooms.set(p.id, view);
+    }
+  } catch (e) {
+    notes.set(p.id, (e as UiError).message || "Could not read this project's sharing state. Try again.");
+    if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
+    render();
+    return;
+  }
   if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
   signedIn(`share the ${p.name} project`, () => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
