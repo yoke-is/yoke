@@ -85,6 +85,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     }
   };
   const pair = async () => {
+    if (pairingNow || unpairing) return;
     pairingNow = true;
     draw();
     try {
@@ -108,7 +109,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     draw();
   };
   const unpair = async () => {
-    if (unpairing) return;
+    if (unpairing || pairingNow) return;
     unpairing = true;
     // A code on screen carries the key being forgotten.
     hide();
@@ -126,7 +127,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
 
   function draw() {
     const pairButton = button(pairingNow ? "Making a code…" : "Pair iPhone", () => void pair(), "primary");
-    pairButton.disabled = pairingNow;
+    pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
       h(
@@ -173,7 +174,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
 
   function unpairButton() {
     const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
-    b.disabled = unpairing;
+    b.disabled = unpairing || pairingNow;
     return h("div", { class: "row" }, b);
   }
 

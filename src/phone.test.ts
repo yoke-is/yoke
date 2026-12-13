@@ -228,6 +228,23 @@ describe("Your phone", () => {
     expect(call.mock.calls.filter(([c]) => c === "phone_unpair").length).toBe(1);
   });
 
+  it("won't pair and unpair at once, so no code for a forgotten key shows", async () => {
+    let made: (v: unknown) => void = () => {};
+    const call = vi.fn((cmd: string) => {
+      if (cmd === "phone_pair") return new Promise((r) => (made = r));
+      return Promise.resolve({ paired: true, devices: [PHONE], error: null });
+    });
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    expect(unpairAll(el)!.disabled).toBe(true);
+    unpairAll(el)!.click();
+    made({ link: LINK, svg: SVG });
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "phone_unpair").length).toBe(0);
+  });
+
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "phone_devices") return { paired: false, devices: [], error: null };
