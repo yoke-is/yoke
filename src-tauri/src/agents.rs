@@ -549,6 +549,16 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
             "Yoke hasn't found this project's kitchen yet.".into(),
         ));
     }
+    // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
+    // without the person pressing Return.
+    if [host, kitchen, name, cook]
+        .iter()
+        .any(|w| w.chars().any(char::is_control))
+    {
+        return Err(BridgeError::Invalid(
+            "A name here has a line break or control character, so Yoke won't paste it.".into(),
+        ));
+    }
     let attach = sh_join(&[kitchen, "attach", "--kitchen", name, "--", cook]);
     if host == LOCAL {
         return Ok(attach);
@@ -829,6 +839,9 @@ mod tests {
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert!(attach_line(LOCAL, k, "", "app").is_err());
+        assert!(attach_line("imac\n", k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
     }
 
     #[test]
