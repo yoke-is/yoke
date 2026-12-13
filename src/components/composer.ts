@@ -19,6 +19,7 @@ import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
 import { X } from "lucide";
+import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor } from "../replySources";
@@ -248,8 +249,9 @@ export function referTo(p: Project, id: string) {
 /** Keep the words already drafted while choosing the message they answer. */
 export function replyTo(p: Project, ref: ReplyReference) {
   chooseReply(p.id, ref);
+  const end = built && current?.id === p.id ? built.text.value.length : (drafts.get(p.id)?.length ?? 0);
   if (built && current?.id === p.id) showRef(built);
-  aim = { project: p.id, at: 0 };
+  aim = { project: p.id, at: end };
   setView("chat");
   if (built) aimBox(built);
   else aim = null;
@@ -301,6 +303,7 @@ function build(): Built {
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
       const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
+      if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       try {
         ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
       } catch (error) {

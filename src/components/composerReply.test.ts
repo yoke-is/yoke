@@ -76,4 +76,19 @@ describe("reply drafts in the composer", () => {
     expect(text.value).toBe("@grok Answer this");
     expect(call.mock.calls.some(([cmd]) => cmd === "chat_send")).toBe(false);
   });
+  it("does not silently discard a quote when opening Help", async () => {
+    const { composer, replyTo } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
+    const text = document.querySelector("textarea")!;
+    text.value = "@help";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(document.querySelector(".ref-slot .reply-quote")?.textContent).toContain("Original");
+    expect(document.body.textContent).toContain("Remove the quote to open Help");
+    expect(text.value).toBe("@help");
+  });
 });
