@@ -136,7 +136,8 @@ pub fn send(
     if let Some(png) = png {
         put(b, project, "png", png, &format!("{dir}/canvas.png"), None)?;
     }
-    // Written last: a folder with its brief is a whole snapshot.
+    // Written last: a folder with its brief is a whole snapshot; one without is left over
+    // from a send that failed partway, and nothing names it.
     put(b, project, "md", brief.as_bytes(), &marker, None)?;
     let picture = if png.is_some() {
         ", canvas.png for the layout"
@@ -146,7 +147,11 @@ pub fn send(
     let text = format!(
         "Sent to agents: {dir}/ (brief.md first{picture}). A snapshot: later edits to the canvas don't change it."
     );
-    beads::write(b, project, bead, &Write::Comment { text }, actor)?;
+    beads::write(b, project, bead, &Write::Comment { text }, actor).map_err(|e| {
+        BridgeError::Invalid(format!(
+            "it was saved for agents in {dir}/, but the card's comment failed ({e}), so no one was told"
+        ))
+    })?;
     Ok(dir)
 }
 
@@ -815,6 +820,36 @@ esac
             6_000
         )
         .is_err());
+        assert!(send(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            "not json",
+            None,
+            "b",
+            "Pat",
+            7_000
+        )
+        .is_err());
+        let long = "b".repeat(MAX_BRIEF + 1);
+        assert!(send(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            None,
+            &long,
+            "Pat",
+            8_000
+        )
+        .is_err());
+        // None of the refused sends left a folder.
+        let sends = fs::read_dir(format!("{folder}/.yoke/canvas/b-1/sends"))
+            .unwrap()
+            .count();
+        assert_eq!(sends, 1);
     }
 
     #[test]

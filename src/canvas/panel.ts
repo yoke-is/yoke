@@ -5,7 +5,7 @@
 import "./canvas.css";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
-import { canvasBrief } from "./brief";
+import { canvasBrief, hasDrawing } from "./brief";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -239,14 +239,17 @@ export class CanvasPanel {
       await this.queue.flush();
       const scene = this.scene;
       if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent");
+      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first");
       const brief = canvasBrief(scene, this.bead, this.canvas);
       if (!brief) throw new Error("it couldn't be put into words for agents");
       const png = await this.png(scene);
       const dir = await this.call<string>("canvas_send", { ...this.key(), scene, png, brief });
       const told = await this.opts.onSent(dir, png !== null).catch(() => false);
+      if (this.closed) return;
       this.status.textContent = told ? `Sent to agents: ${dir}/` : `Saved for agents in ${dir}/, but couldn't tell the Concierge.`;
       this.status.classList.toggle("error", !told);
     } catch (e) {
+      if (this.closed) return;
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");
     } finally {

@@ -542,6 +542,16 @@ describe("Send to agents", () => {
     expect(tell).not.toHaveBeenCalled();
   });
 
+  it("sends nothing from a blank canvas, and says to draw first", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toBe("Couldn't send it: there's nothing on it. Draw something first"));
+    expect(sends()).toHaveLength(0);
+    expect(tell).not.toHaveBeenCalled();
+  });
+
   it("isn't offered on a canvas not added yet", async () => {
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
