@@ -55,6 +55,11 @@ describe("live view", () => {
     runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
     await vi.waitFor(() => expect(el.querySelector(".live-error")!.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
+    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".live-error")!.textContent).toBe(""));
+    lv.closeLive();
+    lv.openLive({ ...p, kitchen: { host: "local", name: "" } } as never, "app");
+    expect(lv.liveOverlay()!.querySelector(".live-popout")).toBeNull();
     lv.closeLive();
   });
 

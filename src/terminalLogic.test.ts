@@ -128,8 +128,8 @@ describe("opening an agent's own terminal", () => {
     expect(attachCommand({ ...there, kitchen: { host: "me@imac.local", name: "site" } }, "sous")).toBe("ssh -t me@imac.local kitchen attach --kitchen site -- sous");
   });
 
-  it("leaves the kitchen out while Yoke is still finding it", () => {
-    expect(attachCommand({ ...here, kitchen: { host: "local", name: "" } }, "app")).toBe("kitchen attach -- app");
+  it("offers nothing while Yoke is still finding the kitchen: a bare attach could open another project's agent", () => {
+    expect(attachCommand({ ...here, kitchen: { host: "local", name: "" } }, "app")).toBeNull();
   });
 
   it("offers nothing when a name could carry shell syntax into the command", () => {
