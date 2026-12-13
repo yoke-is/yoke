@@ -94,6 +94,9 @@ pub struct Config {
     /// Off switch for automatic update checks (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_update: bool,
+    /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_projects: Vec<String>,
 }
 
 /// What Yoke did to a project on the person's behalf, kept so it can be undone.

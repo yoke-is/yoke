@@ -28,6 +28,7 @@ pub mod room;
 pub mod rooms;
 pub mod seal;
 pub mod setup;
+pub mod sparkle;
 pub mod store;
 pub mod team;
 pub mod terminal;
@@ -113,6 +114,10 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    // Sending a chat to Sparkle and its key are the host's choice.
+    "memory_read",
+    "set_sparkle",
+    "set_sparkle_key",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -451,6 +456,9 @@ async fn remove_project(
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
+        // Its chat stops going to Sparkle, and what was kept from it goes too.
+        let _ = b.set_sparkle(&id, false);
+        sparkle::forget(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -817,6 +825,14 @@ struct SettingsView {
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
+    sparkle: SparkleView,
+}
+
+/// Which projects send their chat to Sparkle, and whether a key is saved (never the key).
+#[derive(Serialize)]
+struct SparkleView {
+    projects: Vec<String>,
+    has_key: bool,
 }
 
 #[tauri::command]
@@ -831,6 +847,10 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             guidelines: b.store().guidelines_or_empty(),
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
+            sparkle: SparkleView {
+                projects: c.sparkle_projects,
+                has_key: sparkle::has_key(),
+            },
         })
     })
     .await
@@ -852,6 +872,66 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        let projects = b.set_sparkle(&id, on)?;
+        if !on {
+            sparkle::forget(b.store().dir(), &id);
+        }
+        Ok(projects)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_sparkle_key(key: String) -> R<()> {
+    let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    from_room(r)
+}
+
+/// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
+#[tauri::command]
+async fn memory_read(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        if !b.config().sparkle_projects.contains(&id) {
+            return Ok(sparkle::MemoryState::Off);
+        }
+        let key = match sparkle::key() {
+            Ok(Some(k)) => k,
+            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        };
+        let p = b.store().get_project(&id)?;
+        let events = t.load(&id)?;
+        let host = b.host_author().name;
+        Ok(
+            match sparkle::read(
+                &sparkle::Http::new(key),
+                b.store().dir(),
+                &id,
+                &p.name,
+                &events,
+                &host,
+                sparkle::WAIT,
+                &|| b.config().sparkle_projects.contains(&id),
+            ) {
+                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Err(message) => sparkle::MemoryState::Error { message },
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1418,6 +1498,9 @@ pub fn run() {
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            set_sparkle,
+            set_sparkle_key,
+            memory_read,
             grok_status,
             grok_save_key,
             grok_add,
