@@ -20,6 +20,8 @@ export function shortcut(id: string): Shortcut | undefined {
 interface Combo {
   meta: boolean;
   shift: boolean;
+  /** A letter, matched by the character it types; anything else, by the key's position. */
+  letter?: string;
   code: string;
 }
 
@@ -30,7 +32,7 @@ function parse(accel: string): Combo {
   const parts = accel.split("+");
   const key = parts.pop()!;
   const code = CODES[key] ?? (/^\d$/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`);
-  return { meta: parts.includes("Cmd"), shift: parts.includes("Shift"), code };
+  return { meta: parts.includes("Cmd"), shift: parts.includes("Shift"), code, letter: /^[A-Z]$/i.test(key) ? key.toLowerCase() : undefined };
 }
 
 /** How the key reads on a Mac: "⌘⇧C", "⌘,", "Esc". */
@@ -42,19 +44,21 @@ export function glyphs(accel: string): string {
 
 /** The same keys for assistive tech, in aria-keyshortcuts syntax. */
 export function ariaKeys(accel: string): string {
-  return accel.replace("Cmd", "Meta").replace(/\+([a-z])$/, (_, k: string) => `+${k.toUpperCase()}`);
+  return accel.replace("Cmd", "Meta");
 }
 
-type Key = Pick<KeyboardEvent, "code" | "metaKey" | "shiftKey" | "ctrlKey" | "altKey">;
+type Key = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "shiftKey" | "ctrlKey" | "altKey">;
 
-/** The shortcut a key press means, if any. Matched by physical key, so ⌘⇧. is found though the
- *  browser reports its key as ">". Control and Option never match: ⌃K and friends belong to text
- *  fields and the terminal. */
+/** The shortcut a key press means, if any. Letters match the character they type, as the native
+ *  menu does, so ⌘⇧C is the key labelled C on any layout; digits and punctuation match by position,
+ *  so ⌘⇧. is found though the browser reports its key as ">". Control and Option never match:
+ *  ⌃K and friends belong to text fields and the terminal. */
 export function shortcutFor(e: Key): Shortcut | undefined {
   if (e.ctrlKey || e.altKey) return undefined;
   return SHORTCUTS.find((s) => {
     const c = parse(s.accel);
-    return c.code === e.code && c.meta === e.metaKey && c.shift === e.shiftKey;
+    const same = c.letter ? e.key.toLowerCase() === c.letter : c.code === e.code;
+    return same && c.meta === e.metaKey && c.shift === e.shiftKey;
   });
 }
 
