@@ -203,6 +203,7 @@ impl Threads {
             reply_to: None,
             is_final: false,
             request_hash: Some(hash),
+            activity: None,
         };
         {
             let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -292,6 +293,7 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
                 reply_to: Some(id.into()),
                 is_final: reply.is_final,
                 request_hash: None,
+                activity: None,
             })
             .collect(),
     )
