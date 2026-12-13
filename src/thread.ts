@@ -392,6 +392,9 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   return false;
 }
 
+/** Sent the moment a drag opens the ask popover, so the answer starts at once. */
+export const OPENING_QUESTION = "Tell me about this.";
+
 // A message this short, or a bare approval or thanks, asks for no new work.
 const MIN_ASK_WORDS = 4;
 const OK_LEAD = ["yes", "yep", "yeah", "ok", "okay", "sure", "do", "go", "ship", "merge", "approve", "approved", "lgtm", "sounds", "perfect", "great", "thanks", "thank"];
@@ -405,14 +408,15 @@ function bareOk(text: string): boolean {
 
 /**
  * Whether an answered message to a Concierge looks like an ask that was never filed: no bead
- * cites it (`filed`) and none of its replies names a bead, known or new. Questions, short
- * messages and bare approvals don't count, nor do room conversation and replies still coming.
+ * cites it (`filed`) and none of its replies names a bead, known or new. Questions (drag to ask's
+ * opening one included), short messages and bare approvals don't count, nor do room conversation
+ * and replies still coming.
  */
 export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
   if (!t.answered || t.bot || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
-  if (words < MIN_ASK_WORDS || text.endsWith("?") || bareOk(text)) return false;
+  if (words < MIN_ASK_WORDS || text.endsWith("?") || text === OPENING_QUESTION || bareOk(text)) return false;
   const ids = [...known];
   return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
 }
