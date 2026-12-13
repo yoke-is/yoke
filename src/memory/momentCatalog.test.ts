@@ -38,3 +38,13 @@ it("fits Sparkle's rubric limits and provides contrasting examples", () => {
     expect(catalog.moments.find((m) => m.name === name)?.timing).toBe("act");
   }
 });
+
+it("uses self-contained rubrics and does not route active bug reports to a disabled kind", () => {
+  for (const m of catalog.moments) {
+    expect(m.fires_when).not.toMatch(/your existing|you had open|this is the one|the async-UI deferred-response one|redaction notice/i);
+    expect(m.examples.some((line) => m.negatives.includes(line))).toBe(false);
+  }
+  const bug = catalog.moments.find((m) => m.name === "bug_report")!;
+  expect(bug.examples).toContain("Search used to work before the update and now returns nothing.");
+  expect(bug.negatives.join(" ")).not.toContain("Search used to work");
+});
