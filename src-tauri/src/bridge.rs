@@ -719,7 +719,7 @@ impl KitchenBridge {
     pub fn send_background_review(&self, project: &Project, id: &str, text: &str) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         let author = Author {
-            id: preamble::AUTOMATIC_REVIEW_AUTHOR.into(),
+            role: Role::Automatic,
             name: "Yoke automatic review".into(),
             ..Author::default()
         };
@@ -727,7 +727,6 @@ impl KitchenBridge {
             .map(|_| ())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
         project: &Project,
