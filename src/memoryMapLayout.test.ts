@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mapGraph, plexLayout, thoughtTitle, visit, goBack, type MemoryNavigation } from "./memoryMapLogic";
+import { mapGraph, plexLayout, thoughtTitle, routeUpperLink, visit, goBack, type MemoryNavigation } from "./memoryMapLogic";
 import { savedItems } from "./memoryLogic";
 import type { Bead } from "./boardLogic";
 
@@ -102,4 +102,26 @@ it("lets closure override stale blocked labels and ranks active work ahead of ch
   expect(graph.nodes.get("bead:done")?.group).toBe("knowledge");
   const work = plexLayout(graph, { focus: "group:work", history: [], contextOnly: false });
   expect(work.nodes.filter((n) => n.role === "leaf").map((n) => n.node.id)).toEqual(["bead:blocked", "bead:active", "bead:ready", "bead:later"]);
+});
+
+
+it("routes upper links in measured gutters on both sides, including a narrow gap", () => {
+  const source = { left: 300, right: 380, top: 300, bottom: 324 };
+  const right = { left: 500, right: 580, top: 100, bottom: 124 };
+  const rightChild = { left: 480, right: 600, top: 140, bottom: 164 };
+  const toRight = routeUpperLink(source, right, [right, rightChild], { x: 0, y: 0 })!;
+  expect(toRight.path).toContain("M 380 312");
+  expect(toRight.path).toContain("L 448 124");
+  expect(toRight.tagX).toBeGreaterThan(source.right);
+  expect(toRight.tagX).toBeLessThan(rightChild.left);
+  const left = { left: 100, right: 180, top: 100, bottom: 124 };
+  const leftChild = { left: 80, right: 200, top: 140, bottom: 164 };
+  const toLeft = routeUpperLink(source, left, [left, leftChild], { x: 0, y: 0 })!;
+  expect(toLeft.path).toContain("M 300 312");
+  expect(toLeft.path).toContain("L 232 124");
+  expect(toLeft.tagX).toBeGreaterThan(leftChild.right);
+  expect(toLeft.tagX).toBeLessThan(source.left);
+  const wide = { ...source, right: 470 };
+  expect(routeUpperLink(wide, right, [right, rightChild], { x: 0, y: 0 })!.tagX).toBe(475);
+  expect(routeUpperLink(source, { ...right, top: 290, bottom: 314 }, [right], { x: 0, y: 0 })).toBeNull();
 });

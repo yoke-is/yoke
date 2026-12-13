@@ -198,3 +198,27 @@ export function plexLayout(graph: MemoryGraph, nav: MemoryNavigation): PlexLayou
   }
   return result;
 }
+
+interface LinkBox { left: number; right: number; top: number; bottom: number }
+/** An upper link stays in the gutter; short vertical spans retain their ordinary curve. */
+export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: { x: number; y: number }) {
+  const corner = 12, tagClearance = 22, alignedClearance = 32, alignmentTolerance = 2;
+  const ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
+  const bx = (b.left + b.right) / 2, by = (b.top + b.bottom) / 2;
+  if (ay - by <= corner * 2) return null;
+  const column = boxes.filter((box) => Math.abs((box.left + box.right) / 2 - bx) < alignmentTolerance);
+  if (!column.length) return null;
+  const aligned = Math.abs(ax - bx) < alignmentTolerance;
+  const laneBeforeColumn = bx >= ax - alignmentTolerance;
+  const columnEdge = laneBeforeColumn ? Math.min(...column.map((box) => box.left)) : Math.max(...column.map((box) => box.right));
+  const sourceEdge = bx > ax + alignmentTolerance ? a.right : a.left;
+  if (!aligned && (laneBeforeColumn ? sourceEdge >= columnEdge : sourceEdge <= columnEdge)) return null;
+  const clearance = aligned ? alignedClearance : Math.min(alignedClearance, Math.abs(sourceEdge - columnEdge) / 2);
+  const lane = (laneBeforeColumn ? columnEdge - clearance : columnEdge + clearance) - base.x;
+  const endX = (laneBeforeColumn ? b.left : b.right) - base.x;
+  const startY = ay - base.y, endY = by - base.y;
+  return {
+    path: `M ${sourceEdge - base.x} ${startY} Q ${lane} ${startY}, ${lane} ${startY - corner} L ${lane} ${endY + corner} Q ${lane} ${endY}, ${endX} ${endY}`,
+    tagX: lane, tagY: (startY + endY) / 2 - tagClearance,
+  };
+}
