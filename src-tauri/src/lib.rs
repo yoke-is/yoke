@@ -695,13 +695,13 @@ async fn kitchen_status(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let mut st = b.status(&project)?;
-        // As the stop found it: a project's kitchen not yet named is looked up, only while stopped.
-        if stop.is_stopped()
-            && stop.suspended(
-                &b.kitchen_of(&project)
-                    .unwrap_or_else(|_| project.kitchen.clone()),
-            )
-        {
+        // As saved once `status` has looked it up, so a kitchen not yet named is named here.
+        let kitchen = || {
+            b.store()
+                .get_project(&id)
+                .map_or_else(|_| project.kitchen.clone(), |p| p.kitchen)
+        };
+        if stop.is_stopped() && stop.suspended(&kitchen()) {
             stop::mark_stopped(&mut st);
         }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
