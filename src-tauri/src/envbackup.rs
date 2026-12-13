@@ -261,8 +261,10 @@ pub enum Outcome {
     /// An existing item got the file. 1Password keeps its earlier version.
     Updated,
     /// The file reached 1Password but its hash didn't, so the row reads changed or unknown.
+    /// `item` names a new item when its id came back, so the log can say which to remove.
     Unfinished {
         new_item: bool,
+        item: Option<String>,
     },
     Failed {
         message: String,
@@ -323,7 +325,10 @@ pub fn back_up(
         }
         return match op(stamp_argv(&b.item, t.vault, &hash, None)) {
             Ok(_) => Outcome::Updated,
-            Err(_) => Outcome::Unfinished { new_item: false },
+            Err(_) => Outcome::Unfinished {
+                new_item: false,
+                item: None,
+            },
         };
     }
     let title = format!("{}/{}", t.project, path);
@@ -336,11 +341,17 @@ pub fn back_up(
         .and_then(|v| v.get("uuid").and_then(|u| u.as_str()).map(str::to_string))
         .filter(|id| is_id(id))
     else {
-        return Outcome::Unfinished { new_item: true };
+        return Outcome::Unfinished {
+            new_item: true,
+            item: None,
+        };
     };
     match op(stamp_argv(&item, t.vault, &hash, Some((path, t.name)))).map(version) {
         Ok(Some(version)) => Outcome::Created { item, version },
-        _ => Outcome::Unfinished { new_item: true },
+        _ => Outcome::Unfinished {
+            new_item: true,
+            item: Some(item),
+        },
     }
 }
 
@@ -602,7 +613,13 @@ mod tests {
             &saved,
             ".env",
         );
-        assert_eq!(out, Outcome::Unfinished { new_item: false });
+        assert_eq!(
+            out,
+            Outcome::Unfinished {
+                new_item: false,
+                item: None
+            }
+        );
         // The item still holds the old hash, so the row says changed, never backed up.
         let got = rows(
             GitState::Repo,
@@ -620,7 +637,13 @@ mod tests {
             &[],
             ".env",
         );
-        assert_eq!(out, Outcome::Unfinished { new_item: true });
+        assert_eq!(
+            out,
+            Outcome::Unfinished {
+                new_item: true,
+                item: Some("NEW1".into())
+            }
+        );
     }
 
     #[test]
