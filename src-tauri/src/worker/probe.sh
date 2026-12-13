@@ -2,7 +2,7 @@
 printf 'os=%s\narch=%s\n' "$(uname -s)" "$(uname -m)"
 printf 'free_kb=%s\n' "$(df -Pk "$HOME" | awk 'END {print $4}')"
 for t in codex rustc node kitchen tmux claude; do
-  case "$t" in codex|rustc|node|claude) "$t" --version >/dev/null 2>&1 ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
+  case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; codex|rustc|claude) "$t" --version >/dev/null 2>&1 ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
   if [ "$?" -eq 0 ]; then printf '%s=1\n' "$t"; else printf '%s=0\n' "$t"; fi
 done
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"
