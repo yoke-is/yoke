@@ -943,9 +943,13 @@ mod tests {
         };
         assert_eq!(id(&env), "from_env");
         // Half an override is a mistake, not a reason to fall back to the built-in instance.
-        let half =
-            |k: &str| (k == "YOKE_CLERK_ISSUER").then(|| "https://dev.clerk.accounts.dev".into());
-        assert!(Config::from_sources(half, &file, built()).is_err());
+        for only in ["YOKE_CLERK_ISSUER", "YOKE_CLERK_CLIENT_ID"] {
+            let half = |k: &str| (k == only).then(|| "https://dev.clerk.accounts.dev".into());
+            assert!(matches!(
+                Config::from_sources(half, &file, built()),
+                Err(AuthError::NotConfigured(_))
+            ));
+        }
         std::fs::write(
             &file,
             r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,

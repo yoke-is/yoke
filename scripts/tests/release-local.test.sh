@@ -38,5 +38,7 @@ clerk() { env -u YOKE_CLERK_ISSUER -u YOKE_CLERK_CLIENT_ID PATH="$tmp/bin:$PATH"
 clerk GH_ANSWERS=; check "no Clerk settings anywhere warns that sign-in won't work" yes "$(said "can't sign in")"
 clerk GH_ANSWERS=1; check "Clerk settings from the repository variables" no "$(said "can't sign in")"
 clerk GH_ANSWERS= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "Clerk settings from the environment" no "$(said "can't sign in")"
+clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x; check "half the Clerk settings in the environment stops the release" yes "$(said 'set both')"
+clerk GH_ANSWERS=1 YOKE_CLERK_CLIENT_ID=y; check "the other half alone stops it too" yes "$(said 'set both')"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
