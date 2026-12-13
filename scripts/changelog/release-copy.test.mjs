@@ -18,12 +18,12 @@ describe('release copy',()=>{
    expect(result.entries).toEqual([]);
    expect(result.held).toEqual([{sha:commit.sha,why:'an operational upgrade notice'}]);
   }
-  for(const summary of ['Everyone in the room must update.','All participants need to upgrade to v2.','Upgrade all devices together.','Update the host and every guest together.','Everyone in the room\nmust update to keep working.','Everyone on v0.1.10 must update.','Everyone (e.g. guests) should update.']){
+  for(const summary of ['Everyone in the room must update.','All participants need to upgrade to v2.','Upgrade all devices together.','Update the host and every guest together.','Everyone in the room\nmust update to keep working.','Everyone on v0.1.10 must update.','Everyone (e.g. guests) should update.','- Everyone in the room\n  must update.','Everyone in the room\r\nmust update.']){
    expect(partition(JSON.stringify([{...entry,summary}]),[commit]).entries).toEqual([]);
   }
  });
  it('preserves unrelated sentences and bullets about everyone and automatic updates',()=>{
-  for(const notes of ['- Everyone sees live cursors.\n- The app should update automatically.','- Everyone sees live cursors.\r\n- The app should update automatically.','Everyone sees live cursors. The app should update automatically.'])expect(upgradeNotice(notes)).toBe(false);
+  for(const notes of ['- Everyone sees live cursors.\n- The app should update automatically.','- Everyone sees live cursors.\r\n- The app should update automatically.','Everyone sees live cursors. The app should update automatically.','1. Everyone sees live cursors.\n2. The app should update automatically.','Everyone sees live cursors. "The app should update automatically."','# Everyone sees live cursors\n# The app should update automatically','> Everyone sees live cursors\n> The app should update automatically'])expect(upgradeNotice(notes)).toBe(false);
  });
  it('preserves useful room compatibility facts and feature updates',()=>{
   for(const summary of ['Rooms reject incompatible clients.','Everyone sees live updates in a room.','The updater downloads releases in the background.']){
@@ -41,7 +41,7 @@ describe('release copy',()=>{
   try{
    const notes=join(root,'notes.md');writeFileSync(notes,nag);
    let message='';
-   try{execFileSync('bash',['scripts/release-local.sh','--notes',notes],{env:{...process.env},stdio:'pipe',timeout:10000})}
+   try{execFileSync('bash',['scripts/release-local.sh','--notes',notes],{cwd:new URL('../../',import.meta.url),env:{PATH:process.env.PATH},stdio:'pipe',timeout:10000})}
    catch(error){message=String(error.stderr)}
    expect(message).toContain('coordinated upgrade notice');
    expect(message).not.toContain('notarizing');
