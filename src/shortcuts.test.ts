@@ -69,6 +69,14 @@ it("runs a key and the menu item it also fires only once", () => {
   expect(app.select).toHaveBeenCalledWith("b");
 });
 
+it("steps through projects while ⌘] is held, but opens a panel once while ⌘N is", () => {
+  dispose = installShortcuts();
+  press("BracketRight", { metaKey: true, repeat: true });
+  press("KeyN", { metaKey: true, repeat: true });
+  expect(app.select).toHaveBeenCalledTimes(1);
+  expect(app.setMode).not.toHaveBeenCalled();
+});
+
 it("counts two quick presses of the same key as two", () => {
   dispose = installShortcuts();
   press("BracketRight", { metaKey: true });
@@ -116,7 +124,15 @@ it("does nothing where the control isn't offered, and leaves the key to others",
   expect(app.setView).not.toHaveBeenCalled();
 });
 
-it.each([{ code: "KeyK", ctrlKey: true }, { code: "KeyC", metaKey: true }, { code: "Comma", ctrlKey: true }, { code: "Period", metaKey: true }])("leaves %j to others", ({ code, ...mods }) => {
+it.each([
+  { code: "KeyK", ctrlKey: true },
+  { code: "KeyC", metaKey: true },
+  { code: "Comma", ctrlKey: true },
+  { code: "Comma", metaKey: true, shiftKey: true },
+  { code: "Comma", metaKey: true, altKey: true },
+  { code: "Comma", metaKey: true, isComposing: true },
+  { code: "Period", metaKey: true },
+])("leaves %j to others", ({ code, ...mods }) => {
   dispose = installShortcuts();
   expect(press(code, mods).defaultPrevented).toBe(false);
   expect(app.setMode).not.toHaveBeenCalled();
