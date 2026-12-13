@@ -1231,7 +1231,16 @@ async fn ai_status(b: State<'_, Bridge>) -> R<ai::Status> {
 
 #[tauri::command]
 async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
-    blocking(&b, move |b| Ok(b.set_ai_enabled(on)?)).await
+    blocking(&b, move |b| {
+        let enabled = b.set_ai_enabled(on)?;
+        applog::write(if enabled {
+            "AI Enabled turned on in Settings"
+        } else {
+            "AI Enabled turned off in Settings"
+        });
+        Ok(enabled)
+    })
+    .await
 }
 
 #[tauri::command]
