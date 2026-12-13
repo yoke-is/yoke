@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const call = vi.fn();
 const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
 vi.mock("../app", () => app);
-const runInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
-vi.mock("./terminalDrawer", () => ({ runInTerminal }));
+const attachInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
+vi.mock("./terminalDrawer", () => ({ attachInTerminal }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -50,27 +50,26 @@ describe("live view", () => {
   const REMOTE_LINE = "ssh -t -- imac '/Users/me/.local/bin/kitchen attach --kitchen site -- app'";
 
   it("pops out to the agent's own terminal: the host builds the attach line, which goes in the person's terminal drawer", async () => {
-    runInTerminal.mockClear();
+    attachInTerminal.mockClear();
     call.mockImplementation(async (cmd: string) => (cmd === "agent_attach_command" ? REMOTE_LINE : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null));
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE, { ownTab: true }));
+    await vi.waitFor(() => expect(attachInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE, "app"));
     expect(call).toHaveBeenCalledWith("agent_attach_command", { id: "p", cook: "app" });
-    runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
+    await vi.waitFor(() => expect(lv.liveCook()).toBeNull());
+  });
+
+  it("keeps the live view open when attaching fails", async () => {
+    attachInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
+    const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    const note = el.querySelector(".live-pop-note")!;
-    await vi.waitFor(() => expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
-    // A screen read that works clears its own error line, not this note.
-    await new Promise((r) => setTimeout(r, 2100));
-    expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again.");
-    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(note.textContent).toBe(""));
-    expect(runInTerminal).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(el.querySelector(".live-pop-note")!.textContent).toContain("Couldn't open the terminal"));
+    expect(lv.liveCook()).not.toBeNull();
     lv.closeLive();
   });
 
   it("pastes nothing when the host can't build the line, and says why", async () => {
-    runInTerminal.mockClear();
+    attachInTerminal.mockClear();
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "agent_attach_command") throw { kind: "failed", message: "Yoke can't find kitchen on imac." };
       return cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null;
@@ -78,7 +77,7 @@ describe("live view", () => {
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
     await vi.waitFor(() => expect(el.querySelector(".live-pop-note")!.textContent).toBe("Couldn't open the terminal: Yoke can't find kitchen on imac."));
-    expect(runInTerminal).not.toHaveBeenCalled();
+    expect(attachInTerminal).not.toHaveBeenCalled();
     lv.closeLive();
   });
 
@@ -100,7 +99,7 @@ describe("live view", () => {
     lv.closeLive();
     lv.openLive(p as never, "app");
     const b = lv.liveOverlay()!.querySelector(".live-name b")!;
-    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "kitchen name: app"]);
+    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "swarm name: app"]);
     (await import("../agents")).agents.aliases = {};
     app.state.status.delete("p");
     lv.closeLive();

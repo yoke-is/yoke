@@ -15,7 +15,7 @@ import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { withoutStatusLine } from "../previewLogic";
-import { runInTerminal } from "./terminalDrawer";
+import { attachInTerminal } from "./terminalDrawer";
 
 export const PEEK_MS = 2000;
 const BRIEF_MS = 15000;
@@ -161,7 +161,7 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project.id, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `kitchen name: ${live.cook}` }, shown));
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `swarm name: ${live.cook}` }, shown));
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
@@ -197,14 +197,18 @@ async function peek() {
 }
 
 /**
- * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
- * for it at the prompt, and the person presses Return. A guest has no drawer, so no button.
+ * Opens the agent's session in a named terminal tab and closes this overlay after handoff.
+ * A guest has no drawer, so no button.
  * The host's core builds the line at the click: kitchen by the path it resolved on the agent's
  * Mac (a shell run by ssh has no ~/.local/bin on its PATH), every word quoted.
  */
 function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
   if (state.role === "guest") return "";
-  return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
+  let opening = false;
+  return iconButton(SquareTerminal, `Open ${who}'s terminal`, () => {
+    if (opening) return;
+    opening = true;
+    const source = live;
     const p = state.projects.find((x) => x.id === opened.id) ?? opened;
     void (async () => {
       let command: string;
@@ -212,10 +216,13 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
         command = await call<string>("agent_attach_command", { id: p.id, cook });
       } catch (e) {
         note.textContent = `Couldn't open the terminal: ${(e as UiError).message}`;
+        opening = false;
         return;
       }
-      const r = await runInTerminal(p, command, { ownTab: true });
-      note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
+      const r = await attachInTerminal(p, command, who);
+      opening = false;
+      if (r.ok && live === source) { closeLive(); render(); }
+      else if (!r.ok) note.textContent = `Couldn't open the terminal: ${r.why}`;
     })();
   }, "live-close live-popout");
 }
