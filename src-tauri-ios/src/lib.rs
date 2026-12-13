@@ -96,7 +96,7 @@ fn unpair(
     let receipt = push.0.unpair(s.0.as_ref())?;
     // Local Unpair never waits for the network. A revoke that fails now stays queued.
     if receipt.is_some() {
-        retry_revokes(&session, &push.0, receipt);
+        retry_revokes(&session, &push.0);
     }
     w.0.forget_commands();
     w.0.wake();
@@ -104,17 +104,20 @@ fn unpair(
 }
 
 /// Off the calling thread, deletes the registrations Unpair or sign-out left queued
-/// for the signed-in account. Each request is bounded by the registry timeout.
-fn retry_revokes(session: &Session, push: &Arc<push::Push>, unqueued: Option<push::Receipt>) {
-    if unqueued.is_none() && !push.pending() {
+/// for the signed-in account. One run at a time; each request is bounded by the
+/// registry timeout.
+fn retry_revokes(session: &Session, push: &Arc<push::Push>) {
+    if !push.pending() || !push.claim() {
         return;
     }
     let session = session.clone();
     let push = Arc::clone(push);
     std::thread::spawn(move || {
-        if let Ok(jwt) = with(&session, Auth::access_token) {
-            let _ = push.retry(&jwt, unqueued);
-        }
+        push.drain(|| {
+            if let Ok(jwt) = with(&session, Auth::access_token) {
+                let _ = push.retry(&jwt);
+            }
+        })
     });
 }
 
@@ -198,7 +201,7 @@ fn link_wake(
     session: tauri::State<'_, Session>,
     push: tauri::State<'_, Notifications>,
 ) {
-    retry_revokes(&session, &push.0, None);
+    retry_revokes(&session, &push.0);
     w.0.wake();
 }
 
@@ -280,7 +283,7 @@ async fn sign_in(
     let r = sign_in_with(app, &session).await;
     // A cancelled or failed sign-in changed nothing: the connection stays as it is.
     if r.is_ok() {
-        retry_revokes(&session, &push.0, None);
+        retry_revokes(&session, &push.0);
         w.0.wake();
     }
     r
@@ -328,12 +331,12 @@ async fn sign_out(
     w: tauri::State<'_, Wire>,
     push: tauri::State<'_, Notifications>,
 ) -> Result<Account, String> {
-    let receipt = push.0.invalidate();
+    push.0.invalidate();
     let notifications = Arc::clone(&push.0);
     let r = off_thread(&session, move |auth| {
         // Whatever fails stays queued until this account signs in again.
         if let Ok(jwt) = auth.access_token() {
-            let _ = notifications.retry(&jwt, receipt);
+            let _ = notifications.retry(&jwt);
         }
         auth.sign_out()
     })
@@ -376,14 +379,17 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // Launch: removals left by an earlier run go out as soon as there's a token.
-            retry_revokes(&session, &revokes, None);
+            retry_revokes(&session, &revokes);
+            let accepted = std::sync::atomic::AtomicBool::new(false);
             std::thread::spawn(move || {
                 link::run(&wire, &|| target(pairing.0.as_ref()), &session, &|u| {
                     let _ = match u {
                         link::Update::View(v) => {
                             // The relay accepted this account again: the network is back.
-                            if push::authorized(Some(v.clone())) {
-                                retry_revokes(&session, &revokes, None);
+                            let now = push::authorized(Some(v.clone()));
+                            let was = accepted.swap(now, std::sync::atomic::Ordering::SeqCst);
+                            if now && !was {
+                                retry_revokes(&session, &revokes);
                             }
                             handle.emit("link", v)
                         }
