@@ -1,0 +1,26 @@
+.deploy-sidebar { grid-row: 1 / -1; background: var(--side); border-right: 1px solid var(--rule); padding: 20px 16px; }
+.deploy-sidebar h1 { margin: 0 0 40px; font: 700 22px var(--display); }
+.deploy-sidebar small { color: var(--faint); font-size: 10px; letter-spacing: 1px; }
+.deploy-sidebar p { color: var(--muted); font-size: 12px; margin-bottom: 32px; }
+.deploy-project { background: var(--side-sel); border-radius: 6px; padding: 10px; margin: 8px -6px; font-weight: 600; }
+.deploy-mock { padding: 32px; overflow: auto; min-width: 0; }
+.deploy-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.deploy-heading h2 { font: 650 24px var(--display); margin: 0 0 6px; }
+.deploy-mock p { color: var(--muted); margin: 5px 0; }
+.deploy-pill { display: inline-block; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 5px; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.deploy-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; border: 1px solid var(--rule); background: #faf8f1; padding: 16px 20px; border-radius: 8px; margin: 26px 0; }
+.deploy-release { padding: 8px 18px; background: var(--amber); border-radius: 6px; font-weight: 600; }
+.deploy-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); list-style: none; padding: 0; margin: 0 0 24px; border: 1px solid var(--rule); border-radius: 8px; }
+.deploy-stages li { padding: 12px 16px; color: var(--muted); }
+.deploy-stages strong { display: block; color: var(--ink); font-size: 22px; }
+.deploy-table-wrap { overflow: auto; }
+.deploy-mock table { border-collapse: collapse; width: 100%; min-width: 760px; text-align: left; }
+.deploy-mock th { font-size: 11px; font-weight: 500; color: var(--faint); padding: 8px 10px 12px; }
+.deploy-mock td { border-top: 1px solid var(--rule); padding: 16px 10px; vertical-align: top; }
+.deploy-mock td:first-child { width: 46%; }
+.deploy-mock td p { font-size: 11px; max-width: 420px; }
+.deploy-refs { display: flex; gap: 5px; flex-wrap: wrap; margin: 7px 0; }
+.deploy-stage { display: inline-block; padding: 3px 8px; background: var(--side); border-radius: 5px; font-size: 12px; white-space: nowrap; }
+.deploy-stage.needs-work { background: #fff0c7; }
+.deploy-footnote { font-size: 11px; padding: 20px 0; }
+@media (max-width: 900px) { .deploy-mock { padding: 20px; } .deploy-stages li { padding: 10px 6px; font-size: 11px; } }

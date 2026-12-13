@@ -1065,7 +1065,8 @@ function saveSignin(label: string) {
   return { state: "saved", account: acc };
 }
 
-await import("../src/main");
+if (params.has("deploy")) (await import("./deployMock")).mountDeployMock();
+else await import("../src/main");
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {
