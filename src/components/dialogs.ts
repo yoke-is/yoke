@@ -190,9 +190,9 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
-  for (const name of reserved) taken.add(name);
+  for (const pending of reserved) taken.add(pending);
   for (const project of state.projects) {
-    for (const reserved of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(reserved);
+    for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
   }
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
   const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
@@ -262,9 +262,11 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
         name.value = nextCookName(taken);
         say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
+        reserved.delete(n);
         out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
       }
     } catch (e) {
+      reserved.delete(n);
       say((e as UiError).message);
     } finally {
       busy = add.disabled = false;
