@@ -33,7 +33,11 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
   const where = isRemoteAgent(p) ? p.name : p.kitchen.host;
   if ("kind" in st) {
-    if (st.kind === "unreachable" && /permission denied|authentication failed|host key verification failed|remote host identification has changed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
+    if (st.kind === "unreachable") {
+      if (/host key verification failed|remote host identification has changed/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.` };
+      if (/load key .*permission denied|bad (?:owner|permissions)|unprotected private key file/i.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac." };
+      if (/permission denied\s*\((?:publickey|password|keyboard-interactive)|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
+    }
     if (isUnreachable(st)) {
       if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };
       if (/could not resolve|name or service|nodename/i.test(st.message)) return { label: "Address not found", action: `Check the saved address for ${where}.` };

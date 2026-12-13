@@ -33,19 +33,34 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
   expect(health.lastSeenRemote(p)).toBe(at);
 });
 
-it("distinguishes unavailable status and access errors without guessing a sleeping Mac or dead swarm", async () => {
+it.each([
+  ["Permission denied (publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  ['Load key "/Users/me/.ssh/key": Permission denied', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["Connection refused", "Connection unavailable", "Check Remote Login on {host}.", "unreachable"],
+  ["ssh: Could not resolve hostname imac", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["Name or service not known", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["nodename nor servname provided", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["No route to host", "Offline · Mac unreachable", "Check that {host} is awake and online.", "unreachable"],
+  ["kitchen: permission denied", "Swarm unavailable", "Check the swarm on {host}.", "failed"],
+  ["authentication token missing in kitchen status", "Swarm unavailable", "Check the swarm on {host}.", "parse"],
+  ["unexpected JSON", "Status unavailable", "Check Yoke on {host}.", "parse"],
+  ["status timed out", "Offline · Mac unreachable", "Check that {host} is awake and online.", "timeout"],
+])("classifies %s as %s with one concrete action", async (message, label, action, kind) => {
   const { remoteProblem } = await import("./remoteStatus");
-  expect(remoteProblem(p, { kind: "unreachable", message: "Permission denied (publickey)" })?.label).toBe("Connection needs attention");
-  expect(remoteProblem(p, { kind: "failed", message: "kitchen: permission denied" })?.label).toBe("Swarm unavailable");
-  expect(remoteProblem(p, { kind: "unreachable", message: "Connection refused" })?.action).toBe("Check Remote Login on Pool House iMac.");
-  for (const message of ["ssh: Could not resolve hostname imac", "Name or service not known", "nodename nor servname provided"]) {
-    expect(remoteProblem(p, { kind: "unreachable", message })?.action).toBe("Check the saved address for Pool House iMac.");
+  for (const remote_agent of [true, false]) {
+    const project = { ...p, remote_agent, name: remote_agent ? p.name : "Site" };
+    const host = remote_agent ? p.name : p.kitchen.host;
+    expect(remoteProblem(project, { kind, message })).toMatchObject({ label, action: action.replace("{host}", host) });
   }
-  expect(remoteProblem(p, { kind: "parse", message: "authentication token missing in kitchen status" })?.label).toBe("Swarm unavailable");
-  expect(remoteProblem(p, { kind: "parse", message: "unexpected JSON" })?.label).toBe("Status unavailable");
-  expect(remoteProblem(p, { kitchen_id: "k", agents: [] })?.label).toBe("No agents in swarm");
+});
+
+it("does not infer an outage from empty, exited or loading agent records", async () => {
+  const { remoteProblem } = await import("./remoteStatus");
+  expect(remoteProblem(p, { kitchen_id: "k", agents: [] })).toMatchObject({ label: "No agents in swarm", connected: true });
   expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
-  expect(remoteProblem({ ...p, remote_agent: false, name: "Site" }, { kind: "unreachable", message: "No route to host" })?.action).toBe("Check that imac is awake and online.");
   expect(remoteProblem(p, "loading")).toBeNull();
 });
 
