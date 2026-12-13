@@ -1946,14 +1946,24 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
         path.push(format!(".{ext}"));
     }
     let path = std::path::PathBuf::from(path);
-    // The save panel asked before replacing the name it showed, not this one.
-    if !has && path.symlink_metadata().is_ok() {
-        return Err(BridgeError::Invalid(format!(
-            "there's already a file named {}: pick another name",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        )));
-    }
-    std::fs::write(&path, bytes).map_err(|_| {
+    // The save panel asked before replacing the name it showed, not this one: never replace it.
+    let written = if has {
+        std::fs::write(&path, bytes)
+    } else {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(bytes))
+    };
+    written.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return BridgeError::Invalid(format!(
+                "there's already a file named {}: pick another name",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
         BridgeError::Invalid(format!(
             "couldn't save it in {}",
             path.parent().unwrap_or(&path).display()
