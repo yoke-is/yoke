@@ -8,7 +8,7 @@ it("renders five subway stations with a review pile-up and status-coded PR dots"
  expect(view.textContent).toContain('3 at review');
  expect(view.textContent).toContain('Knightwatch verdict');
  expect(view.querySelector('[data-pr="127"]')?.classList.contains('person')).toBe(true);
- expect(view.querySelector('.deploy-hover')?.textContent).toContain('task-srch-52');
+ expect(view.querySelector('.deploy-hover')?.textContent).toContain('task-52');
 });
 it("clicking a PR opens its panel and closing returns focus to that dot",()=>{
  const view=deployMock();document.body.append(view);
@@ -16,7 +16,7 @@ it("clicking a PR opens its panel and closing returns focus to that dot",()=>{
   view.querySelector<HTMLButtonElement>('[data-pr="124"]')!.click();
   const panel=view.querySelector('.deploy-panel')!;
   expect(panel.getAttribute('aria-label')).toBe('PR #124 details');
-  expect(panel.textContent).toContain('task-srch-45');
+  expect(panel.textContent).toContain('task-45');
   expect(panel.querySelector('[data-answer="app"]')?.textContent).toContain('Not yet');
   expect(panel.querySelector('[data-answer="site"]')?.textContent).toContain('Live');
   expect(document.activeElement).toBe(panel.querySelector('h3'));
@@ -47,5 +47,36 @@ it("keeps keyboard focus after release and sample advancement",()=>{
   expect(document.activeElement).toBe(view.querySelector('[data-pr="124"]'));
   const advance=view.querySelector<HTMLButtonElement>('.deploy-advance')!;advance.focus();advance.click();
   expect(document.activeElement).toBe(view.querySelector('.deploy-advance'));
+ }finally{view.remove();}
+});
+it("keeps the subway map before a Knightwatch detail table and uses numeric task ids",()=>{
+ const view=deployMock();
+ expect(view.textContent).not.toContain('task-srch-');
+ expect(view.textContent).toContain('task-45');
+ const map=view.querySelector('.deploy-workspace')!;
+ const table=view.querySelector('.deploy-table')!;
+ expect(table).not.toBeNull();
+ expect(map.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect([...table.querySelectorAll('th')].map(e=>e.textContent)).toContain('Knightwatch');
+ expect(view.textContent?.toLowerCase()).not.toContain('roborev');
+});
+it("counts every merged commit without confirmed live targets and preserves unknown after release",()=>{
+ const view=deployMock();
+ expect(view.querySelector('.deploy-banner strong')?.textContent).toBe('1 merged but not live');
+ view.querySelector<HTMLButtonElement>('.deploy-advance')!.click();
+ expect(view.querySelector('.deploy-banner strong')?.textContent).toBe('2 merged but not live');
+ view.querySelector<HTMLButtonElement>('.deploy-release')!.click();
+ expect(view.querySelector('.deploy-banner strong')?.textContent).toBe('1 merged but not live');
+ expect(view.querySelector<HTMLButtonElement>('.deploy-release')!.disabled).toBe(true);
+ expect(view.querySelector('[data-detail-row="126"]')?.textContent).toContain('Unknown');
+});
+
+it("table PR details use the same panel and restore focus to the table row control",()=>{
+ const view=deployMock();document.body.append(view);
+ try{
+  view.querySelector<HTMLButtonElement>('[data-detail-pr="124"]')!.click();
+  expect(view.querySelector('.deploy-panel')?.textContent).toContain('task-45');
+  view.querySelector<HTMLButtonElement>('.deploy-close')!.click();
+  expect(document.activeElement).toBe(view.querySelector('[data-detail-pr="124"]'));
  }finally{view.remove();}
 });

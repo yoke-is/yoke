@@ -65,3 +65,16 @@
 
 .deploy-pr.tip-below .deploy-hover { bottom:auto; top:calc(100% + 10px); }
 .deploy-pr.near-start .deploy-hover { left:0; transform:none; }
+.deploy-release:disabled { opacity:.55; cursor:default; }
+.deploy-table-section { margin-top:20px; border-top:1px solid var(--rule); padding-top:20px; }
+.deploy-table-section h3 { font:650 18px var(--display); margin:0 0 6px; }
+.deploy-table-section > p { font-size:12px; margin-bottom:16px; }
+.deploy-table-scroll { overflow:auto; }
+.deploy-table { border-collapse:collapse; width:100%; min-width:1050px; text-align:left; font-size:12px; }
+.deploy-table th { padding:10px 12px; color:var(--muted); font-size:11px; font-weight:500; }
+.deploy-table td { border-top:1px solid var(--rule); padding:14px 12px; vertical-align:top; }
+.deploy-table td:first-child { width:27%; }
+.deploy-table td:first-child > strong { display:block; margin-top:7px; font-weight:600; }
+.deploy-table td:last-child > span,.deploy-table small { display:block; font-size:11px; margin-top:4px; color:var(--muted); }
+.deploy-table-pr { cursor:pointer; }
+.deploy-table-pr:hover { background:var(--side); }
