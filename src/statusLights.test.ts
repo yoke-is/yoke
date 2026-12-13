@@ -136,7 +136,7 @@ describe("status lights", () => {
     app.state.projects = [yoke, site, other] as never;
     app.state.status.set("y", busy);
     app.state.status.set("o", busy);
-    expect(lightOf(yoke as never)?.why).toBe("1 agent is working in the yoke kitchen, which this project shares with DROdio");
+    expect(lightOf(yoke as never)?.why).toBe("1 agent is working in the yoke swarm, which this project shares with DROdio");
     // Same kitchen name on another Mac is another kitchen.
     expect(lightOf(other as never)?.why).toBe("1 agent is working");
   });

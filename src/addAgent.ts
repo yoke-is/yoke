@@ -250,7 +250,7 @@ export function signinText(s: Signin): string {
       return "Signed in. Name this account, for example its email, so you can tell it apart later.";
     case "saved":
       return s.account.provider === "codex"
-        ? `Saved ${s.account.label}. Kitchen runs every Codex agent on this Mac's Codex login for now, so agents can use ${s.account.label} once kitchen supports a second Codex account.`
+        ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
     case "failed":
       return s.message;
