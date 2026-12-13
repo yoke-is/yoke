@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod agent;
+mod agent_control;
+pub use agent_control::{AgentAction, AgentRequestState};
 
 /// An agent as named in the project's roster. Project ids disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,6 +131,8 @@ pub enum Event {
         activity: Option<AgentActivity>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         observed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resend_of: Option<String>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
@@ -186,6 +190,7 @@ pub enum Event {
 pub struct Polled {
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
+    pub agent_requests: Vec<AgentRequestState>,
 }
 
 /// Image bytes, including code examples, stay out of text-only exports and shell arguments.
@@ -485,10 +490,7 @@ impl Threads {
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.to_string())
         {
-            return Ok(Polled {
-                events: self.load(thread)?,
-                errors: Vec::new(),
-            });
+            return self.snapshot(thread, Vec::new());
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
@@ -517,10 +519,7 @@ impl Threads {
                 errors.push((id, e.to_string()));
             }
         }
-        Ok(Polled {
-            events: self.load(thread)?,
-            errors,
-        })
+        self.snapshot(thread, errors)
     }
 
     /// Post the project's outbox files into its thread (a thread is its project's; one that
@@ -553,10 +552,7 @@ impl Threads {
         let key = format!("outbox/{thread}");
         let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
         if !polling.insert(key.clone()) {
-            return Ok(Polled {
-                events: self.load(thread)?,
-                errors: Vec::new(),
-            });
+            return self.snapshot(thread, Vec::new());
         }
         drop(polling);
         struct Done<'a>(&'a Mutex<HashSet<String>>, String);
@@ -580,10 +576,7 @@ impl Threads {
                 );
             }
         }
-        Ok(Polled {
-            events: self.load(thread)?,
-            errors: Vec::new(),
-        })
+        self.snapshot(thread, Vec::new())
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.

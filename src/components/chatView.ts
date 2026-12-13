@@ -1,3 +1,4 @@
+import { agentRequestControls } from "./agentRequestControls";
 import { agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { messageReferences } from "./messageReference";
@@ -127,7 +128,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
-      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text)), context);
+      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text), agentRequestControls(p,e)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const cache = scroller(p.id).agents;
@@ -141,7 +142,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
     ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)));
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
-  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text));
+  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text), ...[agentRequestControls(p,e)].filter((n): n is HTMLElement => n !== null));
   row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);

@@ -85,6 +85,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_open_settings",
     "drawing_save",
     "chat_cancel",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
     "terminal_write",
@@ -917,6 +918,28 @@ async fn chat_cancel(
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
+/// Host lifecycle controls for an outgoing agent request; peers cannot invoke them.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn chat_agent_action(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+    action: chat::AgentAction,
+    confirm: bool,
+) -> R<Polled> {
+    let host = g.mode() == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(t.agent_action(b, &id, &message, action, host, confirm, &|| !s.is_stopped())?)
+    })
+    .await
+}
+
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -929,6 +952,7 @@ async fn chat_poll(
         return from_room(g.with(&id, |r| Polled {
             events: r.thread(),
             errors: Vec::new(),
+            agent_requests: Vec::new(),
         }));
     }
     let t = Arc::clone(t.inner());
@@ -948,6 +972,7 @@ async fn chat_outbox(
         return from_room(g.with(&id, |r| Polled {
             events: r.thread(),
             errors: Vec::new(),
+            agent_requests: Vec::new(),
         }));
     }
     let t = Arc::clone(t.inner());
@@ -2672,6 +2697,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_agent_action,
             beads_list,
             bead_show,
             bead_set_priority,

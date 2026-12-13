@@ -959,6 +959,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_outbox",
     "chat_record",
     "chat_cancel",
+    // Cancellation stays available; the resend path checks Stop before dispatch.
+    "chat_agent_action",
     "beads_list",
     "bead_show",
     "bead_set_priority",
