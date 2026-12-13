@@ -44,3 +44,20 @@ it("does not claim a requested found memory is missing while its read is pending
   try { expect(loading.textContent).not.toContain("Nothing is saved as mem:found"); }
   finally { await new Promise((resolve) => setTimeout(resolve, 0)); }
 });
+
+it("does not carry a pending request into a direct project switch", async () => {
+  focusMemory("future");
+  memoryView(project);
+  saved = [...saved, { key: "future", text: "Another project's save", priority: null, said: null }];
+  expect(active(await draw({ ...project, id: "other" }))).not.toBe("item:mem:future");
+});
+
+it("reveals a map Memory destination even when its author is filtered out of history", async () => {
+  focusMemory("saved");
+  let pane = await draw();
+  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "Agents")!.click();
+  pane = memoryView(project);
+  expect(pane.querySelector('.mem-edit')).toBeNull();
+  pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  expect(memoryView(project).querySelector('.mem-edit[data-id="mem:saved"]')).not.toBeNull();
+});

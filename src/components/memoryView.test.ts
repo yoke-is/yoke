@@ -541,3 +541,19 @@ describe("Memory map navigation", () => {
     } finally { saved = before; chat.threads.delete("p1"); }
   });
 });
+
+it("keeps the focused thought while the history author filter changes", async () => {
+  memory = { state: "ready", moments: [moment("filter-person", "memory", "A person's thought", "person:Pat", 1000, "Pat", "ask"), moment("filter-agent", "memory", "An unasked thought", "agent:Builder", 2000, null, "unasked")] };
+  const draw = () => { const pane = memoryView(p); document.body.replaceChildren(pane); return pane; };
+  let pane = await drawn();
+  pane.querySelector<HTMLButtonElement>('[data-id="filter-person"] .mem-history-select')!.click();
+  pane = draw();
+  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "Agents")!.click();
+  pane = draw();
+  expect(pane.querySelector('[aria-current="true"]')?.closest<HTMLElement>('[data-node]')?.dataset.node).toBe("item:filter-person");
+  expect(pane.querySelector('[data-id="filter-person"]')).toBeNull();
+  expect(pane.querySelector('[data-id="filter-agent"]')).not.toBeNull();
+  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "All")!.click();
+  pane = draw();
+  expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
+});

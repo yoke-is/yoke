@@ -7,7 +7,7 @@ import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -204,6 +204,7 @@ function destination(p: Project, node: Thought): HTMLElement {
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
+    filter = "all";
     if (node.item!.key) { edit(node.item!.key); focusKey = node.item!.key; }
     setView("memory");
     if (node.item!.key) revealFocus();
@@ -218,6 +219,7 @@ export function memoryView(p: Project): HTMLElement {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
       focusKey = null;
+      requestedKey = null;
       edit(null);
     }
     shown = p.id;
@@ -228,9 +230,11 @@ export function memoryView(p: Project): HTMLElement {
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
-  const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
-  const graph = mapGraph([...saved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, "all") : [];
+  const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
+  const saved = allSaved.filter((item) => passes(item.source, filter));
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  const historyItems = graph.items.filter((item) => passes(item.source, filter));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
   if (requestedKey) {
@@ -242,21 +246,21 @@ export function memoryView(p: Project): HTMLElement {
       requestedKey = null;
     } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
   }
-  if (!nav.focus || (!graph.nodes.has(nav.focus) && m !== "loading" && got.saved !== "loading")) {
+  if ((!nav.focus || !graph.nodes.has(nav.focus)) && m !== "loading" && got.saved !== "loading") {
     const first = graph.items.find((it) => it.origin === "saved" && (it.beads.length || it.message)) ?? graph.items[0];
     nav.focus = first ? `item:${first.id}` : null;
   }
   const view = neighborhood(graph, nav.focus);
-  const scoped = graph.items.filter((it) => view?.visible.has(`item:${it.id}`));
+  const scoped = historyItems.filter((it) => view?.visible.has(`item:${it.id}`));
   const scope = h("div", { class: "mem-history-scope", role: "group", "aria-label": "Timeline scope" });
-  for (const [label, value, count] of [["All history", false, graph.items.length], ["In this context", true, scoped.length]] as const) {
+  for (const [label, value, count] of [["All history", false, historyItems.length], ["In this context", true, scoped.length]] as const) {
     const control = button(`${label} (${count})`, () => { nav.contextOnly = value; render(); document.querySelector<HTMLButtonElement>(`.mem-history-scope [aria-pressed="true"]`)?.focus(); });
     control.setAttribute("aria-pressed", String(nav.contextOnly === value)); scope.append(control);
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(got, saved),
-    graph.items.length ? timeline(p, nav.contextOnly ? scoped : graph.items, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
+    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
   const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
   return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
@@ -356,7 +360,7 @@ function editor(p: Project, it: Item): HTMLElement {
 }
 
 function head(): HTMLElement {
-  const group = h("div", { class: "mem-filter", role: "group", "aria-label": "Said by" });
+  const group = h("div", { class: "mem-filter", role: "group", "aria-label": "History author" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
       filter = f.key;
@@ -370,7 +374,7 @@ function head(): HTMLElement {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, group, by);
+  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, by);
 }
 
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
