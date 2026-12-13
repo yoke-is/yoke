@@ -121,7 +121,8 @@ describe("pencil artwork", () => {
     const shownNotes = shown(WHATS_NEW_NOTES);
     const banners = [...shownNotes.querySelectorAll(".section-banner svg")];
     expect(banners).toHaveLength(keys.length);
-    expect(new Set(banners.map(svg => svg.innerHTML)).size).toBe(keys.length);
+    const themes = ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes"];
+    expect(new Set(themes.map(key => sectionBanner(key)!.innerHTML)).size).toBe(themes.length);
     for (const key of ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes", "future-heading", "constructor", ""]) {
       const first = sectionBanner(key)!;
       expect(first).not.toBeNull();

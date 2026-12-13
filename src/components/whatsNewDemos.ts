@@ -5,6 +5,7 @@
 // doesn't know shows no thumbnail.
 
 import "./whatsNewDemos.css";
+// Pencil renderer: roughjs (MIT; see LICENSES/MIT-roughjs.txt, including its bundled helpers).
 import rough from "roughjs";
 import { pillDot } from "../boardLogic";
 import { KINDS, type KindKey } from "../agentLogic";
@@ -233,6 +234,7 @@ function pencil(drawing: string, width: number, height: number): SVGSVGElement {
     if (shape.localName === "rect") svg.append(pen.rectangle(n("x"), n("y"), n("width"), n("height"), options));
     else if (shape.localName === "circle") svg.append(pen.circle(n("cx"), n("cy"), n("r") * 2, options));
     else if (shape.localName === "path") svg.append(pen.path(shape.getAttribute("d")!, options));
+    else throw new Error(`Unsupported pencil shape: ${shape.localName}`);
   }
   return svg;
 }
@@ -241,23 +243,23 @@ function pencil(drawing: string, width: number, height: number): SVGSVGElement {
 const SKETCHES: Record<string, { label: string; svg: string }> = {
   "agent-terminal": {
     label: "Sketch: the live view's terminal button opens the agent's terminal in a tab of the drawer",
-    svg: `<rect x="40" y="30" width="240" height="124" rx="6"/><path d="M40 52 H280"/><rect x="52" y="37" width="44" height="10" rx="3"/><rect x="102" y="37" width="44" height="10" rx="3"/><path d="M58 74 l8 6 -8 6 M74 86 H130"/><path d="M58 104 H200 M58 120 H160"/><path d="M58 136 H66"/>`,
+    svg: `<rect x="40" y="30" width="240" height="124"/><path d="M40 52 H280"/><rect x="52" y="37" width="44" height="10"/><rect x="102" y="37" width="44" height="10"/><path d="M58 74 l8 6 -8 6 M74 86 H130"/><path d="M58 104 H200 M58 120 H160"/><path d="M58 136 H66"/>`,
   },
   "task-canvases": {
     label: "Sketch: a task holds several canvases, shown as thumbnails above its comments",
-    svg: `<rect x="60" y="20" width="200" height="140" rx="6"/><path d="M76 38 H180"/><rect x="76" y="52" width="50" height="34" rx="4"/><rect x="134" y="52" width="50" height="34" rx="4"/><rect x="192" y="52" width="50" height="34" rx="4"/><path d="M84 76 q8 -14 16 -2 t16 -4 M142 78 l12 -14 12 14 M200 70 h34 M200 78 h22"/><path d="M76 104 H244 M76 120 H220 M76 136 H200"/>`,
+    svg: `<rect x="60" y="20" width="200" height="140"/><path d="M76 38 H180"/><rect x="76" y="52" width="50" height="34"/><rect x="134" y="52" width="50" height="34"/><rect x="192" y="52" width="50" height="34"/><path d="M84 76 q8 -14 16 -2 t16 -4 M142 78 l12 -14 12 14 M200 70 h34 M200 78 h22"/><path d="M76 104 H244 M76 120 H220 M76 136 H200"/>`,
   },
   memory: {
     label: "Sketch: Memory saves what the project learned, and says what to do when it's empty",
-    svg: `<rect x="70" y="30" width="150" height="96" rx="6"/><rect x="90" y="48" width="150" height="96" rx="6" fill="#fff"/><path d="M106 70 H220 M106 86 H200 M106 102 H210 M106 118 H170"/><circle cx="226" cy="122" r="18" fill="#fff"/><path d="M239 135 l16 16"/>`,
+    svg: `<rect x="70" y="30" width="150" height="96"/><rect x="90" y="48" width="150" height="96" fill="#fff"/><path d="M106 70 H220 M106 86 H200 M106 102 H210 M106 118 H170"/><circle cx="226" cy="122" r="18" fill="#fff"/><path d="M239 135 l16 16"/>`,
   },
   "env-backup": {
     label: "Sketch: a project's .env files back up to a 1Password vault, and restore with Undo",
-    svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104" rx="8"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
+    svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
   },
   "shared-canvas": {
     label: "Sketch: a room shares a task's canvas live, with each person's pointer and name",
-    svg: `<rect x="30" y="20" width="260" height="140" rx="6"/><path d="M60 120 C90 60 130 60 150 100 S210 140 240 70"/><path d="M110 50 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="124" y="62" width="30" height="14" rx="3"/><path d="M220 104 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="234" y="116" width="30" height="14" rx="3"/>`,
+    svg: `<rect x="30" y="20" width="260" height="140"/><path d="M60 120 C90 60 130 60 150 100 S210 140 240 70"/><path d="M110 50 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="124" y="62" width="30" height="14"/><path d="M220 104 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="234" y="116" width="30" height="14"/>`,
   },
 };
 
