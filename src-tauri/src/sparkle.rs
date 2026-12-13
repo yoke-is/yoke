@@ -109,6 +109,13 @@ pub struct Moment {
     /// Epoch milliseconds.
     pub at: u64,
     pub turn_ids: Vec<String>,
+    /// The human behind it: who said it, or whose message the agent was answering. None for
+    /// an agent speaking unasked (a finished-research note), or a read kept from before.
+    #[serde(default)]
+    pub human: Option<String>,
+    /// The Yoke message its first line belongs to, to show it in the chat.
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,16 +150,28 @@ struct Cache {
     moments: Vec<Moment>,
 }
 
+/// Where a turn came from in the chat: its time (epoch ms), its Yoke message, and the human
+/// behind it (the person who said it, or whose message an agent answered).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    pub at: u64,
+    pub message: String,
+    pub human: Option<String>,
+}
+
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
-/// turn's real time (epoch ms) by id. `host` names the Mac's own person.
-pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) {
+/// turn's origin by id. `host` names the Mac's own person.
+pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin>) {
     let host = if host.trim().is_empty() {
         "You"
     } else {
         host.trim()
     };
     let mut cooks: HashMap<&str, &str> = HashMap::new();
-    let mut said: Vec<(String, String, String, u64)> = Vec::new();
+    // Who sent each message, for the agents' answers to it.
+    let mut asked: HashMap<&str, String> = HashMap::new();
+    // (turn id, speaker key, text, time, message, human)
+    let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
     for e in events {
         match e {
             Event::Sent {
@@ -172,11 +191,14 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
                 } else {
                     author.name.as_str()
                 };
+                asked.insert(id, who.to_string());
                 said.push((
                     format!("sent-{id}"),
                     format!("person:{who}"),
                     text.clone(),
                     *at,
+                    id.clone(),
+                    Some(who.to_string()),
                 ));
             }
             Event::Reply {
@@ -193,6 +215,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
                     format!("agent:{who}"),
                     text.clone(),
                     *at,
+                    id.clone(),
+                    asked.get(id.as_str()).cloned(),
                 ));
             }
             Event::Posted { id, at, text, .. } => {
@@ -201,6 +225,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
                     "agent:Concierge".into(),
                     text.clone(),
                     *at,
+                    id.clone(),
+                    None,
                 ));
             }
             Event::Bot {
@@ -212,38 +238,41 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
                 text,
                 author,
             } => {
-                let (tid, key) = match role.as_str() {
-                    "me" => (
-                        format!("bot-{id}"),
-                        format!(
-                            "person:{}",
-                            if author.name.is_empty() {
-                                host
-                            } else {
-                                &author.name
-                            }
-                        ),
-                    ),
+                let (tid, key, human) = match role.as_str() {
+                    "me" => {
+                        let who = if author.name.is_empty() {
+                            host
+                        } else {
+                            &author.name
+                        };
+                        asked.insert(id, who.to_string());
+                        (
+                            format!("bot-{id}"),
+                            format!("person:{who}"),
+                            Some(who.to_string()),
+                        )
+                    }
                     "bot" => (
                         format!("bot-{id}-{at}"),
                         format!("agent:{}", if from.is_empty() { alias } else { from }),
+                        asked.get(id.as_str()).cloned(),
                     ),
                     _ => continue,
                 };
-                said.push((tid, key, text.clone(), *at));
+                said.push((tid, key, text.clone(), *at, id.clone(), human));
             }
             _ => {}
         }
     }
-    said.retain(|(_, _, t, _)| !t.trim().is_empty());
+    said.retain(|(_, _, t, ..)| !t.trim().is_empty());
     let skip = said.len().saturating_sub(MAX_TURNS);
-    let mut times = HashMap::new();
+    let mut origins = HashMap::new();
     let turns = said
         .into_iter()
         .skip(skip)
         .enumerate()
-        .map(|(i, (id, speaker, text, at))| {
-            times.insert(id.clone(), at);
+        .map(|(i, (id, speaker, text, at, message, human))| {
+            origins.insert(id.clone(), Origin { at, message, human });
             let start = i as f64 * SLOT;
             Turn {
                 name: speaker
@@ -260,22 +289,29 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, u64>) 
             }
         })
         .collect();
-    (turns, times)
+    (turns, origins)
 }
 
-/// Sparkle's moments at the chat times of their first turn; one whose turns Yoke can't find
-/// is placed at the latest turn rather than at 1970.
-pub fn place(raw: Vec<RawMoment>, times: &HashMap<String, u64>) -> Vec<Moment> {
-    let latest = times.values().max().copied().unwrap_or(0);
+/// The earliest of `turn_ids` Yoke knows: the line that set a moment off.
+fn first_origin<'a>(
+    turn_ids: &[String],
+    origins: &'a HashMap<String, Origin>,
+) -> Option<&'a Origin> {
+    turn_ids
+        .iter()
+        .filter_map(|t| origins.get(t))
+        .min_by_key(|o| o.at)
+}
+
+/// Sparkle's moments at the chat times of their first turn, credited to that turn's human
+/// and message; one whose turns Yoke can't find is placed at the latest turn rather than at
+/// 1970, with nobody credited.
+pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Moment> {
+    let latest = origins.values().map(|o| o.at).max().unwrap_or(0);
     raw.into_iter()
         .map(|m| {
-            let at = m
-                .turn_ids
-                .iter()
-                .filter_map(|t| times.get(t))
-                .min()
-                .copied()
-                .unwrap_or(latest);
+            let first = first_origin(&m.turn_ids, origins);
+            let at = first.map_or(latest, |o| o.at);
             let name = m.speaker.name.clone().unwrap_or_else(|| {
                 m.speaker
                     .key
@@ -294,6 +330,8 @@ pub fn place(raw: Vec<RawMoment>, times: &HashMap<String, u64>) -> Vec<Moment> {
                 },
                 at,
                 turn_ids: m.turn_ids,
+                human: first.and_then(|o| o.human.clone()),
+                message: first.map(|o| o.message.clone()),
             }
         })
         .collect()
@@ -325,7 +363,7 @@ pub fn read(
     still_on: StillOn,
 ) -> Result<Vec<Moment>, String> {
     let _one = Reading::take(project);
-    let (turns, times) = turns(events, host);
+    let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
     let cached = read_json::<Cache>(&path)
@@ -354,9 +392,25 @@ pub fn read(
     let conv = match cached {
         Some(Cache {
             pending: None,
-            moments,
+            mut moments,
             ..
-        }) => return Ok(moments),
+        }) => {
+            // A read kept from before moments carried their human is credited now, and kept so.
+            if moments.iter().any(|m| m.message.is_none()) {
+                for m in &mut moments {
+                    if let Some(o) = first_origin(&m.turn_ids, &origins) {
+                        m.human = o.human.clone();
+                        m.message = Some(o.message.clone());
+                    }
+                }
+                keep(&Cache {
+                    turn_ids: ids,
+                    pending: None,
+                    moments: moments.clone(),
+                })?;
+            }
+            return Ok(moments);
+        }
         Some(Cache {
             pending: Some(conv),
             ..
@@ -389,7 +443,7 @@ pub fn read(
             forget(dir, project);
         }
     })?;
-    let moments = place(raw, &times);
+    let moments = place(raw, &origins);
     keep(&Cache {
         turn_ids: ids,
         pending: None,
@@ -634,7 +688,37 @@ mod tests {
         assert!(t
             .iter()
             .all(|t| t.is_final && t.channel == "remote" && t.end > t.start));
-        assert_eq!(times["sent-m2"], 4_000);
+        assert_eq!(times["sent-m2"].at, 4_000);
+    }
+
+    #[test]
+    fn each_line_names_its_message_and_the_human_behind_it_even_when_an_agent_said_it() {
+        let events = vec![
+            sent(
+                "m1",
+                1_000,
+                "Ship it",
+                Author::guest("g1", "Lena Ortiz"),
+                Some("tests"),
+            ),
+            reply("m1", 2_000, "Shipping at 5%.", true),
+            Event::Posted {
+                id: "o1".into(),
+                at: 3_000,
+                file: "o1.md".into(),
+                text: "Research finished".into(),
+            },
+            sent("m2", 4_000, "Cap it", Author::default(), None),
+        ];
+        let (_, o) = turns(&events, "Marcus Webb");
+        let got = |id: &str| (o[id].message.as_str(), o[id].human.as_deref());
+        assert_eq!(got("sent-m1"), ("m1", Some("Lena Ortiz")));
+        // The agent's answer is credited to the person who asked for it.
+        assert_eq!(got("reply-m1-m1-2000.md"), ("m1", Some("Lena Ortiz")));
+        // An agent writing unasked has nobody behind it.
+        assert_eq!(got("posted-o1"), ("o1", None));
+        // A line with no name is the host's.
+        assert_eq!(got("sent-m2"), ("m2", Some("Marcus Webb")));
     }
 
     #[test]
@@ -714,6 +798,50 @@ mod tests {
         assert_eq!(*api.imports.borrow(), 2);
         forget(dir.path(), "p1");
         assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_moment_carries_its_human_and_message_and_a_read_kept_from_before_gets_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut api = fake();
+        api.turn = "reply-m1-m1-2000.md";
+        let events = vec![
+            sent(
+                "m1",
+                1_000,
+                "Ship it at 5%",
+                Author::guest("g1", "Lena Ortiz"),
+                Some("ranker"),
+            ),
+            reply("m1", 2_000, "Shipping at 5%.", true),
+        ];
+        let m = go(&api, dir.path(), &events).unwrap();
+        assert_eq!(
+            (m[0].human.as_deref(), m[0].message.as_deref(), m[0].at),
+            (Some("Lena Ortiz"), Some("m1"), 2_000)
+        );
+        // A cache written before moments carried them: credited on the next read, and kept.
+        let path = dir.path().join("memory/p1.json");
+        let mut old: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for m in old["moments"].as_array_mut().unwrap() {
+            m.as_object_mut().unwrap().remove("human");
+            m.as_object_mut().unwrap().remove("message");
+        }
+        std::fs::write(&path, old.to_string()).unwrap();
+        let m = go(&api, dir.path(), &events).unwrap();
+        assert_eq!(
+            (m[0].human.as_deref(), m[0].message.as_deref()),
+            (Some("Lena Ortiz"), Some("m1"))
+        );
+        assert_eq!(
+            *api.imports.borrow(),
+            1,
+            "served from memory/, not sent again"
+        );
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Lena Ortiz"));
     }
 
     #[test]
