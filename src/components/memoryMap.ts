@@ -1,7 +1,7 @@
 // A project plex of compact thoughts, with full records kept in the side detail.
 import { ArrowLeft, Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
 import { button, h } from "../dom";
-import { groupMembers, plexLayout, thoughtTitle, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
+import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { icon, MemoryIcon, type Icon } from "./icons";
 
 let resize: ResizeObserver | null = null;
@@ -113,15 +113,11 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       const y2 = (horizontal ? by : by > ay ? b.top : b.bottom) - base.y;
       const path = document.createElementNS(svg.namespaceURI, "path");
       let tagX = (x1 + x2) / 2, tagY = (y1 + y2) / 2;
-      if (by < ay && ((focus.kind === "project" && graph.nodes.get(edge.to)?.kind === "group") || (!horizontal && Math.abs(ax - bx) < 2))) {
-        // Route above-center links beside the column so they cannot peek through its title gaps.
-        const column = [...boxes.values()].filter((box) => Math.abs(box.x + box.width / 2 - bx) < 2);
-        const left = bx >= ax - 2;
-        const lane = (left ? Math.min(...column.map((box) => box.left)) - 32 : Math.max(...column.map((box) => box.right)) + 32) - base.x;
-        const endX = (left ? b.left : b.right) - base.x;
-        const startX = (bx > ax + 2 ? a.right : a.left) - base.x;
-        path.setAttribute("d", `M ${startX} ${ay - base.y} Q ${lane} ${ay - base.y}, ${lane} ${ay - base.y - 12} L ${lane} ${by - base.y + 12} Q ${lane} ${by - base.y}, ${endX} ${by - base.y}`);
-        tagX = lane; tagY -= 22;
+      const upper = (focus.kind === "project" && graph.nodes.get(edge.to)?.kind === "group") || (!horizontal && Math.abs(ax - bx) < 2)
+        ? routeUpperLink(a, b, [...boxes.values()], base) : null;
+      if (upper) {
+        path.setAttribute("d", upper.path);
+        tagX = upper.tagX; tagY = upper.tagY;
       } else path.setAttribute("d", horizontal ? `M ${x1} ${y1} C ${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}`);
       path.setAttribute("class", `mem-tone-${edge.tone ?? "knowledge"}`); svg.append(path);
       if (focus.kind !== "project" && tagged.has(edge.label)) continue;
