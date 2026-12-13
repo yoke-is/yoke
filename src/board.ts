@@ -103,6 +103,11 @@ function asUiError(e: unknown): UiError {
   return { kind: "failed", message: String(e) };
 }
 
+export interface DetailPresentation {
+  close(): void;
+  showLabel(label: string): void;
+}
+
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
@@ -185,7 +190,12 @@ class Board {
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
     private readonly startReason: () => string | null = () => null,
+    readonly presentation?: DetailPresentation,
   ) {
+    if (presentation) {
+      this.el.classList.add("task-panel", "panel");
+      this.el.setAttribute("aria-label", "Task details panel");
+    }
     this.el.dataset.scrollScope = `board:${project.id}`;
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
@@ -376,6 +386,7 @@ class Board {
     this.detail = null;
     this.draft = "";
     this.render();
+    this.presentation?.close();
     return true;
   }
 
@@ -659,19 +670,20 @@ class Board {
   }
 
   private body(): Node[] {
-    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
-    if (this.error) return [this.errorState(this.error)];
-    if (!this.beads) return [this.state("Loading tasks…")];
-    const model = buildBoard(this.beads, this.filter, this.labelFilter);
+    if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (this.error && !this.presentation) return [this.errorState(this.error)];
+    if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
+    const known = this.beads ?? [];
+    const model = buildBoard(known, this.filter, this.labelFilter);
     this.filter = model.filter;
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
-    const open = epicRankOrder(this.beads);
+    const open = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
-    if (this.labelFilter !== null) nodes.push(this.labelFilterBar(this.labelFilter));
-    const byId = new Map(this.beads.map((b) => [b.id, b]));
-    nodes.push(
+    if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    const byId = new Map(known.map((b) => [b.id, b]));
+    if (!this.presentation) nodes.push(
       h(
         "div",
         { class: "board-main" },
@@ -700,9 +712,10 @@ class Board {
         ),
       ),
     );
-    if (this.beads.length === 0) {
+    if (!this.presentation && known.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
+    if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
@@ -717,6 +730,11 @@ class Board {
       nodes.push(h("div", { class: "board-toast", role: "status" }, n.text, undo));
     }
     return nodes;
+  }
+
+  filterLabel(label: string) {
+    this.labelFilter = label;
+    this.render();
   }
 
   /** Says which label the lanes are narrowed to, with the button that shows every task again. */
@@ -1269,7 +1287,9 @@ class Board {
   private labelChip(label: string): HTMLElement {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
+      const show = this.presentation?.showLabel;
       if (!(await this.close())) return;
+      if (show) return show(label);
       this.labelFilter = label;
       this.render();
     });
@@ -1488,10 +1508,11 @@ export function boardView(
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
+  presentation?: DetailPresentation,
 ): HTMLElement {
-  if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
+  if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers, startReason);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation);
     current.start();
   } else current.chatChanged();
   return current.el;
@@ -1513,3 +1534,8 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
+
+/** Open the Board at a label selected in a task panel. */
+export function filterBoardLabel(label: string) {
+  current?.filterLabel(label);
+}
