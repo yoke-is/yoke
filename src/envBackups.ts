@@ -31,7 +31,10 @@ type Action =
   | { kind: "delete_replaced"; path: string };
 
 /** What the confirm under a project is asking. */
-type Asking = { kind: "undo_backup"; action: Extract<Action, { kind: "undo_backup" }> } | { kind: "restore_over"; path: string } | { kind: "delete_replaced"; path: string };
+type Asking =
+  | { kind: "undo_backup"; action: Extract<Action, { kind: "undo_backup" }> }
+  | { kind: "restore_over"; path: string }
+  | { kind: "delete_replaced"; action: Extract<Action, { kind: "delete_replaced" }> };
 
 interface Note {
   text: string;
@@ -163,7 +166,7 @@ export function envBackupsSection(call: Call): HTMLElement {
           ? btn("Undo", () => ask({ kind: "undo_backup", action: a }))
           : a.kind === "undo_restore"
             ? btn("Undo", () => void run(p, a))
-            : btn("Delete the replaced copy", () => ask({ kind: "delete_replaced", path: a.path }));
+            : btn("Delete the replaced copy", () => ask({ kind: "delete_replaced", action: a }));
       b.setAttribute("aria-label", a.kind === "undo_backup" ? `Undo the backup of ${a.path}` : a.kind === "undo_restore" ? `Undo the restore of ${a.path}` : `Delete ${a.path}.yoke-replaced`);
       b.disabled = !!s.busy;
       return b;
@@ -217,9 +220,10 @@ export function envBackupsSection(call: Call): HTMLElement {
             )
           : h(
               "div",
-              { class: "notice", role: "group", "aria-label": `Delete ${a.path}.yoke-replaced` },
-              h("p", {}, `Delete ${a.path}.yoke-replaced? It's the file an earlier restore replaced, and deleting it can't be undone.`),
-              btn(`Delete ${a.path}.yoke-replaced`, () => void run(p, { kind: "delete_replaced", path: a.path }), "danger"),
+              { class: "notice", role: "group", "aria-label": `Delete ${a.action.path}.yoke-replaced` },
+              h("p", {}, `Delete ${a.action.path}.yoke-replaced? It's the file an earlier restore replaced, and deleting it can't be undone.`),
+              // The note's own action, so the note's button is spent once this runs.
+              btn(`Delete ${a.action.path}.yoke-replaced`, () => void run(p, a.action), "danger"),
               " ",
               cancel,
             );

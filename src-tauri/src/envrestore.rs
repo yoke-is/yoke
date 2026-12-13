@@ -47,8 +47,8 @@ fn failed(m: impl Into<String>) -> Outcome {
     Outcome::Failed { message: m.into() }
 }
 
-/// Where `rel` goes under `root`: the folder on the way (made when `make` and it's missing) and
-/// the file must be the project's own, never a symlink. The file itself may not exist yet.
+/// Where `rel` goes under `root`: the folder on the way and the file must be the project's own,
+/// never a symlink. The file may not exist yet, nor its folder; `make` makes a missing folder.
 pub fn target_in(root: &Path, rel: &str, make: bool) -> io::Result<PathBuf> {
     let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_string());
     if !envfiles::is_env_path(rel) {
@@ -64,7 +64,11 @@ pub fn target_in(root: &Path, rel: &str, make: bool) -> io::Result<PathBuf> {
             }
             Ok(m) if !m.is_dir() => return Err(invalid("that folder is a file")),
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound && make => fs::create_dir(&at)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if make {
+                    fs::create_dir(&at)?;
+                }
+            }
             Err(e) => return Err(e),
         }
     }
@@ -227,13 +231,14 @@ fn restore_inner(
     if !envfiles::is_repo(&root, t.git, envfiles::git_redirected()).map_err(git_err)? {
         return Err("restoring needs the project to be a git repository".into());
     }
-    let target = target_in(&root, path, true).map_err(|e| e.to_string())?;
+    // The folder, if missing, is made only just before the file goes in, so a refusal leaves none.
+    let target = target_in(&root, path, false).map_err(|e| e.to_string())?;
     if is_tracked(&root, t.git, path).map_err(git_err)? {
         return Err("git tracks it, so it isn't restored over".into());
     }
     let scratch_parent = git_path(&root, t.git, "yoke-restore").map_err(git_err)?;
     let exclude = git_path(&root, t.git, "info/exclude").map_err(git_err)?;
-    let folder = target.parent().unwrap_or(&root);
+    let folder = target.parent().filter(|f| f.exists()).unwrap_or(&root);
     let same_disk = |a: &Path, b: &Path| -> io::Result<bool> {
         Ok(fs::metadata(a)?.dev() == fs::metadata(b)?.dev())
     };
@@ -280,7 +285,12 @@ fn restore_inner(
         }
     }
     add_lines(&exclude, &excluded).map_err(|_| "Yoke couldn't add the ignore rule")?;
-    let still_open = !is_ignored(&root, t.git, path).map_err(git_err)?;
+    // A .gitignore rule beats info/exclude: check both the file and the copy it may leave.
+    let mut still_open = !is_ignored(&root, t.git, path).map_err(git_err)?;
+    if exists {
+        still_open |=
+            !is_ignored(&root, t.git, &format!("{path}{REPLACED_SUFFIX}")).map_err(git_err)?;
+    }
     if still_open {
         let _ = remove_lines(&exclude, &excluded);
         return Err(
@@ -288,6 +298,12 @@ fn restore_inner(
         );
     }
 
+    if !folder.exists() || target.parent() != Some(folder) {
+        if let Err(e) = target_in(&root, path, true) {
+            let _ = remove_lines(&exclude, &excluded);
+            return Err(e.to_string());
+        }
+    }
     let old = replaced_of(&target);
     if exists {
         if fs::rename(&target, &old).is_err() {
@@ -341,7 +357,21 @@ pub fn undo(
     if !excluded.is_empty() {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let exclude = git_path(&root, git, "info/exclude").map_err(|_| "git didn't answer")?;
-        remove_lines(&exclude, excluded).map_err(|_| "Yoke couldn't take out the ignore rule")?;
+        // Only the lines a restore of this path could have added, whatever the caller sends.
+        let prefix = git_out(&root, git, &["rev-parse", "--show-prefix"])
+            .map_err(|_| "git didn't answer")?
+            .trim_end_matches('\n')
+            .to_string();
+        let ours = [
+            exclude_line(&prefix, path),
+            exclude_line(&prefix, &format!("{path}{REPLACED_SUFFIX}")),
+        ];
+        let lines: Vec<String> = excluded
+            .iter()
+            .filter(|l| ours.contains(l))
+            .cloned()
+            .collect();
+        remove_lines(&exclude, &lines).map_err(|_| "Yoke couldn't take out the ignore rule")?;
     }
     Ok(())
 }
@@ -620,6 +650,73 @@ mod tests {
         );
         assert_eq!(read(d.path(), ".env"), None);
         assert!(!exclude(d.path()).contains("/.env"));
+    }
+
+    #[test]
+    fn a_rule_that_unignores_the_kept_copy_stops_an_overwrite() {
+        let d = repo();
+        write(d.path(), ".gitignore", ".env\n!*.yoke-replaced\n");
+        write(d.path(), ".env", "MINE=1\n");
+        let fake = FakeOp::with("BACKUP=1\n");
+        let out = run(d.path(), &fake, &[backup(".env")], ".env", true);
+        assert!(
+            matches!(out, Outcome::Failed { ref message } if message.contains("un-ignores")),
+            "{out:?}"
+        );
+        assert_eq!(read(d.path(), ".env").as_deref(), Some("MINE=1\n"));
+        assert_eq!(read(d.path(), ".env.yoke-replaced"), None);
+        assert!(!exclude(d.path()).contains("yoke-replaced"));
+    }
+
+    #[test]
+    fn a_refused_restore_leaves_no_new_folder_and_two_backups_are_refused() {
+        let d = repo();
+        write(d.path(), ".gitignore", "!api/.env\n");
+        let fake = FakeOp::with("A=1\n");
+        let out = run(d.path(), &fake, &[backup("api/.env")], "api/.env", false);
+        assert!(matches!(out, Outcome::Failed { .. }), "{out:?}");
+        assert!(!d.path().join("api").exists());
+        let two = [backup(".env"), backup(".env")];
+        let fake = FakeOp::with("A=1\n");
+        assert!(
+            matches!(run(d.path(), &fake, &two, ".env", false), Outcome::Failed { ref message } if message.contains("two backups"))
+        );
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn undo_takes_out_only_lines_a_restore_of_that_path_could_add() {
+        let d = repo();
+        let fake = FakeOp::with("A=1\n");
+        let Outcome::Restored { sha256, .. } =
+            run(d.path(), &fake, &[backup(".env")], ".env", false)
+        else {
+            panic!()
+        };
+        let excl = d.path().join(".git/info/exclude");
+        let mine = format!("{}/keep-me\n", fs::read_to_string(&excl).unwrap());
+        fs::write(&excl, &mine).unwrap();
+        let claimed = ["/.env".to_string(), "/keep-me".to_string()];
+        undo(d.path(), git_bin(), ".env", &sha256, false, &claimed).unwrap();
+        let after = fs::read_to_string(&excl).unwrap();
+        assert!(after.contains("/keep-me"), "{after}");
+        assert!(!after.lines().any(|l| l == "/.env"), "{after}");
+    }
+
+    #[test]
+    fn undo_with_a_missing_kept_copy_changes_nothing() {
+        let d = repo();
+        write(d.path(), ".gitignore", ".env*\n");
+        write(d.path(), ".env", "MINE=1\n");
+        let fake = FakeOp::with("BACKUP=1\n");
+        let Outcome::Restored { sha256, .. } =
+            run(d.path(), &fake, &[backup(".env")], ".env", true)
+        else {
+            panic!()
+        };
+        fs::remove_file(d.path().join(".env.yoke-replaced")).unwrap();
+        assert!(undo(d.path(), git_bin(), ".env", &sha256, true, &[]).is_err());
+        assert_eq!(read(d.path(), ".env").as_deref(), Some("BACKUP=1\n"));
     }
 
     #[test]

@@ -170,6 +170,7 @@ describe("Settings > 1Password > projects' .env files", () => {
     await flush();
     expect(calls).toContainEqual(["env_delete_replaced", { id: "P1", path: "api/.env" }]);
     expect(el.textContent).toContain("Deleted api/.env.yoke-replaced.");
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Delete the replaced copy")).toBe(false);
   });
 
   it("says why a check failed and keeps Check offered", async () => {
