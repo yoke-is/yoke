@@ -3,6 +3,7 @@ pub mod account_signin;
 pub mod accounts;
 pub mod agents;
 pub mod applog;
+pub mod asks;
 pub mod attention;
 pub mod auth;
 pub mod beads;
@@ -103,6 +104,8 @@ const HOST_ONLY: &[&str] = &[
     "agent_brief",
     "agent_type",
     "agent_press",
+    "agent_prompts",
+    "agent_answer",
     "agent_retire",
     "agent_hire",
     "agent_instructions",
@@ -1497,6 +1500,34 @@ async fn agent_paste_image(
     .await
 }
 
+/// The numbered choice each named cook's screen is stopped at, if any.
+#[tauri::command]
+async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
+    blocking(&b, move |b| {
+        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+    })
+    .await
+}
+/// Press one option of a prompt `agent_prompts` found, if it is still the one on screen.
+#[tauri::command]
+async fn agent_answer(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    ask: String,
+    option: usize,
+) -> R<agents::Answered> {
+    blocking(&b, move |b| {
+        Ok(agents::answer_prompt(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &ask,
+            option,
+        )?)
+    })
+    .await
+}
 /// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
@@ -1696,6 +1727,8 @@ pub fn run() {
             agent_brief,
             agent_type,
             agent_press,
+            agent_prompts,
+            agent_answer,
             agent_retire,
             agent_hire,
             agent_instructions,
