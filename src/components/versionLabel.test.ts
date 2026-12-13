@@ -63,7 +63,7 @@ describe("what's new", () => {
     document.body.replaceChildren();
   });
 
-  it("opens afresh, at the top, after it was closed", async () => {
+  it("builds the dialog afresh after it was closed", async () => {
     backend.whats_new = () => ({ ...notes });
     const { whatsNewModal, versionLabel } = await launch();
     const first = whatsNewModal()!;
