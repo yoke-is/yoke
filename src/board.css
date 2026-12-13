@@ -79,6 +79,9 @@
 }
 .board-view .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--b-faint)); }
 
+/* An epic has its layered mark instead of the task status dot. */
+.board-view .chip[data-epic-pill]::before { content: none; }
+
 .board-view .board-state { margin: 48px auto; max-width: 480px; text-align: center; color: var(--b-muted); }
 .board-view .board-state strong { color: var(--ink); font-size: 15px; }
 .board-view .board-state p { margin: 6px 0 14px; word-break: break-word; }
@@ -271,6 +274,3 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
 }
 .board-view .board-filter button.clear:hover { border-color: #cfccc4; }
-
-/* An epic has its layered mark instead of the task status dot. */
-.board-view .chip[data-epic-pill]::before { content: none; }
