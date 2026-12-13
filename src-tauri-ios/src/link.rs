@@ -248,6 +248,8 @@ pub fn run(
     };
     let mut backoff = Duration::from_secs(1);
     let mut keychain_failed = false;
+    // The name the page last showed, for when the pairing can't be read to say it.
+    let mut last_mac = String::from("your Mac");
     // The token was just refreshed: a second refusal is about who, not the token.
     let mut fresh = false;
     // This run's place on the relay: (room, last seq seen).
@@ -270,7 +272,7 @@ pub fn run(
             Err(e) => {
                 eprintln!("yoke: reading the pairing: {e}");
                 show(View::Offline {
-                    mac: "your Mac".into(),
+                    mac: last_mac.clone(),
                 });
                 keychain_failed = true;
                 link.park(Some(backoff));
@@ -282,6 +284,7 @@ pub fn run(
             place = (t.room.clone(), 0);
         }
         let mac = t.name();
+        last_mac.clone_from(&mac);
         let token = match tokens.token(fresh) {
             Ok(tok) => tok,
             Err(AuthError::SignedOut | AuthError::NotConfigured) => {
@@ -303,6 +306,7 @@ pub fn run(
                 greeted = true;
                 show(View::Connected { mac: mac.clone() });
             }
+            // `session` ends the connection on this one before it gets here.
             Incoming::Restarted => {}
             Incoming::Frame(f) => emit(Update::Frame(f)),
         })
@@ -734,10 +738,14 @@ mod tests {
         );
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        let later: Vec<View> =
-            std::iter::from_fn(|| views.recv_timeout(Duration::from_secs(5)).ok())
-                .take_while(|v| *v != View::Connected { mac: mac() })
-                .collect();
+        let mut later = Vec::new();
+        while later.last() != Some(&View::Connected { mac: mac() }) {
+            later.push(
+                views
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("it reconnects"),
+            );
+        }
         assert!(!later.contains(&View::Unpaired));
         link.stop();
     }
