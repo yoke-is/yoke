@@ -123,7 +123,8 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, pill, more?.button),
+    h("span", { class: "acts" }, more?.button),
+    pill ? h("span", { class: "agent-task" }, pill) : null,
     more?.menu,
     owner,
     peek,

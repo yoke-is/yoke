@@ -1018,8 +1018,10 @@ class Board {
   private pill(b: Bead): HTMLElement {
     const pill = chiclet(b.priority, sizeOf(b)?.code);
     const name = priorityLabel(b.priority);
-    const title = name ?? "No priority";
-    const label = name ? `Priority ${name}` : "Priority: none";
+    const size = sizeOf(b);
+    const sizeWords = size ? ` · Size ${size.code}: ${size.meaning}` : "";
+    const title = `${name ?? "No priority"}${sizeWords}`;
+    const label = `${name ? `Priority ${name}` : "Priority: none"}${sizeWords}`;
     if (this.room) {
       pill.title = title;
       pill.setAttribute("aria-label", label);

@@ -135,7 +135,9 @@ describe("priority and size on a card", () => {
     await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
     const a = el.querySelector('[data-bead-id="a"] .chip .prio')!;
     expect(a.textContent).toBe("P1 · M");
-    expect(el.querySelector('[data-bead-id="b"] .size')).toBeNull();
+    expect(a.getAttribute("aria-label")).toContain("Size M: up to a week");
+    expect(a.getAttribute("title")).toContain("Size M: up to a week");
+    expect(el.querySelector('[data-bead-id="b"] .chip .prio')?.textContent).toBe("P1");
   });
 
   it("changes the priority from the pill's menu with bd, without opening the card", async () => {
