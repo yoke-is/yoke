@@ -67,6 +67,20 @@ const AUTO_KEY = "yoke-mock-auto-update";
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const updated = params.has("updated");
+// Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
+// work and personal); the vault chosen is kept in localStorage.
+const opMode = params.get("op") ?? "two";
+const OP_KEY = "yoke-mock-op";
+const opAccounts = [
+  { user_uuid: "MOCKPERSONAL0000000000000A", email: "you@example.com", url: "my.1password.com" },
+  { user_uuid: "MOCKWORK000000000000000000", email: "you@work.example", url: "work.1password.com" },
+].slice(0, opMode === "one" ? 1 : 2);
+const opVaults = [
+  { id: "mockprivate000000000000000", name: "Private" },
+  { id: "mockbackups000000000000000", name: "Yoke backups" },
+  { id: "mockshared0000000000000000", name: "Shared with the team" },
+];
+const opChoice = () => JSON.parse(localStorage.getItem(OP_KEY) ?? "null");
 const updateChecks: string[] = [];
 (window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
@@ -111,7 +125,9 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
+const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
+  ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
+]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
@@ -594,6 +610,28 @@ mockIPC(async (cmd, args) => {
       // Vite answers a missing file with its HTML page.
       return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
+    case "op_status": {
+      if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
+      const none = { choice: null, accounts: [], chosen_account_missing: false };
+      if (opMode === "missing") return { state: "cli_missing", ...none };
+      if (opMode === "off") return { state: "integration_off", ...none };
+      if (opMode === "odd") return { state: "no_answer", message: "1Password: [ERROR] something new", ...none };
+      const c = opChoice();
+      const account = opAccounts.find((x) => x.user_uuid === c?.account);
+      if (account) return { state: "ready", account, choice: c, accounts: opAccounts, chosen_account_missing: false };
+      const missing = !!c;
+      const rest = { choice: null, accounts: opAccounts, chosen_account_missing: missing };
+      return opAccounts.length === 1 ? { state: "ready", account: opAccounts[0], ...rest } : { state: "account_ambiguous", ...rest };
+    }
+    case "op_vaults":
+      await new Promise((r) => setTimeout(r, 200));
+      return opVaults;
+    case "op_choose": {
+      const before = opChoice();
+      if (a.choice) localStorage.setItem(OP_KEY, JSON.stringify(a.choice));
+      else localStorage.removeItem(OP_KEY);
+      return before;
+    }
     case "set_sparkle": {
       const v = sparkle();
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
@@ -624,7 +662,9 @@ mockIPC(async (cmd, args) => {
       if (!v.projects.includes(a.id)) return { state: "off" };
       if (!v.has_key) return { state: "no_key" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
-      return { state: "ready", moments: hooliMoments() };
+      // ?memory=undefined: the organization has no live "memory" moment, so none are found.
+      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
+      return { state: "ready", moments: hooliMoments(), missing: [] };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };

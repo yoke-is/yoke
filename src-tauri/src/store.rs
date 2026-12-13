@@ -97,6 +97,9 @@ pub struct Config {
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
+    /// The 1Password account and vault `.env` backups go to; none until the person picks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onepassword: Option<crate::onepassword::Choice>,
 }
 
 /// What Yoke did to a project on the person's behalf, kept so it can be undone.

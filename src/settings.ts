@@ -7,6 +7,7 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
 import { phoneSection } from "./phone";
+import { onePasswordSection } from "./onePassword";
 import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 
@@ -99,6 +100,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
   const phone = phoneSection(call);
+  const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
@@ -294,6 +296,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           ),
         ),
       ),
+      onePassword,
       h(
         "section",
         {},
