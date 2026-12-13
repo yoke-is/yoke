@@ -66,7 +66,7 @@ async function token(
     aud,
     typ = "at+jwt",
     key,
-  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string; typ?: string; key?: CryptoKey } = {},
+  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string | string[]; typ?: string; key?: CryptoKey } = {},
 ): Promise<string> {
   // Shaped like Clerk's: the OAuth app in client_id, and aud only when the client asked for a resource.
   const jwt = new SignJWT({ ...(client === null ? {} : { client_id: client }), ...(azp === undefined ? {} : { azp }) })
@@ -311,6 +311,9 @@ describe("Clerk tokens", () => {
       clientRightAzpOther: await token(user, { azp: "someone-else" }),
       clientOtherAzpRight: await token(user, { client: "someone-else", azp: env.CLERK_AUDIENCE }),
       aud: await token(user, { aud: "someone-else" }),
+      audIssuerOtherClient: await token(user, { client: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerOtherAzp: await token(user, { client: null, azp: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerLookalike: await token(user, { aud: `${env.CLERK_ISSUER}.evil.example` }),
       typ: await token(user, { typ: "JWT" }),
     };
     for (const [why, tok] of Object.entries(bad)) {
@@ -324,6 +327,27 @@ describe("Clerk tokens", () => {
       expect(await c.closed).toBe(4001);
     }
     expect((await call("/api/rooms", { token: await token(user), body: { org } })).status).toBe(201);
+  });
+
+  it("accepts an aud that is Clerk's own issuer, for our app only, and logs which aud matched", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const cases: [string | string[] | undefined, string | null][] = [
+      [env.CLERK_ISSUER, "the issuer"],
+      [`${env.CLERK_ISSUER}/`, "the issuer"],
+      [[env.CLERK_ISSUER, "https://other.example"], "the issuer"],
+      [env.CLERK_AUDIENCE, "this app"],
+      [undefined, null],
+    ];
+    for (const [aud, matched] of cases) {
+      info.mockClear();
+      const tok = await token(user, { client: null, azp: env.CLERK_AUDIENCE, aud });
+      expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
+      const logged = info.mock.calls.map((c) => c.join(" ")).join("\n");
+      if (matched) expect(logged).toContain(`aud matched ${matched}`);
+      else expect(logged).not.toContain("aud matched");
+    }
   });
 
   it("accepts our client named in client_id, in azp, or both, with or without an aud naming it", async () => {
