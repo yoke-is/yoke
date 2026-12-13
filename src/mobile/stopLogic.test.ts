@@ -47,12 +47,14 @@ describe("the phone's Stop", () => {
     expect(afterState(out, "c1", { state: "leaving" })).toBe(out);
   });
 
-  it("says stopped only once the Mac acks this stop", () => {
+  it("says the Mac got the stop, never that it stopped, once the Mac acks this stop", () => {
     expect(afterState(out, "other", acked("done"))).toBe(out);
     expect(afterState({ kind: "idle" }, "c1", acked("done"))).toEqual({ kind: "idle" });
-    expect(afterState(out, "c1", acked("done"))).toEqual({ kind: "stopped" });
-    expect(afterState(out, "c1", acked("already_handled"))).toEqual({ kind: "stopped" });
-    expect(stopView({ kind: "stopped" }, connected)!.line).toBe("imac stopped everything. Start it again on the Mac.");
+    expect(afterState(out, "c1", acked("done"))).toEqual({ kind: "received" });
+    expect(afterState(out, "c1", acked("already_handled"))).toEqual({ kind: "received" });
+    expect(stopView({ kind: "received" }, connected)!.line).toBe(
+      "imac got the stop and is stopping everything. Check on the Mac that it all stopped; only the Mac can start it again.",
+    );
   });
 
   it("goes back to Stop when the core no longer knows the command", () => {
@@ -70,9 +72,9 @@ describe("the phone's Stop", () => {
 
   it("drops an old outcome once the phone can't stop that Mac, but keeps one on its way", () => {
     const unpaired: Link = { kind: "unpaired" };
-    expect(afterLink({ kind: "stopped" }, unpaired)).toEqual({ kind: "idle" });
+    expect(afterLink({ kind: "received" }, unpaired)).toEqual({ kind: "idle" });
     expect(afterLink({ kind: "confirm" }, unpaired)).toEqual({ kind: "idle" });
-    expect(afterLink({ kind: "stopped" }, connected)).toEqual({ kind: "stopped" });
+    expect(afterLink({ kind: "received" }, connected)).toEqual({ kind: "received" });
     expect(afterLink(out, { kind: "signed_out", mac: "imac" })).toBe(out);
   });
 });
