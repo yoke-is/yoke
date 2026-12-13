@@ -32,7 +32,7 @@ export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   let body: Node;
-  if (problem) body = remoteProblemNote(p, problem);
+  if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
@@ -51,7 +51,7 @@ export function agentsPanel(p: Project): HTMLElement {
     }
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
-    body = ul;
+    body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), body, remoteGroup(p));
 }

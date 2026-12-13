@@ -1,6 +1,7 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -13,8 +14,6 @@ import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memory
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
-
-import { rememberRemote } from "../src/remoteStatus";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);

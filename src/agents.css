@@ -125,3 +125,7 @@
 .remote-problem-label .icon { width: 14px; height: 14px; flex: none; }
 .remote-problem time, .remote-problem > span:not(.remote-problem-label) { color: var(--muted); font-size: 11px; }
 .remote-problem .remote-action { margin: 0; color: var(--ink); }
+
+.agent.checking .name { font-weight: 500; }
+.agent.disconnected .now { color: var(--muted); font-style: normal; }
+.remote-problem.connected .remote-problem-label { color: var(--ink); }
