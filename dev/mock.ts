@@ -85,6 +85,16 @@ const opVaults = [
   { id: "mockshared0000000000000000", name: "Shared with the team" },
 ];
 const opChoice = () => JSON.parse(localStorage.getItem(OP_KEY) ?? "null");
+// Each local project has the same four .env files; backing one up is kept in localStorage.
+const ENV_KEY = "yoke-mock-env";
+const envBacked = (): Record<string, boolean> => JSON.parse(localStorage.getItem(ENV_KEY) ?? "{}");
+const setEnvBacked = (key: string, on: boolean) => localStorage.setItem(ENV_KEY, JSON.stringify({ ...envBacked(), [key]: on }));
+const envRows = (id: string) => [
+  { path: ".env", state: envBacked()[`${id}/.env`] ? "backed_up" : "never_backed_up", ignored: true, updated_at: null },
+  { path: ".env.local", state: envBacked()[`${id}/.env.local`] ? "backed_up" : "changed", ignored: true, updated_at: "2026-12-12T18:00:00Z" },
+  { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
+  { path: "web/.env", state: "tracked_by_git", ignored: false, updated_at: null },
+];
 const updateChecks: string[] = [];
 (window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
@@ -609,6 +619,19 @@ mockIPC(async (cmd, args) => {
     case "op_vaults":
       await new Promise((r) => setTimeout(r, 200));
       return opVaults;
+    case "env_list":
+      await new Promise((r) => setTimeout(r, 300));
+      return { git: "repo", rows: envRows(String(a.id)) };
+    case "env_backup":
+      await new Promise((r) => setTimeout(r, 400));
+      return (a.paths as unknown as string[]).map((path) => {
+        const first = path === ".env";
+        setEnvBacked(`${a.id}/${path}`, true);
+        return { path, outcome: first ? { kind: "created", item: "MOCKITEM0001", version: 2 } : { kind: "updated" } };
+      });
+    case "env_undo_backup":
+      setEnvBacked(`${a.id}/${a.path}`, false);
+      return null;
     case "op_choose": {
       const before = opChoice();
       if (a.choice) localStorage.setItem(OP_KEY, JSON.stringify(a.choice));
