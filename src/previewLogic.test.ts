@@ -23,6 +23,10 @@ describe("an agent's status line", () => {
     // Codex's, with its own bullet and footer.
     expect(statusLine(["• Ran npx vitest", "", "◦ Working (6s • esc to interrupt)", "", "› ", "  ⏎ send   ⌃J newline   82% context left"])).toBe("◦ Working (6s)");
     expect(statusLine(["✶ Hatching… (esc to interrupt)"])).toBe("✶ Hatching…");
+    // Hyphens and apostrophes in the word, and several words when they end in "…".
+    expect(statusLine(["✻ Razzle-dazzling… (3s)"])).toBe("✻ Razzle-dazzling… (3s)");
+    expect(statusLine(["✻ Beboppin'… (3s)"])).toBe("✻ Beboppin'… (3s)");
+    expect(statusLine(["✻ Compacting conversation… (1m 2s · esc to interrupt)"])).toBe("✻ Compacting conversation… (1m 2s)");
     // Claude Code's other key hints go too.
     expect(statusLine(["✻ Booping… (2m 1s · ↓ 3k tokens · esc to interrupt · ctrl+t to show todos)"])).toBe("✻ Booping… (2m 1s · ↓ 3k tokens)");
     expect(statusLine(["✻ Booping… (esc to interrupt · ctrl+b to run in background)"])).toBe("✻ Booping…");
@@ -42,6 +46,7 @@ describe("an agent's status line", () => {
     expect(statusLine(["* Bump the timeout to 30s (default 10s)"])).toBeNull();
     expect(statusLine(["• Waited for build (took 5m)"])).toBeNull();
     expect(statusLine(["· Retry (default 10s)"])).toBeNull();
+    expect(statusLine(["• Waited for the build (12s)"])).toBeNull();
     expect(statusLine(["✻ Booping… (12s · ↓ 1k tokens)", "* Bump the timeout to 30s (default 10s)"])).toBe("✻ Booping… (12s · ↓ 1k tokens)");
   });
 
