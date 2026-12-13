@@ -38,14 +38,17 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
   if (typeof token !== "string" || !token || !env.CLERK_ISSUER || !env.CLERK_AUDIENCE) return null;
   try {
     const k = await key(env);
-    // Clerk names the OAuth app in client_id; aud appears only when the client asks for a resource.
+    // The OAuth app is named in client_id (RFC 9068) or azp; each one present must be this app.
+    // aud appears only when the client asks for a resource.
     const { payload } = await jwtVerify(token, k as CryptoKey, {
       issuer: env.CLERK_ISSUER,
       typ: "at+jwt",
       algorithms: ["RS256"],
-      requiredClaims: ["sub", "exp", "client_id"],
+      requiredClaims: ["sub", "exp"],
     });
-    if (payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
+    if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
+    if (payload.client_id !== undefined && payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
+    if (payload.azp !== undefined && payload.azp !== env.CLERK_AUDIENCE) return refused(token, "azp isn't this app");
     if (payload.aud !== undefined && ![payload.aud].flat().includes(env.CLERK_AUDIENCE)) {
       return refused(token, "aud doesn't name this app");
     }
@@ -59,7 +62,7 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
 function reason(e: unknown): string {
   if (e instanceof errors.JWTExpired) return "expired";
   if (e instanceof errors.JWTClaimValidationFailed) {
-    return e.claim === "client_id" && e.reason === "missing" ? "no client_id" : `"${e.claim}" ${e.reason}`;
+    return `"${e.claim}" ${e.reason}`;
   }
   if (e instanceof errors.JWSSignatureVerificationFailed) return "bad signature";
   if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid) return "couldn't read Clerk's keys, not the token's fault";
