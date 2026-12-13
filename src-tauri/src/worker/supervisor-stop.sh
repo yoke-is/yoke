@@ -1,7 +1,8 @@
 set -eu
 umask 077
 [ ! -L "$root" ] && [ ! -L "$CLAUDE_CONFIG_DIR" ] && [ ! -L "$root/claude-current" ] || exit 22
-started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+# A fixed locale and zone make start times from different sessions comparable.
+started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 # An identity file holds "PID START"; a PID counts as the recorded process only
 # while its start time still matches, so a recycled PID is never signaled.
 identity() {
@@ -18,7 +19,12 @@ same() { [ "$(started "$1")" = "$2" ]; }
 # Ask a recorded process to finish (it ends its own auth group) and wait for it.
 retire_process() {
   identity "$1" || return 1
-  [ -n "$pid" ] && same "$pid" "$start" || return 0
+  [ -n "$pid" ] || return 0
+  if ! same "$pid" "$start"; then
+    # A live PID whose start time can't be read can't be told from the recorded one.
+    [ -n "$(started "$pid")" ] || ! kill -0 "$pid" 2>/dev/null || return 1
+    return 0
+  fi
   kill -TERM "$pid" 2>/dev/null || :
   n=0
   while same "$pid" "$start"; do
@@ -27,12 +33,18 @@ retire_process() {
     sleep 0.1
   done
 }
-# The auth group outlived its watchdog: end it while its leader still proves the
-# group is ours, then wait for it to empty. Signal 0 to a group of unreaped
-# zombies fails with EPERM on macOS, which also means nothing in it still runs.
+# The auth group outlived its watchdog: end it while it is provably ours, then
+# wait for it to empty. Its leader proves that while alive; once the leader is
+# gone, a group ID can't be reused while any member remains, so members still
+# in that group are the attempt's own. Signal 0 to a group of unreaped zombies
+# fails with EPERM on macOS, which also means nothing in it still runs.
 retire_group() {
   identity "$1" || return 1
-  [ -n "$pid" ] && same "$pid" "$start" || return 0
+  [ -n "$pid" ] || return 0
+  if ! same "$pid" "$start"; then
+    ! kill -0 "$pid" 2>/dev/null || return 0
+    kill -0 -"$pid" 2>/dev/null || return 0
+  fi
   kill -KILL -"$pid" 2>/dev/null || :
   n=0
   while kill -0 -"$pid" 2>/dev/null; do
