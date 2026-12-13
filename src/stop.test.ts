@@ -1,0 +1,66 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+const { loadStop, stop, stopAll, stopBar } = await import("./stop");
+const running = { stopped: false, running: ["Terminals"], saved: true };
+
+describe("the stop bar's errors", () => {
+  beforeEach(() => {
+    call.mockReset();
+    stop.state = running;
+    stop.error = stop.readError = "";
+  });
+
+  it("keeps a failed stop's message when the state is read again", async () => {
+    stop.error = "Couldn't stop: no reply";
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    expect(stopBar()!.textContent).toContain("Couldn't stop: no reply");
+  });
+
+  it("shows a failed stop and a failed read together", () => {
+    stop.error = "Couldn't stop: no reply";
+    stop.readError = "Couldn't read whether everything is stopped: no reply";
+    const shown = [...stopBar()!.querySelectorAll(".stop-error")].map((e) => e.textContent);
+    expect(shown).toEqual(["Couldn't stop: no reply", "Couldn't read whether everything is stopped: no reply"]);
+  });
+
+  it("shows both errors on the stopped bar too, and none when there are none", () => {
+    stop.state = { ...running, stopped: true, at: 1 };
+    expect(stopBar()!.querySelectorAll(".stop-error")).toHaveLength(0);
+    stop.error = "Couldn't resume: no reply";
+    stop.readError = "Couldn't read whether everything is stopped: no reply";
+    expect(stopBar()!.querySelectorAll(".stop-error")).toHaveLength(2);
+  });
+
+  it("drops a failed read once a read works", async () => {
+    call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
+    await loadStop();
+    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: no reply");
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    expect(stopBar()).toBeNull();
+  });
+
+  it("shows a stop that failed, and Dismiss clears it", async () => {
+    call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
+    await stopAll("button");
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Couldn't stop: no reply");
+    [...bar.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
+    expect(stop.error).toBe("");
+    expect(stopBar()).toBeNull();
+  });
+
+  it("clears an old error when the next stop works", async () => {
+    stop.error = "Couldn't stop: no reply";
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await stopAll("key");
+    expect(stop.error).toBe("");
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
+  });
+});
