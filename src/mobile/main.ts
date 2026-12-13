@@ -14,6 +14,7 @@ import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
+import { registerForLink } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, type CommandState, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
@@ -182,6 +183,7 @@ followLink({
   apply: (l) => {
     state.link = l;
     state.stop = afterLink(state.stop, l);
+    void registerForLink(l, () => invoke("register_push"));
     render();
     refreshStop();
   },

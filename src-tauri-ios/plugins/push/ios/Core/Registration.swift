@@ -1,0 +1,44 @@
+import Foundation
+
+/// Main-thread state for one permission request and its subsequent APNs callback.
+public final class Registration {
+    public enum Outcome: Equatable { case token(String), denied, failed }
+    private var generation = 0
+    private var completion: ((Outcome) -> Void)?
+    private var awaitingToken = false
+    public init() {}
+
+    @discardableResult public func begin(
+        permission: (@escaping (Bool) -> Void) -> Void,
+        register: @escaping () -> Void,
+        complete: @escaping (Outcome) -> Void
+    ) -> Int? {
+        guard completion == nil else { return nil }
+        generation += 1
+        let turn = generation
+        completion = complete
+        permission { [weak self] allowed in
+            guard let self = self, self.generation == turn, self.completion != nil else { return }
+            guard allowed else { self.finish(.denied); return }
+            self.awaitingToken = true
+            register()
+        }
+        return turn
+    }
+    public func received(_ data: Data) {
+        guard awaitingToken else { return }
+        // Match the relay's accepted token range, preserving every byte (including leading zeroes).
+        guard (32...100).contains(data.count) else { finish(.failed); return }
+        finish(.token(data.map { String(format: "%02x", $0) }.joined()))
+    }
+    public func failed() { if awaitingToken { finish(.failed) } }
+    public func expire(_ turn: Int) {
+        if generation == turn { finish(.failed) }
+    }
+    private func finish(_ outcome: Outcome) {
+        let done = completion
+        completion = nil
+        awaitingToken = false
+        done?(outcome)
+    }
+}
