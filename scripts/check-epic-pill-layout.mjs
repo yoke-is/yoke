@@ -1,0 +1,23 @@
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+const browser = await chromium.launch({headless: true, ...(process.env.CHROME ? {executablePath: process.env.CHROME} : {})});
+try {
+  const page = await browser.newPage({viewport:{width:1200,height:900}});
+  await page.goto(process.env.YOKE_MOCK_URL + '?epics=1&silent=1&update=none');
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await page.locator('.epic').first().click();
+  await page.locator('.drawer .epic-board .bead-pill').first().waitFor();
+  // Exercise every badge and a long identifier in the real detail-panel renderer.
+  await page.evaluate(async () => {
+    const { beadPill } = await import('/src/components/beadPill.ts');
+    const column = document.querySelector('.drawer .epic-board .status-col');
+    const pill = beadPill('yoke-long-identifier.123', () => {}, {priority:1,size:{code:'XL',meaning:'Extra large'},taskTitle:'Long identifier',mark:{epic:false,color:'#15140f',words:'Backlog'}});
+    column.append(pill);
+  });
+  await page.screenshot({path:process.argv[2]});
+  const metrics = await page.locator('.drawer .epic-board .bead-pill').evaluateAll(pills => pills.map(p => ({wrap:getComputedStyle(p).flexWrap,height:p.getBoundingClientRect().height, tops:[...p.children].map(c => c.getBoundingClientRect().top), column:p.parentElement.getBoundingClientRect().width, width:p.getBoundingClientRect().width,mask:getComputedStyle(p.parentElement).maskImage})));
+  console.log(JSON.stringify(metrics));
+  assert(metrics.every(p => p.wrap === 'nowrap'), 'Pills must never wrap');
+  assert(metrics.every(p => Math.max(...p.tops)-Math.min(...p.tops)<10), 'Badge elements must share one row');
+  assert(metrics.every(p => p.mask.includes('linear-gradient')), 'Columns must fade overflowing content');
+} finally { await browser.close(); }
