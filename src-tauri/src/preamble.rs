@@ -516,6 +516,31 @@ mod tests {
         assert!(matches!(s.code(), Some(0 | 1)), "{s:?}");
     }
 
+    /// The room check reads top's idle share as the 7th field of its "CPU usage" line and
+    /// sysctl's memory level as a bare number; a format change must fail here, not quietly
+    /// refuse all work.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_room_check_reads_this_mac_s_top_and_sysctl() {
+        let out = |cmd: &str| {
+            let o = std::process::Command::new("sh")
+                .args(["-c", cmd])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        let mem = out("sysctl -n kern.memorystatus_level");
+        assert!(mem.trim().parse::<u32>().is_ok_and(|m| m <= 100), "{mem:?}");
+        let top = out("top -l 1 -n 0");
+        let cpu = top
+            .lines()
+            .find(|l| l.starts_with("CPU usage"))
+            .expect("a CPU usage line");
+        let f: Vec<&str> = cpu.split_whitespace().collect();
+        assert_eq!(f.get(7), Some(&"idle"), "{cpu}");
+        assert!(f[6].trim_end_matches('%').parse::<f64>().is_ok(), "{cpu}");
+    }
+
     #[test]
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
