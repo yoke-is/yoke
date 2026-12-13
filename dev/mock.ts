@@ -180,6 +180,14 @@ if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")
   record(seed[0].id, { type: "posted", id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
 }
 
+// `?asks`: a Concierge posts a question marked as needing an answer, so its project's square is
+// amber until you write in its thread: DROdio's with `?shared` (Yoke's board is red), else Yoke's.
+const asker = params.has("shared") ? SHARED : seed[0].id;
+if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
+  const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
+  record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
+}
+
 // `?filed`: an ask a bead cites though its reply names none (a "Filed as" pill), then one nothing cites.
 if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
   const now = Date.now();

@@ -143,6 +143,13 @@ describe("statusLight", () => {
     expect(statusLight(null, null, { needsYou: 1 })).toEqual({ color: "amber", why: "1 item needs you" });
   });
 
+  it("is amber when an agent's question waits on the person, beside any needs-you items", () => {
+    expect(statusLight([a("busy")], null, { questions: 1, inProgress: 1 })).toEqual({ color: "amber", why: "1 question waits on your answer; 1 agent is working" });
+    expect(statusLight([a("idle")], null, { needsYou: 1, questions: 2 })?.why).toBe("1 item needs you; 2 questions wait on your answer; no agent is working");
+    expect(statusLight(null, null, { questions: 1 })).toEqual({ color: "amber", why: "1 question waits on your answer" });
+    expect(statusLight([a("busy")], null, { blockedTasks: 1, questions: 1 })?.color).toBe("red");
+  });
+
   it("is green or gray from the project's own tasks in progress once its beads are read, not its kitchen's agents", () => {
     const shared = { kitchen: "yoke", sharedWith: ["DROdio"] };
     expect(statusLight([a("busy")], null, { ...shared, inProgress: 0 })).toEqual({
