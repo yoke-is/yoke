@@ -19,6 +19,8 @@ export interface VoiceComposerOptions {
   prefs?: Prefs;
   /** Icon buttons drawn just left of Send (the chat's terminal). */
   tools?: HTMLElement[];
+  /** Shown inside the box above the words (what's attached to the message); the box grows to hold it. */
+  above?: HTMLElement;
   /** Where the hold-⌘ gesture is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -123,7 +125,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
-  box.append(field, row);
+  box.append(...(opts.above ? [opts.above] : []), field, row);
   root.append(listen, bannerEl, heldEl, box);
 
   let disabled = false;

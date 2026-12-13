@@ -11,7 +11,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/health and /join/*
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
 ```
 
 ## Identity (Clerk)
@@ -21,7 +21,8 @@ Every route but the join page takes a Clerk OAuth access token, as
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
 (at least one present, and each one present must match; `aud`, if the token has
-one, must include it) and the header `typ: at+jwt`,
+one, must include it or the issuer, which Clerk may fill in when the app names
+no resource) and the header `typ: at+jwt`,
 and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email) for 5 minutes. A room belongs to one org. Its **host** is the person who
@@ -40,6 +41,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | Route | Who | Result |
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
+| `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
 | `POST /api/rooms` `{org}` | any member of `org` (rate-limited per IP) | 201 `{room, org}`; the caller is the host |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |

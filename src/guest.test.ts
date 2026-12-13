@@ -64,6 +64,37 @@ describe("keepingFocus", () => {
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
   });
+
+  it("gives focus back to any moved element, a caretless field too, but not over focus taken on purpose", async () => {
+    const { keepingFocus } = await import("./dom");
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    document.body.replaceChildren(a, b);
+    try {
+      const send = document.createElement("button");
+      a.append(send);
+      send.focus();
+      keepingFocus(() => b.replaceChildren(send));
+      expect(document.activeElement).toBe(send);
+
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      a.append(box);
+      box.focus();
+      keepingFocus(() => b.replaceChildren(box));
+      expect(document.activeElement).toBe(box);
+
+      const other = document.createElement("textarea");
+      a.replaceChildren(other);
+      keepingFocus(() => {
+        b.replaceChildren(box);
+        other.focus();
+      });
+      expect(document.activeElement).toBe(other);
+    } finally {
+      document.body.replaceChildren();
+    }
+  });
 });
 
 describe("choosing to host", () => {
