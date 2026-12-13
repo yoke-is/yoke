@@ -33,11 +33,10 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const pem = publicKey.export({ type: "spki", format: "pem" });
 const key = await importPKCS8(privateKey.export({ type: "pkcs8", format: "pem" }), "RS256");
 const token = (user) =>
-  new SignJWT({ org_id: ORG })
+  new SignJWT({ org_id: ORG, client_id: AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(user)
     .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
     .setIssuedAt()
     .setExpirationTime("12h")
     .sign(key);
