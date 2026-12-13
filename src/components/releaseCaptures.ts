@@ -30,5 +30,5 @@ export function releaseCapture(version: string | undefined, section: string, li:
   if (version?.replace(/^v/, "") !== "0.1.11") return null;
   const heading = normalize(li.querySelector("strong")?.textContent ?? "");
   const feature = RELEASE_FEATURES.find(f => f.section === section && normalize(f.heading) === heading);
-  return feature ? h("div", { class: "demo-scene demo-capture", "data-feature": feature.id, "aria-label": feature.alt }, h("img", { src: feature.image, alt: feature.alt, width: "320", height: "180" })) : null;
+  return feature ? h("div", { class: "demo-scene demo-capture", "data-feature": feature.id }, h("img", { src: feature.image, alt: feature.alt, width: "320", height: "180" })) : null;
 }
