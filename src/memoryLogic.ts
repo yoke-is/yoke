@@ -23,7 +23,7 @@ export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean };
+  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean; notice?: string | null };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */

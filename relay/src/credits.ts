@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
+import type { SparkleEnv } from "./sparkle";
 import { verifyToken, type ClerkEnv } from "./clerk";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
@@ -25,8 +27,10 @@ export type DebitResult =
 /** One object per verified Clerk subject, shared across that person's devices and organizations.
  * Only trusted Worker code calls debit over RPC; there is no client-facing write endpoint. */
 export class CreditAccount extends DurableObject {
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+  private budgetEnv: Cloudflare.Env & SparkleEnv;
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env & SparkleEnv) {
     super(ctx, env);
+    this.budgetEnv = env;
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS entries (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       operation TEXT NOT NULL UNIQUE,
@@ -35,6 +39,159 @@ export class CreditAccount extends DurableObject {
       feature TEXT NOT NULL,
       created_at TEXT NOT NULL
     )`);
+  }
+
+  private async exclusive<T>(work: () => Promise<T>): Promise<T | { error: string }> {
+    // A rejected blockConcurrencyWhile resets the object and can log its exception. Return a
+    // fixed public failure inside the gate so a transient upstream error leaves recovery live.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      try { return await work(); }
+      catch { return { error: "memory_unavailable" }; }
+    });
+  }
+
+  /** The journal survives loss of an HTTP response and object eviction. A reservation reduces
+   * spendable credits before any upstream key or allowance can be opened. */
+  async authorizeMemory(user: string, operation: string) {
+    if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(operation)) return { error: "invalid_operation" };
+    return this.exclusive(async () => {
+      if (await this.ctx.storage.get("memory_purging")) return { error: "memory_busy" };
+      let lease = await this.ctx.storage.get<Lease>("memory_lease");
+      if (lease && lease.state !== "closed") {
+        if (lease.operation !== operation || lease.state !== "active" || lease.expires <= Date.now()) {
+          if (lease.expires <= Date.now()) await this.closeMemoryLease(lease);
+          return { error: "memory_busy" };
+        }
+        const key = await new SparkleBudget(this.budgetEnv, user).key(lease);
+        return { ...key, operation, seconds: lease.reserved / MEMORY_UNITS_PER_SECOND, expires_at: lease.expires };
+      }
+      // An operation cannot be reused after settlement, including after a newer lease.
+      if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", `memory:${operation}:reserve`).toArray().length) {
+        return { error: "operation_closed" };
+      }
+      const seconds = Math.min(2000, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
+      if (!seconds) return { error: "insufficient_credits" };
+      if (lease?.state === "closed") await this.reconcileMemory(lease);
+      // Validate configuration before taking a hold. No upstream request happens on zero credit.
+      const upstream = new SparkleBudget(this.budgetEnv, user);
+      lease = { operation, user, reserved: seconds * MEMORY_UNITS_PER_SECOND, baseline: null,
+        expires: Date.now() + MEMORY_LEASE_MS, state: "opening" };
+      const current = lease;
+      await this.ctx.storage.transaction(async (tx) => {
+        const balance = this.initialize().balance_units;
+        this.append(`memory:${operation}:reserve`, -current.reserved, balance - current.reserved, "memory_reserve");
+        await tx.put("memory_lease", current);
+        await tx.setAlarm(current.expires);
+      });
+      try {
+        const baseline = await upstream.cap(0);
+        // Old keys must be revoked before the funded allowance is opened.
+        await upstream.revoke();
+        lease.baseline = baseline;
+        const meter = await this.ctx.storage.get<{ organization: string }>("memory_meter");
+        if (meter && meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
+        if (!meter) await this.ctx.storage.put("memory_meter", { baseline, charged: 0, organization: upstream.organization });
+        await this.ctx.storage.put("memory_lease", lease);
+        await upstream.cap(baseline + seconds);
+        lease.state = "active";
+        await this.ctx.storage.put("memory_lease", lease);
+        const key = await upstream.key(lease);
+        return { ...key, operation, seconds, expires_at: lease.expires };
+      } catch {
+        // A timeout can mean the allowance opened. Keep the reservation until recovery closes
+        // the cap and revokes all keys; never turn an ambiguous result into free usage.
+        await this.ctx.storage.setAlarm(Date.now() + 30_000);
+        return { error: "memory_unavailable" };
+      }
+    });
+  }
+
+  private async closeMemoryLease(lease: Lease) {
+    if (lease.state === "closed") return;
+    lease.state = "closing";
+    await this.ctx.storage.put("memory_lease", lease);
+    const upstream = new SparkleBudget(this.budgetEnv, lease.user);
+    const used = await upstream.cap(0);
+    await upstream.revoke();
+    const meter = await this.ctx.storage.get<{ baseline: number; charged: number; organization: string }>("memory_meter");
+    if (meter && meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
+    const charged = meter ? Math.max(0, used - meter.baseline) * MEMORY_UNITS_PER_SECOND : 0;
+    const released = lease.reserved + (meter?.charged ?? 0) - charged;
+    if (released < 0 || !Number.isSafeInteger(released)) throw new Error("memory_usage_out_of_range");
+    await this.ctx.storage.transaction(async (tx) => {
+      const balance = this.initialize().balance_units;
+      this.append(`memory:${lease.operation}:settle`, released, balance + released, "memory_settle");
+      if (meter) await tx.put("memory_meter", { ...meter, charged });
+      lease.state = "closed";
+      await tx.put("memory_lease", lease);
+      await tx.setAlarm(Math.max(Date.now() + 30_000, lease.expires + 30_000));
+    });
+  }
+
+  /** An upstream transaction can refund its reservation after a timed-out upload. Compare
+   * retained cumulative counts again, so those refunds return credit even across leases. */
+  private async reconcileMemory(lease: Lease) {
+    const meter = await this.ctx.storage.get<{ baseline: number; charged: number; organization: string }>("memory_meter");
+    if (!meter) return;
+    const upstream = new SparkleBudget(this.budgetEnv, lease.user);
+    const used = await upstream.cap(0);
+    if (meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
+    const charged = Math.max(0, used - meter.baseline) * MEMORY_UNITS_PER_SECOND;
+    const correction = meter.charged - charged;
+    if (correction < 0) throw new Error("memory_usage_out_of_range");
+    if (!correction) return;
+    await this.ctx.storage.transaction(async (tx) => {
+      const balance = this.initialize().balance_units;
+      this.append(`memory:${lease.operation}:refund:${used}`, correction, balance + correction, "memory_refund");
+      await tx.put("memory_meter", { ...meter, charged });
+    });
+  }
+
+  async settleMemory(operation?: string) {
+    return this.exclusive(async () => {
+      const lease = await this.ctx.storage.get<Lease>("memory_lease");
+      if (!lease) return { ok: true, balance_units: this.initialize().balance_units };
+      if (operation !== undefined && lease.operation !== operation) return { error: "unknown_operation" };
+      await this.closeMemoryLease(lease);
+      return { ok: true, balance_units: this.initialize().balance_units };
+    });
+  }
+
+  async purgeMemory(user: string) {
+    return this.exclusive(async () => {
+      const lease = await this.ctx.storage.get<Lease>("memory_lease");
+      if (lease && lease.state !== "closed") await this.closeMemoryLease(lease);
+      await this.ctx.storage.put("memory_purging", user);
+      await this.ctx.storage.setAlarm(Date.now() + 30_000);
+      await this.finishPurge(user);
+      return { ok: true };
+    });
+  }
+
+  private async finishPurge(user: string) {
+    await new SparkleBudget(this.budgetEnv, user).purge();
+    // A fresh organization starts a new usage epoch. Keep the historical credit receipts;
+    // deleting transcripts/member must never turn historical consumption into a refund.
+    await this.ctx.storage.transaction(async (tx) => {
+      await tx.delete(["memory_meter", "memory_lease", "memory_purging"]);
+      await tx.deleteAlarm();
+    });
+  }
+
+  override async alarm() {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const purging = await this.ctx.storage.get<string>("memory_purging");
+      const lease = await this.ctx.storage.get<Lease>("memory_lease");
+      if (!lease && !purging) return;
+      try {
+        if (purging) { await this.finishPurge(purging); return; }
+        if (!lease) return;
+        if (lease.state === "closed") {
+          await this.reconcileMemory(lease);
+          await this.ctx.storage.deleteAlarm();
+        } else await this.closeMemoryLease(lease);
+      } catch { await this.ctx.storage.setAlarm(Date.now() + 30_000); }
+    });
   }
 
   private latest(): Entry | undefined {
