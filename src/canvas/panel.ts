@@ -69,7 +69,9 @@ export class CanvasPanel {
   private readonly send: HTMLButtonElement;
   /** The scene as drawn now, for Send to agents. */
   private scene: string | null = null;
-  private sending = false;
+  private sending: Promise<void> | null = null;
+  /** The last Send failed and the person hasn't seen the canvas close over it yet. */
+  private sendFailed = false;
   /** Shown when closing couldn't save: drops the unsaved edit. */
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
@@ -157,6 +159,13 @@ export class CanvasPanel {
       await this.queue.flush();
       // A picture still to be written would land after a reopened canvas's own.
       await this.pictures;
+      // A Send under way finishes first, so its outcome is seen.
+      await this.sending;
+      if (this.sendFailed && !this.forcing) {
+        this.sendFailed = false;
+        this.closing = null;
+        return false;
+      }
       if (this.draft && !this.draft.empty && !this.forcing) {
         this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
         this.status.classList.remove("error");
@@ -229,9 +238,18 @@ export class CanvasPanel {
   }
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
-  private async sendToAgents() {
-    if (this.sending || !this.opts.onSent) return;
-    this.sending = true;
+  private sendToAgents(): Promise<void> {
+    if (this.sending || !this.opts.onSent) return this.sending ?? Promise.resolve();
+    this.sending = this.sendNow().finally(() => {
+      this.sending = null;
+      this.send.disabled = false;
+    });
+    return this.sending;
+  }
+
+  private async sendNow() {
+    const onSent = this.opts.onSent!;
+    this.sendFailed = false;
     this.send.disabled = true;
     this.status.textContent = "Sending to agents…";
     this.status.classList.remove("error");
@@ -244,17 +262,14 @@ export class CanvasPanel {
       if (!brief) throw new Error("it couldn't be put into words for agents");
       const png = await this.png(scene);
       const dir = await this.call<string>("canvas_send", { ...this.key(), scene, png, brief });
-      const told = await this.opts.onSent(dir, png !== null).catch(() => false);
-      if (this.closed) return;
+      const told = await onSent(dir, png !== null).catch(() => false);
+      this.sendFailed = !told;
       this.status.textContent = told ? `Sent to agents: ${dir}/` : `Saved for agents in ${dir}/, but couldn't tell the Concierge.`;
       this.status.classList.toggle("error", !told);
     } catch (e) {
-      if (this.closed) return;
+      this.sendFailed = true;
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");
-    } finally {
-      this.sending = false;
-      this.send.disabled = false;
     }
   }
 

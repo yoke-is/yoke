@@ -77,6 +77,9 @@ h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
 [ "$h" = "$4" ] || exit 4
 mv -f "$t" "$2""#;
 
+/// Makes the snapshot folder `$1`, its parents first; exits 4 when it is already there.
+const RESERVE: &str = r#"mkdir -p "$(dirname "$1")" && { mkdir "$1" 2>/dev/null || { [ -d "$1" ] && exit 4; mkdir "$1"; }; }"#;
+
 /// The most a brief sent with a canvas may be.
 const MAX_BRIEF: usize = 1024 * 1024;
 
@@ -143,10 +146,16 @@ pub fn send(
     }
     let dir = format!("{DIR}/{bead}/sends/{}-{canvas}", send_stamp(now_ms));
     let marker = format!("{dir}/brief.md");
-    if exists(b, project, &marker)? {
-        return Err(BridgeError::Invalid(
-            "this canvas was sent a moment ago; send it again in a second".into(),
-        ));
+    // Made here, once: a second send in the same second finds it and writes nothing.
+    let out = sh(b, project, RESERVE, &[&dir])?;
+    match out.code {
+        Some(0) => {}
+        Some(4) => {
+            return Err(BridgeError::Invalid(
+                "this canvas was sent a moment ago; send it again in a second".into(),
+            ))
+        }
+        _ => return Err(failed("saving", &dir, &out.stderr)),
     }
     let file = format!("{dir}/canvas.excalidraw");
     put(b, project, "excalidraw", scene.as_bytes(), &file, None)?;
