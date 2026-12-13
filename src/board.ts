@@ -37,6 +37,7 @@ import {
   needsYou,
   pillDot,
   pillWords,
+  unblockPlan,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -910,6 +911,7 @@ class Board {
           b.labels.length ? h("dt", {}, "Labels") : null,
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
+        this.unblockSection(known, byId, data.comments),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
         // The host's snapshot carries no comments: say so rather than count none.
@@ -922,12 +924,53 @@ class Board {
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
     const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
-    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", close);
+    const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", close);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** The card's id with the same status dot as its card on the board. */
+  private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
+    if (!data || "kind" in data) return h("span", { class: "chip" }, id);
+    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
+    const known = byId.get(data.bead.id) ?? data.bead;
+    const column = columnOf(known, byId);
+    const needs = needsYou(known);
+    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, id);
+  }
+
+  /** A blocked card says why, and how to get it moving, above its description. */
+  private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
+    const plan = unblockPlan(b, byId, comments);
+    if (!plan) return null;
+    const actions: HTMLElement[] = [];
+    for (const id of plan.blockers) {
+      const open = h("button", { type: "button" }, `Open ${id}`);
+      open.addEventListener("click", () => void this.open(id));
+      actions.push(open);
+    }
+    if (plan.approve && !this.room) {
+      const approve = h("button", { type: "button", class: "approve", title: "Posts \"Approved. Go ahead.\" here; the Concierge is told too" }, "Approve");
+      approve.disabled = this.posting;
+      approve.addEventListener("click", async () => {
+        const draft = this.draft;
+        await this.comment(b, "Approved. Go ahead.");
+        this.draft = draft;
+        this.render();
+      });
+      actions.push(approve);
+    }
+    return h(
+      "section",
+      { class: "unblock", "aria-label": "Why it's blocked" },
+      h("h3", {}, "Blocked"),
+      h("p", { class: "why" }, plan.why),
+      h("p", { class: "how" }, h("b", {}, "To unblock: "), plan.how),
+      actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
+    );
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */

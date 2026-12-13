@@ -271,6 +271,14 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_an_unblock_comment_the_task_view_reads() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // boardLogic.ts unblockPlan reads a comment that starts with this.
+        assert!(t.contains(r#"comment on it with "Unblock: ""#));
+        assert!(t.contains(r#"say "approve" in"#));
+    }
+
+    #[test]
     fn asks_for_a_priority_and_size_on_each_bead() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("bd create -p N -l size:M"));
