@@ -236,7 +236,7 @@ const GUIDELINES: &str =
 
 /// Words from the agent runtime's own vocabulary in `text`, outside code blocks and
 /// inline code (where a real command such as `kitchen status` may appear). The same
-/// list as `src/kitchenWords.test.ts`, which checks the instruction files.
+/// words as `src/kitchenWords.test.ts`, which checks the instruction files.
 #[cfg(test)]
 pub(crate) fn kitchen_words(text: &str) -> Vec<String> {
     const BANNED: &[&str] = &[
@@ -1116,7 +1116,7 @@ mod tests {
     fn the_preamble_speaks_of_swarms_and_agents() {
         assert_eq!(
             kitchen_words(
-                "Hire a cook; the Sous clocked out. Run `kitchen status`.\nA Clockout, `odd"
+                "Hire a cook; the Sous clocked out. Run `kitchen status`.\nA `odd\nA Clockout"
             ),
             ["hire", "cook", "sous", "clocked out", "clockout"]
         );
