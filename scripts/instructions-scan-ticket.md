@@ -1,5 +1,6 @@
-Weekly instructions review. Run the checked-in `scripts/instructions-scan.py research`
-from the deployed Yoke checkout first. Its JSON result is the gate:
+Weekly instructions review. When a research JSON path is supplied, research has
+already completed: do not read the key or search again. Otherwise run the deployed
+`instructions-scan.py research` first. Its JSON result is the gate:
 
 - `missing-key`: stop without research, recommendations or notification. Do not use
   WebSearch or another provider. Settings should show the returned setup message.

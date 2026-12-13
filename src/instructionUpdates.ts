@@ -38,13 +38,14 @@ export function waitingLine(updates: InstructionUpdate[]): string {
   return `${n} recommended ${n === 1 ? "update" : "updates"} to your agents' instructions. Nothing changes until you accept one.`;
 }
 
-/** The list, hidden until a scan has posted something. `defaultChanged` runs after an accept or undo
+/** Weekly scan setup and reviewable recommendations. `defaultChanged` runs after an accept or undo
  *  that changed the instructions for new agents, so the editor above can show the new text. */
 export function instructionUpdatesSection(call: Call, defaultChanged: () => void): HTMLElement {
   const el = h("div", { class: "instruction-updates" });
-  el.hidden = true;
+  el.hidden = false;
   let updates: InstructionUpdate[] = [];
   let status = "";
+  let scanMessage = "Checking weekly scan setup…";
   let busy = false;
 
   const act = async (cmd: string, u: InstructionUpdate, done: string) => {
@@ -90,9 +91,10 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
   };
 
   function draw() {
-    el.hidden = updates.length === 0;
+    el.hidden = false;
     el.replaceChildren(
-      h("h3", {}, "Recommended updates"),
+      h("h3", {}, "Weekly instructions review"),
+      h("p", { class: "help", "data-scan-status": "" }, scanMessage),
       h("p", { class: "help" }, waitingLine(updates)),
       h("ol", {}, ...updates.map(row)),
       status ? h("p", { class: "notice", role: "status" }, status) : h("span"),
@@ -110,5 +112,13 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
       el.hidden = false;
     }
   })();
+  void call<{ state: string; message: string }>("instruction_scan_status").then((scan) => {
+    scanMessage = typeof scan?.message === "string" ? scan.message : "Could not check the weekly scan. Check your Yoke vault connection.";
+    draw();
+  }).catch(() => {
+    scanMessage = "Could not check the weekly scan. Check your Yoke vault connection.";
+    draw();
+  });
+  draw();
   return el;
 }
