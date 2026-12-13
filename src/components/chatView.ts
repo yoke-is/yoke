@@ -130,7 +130,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text)))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text))), undefined, p.id),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -253,6 +253,7 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       ),
     runAction(p),
+    p.id,
   );
 }
 

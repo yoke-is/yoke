@@ -1,0 +1,5 @@
+.msg .chip.pr-pill, .pr-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; box-sizing: border-box; vertical-align: baseline; font: inherit; cursor: pointer; }
+.pr-pill .pr-label { overflow-wrap: anywhere; }
+.pr-pill .pr-state { flex: none; font-size: 11px; color: var(--muted); }
+.pr-pill .icon { flex: none; }
+.pr-pill:disabled { cursor: default; }
