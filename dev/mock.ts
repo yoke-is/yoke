@@ -1052,6 +1052,16 @@ mockIPC(async (cmd, args) => {
       const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
+    case "deploy_inspect":
+      if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
+      return {
+        repository: params.get("shipping") === "unknown" ? null : "hooli/search",
+        methods: params.get("shipping") === "unknown" ? [] : [
+          { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
+          { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
+        ],
+        instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+      };
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
