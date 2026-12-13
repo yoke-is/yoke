@@ -41,7 +41,8 @@ const SCENES: Record<string, () => HTMLElement> = {
   memory: () => {
     const el = scene("memory", "Graphite drawing: exploring connected project memories");
     el.classList.add("demo-sketch");
-    el.append(sectionArtwork("memory")!);
+    const artwork = sectionArtwork("memory");
+    if (artwork) el.append(artwork);
     return el;
   },
   "agent-row": () =>
