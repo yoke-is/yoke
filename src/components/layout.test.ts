@@ -205,7 +205,9 @@ describe("toolbar", () => {
     const [chat, board, memory] = toggle.querySelectorAll("button");
     expect([chat.title, await drawn(chat, "MessageSquare"), chat.textContent, chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "Chat", "true"]);
     expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, "Board"]);
-    expect([memory.title, await drawn(memory, "Brain"), memory.textContent]).toEqual(["Memory", true, "Memory"]);
+    expect([memory.title, memory.textContent]).toEqual(["Memory", "Memory"]);
+    expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+    expect(memory.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
     board.click();
     expect(app.setView).toHaveBeenCalledWith("board");
   });
