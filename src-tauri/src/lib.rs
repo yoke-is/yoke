@@ -65,6 +65,7 @@ const HOST_ONLY: &[&str] = &[
     // The host's window keeps the room's canvases and their files.
     "room_canvas_take",
     "room_canvas_send",
+    "room_canvas_cursor",
     // Attaching reads the host's files and screen.
     "chat_attach",
     "screenshot_access",
@@ -183,6 +184,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_dismiss",
     "guest_canvas_take",
     "guest_canvas_send",
+    "guest_canvas_cursor",
     "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
@@ -491,6 +493,12 @@ fn guest_canvas_take(g: GuestState<'_>) -> guest::CanvasTake {
 #[tauri::command]
 fn guest_canvas_send(g: GuestState<'_>, parts: Vec<canvas_room::Part>) -> R<()> {
     from_room(g.send_canvas(&parts))
+}
+
+/// Send this window's cursor to the host, which passes it on to the room.
+#[tauri::command]
+fn guest_canvas_cursor(g: GuestState<'_>, cursor: canvas_room::Cursor) -> R<()> {
+    from_room(g.send_cursor(&cursor))
 }
 
 /// Forget a message the host refused, or one that failed.
@@ -1654,9 +1662,9 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
     on_rooms(r, move |r| Ok(r.view(&id))).await
 }
 
-/// Canvas parts from the room's guests since the last call.
+/// Canvas parts and the newest cursors from the room's guests since the last call.
 #[tauri::command]
-async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<Vec<canvas_room::Incoming>> {
+async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
     on_rooms(r, move |r| {
         r.with(&id, |h, _, _| (Ok(h.take_canvas()), Vec::new()))
     })
@@ -1672,6 +1680,18 @@ async fn room_canvas_send(r: RoomsState<'_>, id: String, parts: Vec<canvas_room:
                 Ok(frames) => (Ok(()), frames),
                 Err(e) => (Err(e), Vec::new()),
             }
+        })
+    })
+    .await
+}
+
+/// Send the host's cursor to every guest.
+#[tauri::command]
+async fn room_canvas_cursor(r: RoomsState<'_>, id: String, cursor: canvas_room::Cursor) -> R<()> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, _| match h.cursor_frame(&cursor) {
+            Ok(f) => (Ok(()), vec![f]),
+            Err(e) => (Err(e), Vec::new()),
         })
     })
     .await
@@ -2281,6 +2301,7 @@ pub fn run() {
             room_view,
             room_canvas_take,
             room_canvas_send,
+            room_canvas_cursor,
             room_create,
             room_invite,
             room_act,
@@ -2295,6 +2316,7 @@ pub fn run() {
             guest_dismiss,
             guest_canvas_take,
             guest_canvas_send,
+            guest_canvas_cursor,
             take_join_link,
             terminal::terminal_open,
             terminal::terminal_write,
