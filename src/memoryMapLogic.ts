@@ -8,6 +8,7 @@ export interface Thought {
   id: string;
   kind: Item["category"] | "task" | "epic" | "chat" | "project" | "group" | "person";
   group?: string;
+  status?: string;
   label: string;
   title: string;
   credit: string;
@@ -34,7 +35,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   const byId = new Map(beads.map((b) => [b.id, b]));
   for (const b of beads) {
     const id = `bead:${b.id}`;
-    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", bead: b.id });
+    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", status: b.labels?.includes("blocked") ? "blocked" : b.status, bead: b.id });
     if (b.parent && byId.has(b.parent)) edges.push({ from: `bead:${b.parent}`, to: id, kind: "context" });
   }
   for (const item of items) {
@@ -58,7 +59,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   }
   for (const node of [...nodes.values()]) {
     const item = node.item;
-    const group = node.bead ? (byId.get(node.bead)?.status !== "closed" ? "work" : null)
+    const group = node.bead ? (byId.get(node.bead)?.status === "closed" ? "knowledge" : "work")
       : item?.category === "decision" ? "decisions"
       : item?.category === "action" ? "work"
       : item ? memoryGroup(item) : null;
@@ -132,23 +133,24 @@ export function thoughtTitle(node: Thought): string {
 export const MEMORY_GROUPS = [
   { key: "rules", title: "Rules", description: "Rules and constraints, grouped by their recorded wording.", tag: "guides", x: 17, y: 14 },
   { key: "decisions", title: "Decisions", description: "Decisions found in the project chat.", tag: "decides", x: 81, y: 14 },
-  { key: "preferences", title: "Preferences", description: "Preferences, grouped by their recorded wording.", tag: "prefers", x: 17, y: 65 },
-  { key: "people", title: "People", description: "People named in memory attribution.", tag: "defined by", x: 49, y: 70 },
-  { key: "work", title: "Work in flight", description: "Open tasks and actions recorded in chat; chat actions may already be complete.", tag: "working on", x: 81, y: 59 },
-  { key: "knowledge", title: "Memories", description: "Saved knowledge and facts found in chat.", tag: "remembers", x: 49, y: 10 },
+  { key: "preferences", title: "Preferences", description: "Preferences, grouped by their recorded wording.", tag: "prefers", x: 17, y: 61 },
+  { key: "people", title: "People", description: "People named in memory attribution.", tag: "defined by", x: 49, y: 66 },
+  { key: "work", title: "Work in flight", description: "Open work, including blocked or deferred tasks, and recorded chat actions. A chat action may already be complete.", tag: "working on", x: 81, y: 59 },
+  { key: "knowledge", title: "Memories", description: "Saved knowledge, facts found in chat, and completed tasks.", tag: "remembers", x: 49, y: 8 },
 ] as const;
 
 /** Wording is a browsing hint, never a replacement for the original type or text. */
 function memoryGroup(item: Item): string {
   const key = (item.key ?? "").replace(/[-_]/g, " ");
-  if (/\b(prefer(?:ence|ences)?|style|tone|content|design)\b/i.test(`${key} ${item.text}`)) return "preferences";
-  if (/\b(rule|never|always|cap|protect|test before)\b/i.test(key)
+  if (/^prefer(?:ence|ences)?\b/i.test(key) || /^(?:(?:I|we)\s+)?prefer\b/i.test(item.text.trim())) return "preferences";
+  if (/\b(rule|never|always|protect|test before)\b/i.test(key)
     || /^(must|never|always|don't|do not|protect|test before)\b/i.test(item.text.trim())) return "rules";
   return "knowledge";
 }
 
 export function groupMembers(graph: MemoryGraph, id: string): Thought[] {
-  return graph.edges.filter((e) => e.from === id && e.kind === "group").map((e) => graph.nodes.get(e.to)!).filter(Boolean);
+  return graph.edges.filter((e) => e.from === id && e.kind === "group").map((e) => graph.nodes.get(e.to)!).filter(Boolean)
+    .sort((a, b) => (b.item?.at ?? 0) - (a.item?.at ?? 0) || a.title.localeCompare(b.title));
 }
 
 export interface PlacedThought { node: Thought; x: number; y: number; role: "focus" | "group" | "leaf"; count?: number }
@@ -171,8 +173,8 @@ export function plexLayout(graph: MemoryGraph, nav: MemoryNavigation): PlexLayou
       if (group.key === "knowledge" && !members.length) continue;
       result.nodes.push({ node, x: group.x, y: group.y, role: "group", count: members.length });
       result.edges.push({ from: focus.id, to: node.id, label: group.tag, tone: group.key });
-      members.slice(0, 5).forEach((child, i) => result.nodes.push({ node: child, x: group.x, y: group.y + 5 + i * 4.2, role: "leaf" }));
-      if (members.length > 5) result.more.push({ group: node.id, count: members.length - 5, x: group.x, y: group.y + 26 });
+      members.slice(0, 5).forEach((child, i) => result.nodes.push({ node: child, x: group.x, y: group.y + 5 + i * 5, role: "leaf" }));
+      if (members.length > 5) result.more.push({ group: node.id, count: members.length - 5, x: group.x, y: group.y + 31 });
     }
     return result;
   }

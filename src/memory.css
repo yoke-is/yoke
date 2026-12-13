@@ -22,7 +22,7 @@
 .memory .mem-note button { border: 1px solid var(--rule); padding: 6px 12px; color: var(--ink); background: var(--white); }
 .memory .mem-note button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
 
-.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 60fr) minmax(0, 40fr); flex: 1; min-height: 0; }
+.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 65fr) minmax(0, 35fr); flex: 1; min-height: 0; }
 
 .memory .mem-map { min-height: 0; border-bottom: 1px solid var(--rule); }
 
@@ -105,7 +105,7 @@
 .memory .mem-map button:disabled { opacity: .45; cursor: default; }
 .memory .mem-plex { display: flex; flex: 1; min-height: 0; }
 .memory .mem-plex-viewport { overflow: auto; flex: 1; min-width: 0; }
-.memory .mem-project-plex { position: relative; height: 100%; min-height: 510px; min-width: 700px; overflow: hidden; }
+.memory .mem-project-plex { position: relative; height: 100%; min-height: 540px; min-width: 700px; overflow: hidden; }
 .memory .mem-project-lines, .memory .mem-plex-tags { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .memory .mem-project-lines path { stroke: var(--thought-color, #728cba); stroke-width: 1.2; fill: none; opacity: .55; }
 .memory .mem-thought-select, .memory .mem-plex-more { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 6px; max-width: 28%; padding: 4px 5px; background: #fafaf8; cursor: pointer; text-align: left; z-index: 1; }
@@ -115,7 +115,7 @@
 .memory .mem-plex-focus { font-size: 19px; font-weight: 600; max-width: 33%; z-index: 3; box-shadow: 0 2px var(--amber); }
 .memory .mem-plex-group { font-size: 14px; font-weight: 600; color: var(--thought-color); }
 .memory .mem-plex-group small { font-size: 10px; font-weight: 400; }
-.memory .mem-plex-leaf { font-size: 11px; line-height: 14px; }
+.memory .mem-plex-leaf { font-size: 11px; line-height: 16px; min-height: 24px; }
 .memory .mem-plex-more { color: var(--thought-color); font-size: 11px; text-decoration: underline; }
 .memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
 .memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
@@ -139,7 +139,10 @@
 @media (max-width: 750px) {
   .memory .mem-plex { flex-direction: column; overflow: auto; }
   .memory .mem-plex-viewport { min-height: 360px; flex: none; }
-  .memory .mem-project-plex { min-height: 510px; }
+  .memory .mem-project-plex { min-height: 540px; }
   .memory .mem-map-detail { width: auto; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }
+
+.memory .mem-node-status { flex: none; font-size: 9px; font-weight: 400; color: var(--muted); }
+.memory .mem-node-blocked { color: var(--danger); }

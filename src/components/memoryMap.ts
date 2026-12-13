@@ -48,6 +48,10 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     control.setAttribute("aria-label", `${kind(node)}: ${node.title}`);
     control.style.left = `${placed.x}%`; control.style.top = `${placed.y}%`;
     if (placed.role === "focus") { control.setAttribute("aria-current", "true"); control.classList.add("mem-thought-active"); }
+    if (node.status) {
+      control.append(h("small", { class: `mem-node-status${node.status === "blocked" ? " mem-node-blocked" : ""}` }, node.status.replace(/_/g, " ")));
+      control.setAttribute("aria-label", `${kind(node)}: ${node.title}, ${node.status.replace(/_/g, " ")}`);
+    }
     if (placed.count !== undefined) control.append(h("small", {}, String(placed.count)));
     map.append(control);
   }
@@ -61,9 +65,9 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
   const detail = h("aside", { class: "mem-map-detail", "aria-label": "Thought detail" },
     h("span", { class: "mem-thought-kind" }, kind(focus)), h("h3", {}, thoughtTitle(focus)));
   if (focus.kind === "project") {
-    detail.append(h("p", {}, `${graph.items.length} saved memories and moments. Explore a title to bring its context into focus.`));
+    detail.append(h("p", {}, `${graph.items.length} saved or found ${graph.items.length === 1 ? "memory" : "memories"}. Explore a title to bring its context into focus.`));
   } else if (focus.kind === "group") {
-    detail.append(h("p", {}, `${groupMembers(graph, focus.id).length} thoughts`), h("p", {}, focus.credit));
+    detail.append(h("p", {}, `${groupMembers(graph, focus.id).length} ${groupMembers(graph, focus.id).length === 1 ? "thought" : "thoughts"}`), h("p", {}, focus.credit));
   } else {
     detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
     if (focus.item || focus.bead || focus.message) {
@@ -121,7 +125,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     frame = null;
     if (!map.isConnected) return;
     lines(); resize = new ResizeObserver(() => { if (!animations.some((animation) => animation.playState === "running")) lines(); }); resize.observe(map);
-    if (sameProject && oldFocus !== focus.id && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (sameProject && oldFocus !== focus.id && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
       for (const el of map.querySelectorAll<HTMLElement>("[data-node]")) {
         const before = positions.get(el.dataset.node!) ?? positions.get(focus.id);
         if (!before || typeof el.animate !== "function") continue;
@@ -134,7 +138,9 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => { if (map.isConnected) lines(); });
     }
     if (focusKey && !previousControl?.isConnected && document.activeElement === document.body) {
-      section.querySelector<HTMLElement>(`[data-memory-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+      const same = section.querySelector<HTMLButtonElement>(`[data-memory-focus="${CSS.escape(focusKey)}"]`);
+      const target = same && !same.disabled ? same : section.querySelector<HTMLButtonElement>('[aria-current="true"]');
+      target?.focus({ preventScroll: true });
     }
   });
   return section;

@@ -16,7 +16,7 @@ it("starts with a named project and preserves unclassified facts in Memories", (
   expect(graph.nodes.get("item:mem:prefer-short-copy")?.group).toBe("preferences");
   expect(graph.nodes.get("item:mem:privacy-rule")?.group).toBe("rules");
   expect(graph.nodes.get("item:mem:news-age")?.group).toBe("knowledge");
-  expect(graph.nodes.get("bead:closed")?.group).toBeUndefined();
+  expect(graph.nodes.get("bead:closed")?.group).toBe("knowledge");
   expect(layout.nodes.filter((n) => n.node.kind === "person").map((n) => n.node.title)).toEqual(["Pat"]);
   expect(layout.nodes.some((n) => n.node.id === "bead:open")).toBe(true);
   expect(layout.edges.every((e) => e.from === "project")).toBe(true);
@@ -73,4 +73,19 @@ it("keeps every group text color above WCAG AA on canvas and tag backgrounds", a
   for (const [, ink, tint] of colors) for (const paper of ["#fafaf8", tint]) {
     expect((luminance(paper) + .05) / (luminance(ink) + .05)).toBeGreaterThanOrEqual(4.5);
   }
+});
+
+
+it("keeps factual design/content mentions out of Preferences and shows task statuses", () => {
+  const graph = mapGraph(savedItems([
+    saved("design-doc", "Database design doc lives in the wiki"),
+    saved("content-crawl", "Content crawl is capped"),
+    saved("news", "News changes often; other pages don't"),
+  ], new Set()), ["open", "in_progress", "blocked", "deferred", "closed"].map((status) => ({ id: status, title: status, status, issue_type: "task" })) as Bead[], [], []);
+  for (const key of ["design-doc", "content-crawl", "news"]) expect(graph.nodes.get(`item:mem:${key}`)?.group).toBe("knowledge");
+  for (const status of ["open", "in_progress", "blocked", "deferred", "closed"]) expect(graph.nodes.get(`bead:${status}`)?.status).toBe(status);
+  const person = plexLayout(graph, { focus: "person:Pat", history: [], contextOnly: false });
+  expect(person.nodes.filter((n) => n.node.item)).toHaveLength(3);
+  const item = plexLayout(graph, { focus: "item:mem:news", history: [], contextOnly: false });
+  expect(item.nodes.map((n) => n.node.id)).toEqual(expect.arrayContaining(["group:knowledge", "person:Pat"]));
 });
