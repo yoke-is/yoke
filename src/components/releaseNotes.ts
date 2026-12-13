@@ -53,7 +53,7 @@ function withDemo(li: HTMLLIElement, scene: HTMLElement) {
 }
 
 function thumb(scene: HTMLElement, words: HTMLElement): HTMLElement {
-  const title = words.querySelector("strong")?.textContent?.replace(/:$/, "") ?? scene.getAttribute("aria-label") ?? "";
+  const title = words.querySelector("strong")?.textContent?.replace(/:$/, "") ?? scene.querySelector("img")?.alt ?? scene.getAttribute("aria-label") ?? "";
   const open = h("button", { type: "button", class: "demo-open", "aria-label": `Show how it works: ${title}` });
   open.addEventListener("click", () => openDemo(scene, words, open));
   return h("span", { class: "demo-thumb" }, h("span", { class: "demo-frame", "aria-hidden": "true" }, scene), open);
@@ -80,7 +80,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
     { class: "demo-zoom-scrim" },
     h(
       "figure",
-      { class: "demo-zoom", role: "dialog", "aria-modal": "true", "aria-label": big.getAttribute("aria-label") ?? "Demo" },
+      { class: "demo-zoom", role: "dialog", "aria-modal": "true", "aria-label": big.querySelector("img")?.alt ?? big.getAttribute("aria-label") ?? "Demo" },
       steps.length ? null : close,
       stage,
       h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
