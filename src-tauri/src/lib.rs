@@ -279,6 +279,15 @@ struct AppMode {
     room: Option<guest::GuestView>,
 }
 
+/// While stopped, nothing new starts; reading, settings and Resume still work.
+fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
+    let what = stop::refused(cmd).filter(|_| stopped)?;
+    Some(UiError {
+        kind: "stopped".into(),
+        message: format!("Everything is stopped. Resume to {what}."),
+    })
+}
+
 /// The global stop's state, for the window's bar.
 #[tauri::command]
 fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
@@ -2071,14 +2080,8 @@ pub fn run() {
                 });
                 return true;
             }
-            // While stopped, nothing new starts; reading, settings and Resume still work.
-            if let Some(what) =
-                stop::refused(invoke.message.command()).filter(|_| gate.is_stopped())
-            {
-                invoke.resolver.reject(UiError {
-                    kind: "stopped".into(),
-                    message: format!("Everything is stopped. Resume to {what}."),
-                });
+            if let Some(e) = stopped_refusal(gate.is_stopped(), invoke.message.command()) {
+                invoke.resolver.reject(e);
                 return true;
             }
             #[cfg(feature = "voice")]
@@ -2197,15 +2200,36 @@ mod tests {
     }
 
     #[test]
-    fn every_command_the_stop_refuses_is_a_command() {
+    fn every_command_is_either_refused_or_safe_while_stopped() {
+        use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
-        for (cmd, _) in crate::stop::REFUSED {
+        let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
+        for cmd in &cmds {
             assert!(
-                cmds.contains(cmd),
-                "{cmd} is refused while stopped but isn't a command"
+                refused.contains(cmd) != SAFE_WHILE_STOPPED.contains(cmd),
+                "{cmd} must be in exactly one of stop::REFUSED and stop::SAFE_WHILE_STOPPED"
             );
         }
+        for listed in refused.iter().chain(SAFE_WHILE_STOPPED) {
+            assert!(
+                cmds.contains(listed),
+                "{listed} is listed but not a command"
+            );
+        }
+    }
+
+    #[test]
+    fn while_stopped_a_command_that_starts_work_is_refused_with_what_it_would_start() {
+        let e = super::stopped_refusal(true, "chat_send").unwrap();
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to send to an agent."
+        );
+        assert!(super::stopped_refusal(false, "chat_send").is_none());
+        assert!(super::stopped_refusal(true, "chat_history").is_none());
+        assert!(super::stopped_refusal(true, "resume_all").is_none());
     }
 
     #[test]

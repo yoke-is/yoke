@@ -138,11 +138,12 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-let mockStop: { stopped: boolean; at?: number; by?: string; running: string[] } = {
+let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; saved: boolean } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? "key" : undefined,
   running: ["Agents and their schedules", "Rooms and the guest connection already open", "Voice already listening", "Update downloads", "Terminals"],
+  saved: true,
 };
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
@@ -371,7 +372,7 @@ mockIPC(async (cmd, args) => {
       if (!mockStop.stopped) mockStop = { ...mockStop, stopped: true, at: Date.now(), by: String(a.by) };
       return mockStop;
     case "resume_all":
-      return (mockStop = { stopped: false, running: mockStop.running });
+      return (mockStop = { stopped: false, running: mockStop.running, saved: true });
     case "app_mode":
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.

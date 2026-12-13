@@ -5,25 +5,32 @@ const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; al
 
 describe("the stop bar", () => {
   it("says everything is stopped only when nothing but terminals still runs", () => {
-    expect(stopTitle({ stopped: true, running: ["Terminals"] })).toBe("Everything is stopped");
-    expect(stopTitle({ stopped: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
+    expect(stopTitle({ stopped: true, saved: true, running: ["Terminals"] })).toBe("Everything is stopped");
+    expect(stopTitle({ stopped: true, saved: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
   });
 
   it("names what still runs", () => {
-    expect(stopLine({ stopped: true, running: ["Agents and their schedules", "Update downloads", "Terminals"] })).toBe(
+    expect(stopLine({ stopped: true, saved: true, running: ["Agents and their schedules", "Update downloads", "Terminals"] })).toBe(
       "Nothing new starts. Still running: Agents and their schedules, Update downloads and Terminals.",
     );
-    expect(stopLine({ stopped: true, running: ["Terminals"] })).toBe("Nothing new starts. Still running: Terminals.");
+    expect(stopLine({ stopped: true, saved: true, running: ["Terminals"] })).toBe("Nothing new starts. Still running: Terminals.");
+  });
+
+  it("says when the stop couldn't be saved", () => {
+    expect(stopLine({ stopped: true, saved: false, running: ["Terminals"] })).toBe(
+      "Nothing new starts. Still running: Terminals. The stop couldn't be saved, so restarting Yoke won't keep it.",
+    );
   });
 
   it("says why when the saved stop couldn't be read", () => {
-    expect(stopLine({ stopped: true, by: "unreadable", running: ["Terminals"] })).toBe(
+    expect(stopLine({ stopped: true, saved: true, by: "unreadable", running: ["Terminals"] })).toBe(
       "Yoke couldn't read its saved stop, so it stays stopped. Nothing new starts. Still running: Terminals.",
     );
   });
 
   it("gives the time it stopped, or nothing without one", () => {
-    expect(stopSince(new Date(2026, 11, 13, 9, 41).getTime())).toMatch(/^since 9:41/);
+    // The person's own clock: 9:41 AM, or 09:41 on a 24-hour one.
+    expect(stopSince(new Date(2026, 11, 13, 9, 41).getTime())).toMatch(/^since 0?9:41/);
     expect(stopSince(undefined)).toBe("");
   });
 });
