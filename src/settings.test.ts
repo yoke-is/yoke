@@ -16,12 +16,14 @@ describe("Settings section navigation", () => {
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call, () => {});
+    const el = settingsView(call);
     const main = document.createElement("main");
     main.append(el);
     document.body.append(main);
     try {
       await flush();
+      expect(el.querySelector(".settings-head, h1")).toBeNull();
+      expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Done")).toBe(false);
       const buttons = () => [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
       const sections = () => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].filter((s) => !s.hidden && s.querySelector("h2"));
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
@@ -61,7 +63,7 @@ describe("Settings guidelines", () => {
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call, () => {});
+    const el = settingsView(call);
     document.body.append(el);
     await flush();
     const box = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
@@ -90,7 +92,7 @@ describe("Settings text replacements", () => {
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call, () => {});
+    const el = settingsView(call);
     document.body.append(el);
     await flush();
     const inputs = () => [...el.querySelectorAll<HTMLInputElement>("table.replacements input")];
@@ -128,7 +130,7 @@ describe("Settings text replacements, edge cases", () => {
   async function open(call: never) {
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call, () => {});
+    const el = settingsView(call);
     document.body.append(el);
     await flush();
     return el;
@@ -192,7 +194,7 @@ describe("Settings: Memory", () => {
     });
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call as never, () => {});
+    const el = settingsView(call as never);
     document.body.append(el);
     try {
       await flush();
@@ -232,7 +234,7 @@ describe("Settings: Memory", () => {
     });
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call as never, () => {});
+    const el = settingsView(call as never);
     document.body.append(el);
     const status = () => el.querySelector('[aria-label="Sparkle API key status"]');
     const press = (text: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click();
@@ -286,7 +288,7 @@ describe("Settings: Memory", () => {
     });
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call as never, () => {});
+    const el = settingsView(call as never);
     document.body.append(el);
     try {
       await flush();
@@ -316,7 +318,7 @@ describe("Settings > Agents: an accepted update", () => {
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call, () => {});
+    const el = settingsView(call);
     document.body.append(el);
     await flush();
     return el;

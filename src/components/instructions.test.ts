@@ -160,7 +160,7 @@ describe("Settings: instructions for new agents", () => {
           : null,
     );
     const { settingsView } = await import("../settings");
-    const el = settingsView(settingsCall as never, () => {});
+    const el = settingsView(settingsCall as never);
     await tick();
     const box = el.querySelector<HTMLTextAreaElement>("textarea[name=instructions]")!;
     expect(box.value).toBe("The default.\n");
