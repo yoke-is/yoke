@@ -158,7 +158,11 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// The `org_…` id of the org picked at consent: what rooms are created under.
     pub org: Option<String>,
+    /// That org's name, for display. Clerk puts names in the token only when two or more
+    /// orgs were granted (`granted_orgs`), so with one org this is `None`.
+    pub org_name: Option<String>,
 }
 
 struct Access {
@@ -284,11 +288,13 @@ impl Auth {
                 .collect::<Vec<_>>()
                 .join(" ");
             let name = info.name.filter(|n| !n.trim().is_empty()).unwrap_or(parts);
+            let org = org_claim(&token);
             self.person = Some(Person {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
-                org: org_claim(&token),
+                org: org.clone(),
+                org_name: org.and_then(|id| org_name(&token, &id)),
             });
         }
         Ok(self.person.clone())
@@ -365,11 +371,28 @@ fn why(e: ureq::Error) -> AuthError {
     }
 }
 
+fn claims(jwt: &str) -> Option<serde_json::Value> {
+    let body = B64.decode(jwt.split('.').nth(1)?).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
 /// The org the person picked on Clerk's consent screen, from the access token's claims.
 fn org_claim(jwt: &str) -> Option<String> {
-    let body = B64.decode(jwt.split('.').nth(1)?).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    v.get("org_id")?.as_str().map(String::from)
+    claims(jwt)?.get("org_id")?.as_str().map(String::from)
+}
+
+/// The name of org `id`, from the token's `granted_orgs` (`[{id, name}]`).
+fn org_name(jwt: &str, id: &str) -> Option<String> {
+    claims(jwt)?
+        .get("granted_orgs")?
+        .as_array()?
+        .iter()
+        .find(|o| o.get("id").and_then(|v| v.as_str()) == Some(id))?
+        .get("name")?
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from)
 }
 
 fn random_b64(n: usize) -> String {
@@ -711,6 +734,21 @@ mod tests {
     }
 
     #[test]
+    fn org_name_comes_only_from_granted_orgs() {
+        let jwt = |claims: &str| format!("h.{}.s", B64.encode(claims));
+        let one = jwt(r#"{"org_id":"org_1"}"#);
+        assert_eq!(org_claim(&one).as_deref(), Some("org_1"));
+        assert_eq!(org_name(&one, "org_1"), None);
+        let two = jwt(
+            r#"{"org_id":"org_2","granted_orgs":[{"id":"org_1","name":"Acme"},{"id":"org_2","name":" Globex "}]}"#,
+        );
+        assert_eq!(org_name(&two, "org_2").as_deref(), Some("Globex"));
+        assert_eq!(org_name(&two, "org_3"), None);
+        let blank = jwt(r#"{"org_id":"org_1","granted_orgs":[{"id":"org_1","name":"  "}]}"#);
+        assert_eq!(org_name(&blank, "org_1"), None);
+    }
+
+    #[test]
     fn pkce_is_s256_and_state_is_fresh() {
         // RFC 7636 appendix B.
         assert_eq!(
@@ -755,7 +793,8 @@ mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@hooli.com".into(),
-                org: Some("org_9".into())
+                org: Some("org_9".into()),
+                org_name: None,
             }
         );
         let (chal, browser) = browser.unwrap();
