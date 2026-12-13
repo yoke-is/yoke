@@ -55,7 +55,7 @@ import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
-import { splitBeadIds, type BeadMention } from "./thread";
+import { inlineText, splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { taskMedia, type ChatImage } from "./taskMediaLogic";
@@ -153,8 +153,8 @@ class Board {
   private mentionsOpen = false;
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
-  private drawnMentions = "";
-  private drawnMedia = "";
+  private drawnMentions: BeadMention[] = [];
+  private drawnMedia: ChatImage[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -1270,7 +1270,13 @@ class Board {
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
       if (x.kind === "code") return [codeChip(x.text)];
-      if (x.kind === "link") return inline(x.children);
+      if (x.kind === "link") {
+        const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
+        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        link.addEventListener("click", open);
+        link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+        return [link];
+      }
       return [h(x.kind, {}, ...inline(x.children))];
     });
     return parseMarkdown(text).flatMap((b): HTMLElement[] => {
@@ -1290,7 +1296,7 @@ class Board {
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
-    this.drawnMedia = JSON.stringify(images);
+    this.drawnMedia = images.map((image) => ({ ...image }));
     if (!images.length) return null;
     return h("section", { class: "task-media" }, h("h3", {}, "Media"), h("div", { class: "task-media-grid" }, ...images.map((b) => {
       const preview = messageImage(b.src, b.alt);
@@ -1302,7 +1308,7 @@ class Board {
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
-    this.drawnMentions = mentionKeys(found);
+    this.drawnMentions = found.map((mention) => ({ ...mention }));
     if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
     const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
     toggle.addEventListener("click", () => {
@@ -1394,8 +1400,9 @@ class Board {
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
-    const media = data && !("kind" in data) ? JSON.stringify(this.mediaFor(data)) : "";
-    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions && media === this.drawnMedia) return;
+    const media = data && !("kind" in data) ? this.mediaFor(data) : [];
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
@@ -1504,8 +1511,8 @@ export function landOn(bead: string) {
   landing = bead;
 }
 
-function mentionKeys(found: BeadMention[]): string {
-  return JSON.stringify(found.map((m) => [m.key, m.text, m.who, m.at]));
+function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {
+  return found.length === drawn.length && found.every((m, i) => m.key === drawn[i].key && m.text === drawn[i].text && m.who === drawn[i].who && m.at === drawn[i].at);
 }
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */

@@ -23,15 +23,20 @@ it("shows task media above mentions, enlarges it, and refreshes on chat-only upd
   images = [...images, { kind: "image", src: "data:image/png;base64,Yg==", alt: "B" }];
   boardView(room, call, true, undefined, undefined, links);
   expect(el.querySelectorAll(".task-media img")).toHaveLength(2);
+  images = [{ ...images[0], src: "data:image/png;base64,Yw==" }, images[1]];
+  boardView(room, call, true, undefined, undefined, links);
+  expect(el.querySelector(".task-media img")?.getAttribute("src")).toBe("data:image/png;base64,Yw==");
 });
 
 it("keeps image bytes out of comment and evidence prose while showing their pictures in Media", async () => {
-  const bead = { ...beads[0], description: "Evidence\n\n![A](data:image/png;base64,YQ==)" };
+  const bead = { ...beads[0], description: "Evidence [notes](https://example.test/notes)\n\n![A](data:image/png;base64,YQ==)" };
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "Sam", text: "Comment\n\n![B](data:image/png;base64,Yg==)", created_at: null }] }) as never;
   const el = boardView({ ...room, folder: "/work" }, call, false);
   await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
   await openBead("demo-1");
   expect(el.querySelectorAll(".task-media img")).toHaveLength(2);
-  expect(el.querySelector(".desc")?.textContent).toBe("Evidence");
+  expect(el.querySelector(".desc")?.textContent).toBe("Evidence notes");
+  el.querySelector<HTMLAnchorElement>(".desc a")!.click();
+  expect(call).toHaveBeenCalledWith("open_url", { url: "https://example.test/notes" });
   expect(el.querySelector(".comment .text")?.textContent).toBe("Comment");
 });
