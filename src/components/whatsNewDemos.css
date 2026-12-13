@@ -1,0 +1,195 @@
+/* What's new demos: each scene is 320x180, drawn with the app's own classes, then scaled for
+   its thumbnail and its enlarged view. Animations loop; with reduced motion each scene holds
+   one telling frame (--still: how far into its loop). */
+.demo-scene {
+  --still: -3s;
+  position: relative; width: 320px; height: 180px; overflow: hidden; padding: 12px 16px;
+  background: var(--white); color: var(--ink); font: 400 13px/1.45 var(--text); text-align: left;
+}
+.demo-scene .demo-pointer { position: absolute; left: 0; top: 0; z-index: 5; width: 16px; height: 20px; transform-origin: 2px 2px; }
+.demo-scene .demo-pointer svg { display: block; width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .demo-scene *, .demo-scene *::before, .demo-scene *::after { animation-delay: var(--still) !important; animation-play-state: paused !important; }
+}
+
+/* Agent rows: one line each, its timer running. */
+.demo-scene .agents .agent { padding: 8px 0; }
+.demo-spin::before { content: "✻"; animation: demo-spin 0.9s steps(1) infinite; }
+@keyframes demo-spin { 0% { content: "✻"; } 25% { content: "✶"; } 50% { content: "✳"; } 75% { content: "✢"; } }
+.demo-tick::before { content: "3"; animation: demo-tick 6s steps(1) infinite; }
+@keyframes demo-tick {
+  0% { content: "3"; } 16% { content: "4"; } 33% { content: "5"; } 50% { content: "6"; } 66% { content: "7"; } 83% { content: "8"; }
+}
+
+/* Rename: the pointer clicks the name, a box opens, a new name is typed and kept. */
+.demo-rename { --still: -3.6s; }
+.demo-names { display: inline-grid; }
+.demo-names > * { grid-area: 1 / 1; }
+.demo-rename .demo-old { animation: demo-old 6s steps(1) infinite; }
+.demo-rename .demo-box { position: relative; visibility: hidden; animation: demo-box 6s steps(1) infinite; }
+.demo-rename .demo-box input { width: 120px; }
+.demo-rename .demo-typed { position: absolute; left: 7px; top: 50%; transform: translateY(-50%); overflow: hidden; white-space: nowrap; width: 0; animation: demo-typed 6s infinite; }
+.demo-rename .demo-new { visibility: hidden; animation: demo-new 6s steps(1) infinite; }
+.demo-rename .demo-pointer { animation: demo-rename-pointer 6s infinite; }
+@keyframes demo-old { 0% { visibility: visible; } 30% { visibility: hidden; } 100% { visibility: hidden; } }
+@keyframes demo-box { 0% { visibility: hidden; } 30% { visibility: visible; } 75% { visibility: hidden; } }
+@keyframes demo-typed { 0%, 38% { width: 0; } 60%, 100% { width: 3ch; } }
+@keyframes demo-new { 0% { visibility: hidden; } 75% { visibility: visible; } }
+@keyframes demo-rename-pointer {
+  0% { transform: translate(250px, 150px); }
+  25% { transform: translate(56px, 22px); }
+  28% { transform: translate(56px, 22px) scale(0.8); }
+  31% { transform: translate(56px, 22px); }
+  40%, 70% { transform: translate(160px, 64px); }
+  90%, 100% { transform: translate(250px, 150px); }
+}
+
+/* Logos in their status colours; the first agent's turns amber while it waits on you. */
+.demo-agent-logos { padding-top: 4px; }
+.demo-agent-logos .agents .agent { padding: 3px 0; }
+.demo-agent-logos .agent .now { display: none; }
+.demo-agent-logos .agent:first-child .kind { animation: demo-wait 6s steps(1) infinite; }
+@keyframes demo-wait { 0% { color: var(--ok); } 50% { color: var(--warn); } }
+
+/* Prompt card: the pointer presses 1. Yes, and the card is answered. */
+.demo-prompt-card { --still: -2.8s; }
+.demo-prompt-card .agent-prompt { margin: 0; padding: 8px 12px; animation: demo-answered 6s infinite; }
+.demo-prompt-card .agent-prompt h3 { margin-bottom: 2px; }
+.demo-prompt-card .agent-prompt .about { margin-bottom: 2px; }
+.demo-prompt-card .agent-prompt .question { margin-bottom: 6px; }
+.demo-prompt-card .options { gap: 4px; }
+.demo-prompt-card .btn { padding: 2px 10px; }
+.demo-prompt-card .demo-yes { animation: demo-press 6s steps(1) infinite; }
+.demo-prompt-card .demo-pointer { animation: demo-prompt-pointer 6s infinite; }
+@keyframes demo-press { 0% { background: transparent; } 42% { background: var(--side-sel); } 62% { background: transparent; } }
+@keyframes demo-answered { 0%, 62% { opacity: 1; } 72%, 92% { opacity: 0.35; } 100% { opacity: 1; } }
+@keyframes demo-prompt-pointer {
+  0% { transform: translate(260px, 160px); }
+  36% { transform: translate(52px, 112px); }
+  40% { transform: translate(52px, 112px) scale(0.8); }
+  44%, 60% { transform: translate(52px, 112px); }
+  85%, 100% { transform: translate(260px, 160px); }
+}
+
+/* Drawing in the message box: the pen opens a canvas, a stroke is drawn, Done attaches it. */
+.demo-draw-in-box { --still: -4.8s; display: flex; flex-direction: column; justify-content: flex-end; }
+.demo-draw-in-box .vc-text { min-height: 0; padding: 6px 12px 0; font-size: 13px; color: var(--muted); }
+.demo-draw-in-box .vc-row { padding: 2px 8px 6px; }
+.demo-draw-in-box .vc-send { padding: 3px 12px; font-size: 12.5px; }
+.demo-draw-in-box .attach-strip { padding-top: 8px; }
+.demo-draw-in-box .demo-chip { width: 0; height: 40px; visibility: hidden; animation: demo-chip 7s steps(1) infinite; }
+.demo-drawing { display: block; width: 100%; height: 100%; }
+.demo-drawing svg { display: block; width: 100%; height: 100%; }
+.demo-canvas {
+  position: absolute; left: 40px; top: 10px; width: 240px; height: 96px; padding: 6px 8px; z-index: 2;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+  background: var(--white); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14);
+  visibility: hidden; animation: demo-canvas 7s steps(1) infinite;
+}
+.demo-canvas .demo-drawing { flex: 1; min-height: 0; align-self: stretch; }
+.demo-canvas path { stroke-dasharray: 200; stroke-dashoffset: 200; animation: demo-stroke 7s infinite; }
+.demo-canvas .demo-done { padding: 2px 10px; font-size: 12px; }
+.demo-draw-in-box .demo-pointer { animation: demo-draw-pointer 7s infinite; }
+@keyframes demo-canvas { 0% { visibility: hidden; } 22% { visibility: visible; } 58% { visibility: hidden; } }
+@keyframes demo-stroke { 0%, 26% { stroke-dashoffset: 200; } 46%, 100% { stroke-dashoffset: 0; } }
+@keyframes demo-chip { 0% { width: 0; visibility: hidden; } 58% { width: 40px; visibility: visible; } }
+@keyframes demo-draw-pointer {
+  0% { transform: translate(150px, 60px); }
+  16% { transform: translate(236px, 160px); }
+  19% { transform: translate(236px, 160px) scale(0.8); }
+  22% { transform: translate(236px, 160px); }
+  26% { transform: translate(70px, 80px); }
+  36% { transform: translate(150px, 70px); }
+  46% { transform: translate(260px, 50px); }
+  52% { transform: translate(258px, 96px); }
+  55% { transform: translate(258px, 96px) scale(0.8); }
+  58%, 80% { transform: translate(258px, 96px); }
+  100% { transform: translate(150px, 60px); }
+}
+
+/* Label chips: clicking one narrows the list to its tasks, with a Clear bar. */
+.demo-label-filter { --still: -3.4s; padding: 0; }
+.demo-scene .board-view { height: 100%; margin: 0; padding: 12px 16px; }
+.demo-labels { display: flex; gap: 6px; }
+.demo-label-filter .demo-voice { animation: demo-chip-press 6s steps(1) infinite; }
+.demo-scene .board-view .board-filter { margin: 0; overflow: hidden; max-height: 0; opacity: 0; animation: demo-filter 6s infinite; }
+.demo-scene .board-filter .clear { display: inline-flex; padding: 2px 7px; border-radius: 4px; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule); }
+.demo-tasks { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.demo-tasks li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; overflow: hidden; max-height: 24px; }
+.demo-tasks .demo-drop { animation: demo-drop 6s infinite; }
+.demo-label-filter .demo-pointer { animation: demo-label-pointer 6s infinite; }
+@keyframes demo-chip-press { 0% { background: #f3f2ee; } 30% { background: var(--side-sel); } 40% { background: #f3f2ee; } }
+@keyframes demo-filter { 0%, 34% { max-height: 0; opacity: 0; margin-top: 0; } 42%, 88% { max-height: 28px; opacity: 1; margin-top: 10px; } 96%, 100% { max-height: 0; opacity: 0; margin-top: 0; } }
+@keyframes demo-drop { 0%, 34% { max-height: 24px; opacity: 1; } 42%, 88% { max-height: 0; opacity: 0; } 96%, 100% { max-height: 24px; opacity: 1; } }
+@keyframes demo-label-pointer {
+  0% { transform: translate(260px, 160px); }
+  26% { transform: translate(30px, 20px); }
+  30% { transform: translate(30px, 20px) scale(0.8); }
+  34%, 60% { transform: translate(30px, 20px); }
+  90%, 100% { transform: translate(260px, 160px); }
+}
+
+/* Needs you: the amber box, and Approve. */
+.demo-needs-you { --still: -2.6s; padding: 0; }
+.demo-scene .board-view .drawer { position: static; width: auto; height: 100%; overflow: hidden; border: 0; box-shadow: none; padding: 14px 16px; }
+.demo-scene .unblock-actions > span { padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
+.demo-needs-you .unblock { animation: demo-approve-box 6s infinite; }
+.demo-needs-you .demo-approve { animation: demo-approve-press 6s steps(1) infinite; }
+.demo-needs-you .demo-approved { margin: 0; color: var(--muted); opacity: 0; animation: demo-approved 6s infinite; }
+.demo-needs-you .demo-pointer { animation: demo-approve-pointer 6s infinite; }
+@keyframes demo-approve-press { 0% { background: var(--ink); } 44% { background: #3a382f; } 50% { background: var(--ink); } }
+@keyframes demo-approve-box { 0%, 50% { opacity: 1; } 58%, 90% { opacity: 0.3; } 100% { opacity: 1; } }
+@keyframes demo-approved { 0%, 52% { opacity: 0; } 60%, 90% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes demo-approve-pointer {
+  0% { transform: translate(260px, 165px); }
+  38% { transform: translate(52px, 118px); }
+  44% { transform: translate(52px, 118px) scale(0.8); }
+  48%, 66% { transform: translate(52px, 118px); }
+  92%, 100% { transform: translate(260px, 165px); }
+}
+
+/* Stop: the keys, the red bar, and Resume. */
+.demo-stop-bar { --still: -3s; padding: 10px 12px; }
+.demo-window { position: relative; height: 100%; overflow: hidden; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--rule); }
+.demo-window .stop-bar { flex-wrap: nowrap; padding: 6px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; max-height: 0; padding-block: 0; animation: demo-stopped 6s infinite; }
+.demo-window .stop-resume { padding: 2px 10px; }
+.demo-window .agents { padding: 4px 12px; animation: demo-halted 6s infinite; }
+.demo-keys { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; gap: 6px; opacity: 0; animation: demo-keys 6s infinite; }
+.demo-keys kbd { min-width: 30px; padding: 4px 8px; text-align: center; font: 600 16px/1.2 var(--display); background: var(--white); border-radius: 6px; box-shadow: inset 0 0 0 1px #cfccc4, 0 2px 0 #cfccc4; }
+.demo-stop-bar .demo-pointer { animation: demo-stop-pointer 6s infinite; }
+@keyframes demo-keys { 0%, 10% { opacity: 0; } 14%, 30% { opacity: 1; } 34%, 100% { opacity: 0; } }
+@keyframes demo-stopped { 0%, 28% { max-height: 0; padding-block: 0; } 32%, 76% { max-height: 40px; padding-block: 6px; } 80%, 100% { max-height: 0; padding-block: 0; } }
+@keyframes demo-halted { 0%, 28% { opacity: 1; } 32%, 76% { opacity: 0.4; } 80%, 100% { opacity: 1; } }
+@keyframes demo-stop-pointer {
+  0%, 40% { transform: translate(300px, 170px); }
+  66% { transform: translate(262px, 22px); }
+  70% { transform: translate(262px, 22px) scale(0.8); }
+  74%, 80% { transform: translate(262px, 22px); }
+  100% { transform: translate(300px, 170px); }
+}
+
+/* Where the window has nothing to show: a line sketch. */
+.demo-sketch { padding: 0; background: #faf8f2; }
+.demo-sketch svg { display: block; width: 100%; height: 100%; }
+
+/* In the What's new dialog: sections with their banner's slot, a thumbnail beside each bullet
+   that has a demo, and a demo enlarged over the dialog. */
+.whats-new.release-notes { width: min(620px, calc(100vw - 40px)); }
+.release-notes .notes-section { margin-top: 16px; }
+.release-notes .notes-section h3 { margin: 0 0 6px; font: 600 14px/1.3 var(--display); }
+.release-notes .section-banner { margin: 0 0 8px; }
+.release-notes .section-banner:empty { display: none; }
+.release-notes ul.with-demos { list-style: none; padding-left: 0; }
+.release-notes ul.with-demos > li { margin: 0 0 12px; padding-left: 144px; }
+.release-notes ul.with-demos > li.has-demo { display: flex; gap: 14px; align-items: flex-start; padding-left: 0; }
+.release-notes .demo-words { flex: 1; min-width: 0; }
+.demo-thumb { position: relative; flex: none; width: 130px; height: 74px; }
+.demo-frame { display: block; width: 130px; height: 74px; overflow: hidden; border: 1px solid var(--rule); border-radius: 6px; }
+.demo-frame .demo-scene { transform: scale(0.4); transform-origin: 0 0; }
+.demo-open { position: absolute; inset: 0; border-radius: 6px; cursor: zoom-in; }
+.demo-open:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: rgba(21, 20, 15, 0.03); }
+.demo-zoom-scrim { position: fixed; inset: 0; z-index: 31; display: flex; align-items: center; justify-content: center; background: rgba(21, 20, 15, 0.32); }
+.demo-zoom { position: relative; margin: 0; width: min(524px, calc(100vw - 40px)); padding: 44px 20px 16px; border-radius: 12px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
+.demo-stage { width: 482px; height: 272px; max-width: 100%; overflow: hidden; border: 1px solid var(--rule); border-radius: 8px; }
+.demo-stage .demo-scene { transform: scale(1.5); transform-origin: 0 0; }
+.demo-zoom figcaption { margin-top: 12px; line-height: 1.5; }

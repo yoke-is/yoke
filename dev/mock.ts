@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
+import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -707,7 +708,7 @@ mockIPC(async (cmd, args) => {
     case "whats_new":
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
-      return { version: "0.2.0", notes: "- **What's new after an update.** Yoke shows this release's notes once, the first time it opens after updating.\n- **Clickable links in chat.** Web addresses and Markdown links open in your browser.\n- **A countdown ring on idle agents** shows how long until an idle agent is retired." };
+      return { version: "0.2.0", notes: WHATS_NEW_NOTES };
     case "whats_new_seen":
       localStorage.setItem("yoke-mock-seen", String(a.version));
       return null;

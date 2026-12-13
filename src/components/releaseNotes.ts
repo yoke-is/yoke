@@ -1,0 +1,71 @@
+// What's new's body: the release notes in their sections, each with the slot for its banner,
+// and beside each bullet that names one, its demo: a small looping thumbnail that a click
+// enlarges, over the dialog, with the bullet's words under it.
+
+import { notesParts, sectionKey } from "../whatsNewLogic";
+import { h } from "../dom";
+import { closeX } from "./closeX";
+import { markdown } from "./markdownView";
+import { demo, sectionBanner } from "./whatsNewDemos";
+
+export function releaseNotes(notes: string): HTMLElement[] {
+  return notesParts(notes).flatMap((part) => {
+    const body = markdown(part.body);
+    const items = body.flatMap((b) => [...b.querySelectorAll("li")]);
+    items.forEach((li, i) => {
+      const id = part.demos[i];
+      const shown = id ? demo(id) : null;
+      if (!shown) return;
+      const words = h("span", { class: "demo-words" }, ...li.childNodes);
+      li.replaceChildren(thumb(shown, words), words);
+      li.classList.add("has-demo");
+      li.parentElement?.classList.add("with-demos");
+    });
+    if (part.section === null) return body;
+    const key = sectionKey(part.section);
+    return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
+  });
+}
+
+function thumb(scene: HTMLElement, words: HTMLElement): HTMLElement {
+  const title = words.querySelector("strong")?.textContent?.replace(/:$/, "") ?? scene.getAttribute("aria-label") ?? "";
+  const open = h("button", { type: "button", class: "demo-open", "aria-label": `Show how it works: ${title}` });
+  open.addEventListener("click", () => openDemo(scene, words, open));
+  return h("span", { class: "demo-thumb" }, h("span", { class: "demo-frame", "aria-hidden": "true" }, scene), open);
+}
+
+// The enlarged demo, over the dialog; one at a time.
+let zoom: { el: HTMLElement; back: HTMLElement } | null = null;
+
+function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
+  closeDemo();
+  const dialog = back.closest(".whats-new-scrim");
+  if (!dialog) return;
+  const big = scene.cloneNode(true) as HTMLElement;
+  const close = closeX(() => void closeDemo());
+  const el = h(
+    "div",
+    { class: "demo-zoom-scrim" },
+    h(
+      "figure",
+      { class: "demo-zoom", role: "dialog", "aria-modal": "true", "aria-label": big.getAttribute("aria-label") ?? "Demo" },
+      close,
+      h("div", { class: "demo-stage" }, big),
+      h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
+    ),
+  );
+  el.addEventListener("click", (e) => e.target === el && closeDemo());
+  dialog.append(el);
+  zoom = { el, back };
+  close.focus();
+}
+
+/** Closes the enlarged demo, if one is open, and says whether one was. */
+export function closeDemo(): boolean {
+  if (!zoom) return false;
+  const { el, back } = zoom;
+  zoom = null;
+  el.remove();
+  if (back.isConnected) back.focus();
+  return true;
+}
