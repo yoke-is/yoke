@@ -623,7 +623,7 @@ describe("a card's chat button", () => {
 });
 
 /** A mention's words with no Markdown in them. */
-const said = (text: string) => ({ snippet: text, parts: [{ kind: "text" as const, text }] });
+const said = (text: string) => ({ text, snippet: text, parts: [{ kind: "text" as const, text }] });
 
 describe("a card's 'Mentioned in chat' list", () => {
   const two = [beads[0], { ...beads[0], id: "demo-9", title: "Another" }];
@@ -677,7 +677,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     }
   });
 
-  it("is collapsed with a count, lists each message when opened, and shows the one clicked in the chat", async () => {
+  it("expands a message in place, with a separate msg control to show it in chat", async () => {
     const show = vi.fn();
     const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show });
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
@@ -693,11 +693,18 @@ describe("a card's 'Mentioned in chat' list", () => {
     } finally {
       el.remove();
     }
-    const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list button")];
+    const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list .mention-expand")];
     expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed demo-1 for the blue button.", "is demo-1 done?"]);
-    expect(items[1].querySelector(".who b")?.textContent).toBe("Sam");
+    expect(items[1].closest("li")!.querySelector(".who b")?.textContent).toBe("Sam");
     expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
     items[1].click();
+    expect(show).not.toHaveBeenCalled();
+    expect(items[1].getAttribute("aria-expanded")).toBe("true");
+    const entry = items[1].closest("li")!;
+    expect(entry.querySelector(".mention-full")?.textContent).toContain("is demo-1 done?");
+    const jump = entry.querySelector<HTMLButtonElement>(".mention-jump")!;
+    expect(jump.textContent).toBe("msg");
+    jump.click();
     expect(show).toHaveBeenCalledWith("m1");
     // Another card starts collapsed, and says when nothing names it.
     await openBead("demo-9");
@@ -705,6 +712,26 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Not mentioned in chat.");
     await openBead("demo-1");
     expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+  });
+
+  it("expands beyond the snippet and keeps full Markdown across chat-only updates", async () => {
+    const { beadMentions } = await import("./thread");
+    const text = `demo-1: ${"context ".repeat(40)}\n\n**Full ending**\n\n- final item`;
+    const turn = { id: "m1", at: 1, text, label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] };
+    let found = beadMentions([turn as never], "demo-1");
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => found, show: vi.fn() });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+    el.querySelector<HTMLButtonElement>(".mention-expand")!.click();
+    expect(el.querySelector(".mention-full strong")?.textContent).toBe("Full ending");
+    expect(el.querySelector(".mention-full li")?.textContent).toBe("final item");
+    found = beadMentions([{ ...turn, text: text.replace("Full ending", "Updated ending") } as never], "demo-1");
+    boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => found, show: vi.fn() });
+    expect(el.querySelector(".mention-full strong")?.textContent).toBe("Updated ending");
+    expect(el.querySelector(".mention-expand")?.getAttribute("aria-expanded")).toBe("true");
+    el.querySelector<HTMLButtonElement>(".mention-expand")!.click();
+    expect(el.querySelector<HTMLElement>(".mention-full")?.hidden).toBe(true);
   });
 
   it("draws each message's Markdown, not its markers, and the board's ids as pills inside the row", async () => {
