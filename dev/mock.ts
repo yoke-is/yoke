@@ -159,6 +159,7 @@ let mockStop: {
   unproven: string[];
   kitchens: MockKitchen[];
   settled: boolean;
+  checked: boolean;
   saved: boolean;
   global_key: boolean;
 } = {
@@ -169,6 +170,7 @@ let mockStop: {
   unproven: ["Schedules may still run"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
   settled: true,
+  checked: params.get("stopped") !== "unreadable",
   saved: true,
   global_key: !params.has("nokey"),
 };
@@ -442,7 +444,7 @@ mockIPC(async (cmd, args) => {
     case "stop_all":
       if (!mockStop.stopped) mockStop = { ...mockStop, stopped: true, at: Date.now(), by: String(a.by) };
       // A retry reaches every kitchen.
-      mockStop = { ...mockStop, kitchens: stoppedKitchens(null) };
+      mockStop = { ...mockStop, kitchens: stoppedKitchens(null), checked: true };
       return mockStop;
     case "stop_suspended_kitchens":
       return [

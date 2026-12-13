@@ -25,6 +25,10 @@ export interface StopState {
   kitchens?: KitchenStop[];
   /** Every kitchen has answered: Resume may run. */
   settled?: boolean;
+  /** A pass over the project kitchens has finished during this stop. */
+  checked?: boolean;
+  /** Why the project kitchens couldn't be found. */
+  kitchens_problem?: string;
   /** Kitchens the last Resume couldn't reopen, with why. */
   not_reopened?: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
@@ -47,9 +51,9 @@ export function stopNote(s: StopState | null): string[] {
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs and
- *  every project kitchen is suspended. */
+ *  every project kitchen has been checked and is suspended. */
 export function stopTitle(s: StopState): string {
-  const kitchens = (s.kitchens ?? []).every((k) => k.result === "suspended");
+  const kitchens = s.settled !== false && s.checked !== false && (s.kitchens ?? []).every((k) => k.result === "suspended");
   return kitchens && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
 }
 
@@ -61,12 +65,21 @@ export function kitchenLine(k: KitchenStop): string {
     case "pending":
       return `${where}: stopping…`;
     case "suspended":
-      return k.before === "suspended" ? `${where}: was already suspended, and stays so on Resume` : `${where}: suspended${why}`;
+      return k.before === "suspended" ? `${where}: was already suspended, and stays so on Resume${why}` : `${where}: suspended${why}`;
     case "running":
       return `${where}: still running${why}`;
     case "unreachable":
       return `${where}: couldn't be reached${why}`;
   }
+}
+
+/** The bar's line about the kitchens as a whole, when they weren't all reached: why, or that
+ *  none has been checked yet (after a saved stop Yoke couldn't read, or one from before). Null
+ *  while a check runs or once one has. */
+export function kitchensUnchecked(s: StopState): string | null {
+  if (s.kitchens_problem) return `Agents may still run: ${s.kitchens_problem}`;
+  if (s.settled === false || s.checked !== false) return null;
+  return "Agents may still run: their kitchens haven't been stopped yet.";
 }
 
 /** A kitchen the stop didn't suspend can be asked again. */

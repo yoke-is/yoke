@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -46,9 +46,20 @@ describe("the bar's kitchens", () => {
     }
   });
 
+  it("never says everything is stopped before the kitchens were checked", () => {
+    expect(stopTitle({ ...base, settled: false, checked: false, kitchens: [] })).toBe("Not everything stopped");
+    expect(stopTitle({ ...base, settled: true, checked: false, kitchens: [] })).toBe("Not everything stopped");
+    expect(stopTitle({ ...base, settled: true, checked: true, kitchens: [] })).toBe("Everything is stopped");
+    expect(kitchensUnchecked({ ...base, settled: false, checked: false })).toBeNull();
+    expect(kitchensUnchecked({ ...base, settled: true, checked: false })).toBe("Agents may still run: their kitchens haven't been stopped yet.");
+    expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: "Couldn't read the projects" })).toBe("Agents may still run: Couldn't read the projects");
+    expect(kitchensUnchecked({ ...base, settled: true, checked: true })).toBeNull();
+  });
+
   it("gives each kitchen a line, naming the host when it isn't this Mac", () => {
     expect(kitchenLine(k({}))).toBe("yoke: suspended");
     expect(kitchenLine(k({ before: "suspended" }))).toBe("yoke: was already suspended, and stays so on Resume");
+    expect(kitchenLine(k({ before: "suspended", problem: "not found on local" }))).toBe("yoke: was already suspended, and stays so on Resume (not found on local)");
     expect(kitchenLine(k({ result: "pending" }))).toBe("yoke: stopping…");
     expect(kitchenLine(k({ result: "running", problem: "busy" }))).toBe("yoke: still running (busy)");
     expect(kitchenLine(k({ host: "studio", result: "unreachable", before: undefined }))).toBe("yoke on studio: couldn't be reached");

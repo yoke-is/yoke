@@ -392,7 +392,13 @@ fn resume_all(
 /// which ones its stop suspended.
 #[tauri::command]
 async fn stop_suspended_kitchens(b: State<'_, Bridge>) -> R<Vec<store::KitchenRef>> {
-    blocking(&b, move |b| Ok(stop::suspended_now(b))).await
+    blocking(&b, move |b| {
+        stop::suspended_now(b).map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+    })
+    .await
 }
 
 /// Whether the room relay answers; the window hides room controls until it does.
@@ -689,7 +695,9 @@ async fn kitchen_status(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let mut st = b.status(&project)?;
-        if stop.suspended(&project.kitchen) {
+        // As the stop found it: a project's kitchen not yet named is looked up first.
+        let kitchen = b.kitchen_of(&project).unwrap_or(project.kitchen.clone());
+        if stop.suspended(&kitchen) {
             stop::mark_stopped(&mut st);
         }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
