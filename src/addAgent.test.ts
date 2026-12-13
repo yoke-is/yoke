@@ -201,6 +201,6 @@ describe("Add agent's account picker", () => {
     expect(signinText({ state: "open", provider: "codex", url: "https://x", code: "AB-CD" })).toContain("enter the code");
     expect(signinText({ state: "failed", provider: "claude", message: "It timed out." })).toBe("It timed out.");
     expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
-    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once kitchen supports a second Codex account");
+    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once multiple Codex accounts are supported");
   });
 });
