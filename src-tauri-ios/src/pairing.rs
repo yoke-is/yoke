@@ -35,12 +35,11 @@ const PREFIX: &str = "yoke://pair/";
 /// The longest Mac name kept, in characters.
 const NAME_MAX: usize = 64;
 
-/// A character that isn't seen as itself: controls, and the invisible or
-/// reordering ones (zero-width, bidi overrides, line separators) a name could
-/// use to pass as another.
+/// A character that shows the rest of a name other than as written: controls,
+/// line separators, and bidi overrides and isolates, which reorder it. Joiners
+/// and direction marks stay: emoji and Persian, Arabic or Hebrew names use them.
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The Mac's name from its percent-encoded form: UTF-8, no control
@@ -157,6 +156,13 @@ mod tests {
         let p = parse(&link("Dan%E2%80%99s%20MacBook%20%26%20Co%20%232%3D~")).unwrap();
         assert_eq!(p.mac.as_deref(), Some("Dan\u{2019}s MacBook & Co #2=~"));
         assert!(format!("{p:?}").contains("MacBook"));
+        // A ZWJ emoji and a Persian name with a ZWNJ are names like any other.
+        for ok in [
+            "%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB%20Mac",
+            "%D9%85%DB%8C%E2%80%8C%D8%B1%D9%88%D9%85",
+        ] {
+            assert!(parse(&link(ok)).unwrap().mac.is_some(), "{ok}");
+        }
         let long = "a".repeat(NAME_MAX + 1);
         for bad in [
             "",
@@ -167,7 +173,7 @@ mod tests {
             "%+A",
             "a%0Ab",
             "a%E2%80%AEb",
-            "a%E2%80%8Bb",
+            "a%E2%81%A6b",
             &long,
         ] {
             assert_eq!(parse(&link(bad)).unwrap().mac, None, "{bad:?}");
