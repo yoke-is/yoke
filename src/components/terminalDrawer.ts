@@ -216,13 +216,25 @@ export async function runInTerminal(p: Project, block: string, opts: { ownTab?: 
 }
 const running = new Set<string>();
 
-async function paste(p: Project, block: string, ownTab: boolean): Promise<Paste> {
+/** Run only the host-built attach line in a fresh tab; code blocks remain paste-only. */
+export async function attachInTerminal(p: Project, command: string, name: string): Promise<Paste> {
+  if (running.has(p.id)) return { ok: false, why: "Already opening the terminal." };
+  running.add(p.id);
+  try {
+    return await paste(p, command, true, name);
+  } finally {
+    running.delete(p.id);
+  }
+}
+
+async function paste(p: Project, block: string, ownTab: boolean, agent?: string): Promise<Paste> {
   const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended && !t.attach;
   const shown = drawer.tabs[drawer.active];
   const tab = ownTab ? undefined : live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
   target.attach ||= ownTab;
+  if (agent !== undefined) { target.title = agent; render(); }
   await atPrompt(target);
   const i = drawer.tabs.indexOf(target);
   if (target.id === null || target.ended || i < 0) {
@@ -234,10 +246,19 @@ async function paste(p: Project, block: string, ownTab: boolean): Promise<Paste>
   // The person may have picked another tab meanwhile: the command goes where they can see it.
   if (plan.ok && (drawer.active !== i || !drawer.open)) show(i);
   if (plan.ok) {
-    target.term.paste(plan.text);
+    if (agent !== undefined) {
+      try {
+        await target.writes;
+        await call("terminal_write", { id: target.id, data: plan.text + "\r" });
+      } catch {
+        const why = "Couldn't attach to the agent. Try again.";
+        setNote(why);
+        return { ok: false, why };
+      }
+    } else target.term.paste(plan.text);
     target.term.focus();
   }
-  setNote(plan.ok ? "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);
+  setNote(plan.ok ? agent !== undefined ? "" : "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);
   return plan;
 }
 
