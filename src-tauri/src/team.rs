@@ -399,11 +399,9 @@ mod tests {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
         let e = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap_err();
-        let shown = e.to_string();
-        assert!(shown.contains("Chef wasn't added"), "{shown}");
-        assert!(
-            !shown.contains("project-actions") && !shown.contains("os error"),
-            "no raw error: {shown}"
+        assert_eq!(
+            e.to_string(),
+            "Chef wasn't added: Yoke couldn't record the add, so it couldn't be undone. Try again."
         );
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(
