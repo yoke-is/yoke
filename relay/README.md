@@ -6,6 +6,18 @@ and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
 which travels only in the invite link's fragment.
 
+The apps authenticate the sender role (`host`, `guest`, or phone `remote`) along
+with the frame type, room id and message id in the `yoke-room-v2` seal's associated
+data. Receivers choose the expected role locally; the relay's `from`/`device`
+stamps cannot make reflected ciphertext open in the opposite direction. This
+protects against the relay, not a room member who already knows the shared key.
+
+There is no fallback to the old roleless seal. Upgrade every room participant
+and both devices of a phone pairing together: older clients and pre-upgrade
+backlog frames cannot be opened by the new seal. The room keys and relay frame
+format stay the same, so no relay deployment or re-pairing is needed once both
+ends are upgraded.
+
 ```sh
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)

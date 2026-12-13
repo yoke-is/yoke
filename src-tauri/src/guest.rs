@@ -11,7 +11,7 @@
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
 use crate::room::{Ack, Frame, HOST};
-use crate::seal::{valid_id, RoomKey};
+use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -479,9 +479,13 @@ impl GuestRoom {
         if let Some(c) = &p.canvas {
             body["canvas"] = serde_json::json!({"bead": c.bead, "canvas": c.canvas});
         }
-        let sealed = self
-            .key
-            .seal("send", &self.j.room, &p.id, body.to_string().as_bytes());
+        let sealed = self.key.seal(
+            Sender::Guest,
+            "send",
+            &self.j.room,
+            &p.id,
+            body.to_string().as_bytes(),
+        );
         Frame {
             v: 1,
             kind: "send".into(),
@@ -543,7 +547,7 @@ impl GuestRoom {
         kind: &str,
         body: &str,
     ) -> Option<(String, T)> {
-        match self.key.open(kind, &self.j.room, body) {
+        match self.key.open(Sender::Host, kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
                 Ok(v) => Some((id, v)),
                 Err(e) => {
@@ -606,7 +610,7 @@ impl GuestRoom {
                     .map(|(_, v)| v)
                     .or(self.j.agents.take())
             }
-            "yjs" => match crate::canvas_room::open(&self.key, &self.j.room, &body) {
+            "yjs" => match crate::canvas_room::open(&self.key, Sender::Host, &self.j.room, &body) {
                 Ok(p) => {
                     crate::canvas_room::push(&mut self.canvas_in, p);
                     if let Some(n) = &self.on_canvas {
@@ -679,7 +683,12 @@ impl GuestRoom {
         }
         c.check()?;
         if self.connected && self.j.admitted {
-            self.cursor_out = Some(crate::canvas_room::seal_cursor(&self.key, &self.j.room, c));
+            self.cursor_out = Some(crate::canvas_room::seal_cursor(
+                &self.key,
+                Sender::Guest,
+                &self.j.room,
+                c,
+            ));
         }
         Ok(())
     }
@@ -694,7 +703,7 @@ impl GuestRoom {
         }
         let frames = parts
             .iter()
-            .map(|p| crate::canvas_room::seal(&self.key, &self.j.room, p))
+            .map(|p| crate::canvas_room::seal(&self.key, Sender::Guest, &self.j.room, p))
             .collect::<Result<Vec<_>, _>>()?;
         if self.connected {
             for f in frames {

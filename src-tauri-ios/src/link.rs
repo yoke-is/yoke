@@ -10,7 +10,7 @@
 
 use crate::auth::AuthError;
 use crate::mirror::Mirror;
-use crate::seal::RoomKey;
+use crate::seal::{RoomKey, Sender};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -227,7 +227,7 @@ impl Reader {
             }
             let (_, plain) = self
                 .key
-                .open("presence", &self.room, w.body.as_deref()?)
+                .open(Sender::Host, "presence", &self.room, w.body.as_deref()?)
                 .ok()?;
             let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
             // Sealed, so the relay can't change it: the phone's own ask, relabelled as the
@@ -245,7 +245,7 @@ impl Reader {
         // A frame that doesn't open is skipped for good: it never will.
         let (_, plain) = self
             .key
-            .open(&w.kind, &self.room, w.body.as_deref()?)
+            .open(Sender::Host, &w.kind, &self.room, w.body.as_deref()?)
             .ok()?;
         Some(Incoming::Frame(Opened {
             seq,
@@ -345,7 +345,13 @@ impl Link {
         let mut cs = self.commands();
         let c = cs.iter_mut().find(|c| c.id == id)?;
         let first = !std::mem::replace(&mut c.out, true);
-        let body = key.seal("control", room, &c.id, c.op.to_string().as_bytes());
+        let body = key.seal(
+            Sender::Remote,
+            "control",
+            room,
+            &c.id,
+            c.op.to_string().as_bytes(),
+        );
         Some((
             serde_json::json!({"type": "control", "body": body}).to_string(),
             first,
@@ -676,9 +682,13 @@ fn session(
             asked.push_back((n, Instant::now()));
             next_ask = Instant::now() + ASK_MAC_EVERY;
             let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
-            let body = reader
-                .key
-                .seal("presence", &t.room, "remote", plain.as_bytes());
+            let body = reader.key.seal(
+                Sender::Remote,
+                "presence",
+                &t.room,
+                "remote",
+                plain.as_bytes(),
+            );
             let ask = serde_json::json!({"type": "presence", "body": body});
             ws.send(Message::text(ask.to_string()))
                 .map_err(|e| e.to_string())?;
@@ -874,7 +884,17 @@ mod tests {
         }
 
         fn sealed(&self, seq: u64, device: &str, kind: &str, v: serde_json::Value) -> Message {
-            let body = self.key.seal(kind, ROOM, "id1", v.to_string().as_bytes());
+            let body = self.key.seal(
+                if device == "host" {
+                    Sender::Host
+                } else {
+                    Sender::Remote
+                },
+                kind,
+                ROOM,
+                "id1",
+                v.to_string().as_bytes(),
+            );
             Message::text(
                 serde_json::json!({"v": 1, "seq": seq, "from": "user_me", "device": device, "type": kind, "body": body})
                     .to_string(),
@@ -889,7 +909,7 @@ mod tests {
     /// The Mac's answer to the phone's ask `n`, as the relay passes it on: no seq.
     fn said(key: &RoomKey, n: u64) -> Message {
         let plain = serde_json::json!({"host": "online", "n": n}).to_string();
-        let body = key.seal("presence", ROOM, "host", plain.as_bytes());
+        let body = key.seal(Sender::Host, "presence", ROOM, "host", plain.as_bytes());
         Message::text(
             serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
                 .to_string(),
@@ -909,7 +929,12 @@ mod tests {
                     let f: serde_json::Value = serde_json::from_str(&t).unwrap();
                     if f["type"] == "presence" {
                         let (_, plain) = key
-                            .open("presence", ROOM, f["body"].as_str().unwrap())
+                            .open(
+                                Sender::Remote,
+                                "presence",
+                                ROOM,
+                                f["body"].as_str().unwrap(),
+                            )
                             .unwrap();
                         let ask: serde_json::Value = serde_json::from_slice(&plain).unwrap();
                         assert_eq!(ask["remote"], "online");
@@ -961,6 +986,26 @@ mod tests {
         }))
         .unwrap();
         let _ = ws.flush();
+    }
+
+    #[test]
+    fn reflected_remote_ciphertext_never_reaches_the_phone_mirror() {
+        let key = RoomKey::random();
+        let body = key.seal(
+            Sender::Remote,
+            "event",
+            "r",
+            "e1",
+            br#"{"text":"forged host event"}"#,
+        );
+        let mut reader = Reader {
+            room: "r".into(),
+            key,
+            last_seq: 0,
+        };
+        let reflected =
+            serde_json::json!({"type":"event", "seq":1, "device":"host", "body":body}).to_string();
+        assert!(reader.on_text(&reflected).is_none());
     }
 
     #[test]
@@ -1061,7 +1106,9 @@ mod tests {
         ws.send(said(&p.key, n.wrapping_add(1))).unwrap();
         // The phone's own ask, relabelled by the relay as the Mac's.
         let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
-        let body = p.key.seal("presence", ROOM, "remote", plain.as_bytes());
+        let body = p
+            .key
+            .seal(Sender::Remote, "presence", ROOM, "remote", plain.as_bytes());
         ws.send(Message::text(
             serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
                 .to_string(),
@@ -1118,7 +1165,12 @@ mod tests {
                     asks += 1;
                     let (_, plain) = p
                         .key
-                        .open("presence", ROOM, f["body"].as_str().unwrap())
+                        .open(
+                            Sender::Remote,
+                            "presence",
+                            ROOM,
+                            f["body"].as_str().unwrap(),
+                        )
                         .unwrap();
                     let ask: serde_json::Value = serde_json::from_slice(&plain).unwrap();
                     ws.send(said(&p.key, ask["n"].as_u64().unwrap())).unwrap();
@@ -1157,7 +1209,13 @@ mod tests {
         });
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        let ask = key.seal("ask", ROOM, "id1", br#"{"ask":{"id":"a1"},"open":true}"#);
+        let ask = key.seal(
+            Sender::Host,
+            "ask",
+            ROOM,
+            "id1",
+            br#"{"ask":{"id":"a1"},"open":true}"#,
+        );
         ws.send(Message::text(
             serde_json::json!({"v": 1, "seq": 4, "device": "host", "type": "ask", "body": ask})
                 .to_string(),
@@ -1195,7 +1253,7 @@ mod tests {
                 assert_eq!(f["type"], "control");
                 let (id, plain) = p
                     .key
-                    .open("control", ROOM, f["body"].as_str().unwrap())
+                    .open(Sender::Remote, "control", ROOM, f["body"].as_str().unwrap())
                     .unwrap();
                 return (id, serde_json::from_slice(&plain).unwrap());
             }
