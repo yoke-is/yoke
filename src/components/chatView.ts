@@ -1,6 +1,6 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { beadIdsIn, columnTitle, priorityLabel, STATUS_COLOR } from "../boardLogic";
+import { beadIdsIn, pillDot, pillWords, priorityLabel } from "../boardLogic";
 import { markIcon } from "./beadMark";
 import { chiclet } from "./chiclet";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
@@ -258,7 +258,8 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   };
   const column = chat.beadColumns.get(project)?.get(id);
   // Its column alone, until the marks are worked out from the project's beads.
-  const mark = chat.beadMarks.get(project)?.get(id) ?? (column ? { epic: false, color: STATUS_COLOR[column], words: columnTitle(column) } : undefined);
+  const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
+  const mark = chat.beadMarks.get(project)?.get(id) ?? (column ? { epic: false, color: pillDot(column, needsYou), words: pillWords(column, needsYou) } : undefined);
   const priority = chat.beadPriority.get(project);
   const dot = markIcon(mark, column);
   // Before the project's beads are read there's no priority to show.
@@ -274,7 +275,6 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   if (mark) pill.title = `${mark.words}${name ? ` · ${name}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
-
 
 /** A saved memory's pill: the memory icon in green and its key. The host's opens it in the
  *  Memory view to edit; a guest has no Memory view, so theirs is only a label. */
