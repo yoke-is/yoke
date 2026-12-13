@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const app = vi.hoisted(() => ({
+  state: { role: "host", setup: false, relayUp: true, selected: "local", projects: [] as any[], status: new Map() },
+  call: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), selectedProject: vi.fn(),
+}));
+const routes = vi.hoisted(() => ({ openBead: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
+vi.mock("./app", () => app);
+vi.mock("./agents", () => ({ agents: { aliases: {} } }));
+vi.mock("./board", () => ({ openBead: routes.openBead }));
+vi.mock("./components/liveView", () => ({ openLive: routes.openLive }));
+vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog }));
+vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }));
+vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection }));
+import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
+installCommandPalette();
+const local = { id: "local", name: "Yoke", folder: "/yoke", kitchen: { host: "local", name: "yoke" } };
+const remote = { id: "remote", name: "Pool House iMac", folder: "/remote", chief: "AP", kitchen: { host: "imac", name: "pool" } };
+const key = (key: string, opts = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
+const input = () => document.querySelector<HTMLInputElement>('[role="combobox"]')!;
+const search = (value: string) => { input().value = value; input().dispatchEvent(new Event("input")); };
+beforeEach(() => {
+  vi.clearAllMocks(); document.body.replaceChildren();
+  app.state.role = "host"; app.state.setup = false; app.state.projects = [local, remote]; app.state.selected = "local";
+  app.state.status = new Map([["remote", { agents: [{ name: "sous", role: "sous", state: "busy" }] }]]);
+  app.selectedProject.mockImplementation(() => app.state.projects.find(p => p.id === app.state.selected));
+  app.select.mockImplementation((id: string) => { app.state.selected = id; });
+  app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
+});
+afterEach(() => closeCommandPalette(false));
+it("opens from an editor with Cmd/Ctrl-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
+  const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
+  key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
+  const first = input().getAttribute("aria-activedescendant"); key("ArrowDown"); expect(input().getAttribute("aria-activedescendant")).not.toBe(first);
+  key("Tab"); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab", { shiftKey: true }); expect(document.activeElement).toBe(input());
+  key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
+  key("k", { ctrlKey: true }); expect(input()).toBeTruthy();
+});
+it("searches both projects' task titles and opens the task after switching projects", async () => {
+  openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
+  search("remote repair"); let selectedAtOpen = ""; routes.openBead.mockImplementation(() => { selectedAtOpen = app.state.selected; });
+  key("Enter"); expect(selectedAtOpen).toBe("remote"); expect(routes.openBead).toHaveBeenCalledWith("yoke-abc"); expect(app.setView).toHaveBeenCalledWith("board");
+});
+it("routes project, agent, setting and action results through existing navigation", () => {
+  openCommandPalette(); search("pool house"); key("Enter"); expect(app.select).toHaveBeenCalledWith("remote");
+  openCommandPalette(); search("AP"); key("Enter"); expect(routes.openLive).toHaveBeenCalledWith(remote, "sous");
+  openCommandPalette(); search("autonomy"); key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" }); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Autonomy");
+  openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
+});
+it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
+  let resolve!: (rows: any[]) => void;
+  app.call.mockImplementation((_cmd, { id }) => id === "local" ? new Promise(r => { resolve = r; }) : Promise.reject(new Error("private ssh detail")));
+  openCommandPalette(); search("unfindable"); await vi.waitFor(() => expect(document.body.textContent).toContain("Tasks unavailable in Pool House iMac"));
+  expect(document.body.textContent).toContain("Loading tasks"); expect(document.body.textContent).not.toContain("private ssh"); expect(input().value).toBe("unfindable");
+  closeCommandPalette(); resolve([{ id: "late", title: "Late task" }]); await Promise.resolve(); expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+it("limits guests to shared destinations and never stacks over another modal", async () => {
+  app.state.role = "guest"; app.state.projects = [local];
+  openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  expect(document.body.textContent).not.toContain("Autonomy"); expect(document.body.textContent).not.toContain("Add agent"); expect(document.body.textContent).not.toContain("Open Memory"); expect(document.body.textContent).not.toContain("AP");
+  expect(app.call).toHaveBeenCalledTimes(1);
+  closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
+});

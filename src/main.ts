@@ -1,3 +1,4 @@
+import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
@@ -118,6 +119,7 @@ function draw(top: HTMLElement[]) {
   );
 }
 
+installCommandPalette();
 logUiErrors();
 onRender(render);
 loadPanes();
