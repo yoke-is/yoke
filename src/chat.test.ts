@@ -99,3 +99,34 @@ describe("noteBeads", () => {
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
 });
+
+describe("sendMessage to Grok", () => {
+  it("asks xAI with the thread's earlier turns and shows the answer from Grok, never touching Plow", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    const p = { id: "g", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
+    Object.assign(app.state, { projects: [p], status: new Map() });
+    chat.bots = { aliases: { grok: "xai" }, plow_home: null };
+    chat.threads.set("g", [
+      { type: "sent", id: "m1", at: 1, text: "plan it", to: "g", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "a.md", seq: null, is_final: true, text: "Planned." },
+    ]);
+    const calls: [string, Record<string, unknown>][] = [];
+    vi.mocked(app.call).mockImplementation((async (cmd: string, args: Record<string, unknown>) => {
+      calls.push([cmd, args]);
+      return cmd === "grok_ask" ? { text: "Looks good.", model: "grok-4.7" } : null;
+    }) as never);
+    expect(await sendMessage(p, "@grok thoughts?")).toBe(true);
+    await vi.waitFor(() => expect(chat.threads.get("g")!.some((e) => e.type === "bot" && e.role === "bot")).toBe(true));
+    expect(calls.map(([c]) => c)).not.toContain("bot_send");
+    const ask = calls.find(([c]) => c === "grok_ask")![1].messages as { role: string; content: string }[];
+    expect(ask.slice(1)).toEqual([
+      { role: "user", content: "[User to Concierge] plan it" },
+      { role: "user", content: "[Concierge] Planned." },
+      { role: "user", content: "thoughts?" },
+    ]);
+    expect(chat.threads.get("g")!.filter((e) => e.type === "bot").map((e) => e.type === "bot" && [e.role, e.from, e.text])).toEqual([
+      ["me", "me", "@grok thoughts?"],
+      ["bot", "Grok", "Looks good."],
+    ]);
+  });
+});
