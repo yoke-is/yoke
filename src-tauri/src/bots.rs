@@ -426,6 +426,13 @@ pub struct Plow {
     pub home: Option<String>,
 }
 
+/// Whether a failed call happened before the send boundary or after crossing it.
+#[derive(Debug)]
+pub enum SendFailure {
+    Before(BridgeError),
+    After(BridgeError),
+}
+
 impl Plow {
     fn call(&self, args: &[&str], stdin: Option<&str>) -> Result<(Option<i32>, Value)> {
         let mut full: Vec<String> = Vec::new();
@@ -521,7 +528,10 @@ impl Plow {
     /// Send `text` to `chat`, once (plow's own rule: never blindly resend).
     pub fn send(&self, chat: &str, text: &str) -> Result<BotSent> {
         self.send_if(chat, text, &|| true)
-            .map(|sent| sent.expect("unconditional send"))
+            .map_err(|failure| match failure {
+                SendFailure::Before(e) | SendFailure::After(e) => e,
+            })?
+            .ok_or_else(|| BridgeError::Failed("send was stopped".into()))
     }
 
     /// Check the live stop again after the baseline read, immediately before sending.
@@ -531,19 +541,23 @@ impl Plow {
         chat: &str,
         text: &str,
         can_send: &impl Fn() -> bool,
-    ) -> Result<Option<BotSent>> {
+    ) -> std::result::Result<Option<BotSent>, SendFailure> {
         if !can_send() {
             return Ok(None);
         }
-        check_chat(chat)?;
+        check_chat(chat).map_err(SendFailure::Before)?;
         if text.trim().is_empty() {
-            return Err(BridgeError::Invalid("empty message".into()));
+            return Err(SendFailure::Before(BridgeError::Invalid(
+                "empty message".into(),
+            )));
         }
-        let baseline = self.newest(chat)?;
+        let baseline = self.newest(chat).map_err(SendFailure::Before)?;
         if !can_send() {
             return Ok(None);
         }
-        let (code, v) = self.call(&["chat", "send", chat, "-"], Some(text))?;
+        let (code, v) = self
+            .call(&["chat", "send", chat, "-"], Some(text))
+            .map_err(SendFailure::After)?;
         let sent_uid = v
             .pointer("/message/uid")
             .and_then(Value::as_str)
