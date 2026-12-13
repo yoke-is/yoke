@@ -206,12 +206,13 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
-  it("puts the Chat and Board icons right after the project name, with tooltips", async () => {
+  it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
-    const [chat, board] = toggle.querySelectorAll("button");
-    expect([chat.title, await drawn(chat, "MessageSquare"), chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "true"]);
-    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, ""]);
+    const [chat, board, memory] = toggle.querySelectorAll("button");
+    expect([chat.title, await drawn(chat, "MessageSquare"), chat.textContent, chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "Chat", "true"]);
+    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, "Board"]);
+    expect([memory.title, await drawn(memory, "Brain"), memory.textContent]).toEqual(["Memory", true, "Memory"]);
     board.click();
     expect(app.setView).toHaveBeenCalledWith("board");
   });
@@ -226,6 +227,8 @@ describe("toolbar", () => {
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
+    // The count follows the tab's name, hidden from screen readers, which hear it in the label.
+    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge", "true"]);
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
