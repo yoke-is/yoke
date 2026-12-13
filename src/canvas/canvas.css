@@ -19,14 +19,15 @@
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
 }
 
-/* Editor controls that can't work inside the app: the library browser opens excalidraw.com in a new
-   window, publishing sends the library to Excalidraw's server, and a web embed is an iframe the CSP
-   refuses. The Web Embed item is matched as the one after Frame: the Mermaid item shares its test id.
-   The menu is the only way to the Web Embed tool here (it has no shortcut, and the adapter doesn't
-   render Excalidraw's command palette), and with validateEmbeddable off no link becomes an iframe. The empty library's hint points at the
-   hidden browser, so it is replaced with the hint Excalidraw shows when there's nothing to browse. */
+/* Editor controls that can't work inside the app: Browse libraries opens excalidraw.com in a new
+   window, Publish library sends the library to Excalidraw's server, and Web Embed makes an iframe the
+   CSP refuses. Web Embed is matched as the More-tools item after Frame, since the Mermaid item shares
+   its test id. That item is the tool's only way in here: it has no shortcut, and the adapter doesn't
+   render Excalidraw's command palette. With validateEmbeddable off, no pasted link becomes an iframe.
+   The empty library's hint points at the hidden browser, so it is swapped for Excalidraw's hint for a
+   library with nothing to browse; the parent's colour, size and spacing apply to it. */
 .canvas-panel .excalidraw .library-menu-browse-button,
 .canvas-panel .excalidraw [data-testid="lib-dropdown--remove"],
 .canvas-panel .excalidraw [data-testid="toolbar-frame"] + [data-testid="toolbar-embeddable"] { display: none; }
 .canvas-panel .excalidraw .library-menu-items__no-items__hint { display: none; }
-.canvas-panel .excalidraw .library-menu-items__no-items::after { content: "Select an item on canvas to add it here."; font-size: 14px; text-align: center; }
+.canvas-panel .excalidraw .library-menu-items__no-items::after { content: "Select an item on canvas to add it here."; }
