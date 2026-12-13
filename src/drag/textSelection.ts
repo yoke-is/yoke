@@ -42,6 +42,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
   let shown: { el: HTMLElement; origin: Element; text: string; native: boolean } | null = null;
   let observer: MutationObserver | null = null;
   let restoreHighlight = () => {};
+  const editable = (target: EventTarget | null) => target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
   const fields = "input, textarea, select, [contenteditable], .vc, .yk-pop, .canvas-host, button, a, [role='button']";
 
   const dismiss = () => {
@@ -93,6 +94,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
       // then restore only if those endpoints still describe exactly the same selected text.
       restoreHighlight = () => {
         if (shown !== mine) return;
+        if (editable(document.activeElement)) return dismiss();
         const start = anchors.start(), end = anchors.end(), anchor = anchors.anchor(), focus = anchors.focus();
         if (!start || !end || !anchor || !focus) return dismiss();
         if (!mine.origin.isConnected) mine.origin = start.node instanceof Element ? start.node : start.node.parentElement!;
@@ -140,6 +142,13 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     void copy();
   }
   const cancel = () => { press = null; dismiss(); };
+  // Poll restoration must yield when keyboard focus moves into a field. Xterm's
+  // own helper textarea retains its terminal selection and has no DOM anchors.
+  const focused = (e: FocusEvent) => {
+    if (!shown || !editable(e.target)) return;
+    if (shown.native && e.target instanceof Node && shown.origin.contains(e.target)) return;
+    cancel();
+  };
   // Native selection autoscroll and redraw scroll restoration must not cancel a drag.
   const wheel = () => { if (!press) dismiss(); };
   const key = (e: KeyboardEvent) => { if (["Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) cancel(); };
@@ -155,6 +164,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
   window.addEventListener("resize", cancel);
   window.addEventListener("wheel", wheel, { capture: true, passive: true });
   document.addEventListener("selectionchange", changed);
+  document.addEventListener("focusin", focused);
   return () => {
     cancel();
     window.removeEventListener("mousedown", down, true);
@@ -165,5 +175,6 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     window.removeEventListener("resize", cancel);
     window.removeEventListener("wheel", wheel, true);
     document.removeEventListener("selectionchange", changed);
+    document.removeEventListener("focusin", focused);
   };
 }
