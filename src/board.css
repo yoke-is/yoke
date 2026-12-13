@@ -252,7 +252,11 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view button.label-chip { cursor: pointer; }
 .board-view button.label-chip:hover { border-color: #cfccc4; background: #ebe9e3; }
-.board-view .drawer dd.size { font-weight: 600; }
+/* The panel's size: the priority chiclet's shape, outlined in black and not filled. */
+.board-view .size-pill {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
+  font: 700 10.5px/1 system-ui, sans-serif; color: var(--ink, #15140F); background: transparent; border: 1px solid var(--ink, #15140F);
+}
 /* The label the lanes are narrowed to, over the board, with its way back. */
 .board-view .board-filter {
   display: flex; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);

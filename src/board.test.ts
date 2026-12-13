@@ -575,6 +575,27 @@ describe("the host's card panel and moves", () => {
     expect(status.title).toBe("bd status: open");
   });
 
+  it("shows Size as an unfilled pill outlined in black, the priority pill's shape", async () => {
+    const { el } = setup("open", { labels: ["size:S"] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
+    const size = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Size")!.nextElementSibling!;
+    const pill = size.querySelector<HTMLElement>(".size-pill")!;
+    expect([pill.textContent, pill.title]).toEqual(["S", "Size S: up to a day"]);
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/board.css`, "utf8");
+    const rule = (sel: string) => {
+      const body = css.slice(css.indexOf(`${sel} {`)).split("}")[0];
+      return Object.fromEntries([...body.matchAll(/([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    };
+    const prio = rule(".board-view .prio, .bead-pill .prio");
+    const outlined = rule(".board-view .size-pill");
+    for (const k of ["display", "min-width", "padding", "border-radius", "font"]) expect(outlined[k], k).toBe(prio[k]);
+    expect(outlined.border).toBe("1px solid var(--ink, #15140F)");
+    expect(outlined.background).toBe("transparent");
+  });
+
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
     const other = { ...task, id: "yoke-9", title: "Site copy", labels: ["site"] };
     const { el } = setup("open", { labels: ["size:S", "ui", "needs-you"] }, [other]);
