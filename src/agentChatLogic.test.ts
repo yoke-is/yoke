@@ -47,3 +47,12 @@ describe("agent chat visibility", () => {
     expect(showsAgentChats("Pat")).toBe(false);
   });
 });
+
+it("keeps marked agent questions visible and in human attention with the filter off", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const urgent = { ...agent, id: "needs", text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt` };
+  expect(visibleChatEvents([agent, urgent], false)).toEqual([urgent]);
+  expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
+  expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
+  expect(waitingOnYou([urgent, sent], HOST)).toBe(0);
+});
