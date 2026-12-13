@@ -38,8 +38,9 @@ export const chat = {
   beadNeedsYou: new Map<string, Set<string>>(),
   /** Each project's bead priorities, for its pills' chiclets. */
   beadPriority: new Map<string, Map<string, number | null>>(),
-  /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
+  /** Each project's saved size codes, for its pills. */
   beadSizes: new Map<string, Map<string, string>>(),
+  /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
   beadMarks: new Map<string, Map<string, BeadMark>>(),
   inProgress: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */

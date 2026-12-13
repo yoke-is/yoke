@@ -219,3 +219,16 @@ describe("the host's card panel and moves", () => {
     expect(shown().sort()).toEqual(["yoke-5si.6", "yoke-9"]);
   });
 });
+
+it("keeps the current task and comment draft when its header pill is activated", async () => {
+  const { el, call } = setup();
+  await vi.waitFor(() => expect(card(el)).not.toBeNull());
+  await openBead("yoke-5si.6");
+  const comment = el.querySelector<HTMLTextAreaElement>('textarea[name="comment"]')!;
+  comment.value = "Unsent comment";
+  comment.dispatchEvent(new Event("input"));
+  const reads = call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
+  el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
+  expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(reads);
+  expect(el.querySelector<HTMLTextAreaElement>('textarea[name="comment"]')?.value).toBe("Unsent comment");
+});

@@ -1,10 +1,10 @@
-import { taskIdPill } from "./components/taskIdPill";
 // The board view: epics down the left, Backlog · Blocked · In progress · Done
 // to their right, and a card panel. Cards drag between columns; a move, a
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -191,7 +191,7 @@ class Board {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
-    });
+    }, true);
     this.el.addEventListener("keydown", (ev) => {
       if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
@@ -772,7 +772,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
-      this.identityPill(s.epic, byId, undefined, true),
+      this.identityPill(s.epic, byId, { passive: true }),
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -999,7 +999,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        this.identityPill(b, byId, this.pill(b)),
+        this.identityPill(b, byId, { priorityControl: this.pill(b) }),
         this.riskPill(b),
         ...this.assignee(b),
       ),
@@ -1214,18 +1214,20 @@ class Board {
     return panel;
   }
 
-  private identityPill(b: Bead, byId: Map<string, Bead>, priorityControl?: HTMLElement, passive = false): HTMLElement {
+  private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
     const size = sizeOf(b);
-    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, () => void this.open(b.id), priorityControl, passive);
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, options.open ?? (() => void this.open(b.id)), { stopPropagation: true, ...options });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;
   }
 
   /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return taskIdPill({ id }, () => void this.open(id));
+    const focus = () => this.el.querySelector<HTMLElement>(".drawer .title-edit")?.focus({ preventScroll: true });
+    const options = { open: focus, action: "Focus task title" };
+    if (!data || "kind" in data) return taskIdPill({ id }, focus, options);
     const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
-    return this.identityPill(byId.get(id) ?? data.bead, byId);
+    return this.identityPill(byId.get(id) ?? data.bead, byId, options);
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1331,7 +1333,7 @@ class Board {
         case "text":
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
-            return this.identityPill(byId.get(r.text)!, byId, undefined, !interactive);
+            return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
           });
         case "code":
           return [h("code", {}, x.text)];
