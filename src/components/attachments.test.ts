@@ -219,6 +219,81 @@ describe("composer attachments", () => {
       btn("Cancel").click();
       btn("Discard").click();
     });
+
+    it("keeps the drawing open when the saved picture can't reach the project, and Done tries again", async () => {
+      const base = call.getMockImplementation()!;
+      let reachable = false;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
+        if (cmd === "chat_attach" && !reachable) throw { kind: "unreachable", message: "Couldn't reach imac." };
+        return base(cmd, a);
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      expect(dialog()).not.toBeNull();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Couldn't attach the drawing: Couldn't reach imac.");
+      expect(btn("Done").disabled).toBe(false);
+      expect(document.querySelector(".attach-strip img.attach-thumb")).toBeNull();
+      // The picture is already on this Mac: trying again attaches it, without saving another.
+      reachable = true;
+      btn("Done").click();
+      await flush();
+      expect(calls("drawing_save")).toHaveLength(1);
+      expect(calls("chat_attach").map(([, a]) => a)).toEqual([
+        { id: "A", path: "/tmp/yoke-shots/Drawing-1.png" },
+        { id: "A", path: "/tmp/yoke-shots/Drawing-1.png" },
+      ]);
+      expect(dialog()).toBeNull();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(document.querySelector<HTMLImageElement>(".attach-strip img.attach-thumb")!.alt).toBe("Drawing-1.png");
+    });
+
+    it("saves the drawing again when it changed while an attach that failed was under way", async () => {
+      const base = call.getMockImplementation()!;
+      let done: (p: string) => void = () => {};
+      let reachable = false;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
+        if (cmd === "drawing_save" && calls("drawing_save").length === 1) return new Promise((r) => (done = r));
+        if (cmd === "chat_attach" && !reachable) throw { kind: "unreachable", message: "Couldn't reach imac." };
+        return base(cmd, a);
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      onChange({ text: "{\"more\":1}", empty: false });
+      done("/tmp/yoke-shots/Drawing-1.png");
+      await flush();
+      reachable = true;
+      btn("Done").click();
+      await flush();
+      expect(calls("drawing_save")).toHaveLength(2);
+      expect(dialog()).toBeNull();
+    });
+
+    it("saves the drawing again when it changed after an attach that failed", async () => {
+      const base = call.getMockImplementation()!;
+      let reachable = false;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
+        if (cmd === "chat_attach" && !reachable) throw { kind: "unreachable", message: "Couldn't reach imac." };
+        return base(cmd, a);
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      onChange({ text: "{\"more\":1}", empty: false });
+      reachable = true;
+      btn("Done").click();
+      await flush();
+      expect(calls("drawing_save")).toHaveLength(2);
+      expect(dialog()).toBeNull();
+    });
   });
 
   it("keep what was attached while a message was on its way", async () => {

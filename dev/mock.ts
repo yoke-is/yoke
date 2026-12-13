@@ -92,6 +92,7 @@ const SPARKLE_KEY = "yoke-mock-sparkle";
 const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 const hooli = params.has("hooli");
+let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
@@ -795,6 +796,11 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Drawing-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
+      // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
+      if (params.get("attach") === "fail-once" && path.includes("/Drawing-") && !attachFailed) {
+        attachFailed = true;
+        throw { kind: "unreachable", message: "Couldn't reach imac." };
+      }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb } : {}) };
