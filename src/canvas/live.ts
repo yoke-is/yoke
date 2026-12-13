@@ -124,9 +124,13 @@ export function hostClosed(id: string) {
 /** Take in the parts, cursors and Sends to agents guests sent for project `id`'s canvases. */
 export async function hostTake(id: string, call: Call) {
   const { parts, cursors, asks = [] } = await call<{ parts: Incoming[]; cursors: Seen[]; asks?: CanvasAsk[] }>("room_canvas_take", { id });
-  if (cursors.length) hostPresence(id, call).receive(cursors);
-  if (parts.length) await hostRoom(id, call).receive(parts);
-  for (const a of asks) await answerAsk(id, call, a);
+  try {
+    if (cursors.length) hostPresence(id, call).receive(cursors);
+    if (parts.length) await hostRoom(id, call).receive(parts);
+  } finally {
+    // Each ask is answered, so none waits on parts that couldn't be taken in.
+    for (const a of asks) await answerAsk(id, call, a);
+  }
 }
 
 const why = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
@@ -194,6 +198,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean)
         },
       },
     },
+    flush: () => room.flushNow(doc),
     problems(f) {
       listeners.add(f);
       return () => listeners.delete(f);

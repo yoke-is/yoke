@@ -361,18 +361,29 @@ export class CanvasRoom {
     e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
   }
 
-  private flush(doc: string, e: Entry) {
+  /** Send `doc`'s waiting changes now, without the batch delay; settles once the room took them. */
+  async flushNow(doc: string): Promise<void> {
+    const e = this.docs.get(doc);
+    if (!e) return;
+    clearTimeout(e.timer);
+    await this.flush(doc, e);
+  }
+
+  private flush(doc: string, e: Entry): Promise<void> | undefined {
     e.timer = undefined;
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);
     e.pending = [];
-    this.post(doc, "update", update);
+    return this.post(doc, "update", update);
   }
 
-  private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG): Promise<void> | undefined {
     const parts = split(doc, op, data);
-    if (!parts) return this.problem(tooBig);
-    this.wire.send(parts).catch((err: unknown) => {
+    if (!parts) {
+      this.problem(tooBig);
+      return;
+    }
+    return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
       if (!/no room|haven't joined/i.test(message)) this.problem(`The room didn't take a canvas change: ${message}`);

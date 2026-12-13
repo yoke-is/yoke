@@ -266,3 +266,21 @@ describe("a guest's Send to agents, on the host", () => {
     });
   });
 });
+
+describe("a guest's Send to agents for a canvas the task hasn't added", () => {
+  it("is refused on the host without loading it", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const calls: [string, Record<string, unknown>][] = [];
+    const call = (async (cmd: string, a: Record<string, unknown> = {}) => {
+      calls.push([cmd, a]);
+      if (cmd === "room_canvas_take") return { parts: [], cursors: [], asks: [{ member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "private" }] };
+      if (cmd === "bead_show") return added;
+      return null;
+    }) as never;
+    await live.hostTake("p6", call);
+    expect(calls.map((c) => c[0])).not.toContain("canvas_load");
+    expect(calls.map((c) => c[0])).not.toContain("room_canvas_send_for");
+    expect(calls.find((c) => c[0] === "room_canvas_refuse")![1].error).toContain("isn't added to its task");
+  });
+});

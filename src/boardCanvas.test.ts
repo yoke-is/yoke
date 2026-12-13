@@ -691,9 +691,16 @@ describe("a card's canvases in a room", () => {
     el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c1"]')!.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(sendButton(el).hidden).toBe(false);
+    // Drawn just before Send: it reaches the host ahead of the ask, not a batch later.
+    const late = { ...box, id: "late", version: 1 };
+    editor.mounts[0].link!.edit([late], {});
     sendButton(el).click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the host to send it to agents"));
     expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
+    const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
+    expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
+    expect(order.lastIndexOf("update")).toBeLessThan(order.indexOf("guest_canvas_ask"));
+    expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_send");
   });
