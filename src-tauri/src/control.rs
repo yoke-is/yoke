@@ -1710,7 +1710,10 @@ mod tests {
             .is_empty());
         assert!(c.on_frame(phone_beat(&c, OWNER, "host", 43), &h).is_empty());
         let mut bare = phone_beat(&c, OWNER, "remote", 0);
-        bare.body = Some(c.key.seal("presence", &c.rec.room, "remote", b"{}"));
+        bare.body = Some(
+            c.key
+                .seal("presence", &c.rec.room, "remote", br#"{"remote":"online"}"#),
+        );
         assert!(c.on_frame(bare, &h).is_empty(), "nothing to echo");
         let mut mine = phone_beat(&c, OWNER, "remote", 45);
         mine.body = Some(c.key.seal(
