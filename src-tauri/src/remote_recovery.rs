@@ -45,6 +45,8 @@ pub(crate) fn note(
             },
             text: text.into(),
             file: None,
+            // Internal recovery activity is terminal, never an unanswered ticket.
+            // Its private group cannot complete the actual message's reply polling.
             reply_to: Some(format!("recovery-{id}")),
             is_final: true,
             request_hash: None,
@@ -118,6 +120,13 @@ pub(crate) fn prepare(
         &k.name,
         &["press", &format!("--expect={deny}"), "--", cook, "Escape"],
     )?;
+    note(
+        threads,
+        thread,
+        p,
+        cook,
+        "Sent Escape to decline the permission request. Yoke sent no approval key.",
+    )?;
     // Keypress acknowledgement is not proof that the agent accepted the refusal.
     for _ in 0..5 {
         running(b)?;
@@ -131,7 +140,7 @@ pub(crate) fn prepare(
                 thread,
                 p,
                 cook,
-                "Declined the permission request. Nothing was approved.",
+                "The permission prompt cleared after Escape.",
             )?;
             return Ok(true);
         }

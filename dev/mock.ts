@@ -289,9 +289,10 @@ if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "0
   record(seed[0].id, { type: "posted", id: "01RECOVERYPREVIEW", at, file: "remote-preview.md", text: "Browser preview · fake remote only. No Mac contacted." });
   for (const [i, text] of [
     "AP is waiting on a permission prompt on Fake worker. Checking the refusal option.",
-    "Declined the permission request. Nothing was approved.",
+    "Sent Escape to decline the permission request. Yoke sent no approval key.",
+    "The permission prompt cleared after Escape.",
     "Message queued for AP: Continue with the fake fixture; leave the protected file alone.",
-  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 2 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
+  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 3 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
 }
 
 // `?agentchats`: both directions of an agent exchange among human-facing messages.

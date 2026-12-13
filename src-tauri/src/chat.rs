@@ -454,6 +454,26 @@ impl Threads {
     /// Persist internal recovery activity under the same lock as other thread writes.
     pub(crate) fn recovery_activity(&self, thread: &str, event: &Event) -> io::Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Event::AgentChat { to, text, .. } = event {
+            if text.starts_with("<!-- yoke:needs-answer -->") {
+                let last = self
+                    .load(thread)?
+                    .into_iter()
+                    .rev()
+                    .find_map(|event| match event {
+                        Event::AgentChat {
+                            from,
+                            to: old_to,
+                            text,
+                            ..
+                        } if from.name == "Yoke" && old_to == *to => Some(text),
+                        _ => None,
+                    });
+                if last.as_deref() == Some(text) {
+                    return Ok(());
+                }
+            }
+        }
         self.append(thread, std::slice::from_ref(event))
     }
 
