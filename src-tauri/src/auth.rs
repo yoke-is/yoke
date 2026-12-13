@@ -405,7 +405,10 @@ impl Auth {
             .into_json()
             .ok()?;
         a.name
-            .map(|n| n.trim().chars().take(ORG_NAME_CHARS).collect::<String>())
+            .map(|n| {
+                let cut: String = n.trim().chars().take(ORG_NAME_CHARS).collect();
+                cut.trim_end().to_string()
+            })
             .filter(|n| !n.is_empty())
     }
 }
@@ -824,18 +827,12 @@ mod tests {
     }
 
     #[test]
-    fn the_relay_is_not_asked_when_the_token_names_the_org_and_a_long_name_is_cut() {
-        let (mut auth, seen) = one_org((200, "{}"));
+    fn the_relay_is_not_asked_when_the_token_names_the_org() {
+        let (mut auth, seen) = one_org((200, r#"{"name":"From the relay"}"#));
         let named = format!(
             "h.{}.s",
             B64.encode(br#"{"sub":"user_1","org_id":"org_9","granted_orgs":[{"id":"org_9","name":"Acme"},{"id":"org_2","name":"B"}]}"#)
         );
-        assert_eq!(
-            auth.org_name_from_relay(&named, "org_9"),
-            None,
-            "the fake answers no name"
-        );
-        seen.lock().unwrap().clear();
         auth.access = Some(Access {
             token: named,
             renew_at: SystemTime::now() + Duration::from_secs(3600),
@@ -844,23 +841,16 @@ mod tests {
             auth.person().unwrap().unwrap().org_name.as_deref(),
             Some("Acme")
         );
-        assert!(seen
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|c| !c.0.starts_with("/api/orgs")));
+        let paths: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(paths, ["/oauth/userinfo"]);
+    }
 
-        let long: &'static str =
-            Box::leak(format!(r#"{{"name":"{}"}}"#, "x".repeat(300)).into_boxed_str());
-        let (mut auth, _) = one_org((200, long));
-        assert_eq!(
-            auth.person()
-                .unwrap()
-                .unwrap()
-                .org_name
-                .map(|n| n.chars().count()),
-            Some(ORG_NAME_CHARS)
-        );
+    #[test]
+    fn a_long_org_name_is_cut_without_trailing_space() {
+        let long = format!(r#"{{"name":"{} tail"}}"#, "x".repeat(ORG_NAME_CHARS - 1));
+        let (mut auth, _) = one_org((200, Box::leak(long.into_boxed_str())));
+        let name = auth.person().unwrap().unwrap().org_name.unwrap();
+        assert_eq!(name, "x".repeat(ORG_NAME_CHARS - 1));
     }
 
     #[test]
