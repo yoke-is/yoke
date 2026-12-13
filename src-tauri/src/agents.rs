@@ -210,15 +210,17 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
 }
 
 /// What hiring a cook from Add agent came to: hired (it starts in the
-/// background), or something the human can fix first, in plain words with the
-/// command to run when there is one.
+/// background), or something the human can fix first, in plain words. A fix
+/// Yoke can make itself names its Host setup step; otherwise `commands` lists
+/// what to run in Terminal, one command each.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Hire {
     Hired,
     Problem {
         message: String,
-        command: Option<String>,
+        commands: Vec<&'static str>,
+        setup: Option<&'static str>,
     },
 }
 
@@ -289,17 +291,17 @@ fn hire_in(
             "Choose a folder: a full path that starts with /.".into(),
         ));
     }
-    let problem = |message: String, command: Option<&str>| {
+    let problem = |message: String| {
         Ok(Hire::Problem {
             message,
-            command: command.map(str::to_string),
+            commands: vec![],
+            setup: None,
         })
     };
     if b.status(project)?.agents.iter().any(|a| a.name == name) {
-        return problem(
-            format!("{name} is already an agent here: choose another name."),
-            None,
-        );
+        return problem(format!(
+            "{name} is already an agent here: choose another name."
+        ));
     }
     let account = match accounts::saved_id(account) {
         None => None,
@@ -314,13 +316,11 @@ fn hire_in(
             if backend != "claude" {
                 return problem(
                     format!("Kitchen runs every Codex agent on this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
-                    None,
                 );
             }
             if !project.is_local() {
                 return problem(
                     format!("Saved accounts are for agents on this Mac; {} runs agents on its own login. Choose its login instead.", project.kitchen.host),
-                    None,
                 );
             }
             let signed_in = if acc.keychain {
@@ -331,7 +331,6 @@ fn hire_in(
             if !signed_in {
                 return problem(
                     format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
-                    None,
                 );
             }
             Some(acc)
@@ -351,7 +350,7 @@ fn hire_in(
         if account.is_some() { "account" } else { "''" }
     );
     let out = b.run_script(&k.host, &script)?;
-    if let Some(p) = check_problem(out.code, backend, folder, &place) {
+    if let Some(p) = check_problem(out.code, backend, folder, &place, project.is_local()) {
         return Ok(p);
     }
     let text = crate::instructions::default_text(b.store())?;
@@ -423,7 +422,13 @@ fn hire_in(
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
-fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) -> Option<Hire> {
+fn check_problem(
+    code: Option<i32>,
+    backend: &str,
+    folder: &str,
+    place: &str,
+    local: bool,
+) -> Option<Hire> {
     let (label, install, login) = match backend {
         "codex" => ("Codex", "npm install -g @openai/codex", "codex login"),
         _ => (
@@ -432,25 +437,46 @@ fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) ->
             "claude auth login",
         ),
     };
-    let (message, command) = match code {
+    // Host setup installs Claude Code and opens its sign-in on this Mac, so Add agent offers
+    // that step as a button instead of a command.
+    let in_app = local && backend != "codex";
+    let (message, commands, setup) = match code {
         Some(0) => return None,
-        Some(NO_FOLDER) => (format!("There's no folder {folder} on {place}: choose another."), None),
+        Some(NO_FOLDER) => (
+            format!("There's no folder {folder} on {place}: choose another."),
+            vec![],
+            None,
+        ),
+        Some(NO_RUNTIME) if in_app => (
+            format!("Yoke can't find {label} on {place}. Install it, sign in, then click Add again."),
+            vec![],
+            Some("claude"),
+        ),
         Some(NO_RUNTIME) => (
-            format!("Yoke can't find {label} on {place}. If it isn't installed, install it in Terminal and sign in, then click Add again."),
-            Some(install),
+            format!("Yoke can't find {label} on {place}. If it isn't installed, run these in Terminal on {place}, one at a time, to install it and sign in. Then click Add again."),
+            vec![install, login],
+            None,
+        ),
+        Some(SIGNED_OUT) if in_app => (
+            format!("{label} isn't signed in on {place}. Sign in, then click Add again."),
+            vec![],
+            Some("sign_in"),
         ),
         Some(SIGNED_OUT) => (
-            format!("{label} isn't signed in on {place}. Sign in in Terminal, then click Add again."),
-            Some(login),
+            format!("{label} isn't signed in on {place}. To sign in, run this in Terminal on {place}, then click Add again."),
+            vec![login],
+            None,
         ),
         other => (
             format!("Yoke couldn't check {label} on {place} (exit {}). Click Add to try again.", other.map_or("none".into(), |c| c.to_string())),
+            vec![],
             None,
         ),
     };
     Some(Hire::Problem {
         message,
-        command: command.map(str::to_string),
+        commands,
+        setup,
     })
 }
 
@@ -1030,20 +1056,27 @@ mod tests {
         let folder = rig.dir.path().to_str().unwrap().to_string();
         let hires = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "hire").count();
         let problem = |h: Hire| match h {
-            Hire::Problem { message, command } => (message, command),
+            Hire::Problem {
+                message,
+                commands,
+                setup,
+            } => (message, commands, setup),
             Hire::Hired => panic!("hired"),
         };
-        let (m, c) = problem(hire_t(&rig, &p, "sous", &folder, "claude", None).unwrap());
+        let (m, c, _) = problem(hire_t(&rig, &p, "sous", &folder, "claude", None).unwrap());
         assert!(m.contains("sous is already an agent here"), "{m}");
-        assert_eq!(c, None);
-        let (m, _) = problem(hire_t(&rig, &p, "eng1", "/no/such/folder", "codex", None).unwrap());
+        assert!(c.is_empty());
+        let (m, _, _) =
+            problem(hire_t(&rig, &p, "eng1", "/no/such/folder", "codex", None).unwrap());
         assert!(m.contains("/no/such/folder"), "{m}");
         std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
-        for (backend, login) in [("codex", "codex login"), ("claude", "claude auth login")] {
-            let (m, c) = problem(hire_t(&rig, &p, "eng1", &folder, backend, None).unwrap());
-            assert!(m.contains("isn't signed in on this Mac"), "{m}");
-            assert_eq!(c.as_deref(), Some(login));
-        }
+        // Codex's login is a command to run; Claude Code's is Host setup's sign-in step.
+        let (m, c, s) = problem(hire_t(&rig, &p, "eng1", &folder, "codex", None).unwrap());
+        assert!(m.contains("isn't signed in on this Mac"), "{m}");
+        assert_eq!((c, s), (vec!["codex login"], None));
+        let (m, c, s) = problem(hire_t(&rig, &p, "eng1", &folder, "claude", None).unwrap());
+        assert!(m.contains("isn't signed in on this Mac"), "{m}");
+        assert_eq!((c, s), (vec![], Some("sign_in")));
         assert_eq!(hires(&rig), 0);
         // A runtime too old to say whether it's signed in: kitchen gets to try.
         std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
@@ -1289,27 +1322,50 @@ mod tests {
         };
         assert_eq!(run(&["yoke-test-no-such-runtime", "/"]), Some(NO_RUNTIME));
         assert_eq!(run(&["sh", "/no/such/folder"]), Some(NO_FOLDER));
-        let (m, c) = match check_problem(Some(NO_RUNTIME), "codex", "/w", "box").unwrap() {
-            Hire::Problem { message, command } => (message, command),
-            Hire::Hired => unreachable!(),
-        };
-        assert_eq!(
-            m,
-            "Yoke can't find Codex on box. If it isn't installed, install it in Terminal and sign in, then click Add again."
-        );
-        assert_eq!(c.as_deref(), Some("npm install -g @openai/codex"));
-        assert_eq!(check_problem(Some(0), "codex", "/w", "box"), None);
-        for code in [None, Some(3)] {
-            let Some(Hire::Problem { message, command }) =
-                check_problem(code, "claude", "/w", "this Mac")
-            else {
-                panic!("no problem for {code:?}");
+        let fix =
+            |code, backend, place, local| match check_problem(code, backend, "/w", place, local) {
+                Some(Hire::Problem {
+                    message,
+                    commands,
+                    setup,
+                }) => (message, commands, setup),
+                other => panic!("{other:?}"),
             };
+        assert_eq!(
+            fix(Some(NO_RUNTIME), "codex", "box", false),
+            (
+                "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.".to_string(),
+                vec!["npm install -g @openai/codex", "codex login"],
+                None
+            )
+        );
+        // Claude Code on another host is still commands; on this Mac, Host setup installs it.
+        let (_, c, s) = fix(Some(NO_RUNTIME), "claude", "box", false);
+        assert_eq!(
+            (c, s),
+            (
+                vec![
+                    "curl -fsSL https://claude.ai/install.sh | bash",
+                    "claude auth login"
+                ],
+                None
+            )
+        );
+        let (m, c, s) = fix(Some(NO_RUNTIME), "claude", "this Mac", true);
+        assert_eq!(
+            (m.as_str(), c, s),
+            ("Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", vec![], Some("claude"))
+        );
+        let (_, c, s) = fix(Some(SIGNED_OUT), "claude", "box", false);
+        assert_eq!((c, s), (vec!["claude auth login"], None));
+        assert_eq!(check_problem(Some(0), "codex", "/w", "box", false), None);
+        for code in [None, Some(3)] {
+            let (message, commands, setup) = fix(code, "claude", "this Mac", true);
             assert!(
                 message.starts_with("Yoke couldn't check Claude Code on this Mac"),
                 "{message}"
             );
-            assert_eq!(command, None);
+            assert_eq!((commands, setup), (vec![], None));
         }
     }
 

@@ -7,6 +7,10 @@ let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
+/** What `setup_install` fails with, if anything. */
+let setupFails = "";
+/** Holds `setup_install` until it settles, for a step still running. */
+let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
@@ -45,6 +49,11 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "grok_add") {
     if (a!.alias in bots) throw { kind: "invalid", message: `@${a!.alias} is already taken` };
     return void (bots[a!.alias] = "xai");
+  }
+  if (cmd === "setup_install") {
+    await setupGate;
+    if (setupFails) throw { kind: "failed", message: setupFails };
+    return null;
   }
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
@@ -88,6 +97,8 @@ beforeEach(() => {
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
   aliasFails = "";
+  setupFails = "";
+  setupGate = null;
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   app.state.status = new Map();
@@ -373,14 +384,18 @@ describe("toolbar", () => {
     expect(name.value).toBe("codex-3");
   });
 
-  it("says what to fix, with the command to run, when the agent can't be added", async () => {
-    hired = { state: "problem", message: "Codex isn't signed in on this Mac. Sign in in Terminal, then click Add again.", command: "codex login" };
+  it("says what to fix, each command to run in its own block with a copy button, when the agent can't be added", async () => {
+    hired = { state: "problem", message: "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null };
     const { d } = await openAddAgent();
     document.body.append(d);
     withText(d, "CxCodexWorks in this project")!.click();
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status code")?.textContent).toBe("codex login"));
-    expect(d.querySelector(".hire-status")!.textContent).toContain("isn't signed in on this Mac");
+    await vi.waitFor(() => expect(d.querySelectorAll(".hire-status .code-block").length).toBe(2));
+    const blocks = [...d.querySelectorAll(".hire-status .code-block")];
+    expect(blocks.map((b) => b.querySelector("code")!.textContent)).toEqual(["npm install -g @openai/codex", "codex login"]);
+    expect(blocks.every((b) => b.querySelector("button.code-copy"))).toBe(true);
+    expect(d.querySelector(".hire-status .notice")!.textContent).toContain("run these in Terminal on box");
+    expect(d.querySelector(".hire-status .notice code")).toBeNull();
     hired = new Error("kitchen hire on local: no running kitchen");
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("kitchen hire on local: no running kitchen"));
@@ -390,6 +405,84 @@ describe("toolbar", () => {
     await flush();
     expect(d.querySelector(".hire-status")!.textContent).toBe("A name is letters, digits, - or _, with no spaces.");
     expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(calls);
+  });
+
+  it("offers Host setup's own step as a button, with no command, where Yoke can do it", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    expect(d.querySelector(".hire-status code")).toBeNull();
+    withText(d, "Sign in to Claude…")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Sign in in the Terminal window that opened, then click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+  });
+
+  it("keeps the install button to try again when Host setup's step fails", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Install Claude Code didn't work: Claude Code's installer failed: offline"));
+    const again = withText(d, "Install Claude Code") as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    setupFails = "";
+    again.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Claude Code is installed. Click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "claude" });
+  });
+
+  it("leaves a newer result in place when an earlier setup step fails late", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.textContent).not.toContain("didn't work");
+  });
+
+  it("leaves a newer result in place when an earlier setup step succeeds late", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    withText(d, "Sign in to Claude…")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+  });
+
+  it("shows plow setup in its own block when Plow isn't installed", async () => {
+    chatList = { state: "no_plow" };
+    const { d } = await openAddAgent();
+    await vi.waitFor(() => expect(d.querySelector(".code-block code")?.textContent).toBe("plow setup"));
+    const notice = d.querySelector(".code-block")!.parentElement!.querySelector(".notice")!;
+    expect(notice.textContent).toContain("run this in Terminal");
+    expect(notice.querySelector("code")).toBeNull();
   });
 
   it("hires on the saved account with the most headroom unless the person picks another", async () => {
@@ -764,7 +857,8 @@ describe("toolbar", () => {
     expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
     expect(dialogOverlay()).toBe(d);
     withText(d, "Enter a chat ID manually")!.click();
-    expect(d.querySelector(".manual code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .code-block code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .help code")).toBeNull();
     (byLabel(d, "Name") as HTMLInputElement).value = "grok";
     (byLabel(d, "Chat ID") as HTMLInputElement).value = "cht_1";
     d.querySelector(".manual form")!.dispatchEvent(new Event("submit", { cancelable: true }));
