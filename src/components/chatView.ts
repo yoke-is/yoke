@@ -248,7 +248,6 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
   );
 }
 
-/** A bead pill with its column's status dot; clicking it opens the card on the board. */
 /** A bead as a pill: its status dot, its priority chiclet (unless `priority` is false, where
  *  space is short) and its id; a click opens its card on the Board. */
 export function beadChip(id: string, project: string, { priority: showPriority = true } = {}): HTMLElement {
@@ -262,8 +261,13 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   const dot = h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${pillDot(column, needsYou)}` } : {}) });
   // Before the project's beads are read there's no priority to show.
   const prio = showPriority && priority?.has(id) ? chiclet(priority.get(id) ?? null) : null;
-  prio?.setAttribute("aria-hidden", "true");
-  const pill = button([dot, prio, id].filter((x) => x !== null), open, "chip bead-pill");
+  const kids: (HTMLElement | string)[] = [dot];
+  if (prio) {
+    prio.setAttribute("aria-hidden", "true");
+    kids.push(prio);
+  }
+  kids.push(id);
+  const pill = button(kids, open, "chip bead-pill");
   const name = priority?.has(id) ? (priorityLabel(priority.get(id) ?? null) ?? "No priority") : null;
   if (column) pill.title = `${pillWords(column, needsYou)}${name ? ` · ${name}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));

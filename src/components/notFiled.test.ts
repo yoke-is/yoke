@@ -101,6 +101,7 @@ describe("not filed yet", () => {
       expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
     } finally {
       chat.threads.delete("p");
+      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadClaims, chat.filedFor]) m.delete("p");
     }
   });
 });

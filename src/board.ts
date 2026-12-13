@@ -1080,4 +1080,3 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
-/** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
