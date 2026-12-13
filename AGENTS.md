@@ -71,6 +71,7 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - A setting the user picks stays picked. The app never quietly reverts it.
 - User-facing copy is code. Never claim something the code doesn't do. No branch names or raw errors on a user-facing surface.
 - No agent ever reads or types into the person's terminal, and agent work never needs a terminal from the person. The person's own terminal drawer is fine.
+- One-time setup or sign-in may ask the person to run a command in Terminal only when Yoke can't do the step in-app, and then with a copy button and one command per block. Prefer an in-app button wherever possible.
 
 ## Design
 - Calm interface: still at rest, colour only for status, no emoji. Amber `#FFB200` is the only accent, for marks and fills, never text; ink is `#15140F`. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
