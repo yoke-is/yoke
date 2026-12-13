@@ -54,14 +54,20 @@ def process_rows(text):
 
 def process_paths(text):
     rows = {}
-    pid = None
+    pid = descriptor = None
+    cwd = set()
     for line in text.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
             rows.setdefault(pid, [])
+            descriptor = None
+        elif line.startswith("f"):
+            descriptor = line[1:]
         elif line.startswith("n") and pid is not None and line[1:].startswith("/"):
             rows[pid].append(line[1:])
-    return rows
+            if descriptor == "cwd":
+                cwd.add(pid)
+    return rows, cwd
 
 
 def under(path, parent):
@@ -79,8 +85,12 @@ class Reader:
         kitchen = json.loads(run(["kitchen", "status", "--metadata"], self.root))
         prs = json.loads(run(["gh", "pr", "list", "--repo", self.github_repo, "--state", "merged",
                              "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt"], self.root))
-        if not isinstance(issues, list) or not isinstance(kitchen.get("tickets"), list) or not isinstance(prs, list):
+        if not isinstance(issues, list) or not isinstance(kitchen, dict) or not isinstance(kitchen.get("tickets"), list) or not isinstance(prs, list):
             raise ValueError("ownership metadata is unavailable")
+        if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in issues):
+            raise ValueError("issue identities are unavailable")
+        if any(not isinstance(row, dict) for row in kitchen["tickets"] + prs):
+            raise ValueError("ticket or PR metadata is unreadable")
         tickets = set()
         for ticket in kitchen["tickets"]:
             if ticket.get("state") not in ("completed", "interrupted"):
@@ -89,13 +99,12 @@ class Reader:
                     raise ValueError("active ticket identity is unavailable")
                 tickets.add(token)
         before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
-        result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpn"],
+        result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpfn"],
                                 cwd=self.root, capture_output=True, text=True, timeout=30)
         if result.returncode or result.stderr.strip():
             raise RuntimeError("process-file visibility is incomplete")
-        paths = process_paths(result.stdout)
+        paths, visible = process_paths(result.stdout)
         after = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
-        visible = {pid for pid, items in paths.items() if items}
         missing = (before.keys() & after.keys()) - visible - {os.getpid()}
         if missing:
             raise RuntimeError(f"working files unavailable for {len(missing)} persistent processes")
@@ -115,6 +124,8 @@ class Reader:
         if run(status_args, self.root):
             return None
         files = run(["git", "-C", str(path), "ls-files", "-z"], self.root).split("\0")
+        if any(name == artifact or name.startswith(artifact + "/") for name in files for artifact in ARTIFACTS):
+            raise ValueError("artifact contains tracked files")
         gitdir = Path(run(["git", "-C", str(path), "rev-parse", "--absolute-git-dir"], self.root).strip())
         latest = 0
         for item in [path / name for name in files if name] + [gitdir / "index", gitdir / "HEAD"]:
@@ -148,7 +159,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
         return "active or queued ticket"
     matches = [key for key in snapshot["issues"] if path.name == key or path.name.startswith(key + "-")]
     if not matches:
-        if str(path) not in getattr(reader, "retired", set()):
+        if str(path) not in reader.retired:
             return "unmapped ownership; retirement attestation required"
     else:
         issue = snapshot["issues"][max(matches, key=len)]
@@ -244,7 +255,7 @@ def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
     if idle_seconds < 2 * DAY:
         raise ValueError("the inactivity window must be at least two days")
     snapshot = reader.snapshot()
-    report = {"mode": "apply" if apply else "dry-run", "idle_days": idle_seconds / DAY, "items": []}
+    report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
     for tree in snapshot["worktrees"]:
         path = Path(tree["path"])
         try:
