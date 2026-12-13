@@ -172,6 +172,14 @@ describe("Add agent's account picker", () => {
         { kitchen_id: "k1", agents: [ag("eng1", { account: "work" }), ag("sous")] },
       ]),
     ).toEqual({ work: 1, "claude-default": 1 });
+    // Either order; busy in any copy counts; a same-named cook in another kitchen is another agent.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work", state: "idle" })] },
+        { kitchen_id: "k1", agents: [ag("eng1")] },
+        { kitchen_id: "k2", agents: [ag("eng1")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
   });
 
   it("weighs busy agents against usage: an idle account can win over one with less usage", () => {
