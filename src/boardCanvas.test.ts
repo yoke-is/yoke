@@ -176,6 +176,8 @@ describe("a card's Canvas tab", () => {
     expect(canvas).toMatch(/^[a-z0-9][a-z0-9-]*$/);
     expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", empty: false, linked: false });
     await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
+    // The picture names the scene it shows, hashed as the backend hashes a saved scene.
+    expect(call.mock.calls.find((c) => c[0] === "canvas_picture")![1]).toMatchObject({ of: "8b6df8c11847ada8266bad5b8737f94c208c411a3ebe18e27aad31bfb7eb8767" });
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Saved in the project folder.");
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     expect(tell.mock.calls[0][0]).toContain(`Pat commented on`);
@@ -304,6 +306,20 @@ describe("a card's added canvases", () => {
     draw();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(pictures()).toEqual([btoa("two"), btoa("three")]);
+  });
+
+  it("keeps sending pictures after one whose scene couldn't be hashed", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("no digest"));
+    editor.mounts[0].onChange({ text: "one", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+    editor.mounts[0].onChange({ text: "two", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("two")]));
+    digest.mockRestore();
   });
 
   it("sends no picture for a canvas that is erased or can't be drawn (saving it took the old one away)", async () => {

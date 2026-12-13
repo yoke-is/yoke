@@ -194,6 +194,10 @@ pub struct KitchenBridge {
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
+    /// Held across every canvas write, so a scene and a picture never interleave
+    /// in this app. It serializes all of them; each is one file copy with the
+    /// call timeout.
+    canvas_lock: Mutex<()>,
 }
 
 impl KitchenBridge {
@@ -236,7 +240,12 @@ impl KitchenBridge {
             persist,
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
+            canvas_lock: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn canvas_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.canvas_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn save_config(&self, c: &Config) -> std::io::Result<()> {
