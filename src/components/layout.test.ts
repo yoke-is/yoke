@@ -356,6 +356,22 @@ describe("toolbar", () => {
     expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Cedar");
   });
 
+  it("releases a pending name when the agent can't be added", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "CxCodexWorks in this project")!.click();
+    hired = { state: "problem", message: "Yoke can't find Codex on box.", commands: [], setup: null };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status .notice")).not.toBeNull());
+    withText(d, "ClClaudeWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+    hired = new Error("no running swarm");
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("no running swarm"));
+    withText(d, "CxCodexWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+  });
+
   it("skips roster names, saved labels and project handles across both runtime choices", async () => {
     const { agents } = await import("../agents");
     agents.aliases = { p: { ATLAS: "Cedar" } };
