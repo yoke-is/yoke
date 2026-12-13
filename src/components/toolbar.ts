@@ -7,9 +7,9 @@ import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
+import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
-/** Shared by chat and board: the Concierge's mark + project, the Chat | Board icons, and the
+/** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -21,11 +21,16 @@ export function toolbar(): HTMLElement {
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
   const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
-  for (const v of ["chat", "board"] as View[]) {
-    const b = withContext(
-      iconButton(v === "chat" ? MessageSquare : SquareKanban, v === "chat" ? "Chat" : boardLabel, () => setView(v), ""),
-      controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`, p),
-    );
+  // Memory sends the chat to Sparkle, which only the host can turn on.
+  const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];
+  for (const v of views) {
+    const [glyph, label, says] =
+      v === "chat"
+        ? [MessageSquare, "Chat", `Show the chat with ${conciergeName(p)}`]
+        : v === "board"
+          ? [SquareKanban, boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
+          : [Brain, "Memory", "Show what this project's chat decided, remembered and assigned"];
+    const b = withContext(iconButton(glyph, label, () => setView(v), ""), controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);

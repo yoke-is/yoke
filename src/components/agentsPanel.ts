@@ -9,6 +9,7 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import type { Column } from "../boardLogic";
+import { ownerLine, ownerTitle } from "../ownerLogic";
 import { Ellipsis, Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -80,6 +81,8 @@ function row(p: Project, a: AgentState): HTMLElement {
     peek!.setAttribute("title", "Open the live view");
     if (watching) peek!.setAttribute("aria-pressed", "true");
   }
+  const owned = ownerLine(a.owner);
+  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner) }, owned) : null;
   const tone = agentTone(a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${stateWord(a)}`);
@@ -118,6 +121,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, pill, more?.button),
     more?.menu,
+    owner,
     peek,
     hover,
     // Retire's question takes a line of its own.
