@@ -81,11 +81,18 @@ export function ago(ms: number): string {
 }
 
 /** The rail of the thread on screen, for the keyboard. */
-let active: { thread: HTMLElement; step: (dir: 1 | -1) => void } | null = null;
+let active: { thread: HTMLElement; el: HTMLElement; dismiss: () => void; step: (dir: 1 | -1) => void } | null = null;
 /** Each thread's current rail, told when it scrolls or resizes. */
 const onChange = new WeakMap<HTMLElement, { scroll: () => void; resize: () => void }>();
 
+document.addEventListener("click", () => { if (active?.thread.isConnected) active.dismiss(); });
+window.addEventListener("blur", () => { if (active?.thread.isConnected) active.dismiss(); });
+document.addEventListener("pointerdown", (e) => {
+  if (active?.thread.isConnected && !active.el.contains(e.target as Node)) active.dismiss();
+});
+
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && active?.thread.isConnected) active.dismiss();
   if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
   if (!active?.thread.isConnected) return;
   // Text being typed keeps Option+arrow for moving the caret; an empty field has none to move.
@@ -185,6 +192,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     drag = null;
     el.classList.remove("scrub");
     if (click) jump(nearest(yOf(e))?.first ?? -1);
+    showCard(null);
   });
   const cancel = () => {
     drag = null;
@@ -202,7 +210,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       cancel();
     }
   });
-  el.addEventListener("pointerleave", () => drag || showCard(null));
+  el.addEventListener("pointerleave", () => showCard(null));
 
   if (!onChange.has(thread)) {
     thread.addEventListener("scroll", () => onChange.get(thread)?.scroll());
@@ -210,8 +218,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   }
   // The thread's events and the keyboard go to this rail.
   const claim = () => {
-    onChange.set(thread, { scroll: mark, resize: layout });
-    active = { thread, step: (dir) => {
+    onChange.set(thread, { scroll: () => { showCard(null); mark(); }, resize: layout });
+    active = { thread, el, dismiss: cancel, step: (dir) => {
       layout();
       jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
     } };
