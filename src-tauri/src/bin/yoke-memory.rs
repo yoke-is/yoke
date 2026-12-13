@@ -75,9 +75,14 @@ fn main() {
         &|| true,
     );
     let _ = std::fs::remove_dir_all(&dir);
-    let moments = read.unwrap_or_else(|e| fail(&e));
-    println!("{} moments", moments.len());
-    for m in &moments {
+    let read = read.unwrap_or_else(|e| fail(&e));
+    let still = if read.reading {
+        " (Sparkle is still reading)"
+    } else {
+        ""
+    };
+    println!("{} moments{still}", read.moments.len());
+    for m in &read.moments {
         let by = m.human.as_deref().unwrap_or("(no human)");
         let what = m.title.as_deref().unwrap_or(&m.text);
         println!(
