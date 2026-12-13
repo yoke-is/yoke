@@ -45,7 +45,8 @@ describe("a task card", () => {
       const card = el.querySelector<HTMLElement>(`[data-bead-id="s-${i}"]`)!;
       expect(card.className).toBe("card");
       const chip = card.querySelector<HTMLElement>(".chip")!;
-      expect([chip.style.getPropertyValue("--dot"), chip.title]).toEqual([color, words]);
+      expect(chip.style.getPropertyValue("--dot")).toBe(color);
+      expect(chip.title).toContain(words);
     });
     const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
     expect(css).toMatch(/\.chip::before\s*\{[^}]*background:\s*var\(--dot/);
@@ -117,7 +118,8 @@ describe("priority and size on a card", () => {
     // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
     expect(pills[1].getAttribute("role")).toBe("img");
     // Status dot and bead id first, then the chiclet.
-    expect(pills[1].previousElementSibling?.className).toBe("chip");
+    expect(pills[1].parentElement?.previousElementSibling?.className).toBe("pill-open");
+    expect(pills[1].closest(".task-id-pill")?.classList.contains("task-id-pill")).toBe(true);
     // A guest sees the chiclet but can't change it.
     expect(pills[0].getAttribute("tabindex")).toBeNull();
   });
@@ -227,4 +229,47 @@ describe("a priority change racing bd and the poll", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(pill().textContent).toBe("P4");
   });
+});
+
+it("uses the shared kind/priority/size pill inside task cards and their clickable headers", async () => {
+  const task = { ...beads[0], labels: ["size:XL"] };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [task] : { bead: task, comments: [] });
+  const el = boardView(room, call as never, true);
+  await vi.waitFor(() => expect(el.querySelector(".card .task-id-pill")).not.toBeNull());
+  const cardPill = el.querySelector<HTMLElement>(".card .task-id-pill")!;
+  expect(cardPill.querySelector(".pill-id")?.textContent).toBe("task-1");
+  expect(cardPill.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+  cardPill.querySelector<HTMLButtonElement>(".pill-open")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer-head .task-id-pill")).not.toBeNull());
+  const header = el.querySelector<HTMLElement>(".drawer-head .task-id-pill")!;
+  expect(header.querySelector(".pill-id")?.textContent).toBe("task-1");
+  expect(header.querySelector(".prio")?.textContent).toBe("P1");
+  expect(header.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+  expect(header.querySelector("button.pill-open")).not.toBeNull();
+});
+
+it("closes an open priority menu when another task pill opens its task", async () => {
+  const tasks = [beads[0], { ...beads[0], id: "demo-2" }];
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? tasks : { bead: tasks.find(b => b.id === args?.bead), comments: [] });
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+  el.querySelector<HTMLElement>('[data-bead="demo-1"] .prio')!.click();
+  expect(el.querySelector(".prio-menu")).not.toBeNull();
+  el.querySelector<HTMLButtonElement>('[data-bead="demo-2"] .pill-open')!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer-head .pill-id")?.textContent).toBe("task-2"));
+  expect(el.querySelector(".prio-menu")).toBeNull();
+});
+
+it("switches priority menus between cards and applies an item to the second card", async () => {
+  const tasks = [beads[0], { ...beads[0], id: "demo-2", priority: 3 }];
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? tasks : null);
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+  el.querySelector<HTMLElement>('[data-bead="demo-1"] .prio')!.click();
+  el.querySelector<HTMLElement>('[data-bead="demo-2"] .prio')!.click();
+  expect(el.querySelectorAll(".prio-menu")).toHaveLength(1);
+  expect(el.querySelector('.prio-menu [aria-checked="true"] .prio')?.textContent).toBe("P3");
+  [...el.querySelectorAll<HTMLButtonElement>(".prio-menu button")].find(b => b.textContent?.includes("P4"))!.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "r1", bead: "demo-2", priority: 4 }));
+  expect(el.querySelector(".prio-menu")).toBeNull();
 });

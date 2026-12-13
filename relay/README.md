@@ -229,25 +229,56 @@ until the account's payer and owner have been decided.
 
 Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
 subject selects the member; the caller cannot select another user or the cap.
-`SPARKLE_MONTHLY_MINUTES` defaults to 300; a configured value must be a nonnegative
-integer. `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`.
+`SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`. The upstream
+partner API must support cumulative `total_seconds`, retained `used_seconds`, and
+narrow key scopes. Missing fields or a changed organization identity fail closed.
+Do not deploy this relay until that upstream contract and migration are deployed.
 
-- `POST /api/memory/keys` with `{ "device": "<stable-device-id>" }` PUTs the
-  member, then mints a key using `Idempotency-Key: <Clerk-subject>:<device-id>`.
-  Device IDs contain 1–128 ASCII letters, digits, hyphens or underscores.
-  The response is `{ "raw_key": "…", "key_id": "…" }`, with `Cache-Control:
-  no-store`. The relay neither stores nor logs it. The app must save it in
-  Keychain and call this route only when that person's device key is absent.
-  Retries use Sparkle's 24-hour idempotency window; no `revoke_others` is sent.
-- `DELETE /api/memory/keys/<key_id>` revokes the member's device key. An already
-  revoked key is treated as removed. Other device keys are left alone.
-- `DELETE /api/memory/keys` revokes all the member's keys.
-- `DELETE /api/memory/member` revokes and purges the member in Sparkle. This is
-  the Sparkle cleanup endpoint; it does not delete the Clerk account.
+- `POST /api/memory/authorize` takes `{ "operation": "<ULID>", "seconds": 20 }`.
+  The requested hold is a positive whole number, capped at 2,000 billable seconds
+  and this person's spendable balance, at **50,000
+  units/second = 3 credits/minute**. Zero spendable credit refuses authorization
+  without an upstream request. Only one lease is open across the person's devices.
+- The relay first closes the member's cumulative ceiling and revokes previous keys,
+  then opens a ceiling at retained usage plus funded seconds. It returns
+  `{ operation, raw_key, key_id, seconds, expires_in_ms }`, no-store. The key expires
+  in two minutes and permits only conversation view/create/edit and custom-moment
+  view. It stays in native RAM; the relay stores no raw key or chat. Native sends
+  screened chat directly to Sparkle with explicit `medium: chat`.
+- Retrying the active operation recovers the same key through Sparkle idempotency.
+  Reusing a settled operation refuses. Callers cannot supply a price, usage count,
+  member, scope or expiration. Requested content seconds can only lower the
+  funded ceiling; authoritative counts determine the actual charge.
+- `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
+  and revokes keys before releasing unused credit. Ledger reservation and settlement
+  entries together equal Sparkle's authoritative incremental seconds. An uncertain
+  result retains its hold; durable alarms recover it after expiry. Counts are
+  reconciled after settlement to return late upstream transaction refunds, and
+  again before the next lease. Late positive counts are collected only within the
+  original funded authorization and available balance; any provider excess is
+  explicitly waived, and a later refund cannot return waived money. The cumulative
+  counter spans months and environments.
+  If an operator replaces an organization out of band, its lost usage cannot prove
+  a charge: after old credentials expire, the unprovable hold is released with an
+  explicit recovery receipt, preserving previous charges. If the provider reports
+  usage above its funded ceiling, only the hold can be consumed; no overdraft or
+  endless hold is possible. Same-organization counts remain reconcilable for real
+  refunds; a replaced organization starts a fresh counter epoch.
+- `POST /api/memory/keys` is retired (410); it cannot issue an unmetered key.
+- `DELETE /api/memory/keys` settles the active lease before revoking every key.
+  `/keys/<key_id>` removes only that key, without cancelling another device's lease.
+  A missing individual key is already removed.
+- `DELETE /api/memory/member` settles, then purges the member through its credit
+  object. A durable deletion journal blocks new leases until deletion is confirmed;
+  a new organization begins a new counter epoch while past debit receipts remain.
 
-The desktop sign-in, Keychain and deletion lifecycle integration is separate;
-these endpoints alone do not enable Memory in the app. API contract:
-[sparklecomputer/sparkle#30](https://github.com/sparklecomputer/sparkle/pull/30).
+Completed caches need no authorization. New uploads request a conservative content-sized
+hold; catch-up of an unfinished stream holds only one second. The Mac tracks the
+relative lease lifetime with a monotonic clock, so wall-clock skew cannot reject it.
+The Mac checks AI Enabled and project consent before every data request, including
+custom-moment pagination. Switching off blocks subsequent requests and preserves
+cached memories. An already admitted request can finish; revocation/settlement
+send accounting metadata only. No relay deployment or real provisioning was run.
 
 ### Credit accounts (not deployed)
 
@@ -276,8 +307,8 @@ checks the balance, and appends a debit. Insufficient funds append nothing. Reus
 an operation with the same amount and feature returns the original receipt;
 conflicting reuse fails. Callers must distinguish a retry receipt's historical
 balance from the current account balance. Never put prompts, tokens or raw usage
-payloads in audit fields. Refills, refunds, UI integration and Sparkle usage
-measurement are separate work; this ledger does not enable or bill Memory yet.
+payloads in audit fields. Refills and other paid features remain separate work. Memory uses the funded
+lease protocol described above.
 
 The `CREDITS` binding and `v2-credits` SQLite Durable Object migration are declared
 for staging and production. Apply only through the normal reviewed deployment;
