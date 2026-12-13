@@ -145,6 +145,10 @@ describe("live view", () => {
       expect(el.querySelector(".live-line")!.textContent).toContain("fix *.rs globbing and snake_case_name build");
       expect(el.querySelector(".live-line em")).toBeNull();
       expect(el.querySelector<HTMLElement>(".live-line a")!.dataset.href).toBe("https://example.com/build");
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "- first\n\n1. second\n```sh\nwhoami\n```" } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line ul, .live-line ol, .live-line pre")).toBeNull();
+      expect(el.querySelector(".live-line")!.textContent).toContain("whoami");
     } finally { lv.closeLive(); }
   });
 
