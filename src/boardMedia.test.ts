@@ -51,3 +51,13 @@ it("preserves existing description and comment prose when there are no pictures"
   expect(el.querySelector(".desc")?.textContent).toBe(prose);
   expect(el.querySelector(".comment .text")?.textContent).toBe(prose);
 });
+
+it("shows an oversized-image notice without exposing its encoded payload", async () => {
+  const bead = { ...beads[0], description: `![Large](data:image/png;base64,${"a".repeat(6 * 1024 * 1024)})` };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelector(".desc")?.textContent?.includes("data:image/")).toBe(false);
+  expect(el.querySelector(".desc")?.textContent?.includes("Image too large to display.")).toBe(true);
+});
