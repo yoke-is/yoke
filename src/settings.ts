@@ -87,6 +87,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
   let currentSection = "Autonomy";
+  let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
@@ -114,6 +115,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     }
   };
   revealSection = () => {
+    if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
     if (!target) return;
     const label = requestedSection!;
@@ -156,6 +158,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    settingsLoaded = true;
     beforeDraw?.();
     draw();
   };

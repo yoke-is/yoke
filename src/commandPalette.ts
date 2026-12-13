@@ -68,7 +68,7 @@ export function openCommandPalette() {
   document.body.append(el); draw(current); input.focus();
   for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {
     if (palette !== current) return;
-    current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
+    current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status.replaceAll("_", " ")}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
   }).catch(() => { if (palette === current) current.failed.set(p.id, p.name); }).finally(() => {
     if (palette !== current) return;
     current.pending.delete(p.id); draw(current);
