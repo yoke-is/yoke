@@ -72,7 +72,7 @@ export function stopBar(): HTMLElement | null {
       stop.error = stop.readError = "";
       render();
     }, "stop-resume");
-    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("strong", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
+    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
   }
   return h(
     "div",
