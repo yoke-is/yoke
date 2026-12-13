@@ -63,15 +63,17 @@ jobs:
       - name: Build for the simulator, unsigned
         run: |
           npx tauri ios build --target aarch64-sim --debug --no-sign --ci
-          find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData -name '*.app' -path '*iphonesimulator*' 2>/dev/null | head -5
+          # Every .app this project's build left, then the simulator one (not a device build).
+          find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null | tee apps.txt
+          app=$(grep -v -i 'iphoneos' apps.txt | head -1)
+          test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
+          echo "APP=$app" >> "$GITHUB_ENV"
       - name: Launch on a simulator and take a screenshot
         run: |
-          app=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData -name '*.app' -path '*iphonesimulator*' 2>/dev/null | head -1)
-          echo "app=$app"
           udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" "$app"
+          xcrun simctl install "$udid" "$APP"
           xcrun simctl launch "$udid" is.yoke.ios
           sleep 20
           mkdir -p evidence/ios
