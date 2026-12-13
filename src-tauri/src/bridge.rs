@@ -107,6 +107,10 @@ pub struct AgentState {
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owners::OwnerView>,
+    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
+    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
