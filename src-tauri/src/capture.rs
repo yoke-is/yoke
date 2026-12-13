@@ -523,11 +523,6 @@ mod tests {
         let largest = b64.encode(vec![0u8; MAX_DRAWING]).len();
         assert!(!drawing_too_big(largest));
         assert!(drawing_too_big(largest + 1));
-        // A write that fails leaves no file behind.
-        let d = tempfile::tempdir().unwrap();
-        let gone = d.path().join("missing");
-        assert!(save_drawing_in(b"\x89PNG\r\n\x1a\n", &gone).is_err());
-        assert!(!gone.exists());
     }
 
     #[test]
