@@ -31,6 +31,8 @@ export interface StopState {
   kitchens_problem?: string;
   /** Kitchens the last Resume couldn't reopen, with why. */
   not_reopened?: string[];
+  /** Kitchens Yoke stopped and left suspended because no project uses them any more. */
+  left_suspended?: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
   saved: boolean;
   /** Whether ⌃⌥⌘. works system-wide; false when macOS refused it. */
@@ -48,6 +50,17 @@ export function stopNote(s: StopState | null): string[] {
     ];
   }
   return [`⌃⌥⌘. stops everything Yoke runs, from anywhere on this Mac. ${rest}`];
+}
+
+/** After a Resume: the kitchens it couldn't reopen, and the ones it left suspended because no
+ *  project uses them any more. */
+export function afterResume(s: StopState): string[] {
+  const lines: string[] = [];
+  const failed = s.not_reopened ?? [];
+  if (failed.length) lines.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
+  const left = s.left_suspended ?? [];
+  if (left.length) lines.push(`No project uses ${left.join(", ")} any more, so ${left.length === 1 ? "it stays" : "they stay"} suspended.`);
+  return lines;
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs and

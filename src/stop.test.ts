@@ -68,6 +68,32 @@ describe("the stop bar's errors", () => {
     expect(stopBar()).toBeNull();
   });
 
+  it("offers Retry on kitchens Resume couldn't reopen, and asks the core to reopen them", async () => {
+    stop.dismissedReopen = "";
+    stop.state = { ...running, not_reopened: ["api on studio: timed out"] };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Resumed, but couldn't reopen: api on studio: timed out");
+    call.mockResolvedValueOnce({ ...running, not_reopened: [] });
+    [...bar.querySelectorAll("button")].find((b) => b.textContent === "Retry")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("stop_retry_reopen"));
+    await vi.waitFor(() => expect(stopBar()).toBeNull());
+  });
+
+  it("names kitchens left suspended, with nothing to retry", () => {
+    stop.dismissedReopen = "";
+    stop.state = { ...running, left_suspended: ["yoke on local"] };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("No project uses yoke on local any more, so it stays suspended.");
+    expect(bar.textContent).not.toContain("couldn't reopen");
+    expect([...bar.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Dismiss"]);
+  });
+
+  it("offers no Retry once the line is dismissed", () => {
+    stop.state = { ...running, not_reopened: ["api on studio: timed out"] };
+    [...stopBar()!.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
+    expect(stopBar()).toBeNull();
+  });
+
   it("clears an old error when the next stop works", async () => {
     stop.error = "Couldn't stop: no reply";
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });

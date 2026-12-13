@@ -13,6 +13,10 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 pub const FILE: &str = "stopped.json";
 
+/// The kitchens a Resume still has to reopen, kept until each reopen succeeds, so neither a
+/// failed reopen nor a quit midway loses one.
+pub const REOPEN_FILE: &str = "reopening.json";
+
 /// What keeps running while stopped, as the bar names it. Terminals are the person's own and
 /// always keep running; agents stop with their kitchens, each shown in `StopState::kitchens`.
 pub const STILL_RUNNING: &[&str] = &["Terminals"];
@@ -142,6 +146,9 @@ pub struct StopState {
     /// Kitchens the last Resume couldn't reopen, with why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_reopened: Vec<String>,
+    /// Kitchens Yoke stopped and left suspended because no project uses them any more.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_suspended: Vec<String>,
     /// False when the stop couldn't be saved, so a relaunch won't stay stopped.
     pub saved: bool,
     /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
@@ -210,7 +217,12 @@ pub struct Stop {
     kitchen_turn: Turn,
     /// Suspend passes started and not yet finished; Resume waits for none.
     passing: AtomicUsize,
-    not_reopened: Mutex<Vec<String>>,
+    /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
+    /// problem while a reopen is under way, the reason once one failed.
+    reopening: Mutex<Vec<KitchenStop>>,
+    /// Kitchens dropped from that list because no project uses them, named on the bar until
+    /// the next stop.
+    dropped: Mutex<Vec<String>>,
     watchers: Mutex<Vec<Watcher>>,
 }
 
@@ -261,6 +273,7 @@ impl Stop {
                 Some(s)
             }
         };
+        let reopening = load_reopening(dir);
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
@@ -272,7 +285,8 @@ impl Stop {
             kitchens: OnceLock::new(),
             kitchen_turn: Turn::default(),
             passing: AtomicUsize::new(0),
-            not_reopened: Mutex::new(Vec::new()),
+            reopening: Mutex::new(reopening),
+            dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
         }
     }
@@ -312,7 +326,12 @@ impl Stop {
             settled,
             checked,
             kitchens_problem,
-            not_reopened: self.not_reopened.lock().unwrap().clone(),
+            not_reopened: self
+                .reopening()
+                .iter()
+                .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
+                .collect(),
+            left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
         }
@@ -374,7 +393,7 @@ impl Stop {
         };
         if first {
             eprintln!("stop: everything stopped ({by})");
-            self.not_reopened.lock().unwrap().clear();
+            self.dropped.lock().unwrap().clear();
             self.tell(true);
         }
         if let Some(k) = self.kitchens.get() {
@@ -593,7 +612,9 @@ impl Stop {
                 e.id = id;
             }
             if e.before.is_none() {
-                e.before = before;
+                // Still suspended by an earlier stop whose Resume couldn't reopen it.
+                let owed = self.reopening().iter().any(|r| r.is(&e.kitchen()));
+                e.before = if owed { Some(Before::Running) } else { before };
             }
             e.result = result;
             e.problem = problem;
@@ -649,7 +670,23 @@ impl Stop {
                     });
                 }
             }
-            reopen = r;
+            for owed in self.reopening().iter() {
+                if !r.iter().any(|e| e.is(&owed.kitchen())) {
+                    r.push(KitchenStop {
+                        problem: None,
+                        ..owed.clone()
+                    });
+                }
+            }
+            for e in r.iter_mut() {
+                e.problem = None;
+            }
+            // Saved before the stop is removed, so a quit from here on still reopens them. A
+            // list that can't be saved doesn't hold Resume up: it is kept in memory.
+            let earlier = self.reopening().clone();
+            if let Err(e) = self.save_reopening(&r) {
+                eprintln!("stop: couldn't save {REOPEN_FILE}: {e}");
+            }
             // A stop that was never saved has no file to remove.
             let removed = if self.unsaved.load(Ordering::SeqCst) {
                 Ok(())
@@ -659,12 +696,20 @@ impl Stop {
             match removed {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Couldn't resume: {e}")),
+                Err(e) => {
+                    // Still stopped: the list stays as it was. Should this save fail too, the file
+                    // keeps the refused Resume's list and a relaunch reopens those as well.
+                    if let Err(e) = self.save_reopening(&earlier) {
+                        eprintln!("stop: couldn't save {REOPEN_FILE}: {e}");
+                    }
+                    return Err(format!("Couldn't resume: {e}"));
+                }
             }
+            *self.reopening() = r.clone();
+            reopen = r;
             *saved = None;
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
-            self.not_reopened.lock().unwrap().clear();
             // Taken before the stop clears, so a stop pressed next waits for these reopens.
             if !reopen.is_empty() {
                 self.kitchen_turn.take();
@@ -696,7 +741,24 @@ impl Stop {
     }
 
     fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], held: Vec<Option<String>>) {
-        let failed = Mutex::new(Vec::new());
+        // A kitchen no project uses any more isn't kept to reopen: nothing would ever clear it.
+        let used = k.targets().ok();
+        let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.names(t)));
+        let fail = |e: &KitchenStop, why: String| {
+            if unused(e) {
+                eprintln!(
+                    "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
+                    e.name, e.host
+                );
+                self.dropped
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} on {}", e.name, e.host));
+                self.reopened(e, Ok(()));
+            } else {
+                self.reopened(e, Err(why));
+            }
+        };
         // one-shot: one reopen per kitchen, in parallel
         std::thread::scope(|scope| {
             for (e, why) in reopen.iter().zip(held) {
@@ -705,30 +767,109 @@ impl Stop {
                         "stop: not reopening kitchen {} on {}: {why}",
                         e.name, e.host
                     );
-                    failed
-                        .lock()
-                        .unwrap()
-                        .push(format!("{} on {}: {why}", e.name, e.host));
+                    fail(e, why);
                     continue;
                 }
-                let failed = &failed;
+                let fail = &fail;
                 // one-shot: reopens one kitchen
                 scope.spawn(move || match k.reopen(&e.kitchen(), e.id.as_deref()) {
-                    Ok(()) => eprintln!("stop: reopened kitchen {} on {}", e.name, e.host),
+                    Ok(()) => {
+                        eprintln!("stop: reopened kitchen {} on {}", e.name, e.host);
+                        self.reopened(e, Ok(()));
+                    }
                     Err(err) => {
                         eprintln!(
                             "stop: couldn't reopen kitchen {} on {}: {err}",
                             e.name, e.host
                         );
-                        failed
-                            .lock()
-                            .unwrap()
-                            .push(format!("{} on {}: {err}", e.name, e.host));
+                        fail(e, err.to_string());
                     }
                 });
             }
         });
-        *self.not_reopened.lock().unwrap() = failed.into_inner().unwrap();
+    }
+
+    /// One reopen's answer: a reopened kitchen leaves the list, a failed one stays with why.
+    fn reopened(&self, e: &KitchenStop, answer: Result<(), String>) {
+        let mut list = self.reopening();
+        match answer {
+            Ok(()) => list.retain(|r| !r.is(&e.kitchen())),
+            Err(why) => {
+                for r in list.iter_mut().filter(|r| r.is(&e.kitchen())) {
+                    r.problem = Some(why.clone());
+                }
+            }
+        }
+        if let Err(err) = self.save_reopening(&list) {
+            eprintln!("stop: couldn't save {REOPEN_FILE}: {err}");
+        }
+    }
+
+    fn reopening(&self) -> std::sync::MutexGuard<'_, Vec<KitchenStop>> {
+        self.reopening.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save_reopening(&self, list: &[KitchenStop]) -> std::io::Result<()> {
+        let path = self.dir.join(REOPEN_FILE);
+        if !list.is_empty() {
+            return crate::store::write_json(&path, &list);
+        }
+        if !path.exists() {
+            return Ok(());
+        }
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Reopen again the kitchens the last Resume couldn't, off the caller's thread. Refused
+    /// while stopped: the next Resume reopens them.
+    pub fn retry_reopen(self: &Arc<Self>) -> Result<StopState, String> {
+        if self.is_stopped() {
+            return Err("Resume first: Resume reopens these kitchens too.".into());
+        }
+        let retry: Vec<KitchenStop> = {
+            let mut list = self.reopening();
+            let failed: Vec<KitchenStop> = list
+                .iter()
+                .filter(|e| e.problem.is_some())
+                .cloned()
+                .collect();
+            for e in list.iter_mut() {
+                e.problem = None;
+            }
+            failed
+        };
+        if retry.is_empty() {
+            return Ok(self.state());
+        }
+        let (me, k) = match self.kitchens.get() {
+            Some(k) => (Arc::clone(self), Arc::clone(k)),
+            None => {
+                for e in &retry {
+                    self.reopened(e, Err("Yoke can't reach kitchens".into()));
+                }
+                return Ok(self.state());
+            }
+        };
+        // one-shot: reopens the kitchens the last Resume couldn't, once each
+        std::thread::spawn(move || {
+            {
+                let _turn = me.kitchen_turn.hold();
+                if me.is_stopped() {
+                    // Stopped while this waited its turn: the next Resume reopens them.
+                    for e in &retry {
+                        me.reopened(e, Err("everything was stopped again".into()));
+                    }
+                } else {
+                    me.reopen_all(&*k, &retry, ticked_only(&*k, &retry));
+                }
+            }
+            me.changed();
+        });
+        self.changed();
+        Ok(self.state())
     }
 
     fn tell(&self, stopped: bool) {
@@ -781,6 +922,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "check a canvas file for edits made outside Yoke",
     ),
     ("env_restore", "restore from 1Password"),
+    ("stop_retry_reopen", "reopen a kitchen"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -999,6 +1141,26 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::Join
         .name(format!("yoke-{name}"))
         .spawn(f)
         .expect("the system couldn't start a thread")
+}
+
+/// The kitchens `dir`'s last Resume left to reopen. One still unanswered when Yoke quit counts
+/// as failed, so the bar names it; an unreadable list is kept aside and read as empty.
+fn load_reopening(dir: &Path) -> Vec<KitchenStop> {
+    let path = dir.join(REOPEN_FILE);
+    match crate::store::read_json::<Vec<KitchenStop>>(&path) {
+        Ok(list) => {
+            let mut list = list.unwrap_or_default();
+            for e in list.iter_mut().filter(|e| e.problem.is_none()) {
+                e.problem = Some("Yoke quit before it reopened".into());
+            }
+            list
+        }
+        Err(e) => {
+            eprintln!("stop: {e}; kept as {REOPEN_FILE}.unreadable");
+            let _ = std::fs::rename(&path, dir.join(format!("{REOPEN_FILE}.unreadable")));
+            Vec::new()
+        }
+    }
 }
 
 /// Why each of `reopen` may not be opened, or None when it may: every kitchen this stop
@@ -1871,6 +2033,308 @@ mod tests {
         s.resume(&[]).unwrap();
         until("the reopen ran", || !s.state().not_reopened.is_empty());
         assert!(s.state().not_reopened[0].starts_with("yoke on local: "));
+    }
+
+    #[test]
+    fn a_kitchen_that_wont_reopen_is_still_named_after_a_relaunch() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || !s.state().not_reopened.is_empty());
+        let again = stop_with(d.path(), &fake);
+        assert!(!again.is_stopped());
+        assert_eq!(again.state().not_reopened, s.state().not_reopened);
+    }
+
+    #[test]
+    fn a_quit_while_a_kitchen_reopens_leaves_it_to_reopen() {
+        let mut fake = Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        );
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        fake.reopen_gate = Some(Arc::clone(&gate));
+        let fake = Arc::new(fake);
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen started", || {
+            fake.calls().iter().any(|c| c.starts_with("reopen"))
+        });
+        // What a relaunch finds while the reopen hasn't answered.
+        let relaunched = Stop::load(d.path());
+        gate.wait();
+        assert_eq!(
+            relaunched.state().not_reopened,
+            ["yoke on local: Yoke quit before it reopened"]
+        );
+        until("the reopen ran", || s.kitchen_turn_free());
+    }
+
+    #[test]
+    fn retry_reopens_what_failed_and_forgets_it_once_reopened() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke"), ("local", "api")],
+            &[(
+                "local",
+                vec![info("k1", "yoke", true), info("k2", "api", true)],
+            )],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        fake.refuse_reopen.lock().unwrap().clear();
+        fake.calls.lock().unwrap().clear();
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !fake.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(
+            fake.calls(),
+            ["reopen local k1"],
+            "only the one that failed"
+        );
+        assert!(!d.path().join(REOPEN_FILE).exists());
+        assert!(stop_with(d.path(), &fake).state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn retry_is_refused_while_stopped() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        assert!(s.retry_reopen().is_err());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_kitchen_left_to_reopen_is_reopened_by_the_next_resume() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        // Stopped again with the kitchen still suspended from the first stop.
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        assert_eq!(
+            result_of(&s, "yoke"),
+            (Some(Before::Running), Outcome::Suspended),
+            "Yoke suspended it, so Resume owes it a reopen"
+        );
+        fake.refuse_reopen.lock().unwrap().clear();
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !fake.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls(), ["reopen local k1"]);
+        assert!(s.state().not_reopened.is_empty());
+        assert!(!d.path().join(REOPEN_FILE).exists());
+    }
+
+    #[test]
+    fn a_kitchen_left_to_reopen_stays_listed_when_the_next_stop_cant_reach_it() {
+        let fake = Arc::new(Fake::with(
+            &[("studio", "api")],
+            &[("studio", vec![info("s1", "api", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("api".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        fake.hosts.lock().unwrap().clear();
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        assert_eq!(result_of(&s, "api").1, Outcome::Unreachable);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !fake.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert_eq!(
+            fake.calls(),
+            ["reopen studio s1"],
+            "still owed, so tried again"
+        );
+        assert!(s.state().not_reopened[0].starts_with("api on studio: "));
+    }
+
+    #[test]
+    fn a_kitchen_no_project_uses_is_no_longer_kept_to_reopen() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        // The project is removed; its kitchen still won't reopen.
+        let mut gone = Fake::with(&[], &[("local", vec![info("k1", "yoke", false)])]);
+        gone.refuse_reopen = Mutex::new(vec!["yoke".into()]);
+        let gone = Arc::new(gone);
+        let s = stop_with(d.path(), &gone);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !gone.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(s.state().left_suspended, ["yoke on local"]);
+        assert!(!d.path().join(REOPEN_FILE).exists());
+        assert!(Stop::load(d.path()).state().not_reopened.is_empty());
+        s.stop("key");
+        assert!(
+            s.state().left_suspended.is_empty(),
+            "a new stop starts over"
+        );
+    }
+
+    #[test]
+    fn a_kitchen_a_project_now_names_by_id_is_kept_to_reopen() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        let mut by_id = Fake::with(
+            &[("local", "k1")],
+            &[("local", vec![info("k1", "yoke", false)])],
+        );
+        by_id.refuse_reopen = Mutex::new(vec!["yoke".into()]);
+        let by_id = Arc::new(by_id);
+        let s = stop_with(d.path(), &by_id);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !by_id.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().left_suspended.is_empty());
+        assert!(s.state().not_reopened[0].starts_with("yoke on local: "));
+    }
+
+    #[test]
+    fn a_kitchen_is_kept_to_reopen_when_the_projects_cant_be_read() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        *fake.no_projects.lock().unwrap() = Some("projects.json: unreadable".into());
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().not_reopened[0].contains("no such folder"));
+        assert!(d.path().join(REOPEN_FILE).exists());
+    }
+
+    #[test]
+    fn resume_still_runs_when_the_list_to_reopen_cant_be_saved() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        // A folder where the list would go.
+        std::fs::create_dir(d.path().join(REOPEN_FILE)).unwrap();
+        assert!(!s.resume(&[]).unwrap().stopped);
+        until("the reopen ran", || {
+            fake.calls().iter().any(|c| c.starts_with("reopen")) && s.kitchen_turn_free()
+        });
+    }
+
+    #[test]
+    fn a_resume_that_cant_remove_the_stop_leaves_the_list_as_it_was() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        // A folder where the saved stop was: removing it fails.
+        std::fs::remove_file(d.path().join(FILE)).unwrap();
+        std::fs::create_dir_all(d.path().join(FILE).join("inside")).unwrap();
+        assert!(s.resume(&[]).is_err() && s.is_stopped());
+        assert!(!d.path().join(REOPEN_FILE).exists());
+        assert!(s.state().not_reopened.is_empty());
+        assert!(Stop::load(d.path()).state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_list_to_reopen_is_kept_aside() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(REOPEN_FILE), "not json").unwrap();
+        let s = Stop::load(d.path());
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(format!("{REOPEN_FILE}.unreadable"))).unwrap(),
+            "not json"
+        );
     }
 
     #[test]
