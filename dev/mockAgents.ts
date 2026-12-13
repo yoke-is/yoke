@@ -53,7 +53,7 @@ function screenTail(cook: string): string[] {
         "• Ran npx vitest run src/components/boardView.test.ts src/boardLogic.test.ts src/components/agentsPanel.test.ts --reporter=verbose --bail=1",
         `  └ ${tick % 2 ? "✓ 41 passed" : "running 41 tests"} in src/components/boardView.test.ts and two more files, 1.8 s of 2.4 s spent collecting`,
         "",
-        `◦ Working ${spin}`,
+        `◦ Working (${tick * 2}s • esc to interrupt)`,
         "",
         "› ",
         "  ⏎ send   ⌃J newline   ⌃T transcript   82% context left",

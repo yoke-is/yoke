@@ -54,6 +54,7 @@ describe("an agent's status line", () => {
     expect(statusLine(["• Done (3s)"])).toBeNull();
     expect(statusLine(["* Working (30s timeout)"])).toBeNull();
     expect(statusLine(["· Working (5m max)"])).toBeNull();
+    expect(statusLine(["• Working (30s timeout)"])).toBeNull();
     expect(statusLine(["* Waited… (esc key does nothing)"])).toBeNull();
     expect(statusLine(["✻ Booping… (12s · ↓ 1k tokens)", "* Bump the timeout to 30s (default 10s)"])).toBe("✻ Booping… (12s · ↓ 1k tokens)");
   });
