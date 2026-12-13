@@ -161,12 +161,20 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
 }
 
 /// The latest action on project `id` that can still be undone, if any.
+/// The latest action on project `id`, while it can be undone and its Undo wasn't
+/// closed. Only the latest: an earlier action is never offered in its place.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
     Ok(b.store()
         .actions()?
         .into_iter()
         .rev()
-        .find(|a| a.project == id && !a.undone))
+        .find(|a| a.project == id)
+        .filter(|a| !a.undone && !a.dismissed))
+}
+
+/// Close an action's Undo for good. The action stays in the log.
+pub fn dismiss(b: &KitchenBridge, action: &str) -> Result<()> {
+    Ok(b.store().dismiss(action)?)
 }
 
 pub(crate) fn log(
@@ -186,6 +194,7 @@ pub(crate) fn log(
         before,
         after,
         undone: false,
+        dismissed: false,
     };
     b.store().log_action(&a)?;
     Ok(a)
@@ -387,14 +396,57 @@ mod tests {
     }
 
     #[test]
-    fn an_add_whose_log_cant_be_written_still_stands() {
+    fn an_add_whose_log_cant_be_written_is_refused_and_not_kept() {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
-        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        let e = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap_err();
+        assert!(e.to_string().contains("Chef wasn't added"), "{e}");
+        let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(
-            rig.bridge.store().get_project(&p.id).unwrap().kitchen.name,
-            "chef"
+            left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["yoke"]
         );
+        // The kitchen it started stays: nothing is stopped as a rollback.
+        assert!(
+            !rig.calls()
+                .iter()
+                .any(|c| c.iter().any(|a| a == "close" || a == "stop")),
+            "{:?}",
+            rig.calls()
+        );
+    }
+
+    #[test]
+    fn only_the_latest_action_is_offered_and_a_dismissed_one_stays_hidden() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        let added = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+        dismiss(&rig.bridge, &added.id).unwrap();
+        assert_eq!(last_undoable(&rig.bridge, &p.id).unwrap(), None);
+        // Read again from disk, as after a restart: still dismissed.
+        let again = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        assert!(again.actions().unwrap()[0].dismissed);
+
+        let rig = rig_with(&[
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("drodio", LOCAL, "yoke", "/work/chef"),
+        ]);
+        log(
+            &rig.bridge,
+            "drodio",
+            ActionKind::Added,
+            "Added DROdio".into(),
+            None,
+            KitchenRef {
+                host: LOCAL.into(),
+                name: "yoke".into(),
+            },
+        )
+        .unwrap();
+        let moved = give_own_team(&rig.bridge, "drodio").unwrap();
+        undo(&rig.bridge, &moved.id).unwrap();
+        // The add before it isn't offered in its place.
+        assert_eq!(last_undoable(&rig.bridge, "drodio").unwrap(), None);
     }
 
     #[test]
