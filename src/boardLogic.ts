@@ -151,7 +151,7 @@ export interface BeadMark {
 
 /** It's open and labelled needs-you: waiting on its person. */
 export function needsYou(b: Bead): boolean {
-  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+  return b.status !== "closed" && !isEpic(b) && b.labels.includes(NEEDS_YOU);
 }
 
 /**

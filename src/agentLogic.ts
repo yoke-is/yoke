@@ -283,7 +283,7 @@ export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const word = stateWord(a);
   if (task.needsYou && a.state !== "stopped") return `${word}, its task needs you`;
   if (task.column === "blocked") return `${word}, its task is waiting`;
-  if (own !== "red" && own !== "amber" && task.asked) return `${word}, waiting on your answer`;
+  if (own !== "amber" && task.asked) return `${word}, waiting on your answer`;
   return word;
 }
 
@@ -325,7 +325,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   if (unreachable) return { color: facts.needsYou ? "red" : "amber", why: `${facts.needsYou ? `${tasks(facts.needsYou, "needs you", "need you")}; ` : ""}Can't reach ${unreachable}` };
   const waiting = facts.waiting?.length ? waitingWhy(facts.waiting) : null;
   const light = (color: LightColor, why: string): Light =>
-    waiting && color !== "red" ? { color: "amber", why: needsYou ? `${waiting}; ${needsYou}` : waiting } : { color, why: waiting ? `${why}; ${waiting}` : why };
+    ({ color: waiting && color !== "red" ? "amber" : color, why: waiting ? `${why}; ${waiting}` : why });
   const blockedTasks = facts.blockedTasks ? tasks(facts.blockedTasks, "is blocked", "are blocked") : null;
   const items = facts.needsYou ? (facts.needsYou === 1 ? "1 task needs you" : `${facts.needsYou} tasks need you`) : null;
   const asked = facts.questions ? (facts.questions === 1 ? "1 question waits on your answer" : `${facts.questions} questions wait on your answer`) : null;

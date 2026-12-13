@@ -1250,7 +1250,7 @@ class Board {
     }
     return h(
       "section",
-      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
+      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's waiting" },
       h("h3", {}, needsYou(b) ? "Needs you" : "Waiting"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,

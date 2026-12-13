@@ -318,12 +318,12 @@ describe("a bead's mark", () => {
     expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark({ ...epic, status: "in_progress" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, HUMAN, "Epic, needs you"]);
-    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, HUMAN, "Epic, needs you"]);
+    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
     // A closed task's label waits on no one.
     expect(mark(epic, [kid("a", { status: "closed", labels: ["needs-you"] }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark(epic, [kid("a", { status: "blocked" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, HUMAN, "Epic, needs you"]);
     expect(mark({ ...epic, status: "blocked" })).toEqual([true, STATUS_COLOR.blocked, "Epic, waiting"]);
-    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "blocked" })])).toEqual([true, HUMAN, "Epic, needs you"]);
+    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 waiting"]);
     // Every task done: done, even if the epic itself still reads blocked.
     expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
