@@ -14,6 +14,7 @@ describe("bead pills in a reply", () => {
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-1v8", "yoke-1v8.4"]));
+    chat.beadMarks.set("p", new Map(["yoke-1v8", "yoke-1v8.4"].map((id) => [id, { epic: false, color: "gray", words: "Task" }])));
     chat.beadColumns.set("p", new Map([["yoke-1v8", "backlog"], ["yoke-1v8.4", "in_progress"]]));
     chat.threads.set("p", [
       { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },

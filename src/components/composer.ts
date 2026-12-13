@@ -1,8 +1,8 @@
-import { beadLabel } from "../boardLogic";
 // The chat composer: the voice composer (listening bar, Send / Push to talk /
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
+import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { chat, projectCooks, sendMessage } from "../chat";
@@ -33,8 +33,8 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const q = query.toLowerCase();
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
     .map((id) => {
-      const epic = chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic ?? false;
-      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: epic ? "Epic" : "Task" };
+      const epic = chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic;
+      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
   // Guests can reference the host's shared tasks; agent/bot routing stays host-only.

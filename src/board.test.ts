@@ -701,7 +701,8 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(show).not.toHaveBeenCalled();
     expect(items[1].getAttribute("aria-expanded")).toBe("true");
     const entry = items[1].closest("li")!;
-    expect(entry.querySelector(".mention-full")?.textContent).toContain("is demo-1 done?");
+    expect(entry.querySelector(".mention-full")?.textContent).toContain("is task-1 done?");
+    expect(entry.querySelector(".mention-full .bead-pill")?.textContent).toBe("task-1");
     const jump = entry.querySelector<HTMLButtonElement>(".mention-jump")!;
     expect(jump.textContent).toBe("msg");
     jump.click();

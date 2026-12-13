@@ -81,6 +81,7 @@ describe("agents panel", () => {
       const { chat } = await import("../chat");
       chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
       chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
+      chat.beadMarks.set("p", new Map([["yoke-131", { epic: false, color: "gray", words: "In progress" }], ["yoke-9rp", { epic: false, color: "red", words: "Blocked" }]]));
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
       chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
@@ -89,7 +90,7 @@ describe("agents panel", () => {
       expect(pill.textContent).toBe("task-131");
       expect(pill.querySelector(".prio")).toBeNull();
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · P1 High · open on the board");
+      expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
       click(pill);
@@ -99,7 +100,7 @@ describe("agents panel", () => {
       expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("task-9rp");
       expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
-      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
+      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("yoke-9rp · Blocked · open on the board");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
       chat.beadPriority.delete("p");
     } finally {
