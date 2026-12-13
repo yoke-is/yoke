@@ -16,9 +16,9 @@ import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   if (state.mode.kind === "add" || state.mode.kind === "settings") {
-    return h("header", { class: "bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
+    return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
   }
-  if (!p) return h("header", { class: "bar" }, h("h1", {}, "Yoke"));
+  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -44,7 +44,7 @@ export function toolbar(): HTMLElement {
 
   return h(
     "header",
-    { class: "bar" },
+    { class: "app-bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
     toggle,
