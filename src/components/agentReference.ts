@@ -36,8 +36,7 @@ export function agentReferences(
     const { color, why } = markColor(p.id, agent);
     const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), `chip agent-pill mark-${color}`);
     pill.title = why;
-    pill.setAttribute("aria-description", why);
-    pill.setAttribute("aria-label", `Live view of ${match[0]}`);
+    pill.setAttribute("aria-label", `Live view of ${match[0]}: ${why}`);
     runs.push(pill);
     start = index + match[0].length;
   }
