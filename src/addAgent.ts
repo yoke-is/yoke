@@ -113,8 +113,8 @@ export function nextCookName(backend: HireBackend, taken: Iterable<string>): str
   for (let n = 1; ; n++) if (!used.has(`${backend}-${n}`)) return `${backend}-${n}`;
 }
 
-/** What `agent_hire` came to: started, or something to fix first (with the command to run, if any). */
-/** A hire problem's fix: a Host setup step Yoke runs itself (`setup`), else `commands` to run in Terminal, one each. */
+/** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
+ *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
 
 /** The Host setup steps Add agent can run in place of a command. */
