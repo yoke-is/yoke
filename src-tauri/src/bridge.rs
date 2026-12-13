@@ -629,7 +629,7 @@ impl KitchenBridge {
         let projects = self
             .store
             .load_projects()
-            .map_err(|e| format!("Couldn't read the projects to find their kitchens: {e}"))?
+            .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
             .unwrap_or_default();
         let mut out: Vec<KitchenRef> = Vec::new();
         for p in &projects {
@@ -880,7 +880,7 @@ impl KitchenBridge {
         self.list_kitchens(host)?
             .into_iter()
             .find(|k| k.running)
-            .ok_or_else(|| BridgeError::Failed(format!("no running kitchen on {host}")))
+            .ok_or_else(|| BridgeError::Failed(format!("no running swarm on {host}")))
     }
 
     /// Projects, writing the first-run set when there is none yet: `seed.json`

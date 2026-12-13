@@ -191,7 +191,7 @@ let editing: { project: string; cook: string; form: HTMLFormElement } | null = n
  */
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
-  const kitchen = shown === cook ? "" : `kitchen name: ${cook}`;
+  const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
   if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);
