@@ -2,7 +2,7 @@
 import { Check } from "lucide";
 import { icon } from "../components/icons";
 import { h } from "../dom";
-import { isDrag, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
+import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
 
 const sources = new WeakMap<Element, () => string>();
 
@@ -57,7 +57,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     if (target?.closest(".yk-copy")) return;
     dismiss();
     press = null;
-    if (!target || !mayStartDrag(e)) return;
+    if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
     const source = target.closest("[data-text-selection]");
     const read = source ? sources.get(source) : undefined;
     if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
