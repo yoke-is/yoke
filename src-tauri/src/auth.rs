@@ -405,11 +405,13 @@ impl Auth {
             .into_json()
             .ok()?;
         a.name
-            .map(|n| n.trim().to_string())
+            .map(|n| n.trim().chars().take(ORG_NAME_CHARS).collect::<String>())
             .filter(|n| !n.is_empty())
     }
 }
 
+/// Longest org name shown on the chip.
+const ORG_NAME_CHARS: usize = 100;
 /// How long the chip's org name may hold up reading who is signed in.
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -819,6 +821,46 @@ mod tests {
         // Read once: asking again asks no one.
         auth.person().unwrap();
         assert_eq!(seen.lock().unwrap().len(), paths.len());
+    }
+
+    #[test]
+    fn the_relay_is_not_asked_when_the_token_names_the_org_and_a_long_name_is_cut() {
+        let (mut auth, seen) = one_org((200, "{}"));
+        let named = format!(
+            "h.{}.s",
+            B64.encode(br#"{"sub":"user_1","org_id":"org_9","granted_orgs":[{"id":"org_9","name":"Acme"},{"id":"org_2","name":"B"}]}"#)
+        );
+        assert_eq!(
+            auth.org_name_from_relay(&named, "org_9"),
+            None,
+            "the fake answers no name"
+        );
+        seen.lock().unwrap().clear();
+        auth.access = Some(Access {
+            token: named,
+            renew_at: SystemTime::now() + Duration::from_secs(3600),
+        });
+        assert_eq!(
+            auth.person().unwrap().unwrap().org_name.as_deref(),
+            Some("Acme")
+        );
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| !c.0.starts_with("/api/orgs")));
+
+        let long: &'static str =
+            Box::leak(format!(r#"{{"name":"{}"}}"#, "x".repeat(300)).into_boxed_str());
+        let (mut auth, _) = one_org((200, long));
+        assert_eq!(
+            auth.person()
+                .unwrap()
+                .unwrap()
+                .org_name
+                .map(|n| n.chars().count()),
+            Some(ORG_NAME_CHARS)
+        );
     }
 
     #[test]
