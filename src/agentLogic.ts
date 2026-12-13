@@ -1,7 +1,7 @@
 // Pure logic for agent rows, the live view and the sidebar status light.
 // No DOM, no Tauri.
 
-import type { Bead } from "./boardLogic";
+import type { Bead, Column } from "./boardLogic";
 import type { AgentState, Project } from "./logic";
 
 /** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
@@ -254,6 +254,37 @@ export function shouldFollow(scrollTop: number, clientHeight: number, scrollHeig
 }
 
 export type LightColor = "red" | "amber" | "green" | "gray";
+
+/** What an agent's task bead says about it: its board column, and whether it's labelled needs-you. */
+export interface TaskFacts {
+  column?: Column | null;
+  needsYou?: boolean;
+  /** A question it asked in the thread waits on the person's answer. */
+  asked?: boolean;
+}
+
+/**
+ * An agent's mark colour, as a project's square: red when kitchen holds it or its task is
+ * blocked, amber when it waits on a person (its question in the thread, its task needs you,
+ * or kitchen can't run it),
+ * else green working and gray idle.
+ */
+export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
+  const own = toneColor(agentTone(a));
+  if (own === "red" || task.column === "blocked") return "red";
+  if (own === "amber" || task.needsYou || task.asked) return "amber";
+  return own;
+}
+
+/** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
+export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
+  const own = toneColor(agentTone(a));
+  const word = stateWord(a);
+  if (own !== "red" && task.column === "blocked") return `${word}, its task is blocked`;
+  if (own !== "red" && own !== "amber" && task.asked) return `${word}, waiting on your answer`;
+  if (own !== "red" && own !== "amber" && task.needsYou) return `${word}, its task needs you`;
+  return word;
+}
 
 /** The one colour each agent tone is drawn in, so an agent's mark and a project's square agree. */
 export function toneColor(tone: Tone): LightColor {

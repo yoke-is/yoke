@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -357,6 +357,20 @@ describe("messages that wait on the person's answer", () => {
     expect(stripMarkers(`${ROOM_MARKER}\n${ask}`)).toBe("Which account should I bill?");
     expect(needsAnswer(`${ROOM_MARKER}\n${ask}`)).toBe(true);
     expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(false);
+  });
+
+  it("names which agent each waiting question came from: the cook asked, else the Concierge", () => {
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
+    const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
+    expect([...askersWaiting([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST)]).toEqual(["app"]);
+    expect([...askersWaiting([sent("m", 1), reply("m", 2, ask)], HOST)]).toEqual([CONCIERGE]);
+    expect([...askersWaiting([toCook, posted], HOST)]).toEqual([CONCIERGE]);
+    // Answered by writing again, or never marked: no one waits.
+    expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST).size).toBe(0);
+    expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST).size).toBe(0);
+    // An answer whose message isn't in the thread: not guessed at.
+    expect(askersWaiting([reply("gone", 3, ask)], HOST).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
