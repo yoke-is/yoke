@@ -58,20 +58,33 @@ function seat(org: string, first = "Ada", role = "org:member"): string {
 const signingKey = importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
 async function token(
   user: string,
-  { exp = "1h", iss = env.CLERK_ISSUER, aud = env.CLERK_AUDIENCE, typ = "at+jwt", key }: { exp?: string | number; iss?: string; aud?: string; typ?: string; key?: CryptoKey } = {},
+  {
+    exp = "1h",
+    iss = env.CLERK_ISSUER,
+    client = env.CLERK_AUDIENCE,
+    aud,
+    typ = "at+jwt",
+    key,
+  }: { exp?: string | number; iss?: string; client?: string | null; aud?: string; typ?: string; key?: CryptoKey } = {},
 ): Promise<string> {
-  return new SignJWT({})
+  // Shaped like Clerk's: the OAuth app in client_id, and aud only when the client asked for a resource.
+  const jwt = new SignJWT(client === null ? {} : { client_id: client })
     .setProtectedHeader({ alg: "RS256", typ })
     .setSubject(user)
-    .setIssuer(iss)
-    .setAudience(aud)
+    .setIssuer(iss);
+  if (aud !== undefined) jwt.setAudience(aud);
+  return jwt
     .setIssuedAt()
     .setExpirationTime(exp)
     .sign(key ?? (await signingKey));
 }
 
-async function call(path: string, { method = "POST", token, body }: { method?: string; token?: string; body?: unknown } = {}) {
+async function call(
+  path: string,
+  { method = "POST", token, body, from }: { method?: string; token?: string; body?: unknown; from?: string } = {},
+) {
   const headers: Record<string, string> = { "content-type": "application/json" };
+  if (from) headers["cf-connecting-ip"] = from;
   if (token) headers.authorization = `Bearer ${token}`;
   return SELF.fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
@@ -246,7 +259,7 @@ describe("rooms", () => {
 });
 
 describe("Clerk tokens", () => {
-  it("refuses a bad signature, an expired token, the wrong iss or aud, and a typ other than at+jwt", async () => {
+  it("refuses a bad signature, an expired token, the wrong iss, client or aud, and a typ other than at+jwt", async () => {
     const org = newOrg();
     const user = seat(org);
     const { privateKey: wrongKey } = await generateKeyPair("RS256");
@@ -254,11 +267,15 @@ describe("Clerk tokens", () => {
       signature: await token(user, { key: wrongKey }),
       expired: await token(user, { exp: Math.floor(Date.now() / 1000) - 60 }),
       iss: await token(user, { iss: "https://evil.example" }),
+      client: await token(user, { client: "someone-else" }),
+      noClient: await token(user, { client: null }),
+      clientAsAudOnly: await token(user, { client: null, aud: env.CLERK_AUDIENCE }),
       aud: await token(user, { aud: "someone-else" }),
       typ: await token(user, { typ: "JWT" }),
     };
     for (const [why, tok] of Object.entries(bad)) {
-      expect([why, (await call("/api/rooms", { token: tok, body: { org } })).status]).toEqual([why, 401]);
+      const from = `203.0.113.${++ip % 250}`;
+      expect([why, (await call("/api/rooms", { token: tok, body: { org }, from })).status]).toEqual([why, 401]);
     }
     const r = await createRoom(org);
     for (const tok of Object.values(bad).map((t) => t.replace(user, r.host))) {
@@ -267,6 +284,14 @@ describe("Clerk tokens", () => {
       expect(await c.closed).toBe(4001);
     }
     expect((await call("/api/rooms", { token: await token(user), body: { org } })).status).toBe(201);
+  });
+
+  it("accepts our client's token with or without an aud naming that client", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    for (const tok of [await token(user), await token(user, { aud: env.CLERK_AUDIENCE })]) {
+      expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
+    }
   });
 });
 
