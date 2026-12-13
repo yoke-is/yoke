@@ -378,7 +378,10 @@ class Board {
           canvas: name,
           attached: canvas !== undefined,
           kind,
-          onAttached: () => void this.attachedCanvas(id, name).then(() => this.goLive(id, name)),
+          onAttached: () =>
+            void this.attachedCanvas(id, name)
+              .then(() => this.goLive(id, name))
+              .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
           live,
         });
@@ -396,9 +399,10 @@ class Board {
   /** A canvas just added while this project has a room opens again shared live, so
    *  guests' edits and this tab's never race to its file. */
   private async goLive(bead: string, canvas: string) {
-    if (this.room || this.canvas?.bead !== bead || this.canvas.canvas !== canvas) return;
-    if (!(await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null))) return;
+    if (this.room) return;
     (await import("./canvas/live")).forgetAdded(this.project.id, bead);
+    if (this.canvas?.bead !== bead || this.canvas.canvas !== canvas) return;
+    if (!(await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null))) return;
     if (this.canvas?.canvas === canvas && (await this.closeCanvas())) await this.openCanvas(bead, canvas);
   }
 

@@ -12,6 +12,8 @@ import { picture, type Call, type LivePanel } from "./panel";
 /** How long the host trusts what a bead's comments said about its canvases. */
 const ADDED_MS = 5000;
 const addedCache = new Map<string, { at: number; ids: Promise<string[]> }>();
+/** Counts the room's saves of each canvas, so a picture knows when its scene is no longer the latest. */
+const pictureTurn = new Map<string, number>();
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
@@ -33,8 +35,10 @@ function added(id: string, call: Call, bead: string): Promise<string[]> {
   const hit = addedCache.get(k);
   if (hit && Date.now() - hit.at < ADDED_MS) return hit.ids;
   const ids = call<{ comments: { text: string }[] }>("bead_show", { id, bead }).then((d) => attachedCanvases(bead, d.comments));
+  // Past this many beads the oldest answer goes; it's read again when next asked.
+  if (addedCache.size >= 200) addedCache.delete(addedCache.keys().next().value!);
   addedCache.set(k, { at: Date.now(), ids });
-  ids.catch(() => addedCache.delete(k));
+  ids.catch(() => addedCache.get(k)?.ids === ids && addedCache.delete(k));
   return ids;
 }
 
@@ -47,11 +51,16 @@ export function forgetAdded(id: string, bead: string) {
  *  one never holds up the next save; the save already took the old picture away. */
 async function saveShared(id: string, call: Call, doc: string, scene: string, empty: boolean) {
   const k = key(doc);
+  const at = `${id}/${doc}`;
+  const turn = (pictureTurn.get(at) ?? 0) + 1;
+  pictureTurn.set(at, turn);
   await call("canvas_save", { id, ...k, scene, empty, linked: true });
   if (empty) return;
+  const latest = () => pictureTurn.get(at) === turn;
   void loadAdapter()
-    .then((lib) => picture(lib, scene))
-    .then((png) => png && call("canvas_picture", { id, ...k, png }))
+    .then((lib) => (latest() ? picture(lib, scene) : null))
+    // A picture of a scene saved over since would sit beside the newer one.
+    .then((png) => png && latest() && call("canvas_picture", { id, ...k, png }))
     .catch(() => {});
 }
 
