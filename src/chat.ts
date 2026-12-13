@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { beadMark, citedMessages, columnOf, lightCounts, NEEDS_YOU, type Bead, type BeadMark, type Column } from "./boardLogic";
+import { beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { grokMessages, isGrok, runGrokExchange } from "./grok";
@@ -112,7 +112,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
-  const needs = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).map((b) => b.id));
+  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
