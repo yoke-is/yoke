@@ -76,7 +76,7 @@ it("opens overflow in its group and pages through every title", () => {
 });
 
 it("animates changed focus from its old title position and respects reduced motion", async () => {
-  const animate = vi.fn(() => ({ cancel: vi.fn(), finished: Promise.resolve(), playState: "finished" } as unknown as Animation));
+  const animate = vi.fn((_frames: Keyframe[] | PropertyIndexedKeyframes, _options?: KeyframeAnimationOptions) => ({ cancel: vi.fn(), finished: Promise.resolve(), playState: "finished" } as unknown as Animation));
   const html = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
   const svg = Object.getOwnPropertyDescriptor(SVGElement.prototype, "animate");
   const media = window.matchMedia;
@@ -88,11 +88,12 @@ it("animates changed focus from its old title position and respects reduced moti
     const nav = { focus: "project", history: [] as string[], contextOnly: false };
     const draw = () => memoryMap(graph, nav, () => {}, () => {}, () => document.createElement("button"));
     document.body.append(draw());
+    document.querySelector<HTMLElement>('[data-node="group:knowledge"]')!.getBoundingClientRect = () => new DOMRect(100, 200, 80, 24);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     nav.focus = "group:knowledge";
     document.body.replaceChildren(draw());
     await vi.waitFor(() => expect(animate).toHaveBeenCalled());
-    expect(animate.mock.calls[0]).toBeDefined();
+    expect(animate.mock.calls.some(([frames]) => Array.isArray(frames) && frames[0].transform === "translate(-50%, -50%) translate(140px, 212px)")).toBe(true);
     animate.mockClear();
     window.matchMedia = vi.fn(() => ({ matches: true } as MediaQueryList));
     nav.focus = "project";
@@ -104,4 +105,18 @@ it("animates changed focus from its old title position and respects reduced moti
     if (html) Object.defineProperty(HTMLElement.prototype, "animate", html); else Reflect.deleteProperty(HTMLElement.prototype, "animate");
     if (svg) Object.defineProperty(SVGElement.prototype, "animate", svg); else Reflect.deleteProperty(SVGElement.prototype, "animate");
   }
+});
+
+it("keeps keyboard focus on a thought when overflow disappears or Next becomes disabled", async () => {
+  const graph = mapGraph(savedItems(Array.from({ length: 41 }, (_, i) => ({ key: `rule-${i}`, text: `Always check ${i}`, priority: null, said: null })), new Set()), [], [], []);
+  const nav = { focus: "project", history: [] as string[], contextOnly: false };
+  const select = (id: string) => { nav.focus = id; document.body.replaceChildren(draw()); };
+  const draw = () => memoryMap(graph, nav, select, () => {}, () => document.createElement("button"));
+  document.body.append(draw());
+  const more = document.querySelector<HTMLButtonElement>('.mem-plex-more')!;
+  more.focus(); more.click();
+  await vi.waitFor(() => expect((document.activeElement as HTMLElement).dataset.memoryFocus).toBe("group:rules:select"));
+  const next = [...document.querySelectorAll<HTMLButtonElement>('.mem-plex-pagination button')].find((b) => b.textContent === "Next titles")!;
+  next.focus(); next.click();
+  await vi.waitFor(() => expect((document.activeElement as HTMLElement).dataset.memoryFocus).toBe("group:rules:select"));
 });
