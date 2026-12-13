@@ -115,6 +115,15 @@ describe("statusLight", () => {
     expect(statusLight([], null)?.color).toBe("gray");
   });
 
+  it("keeps items and questions in a blocked project's reason before and after its agents load", () => {
+    const facts = { blockedTasks: 2, needsYou: 3, questions: 1 };
+    expect(statusLight(null, null, facts)).toEqual({ color: "red", why: "2 tasks are blocked; 3 items need you; 1 question waits on your answer" });
+    expect(statusLight([a("busy")], null, facts)).toEqual({ color: "red", why: "2 tasks are blocked; 3 items need you; 1 question waits on your answer; 1 agent is working" });
+    expect(statusLight([], null, { blockedTasks: 1, needsYou: 1, questions: 2, waiting: ["Concierge"] })).toEqual({
+      color: "red", why: "1 task is blocked; 1 item needs you; 2 questions wait on your answer; no agent is working; Concierge is waiting on you",
+    });
+  });
+
   it("is red when the project's board has blocked tasks, whatever its agents do", () => {
     expect(statusLight([a("busy")], null, { blockedTasks: 3 })).toEqual({ color: "red", why: "3 tasks are blocked; 1 agent is working" });
     expect(statusLight([a("idle")], null, { blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; no agent is working" });
