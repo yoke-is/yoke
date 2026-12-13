@@ -196,7 +196,8 @@ export class CanvasPanel {
     this.pictures = this.pictures.then(async () => {
       if (empty || turn !== this.saved) return;
       const png = await this.png(scene);
-      if (png && turn === this.saved) await this.call("canvas_picture", { ...this.key(), png }).catch(() => {});
+      // `of` names the scene drawn, so a picture that lands after a newer save is dropped.
+      if (png && turn === this.saved) await this.call("canvas_picture", { ...this.key(), png, of: await sha256(scene) }).catch(() => {});
     });
   }
 
@@ -225,6 +226,12 @@ export class CanvasPanel {
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }
+}
+
+/** The SHA-256 of `text`'s UTF-8 bytes, in lowercase hex. */
+export async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function base64(blob: Blob): Promise<string> {

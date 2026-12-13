@@ -121,6 +121,7 @@ pub fn save_named(
         return Ok(Saved::Skipped);
     }
     let picture = format!("{stem}.png");
+    let mut scenes = b.canvas_scenes();
     // A picture of the scene before is never left beside this one; `save_picture` adds the new one.
     put(
         b,
@@ -130,6 +131,8 @@ pub fn save_named(
         &rel,
         Some(&picture),
     )?;
+    scenes.insert(scene_key(project, &stem), scene_sha(scene));
+    drop(scenes);
     if linked {
         return Ok(Saved::Updated);
     }
@@ -159,6 +162,7 @@ pub fn save_picture(
     bead: &str,
     canvas: &str,
     png: Option<&[u8]>,
+    of: &str,
 ) -> Result<()> {
     let stem = stem(bead, canvas)?;
     let picture = format!("{stem}.png");
@@ -166,6 +170,15 @@ pub fn save_picture(
         return remove(b, project, &picture);
     };
     check_png(png)?;
+    let scenes = b.canvas_scenes();
+    // A newer scene was saved while this picture was on its way: its save took the
+    // old picture away, and its own picture follows.
+    if scenes
+        .get(&scene_key(project, &stem))
+        .is_some_and(|saved| saved != of)
+    {
+        return Ok(());
+    }
     let scene = format!("{stem}.excalidraw");
     if !exists(b, project, &scene)? {
         return Err(BridgeError::Invalid(
@@ -173,6 +186,19 @@ pub fn save_picture(
         ));
     }
     put(b, project, "png", png, &picture, None)
+}
+
+fn scene_key(project: &Project, stem: &str) -> String {
+    format!("{}/{stem}", project.id)
+}
+
+/// The SHA-256 of `scene`, in lowercase hex: which scene a picture shows.
+pub fn scene_sha(scene: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(scene.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether `rel` is a file in the project folder. `[ -f ]` answers 1 for a
@@ -358,6 +384,10 @@ esac
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
 
+    fn sha(scene: &str) -> String {
+        scene_sha(scene)
+    }
+
     fn save(rig: &Rig, p: &Project, canvas: &str, scene: &str, linked: bool) -> Saved {
         save_named(&rig.bridge, p, "b-1", canvas, scene, false, linked, "Pat").unwrap()
     }
@@ -396,34 +426,59 @@ esac
         let p = rig.project("local", "chef", &folder);
         let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
         save(&rig, &p, "c1", SCENE, false);
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(SCENE)).unwrap();
         assert_eq!(fs::read(&pic).unwrap(), PNG);
         let two: &[u8] = b"\x89PNG\r\n\x1a\ntwo";
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(two)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(two), &sha(SCENE)).unwrap();
         assert_eq!(fs::read(&pic).unwrap(), two);
-        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", None, "").unwrap();
         assert!(!pic.exists());
         // Removing a picture that isn't there is fine.
-        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", None, "").unwrap();
         // A new scene takes the old picture away; a picture of the new one follows.
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(SCENE)).unwrap();
         save(&rig, &p, "c1", &SCENE.replace("rectangle", "ellipse"), true);
         assert!(!pic.exists());
+    }
+
+    #[test]
+    fn a_scene_is_named_by_the_sha256_the_ui_sends() {
+        // boardCanvas.test.ts expects the same value for "drawn".
+        assert_eq!(
+            scene_sha("drawn"),
+            "8b6df8c11847ada8266bad5b8737f94c208c411a3ebe18e27aad31bfb7eb8767"
+        );
+    }
+
+    #[test]
+    fn a_late_picture_of_a_scene_saved_over_since_is_dropped() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
+        let newer = SCENE.replace("rectangle", "ellipse");
+        save(&rig, &p, "c1", SCENE, false);
+        save(&rig, &p, "c1", &newer, true);
+        // The first scene's picture arrives after the newer scene's save.
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(SCENE)).unwrap();
+        assert!(!pic.exists());
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(&newer)).unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), PNG);
     }
 
     #[test]
     fn a_picture_that_isnt_a_png_is_too_big_or_has_no_scene_is_refused() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).unwrap_err();
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(SCENE)).unwrap_err();
         assert!(err.to_string().contains("no saved scene"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke").exists());
         save(&rig, &p, "c1", SCENE, true);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(b"GIF89a")).unwrap_err();
+        let err =
+            save_picture(&rig.bridge, &p, "b-1", "c1", Some(b"GIF89a"), &sha(SCENE)).unwrap_err();
         assert!(err.to_string().contains("isn't a PNG"), "{err}");
         let mut big = PNG.to_vec();
         big.resize(MAX_SCENE + 1, 0);
-        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(&big)).unwrap_err();
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(&big), &sha(SCENE)).unwrap_err();
         assert!(err.to_string().contains("picture is over 20 MB"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png").exists());
     }
@@ -434,7 +489,7 @@ esac
         let p = rig.project("down", "chef", &folder);
         let erased = save_named(&rig.bridge, &p, "b-1", "c1", "{}", true, true, "Pat");
         assert!(erased.is_err(), "{erased:?}");
-        assert!(save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).is_err());
+        assert!(save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &sha(SCENE)).is_err());
     }
 
     #[test]

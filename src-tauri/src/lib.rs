@@ -872,7 +872,8 @@ async fn canvas_save(
     .await
 }
 
-/// Replace a canvas's picture with `png` (base64), or remove it with none.
+/// Replace a canvas's picture with `png` (base64), a picture of the scene whose
+/// SHA-256 is `of`, or remove it with none.
 #[tauri::command]
 async fn canvas_picture(
     b: State<'_, Bridge>,
@@ -880,6 +881,7 @@ async fn canvas_picture(
     bead: String,
     canvas: String,
     png: Option<String>,
+    of: String,
 ) -> R<()> {
     blocking(&b, move |b| {
         let png = decode_png(png)?;
@@ -889,6 +891,7 @@ async fn canvas_picture(
             &bead,
             &canvas,
             png.as_deref(),
+            &of,
         )?)
     })
     .await
