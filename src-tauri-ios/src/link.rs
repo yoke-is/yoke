@@ -667,15 +667,14 @@ fn session(
     let (mut let_in, mut mac_beat, mut mac_here) = (None::<Instant>, None::<Instant>, None);
     // The nonces asked and not yet answered, oldest first, with when each went.
     let mut asked: std::collections::VecDeque<(u64, Instant)> = Default::default();
+    // Its own clock: an answer drains `asked` but must not bring the next ask forward.
+    let mut next_ask = Instant::now();
     loop {
-        if greeted
-            && asked
-                .back()
-                .is_none_or(|(_, at)| at.elapsed() >= ASK_MAC_EVERY)
-        {
+        if greeted && Instant::now() >= next_ask {
             asked.retain(|(_, at)| at.elapsed() < HOST_GONE_AFTER);
             let n = nonce();
             asked.push_back((n, Instant::now()));
+            next_ask = Instant::now() + ASK_MAC_EVERY;
             let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
             let body = reader
                 .key
@@ -1097,6 +1096,37 @@ mod tests {
         assert!(gone < HOST_GONE_AFTER * 7 / 5, "{gone:?}");
         answer(&p.key, &mut ws);
         assert_eq!(p.view(), View::Connected { mac: mac() });
+        p.link.stop();
+    }
+
+    #[test]
+    fn an_answered_ask_does_not_bring_the_next_one_forward() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        // The Mac answers every ask the moment it arrives.
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let (watch, mut asks) = (ASK_MAC_EVERY * 5, 0u32);
+        let started = Instant::now();
+        while started.elapsed() < watch {
+            if let Ok(Message::Text(t)) = ws.read() {
+                let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if f["type"] == "presence" {
+                    asks += 1;
+                    let (_, plain) = p
+                        .key
+                        .open("presence", ROOM, f["body"].as_str().unwrap())
+                        .unwrap();
+                    let ask: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+                    ws.send(said(&p.key, ask["n"].as_u64().unwrap())).unwrap();
+                }
+            }
+        }
+        // At most one ask per ASK_MAC_EVERY, however fast the answers come.
+        assert!((2..=6).contains(&asks), "{asks} asks in {watch:?}");
         p.link.stop();
     }
 
