@@ -100,6 +100,8 @@ pub fn is_help(text: &str) -> bool {
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age.
+/// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
+/// JSON values means one of them failed.
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// How the host's guidelines (`Store::guidelines`) sit in the preamble.
@@ -257,8 +259,16 @@ mod tests {
         try_work_order(epics, ready).expect("jq failed")
     }
 
-    /// The command's output, or its error line when jq fails.
+    /// The ids, in order, or jq's error when it fails.
     fn try_work_order(epics: &str, ready: &str) -> Result<Vec<String>, String> {
+        Ok(jq_lines(epics, ready)?
+            .iter()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect())
+    }
+
+    /// The command's output lines, or its error when jq fails.
+    fn jq_lines(epics: &str, ready: &str) -> Result<Vec<String>, String> {
         use std::io::Write;
         let jq = WORK_ORDER
             .split_once("jq -rs '")
@@ -280,7 +290,7 @@ mod tests {
         Ok(String::from_utf8(out.stdout)
             .unwrap()
             .lines()
-            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .map(str::to_string)
             .collect())
     }
 
@@ -314,6 +324,8 @@ mod tests {
             assert!(err.contains("a bd command failed"), "{err}");
         }
         // A task with no priority sorts last and says so.
+        let lines = jq_lines("[]", r#"[{"id":"n","title":"No p"}]"#).unwrap();
+        assert_eq!(lines, ["n  P?  No p"]);
         assert_eq!(
             work_order(
                 "[]",
