@@ -904,7 +904,7 @@ class Board {
           "ul",
           { class: "mentions-list" },
           ...found.map((m) => {
-            const item = h("button", { type: "button", title: "Show in chat" }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, m.snippet));
+            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, m.snippet));
             item.addEventListener("click", () => this.links.show(m.key));
             return h("li", {}, item);
           }),
@@ -916,10 +916,15 @@ class Board {
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
     const id = this.detail?.id;
-    if (!id || !this.el.querySelector(".drawer") || mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
-    const onToggle = document.activeElement?.classList.contains("mentions-toggle");
+    // Only a panel that drew the section (not one still loading or failed) can be stale.
+    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
+    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
+    const focused = document.activeElement as HTMLElement | null;
+    const onToggle = focused?.classList.contains("mentions-toggle");
+    const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
     this.render();
     if (onToggle) this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
+    else if (onItem) this.el.querySelector<HTMLElement>(`.drawer .mentions-list [data-msg="${CSS.escape(onItem)}"]`)?.focus();
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */

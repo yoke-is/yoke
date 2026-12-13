@@ -505,6 +505,16 @@ describe("a card's 'Mentioned in chat' list", () => {
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       expect(document.activeElement).toBe(toggle);
       expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed demo-1.", "is demo-1 done?"]);
+      // Unchanged mentions leave the panel as it is.
+      const panel = el.querySelector(".drawer");
+      boardView(proj, call as never, false, undefined, undefined, links);
+      expect(el.querySelector(".drawer")).toBe(panel);
+      // Focus on a message stays on that message through the next redraw.
+      el.querySelector<HTMLElement>('.drawer .mentions-list [data-msg="m1"]')!.focus();
+      found.unshift({ key: "m3", who: "Sam", at: Date.UTC(2026, 11, 12, 19), snippet: "demo-1 again" });
+      boardView(proj, call as never, false, undefined, undefined, links);
+      expect(el.querySelector(".drawer .mentions-toggle")!.textContent).toBe("Mentioned in chat (3)");
+      expect((document.activeElement as HTMLElement).dataset.msg).toBe("m1");
     } finally {
       vi.useRealTimers();
       document.body.replaceChildren();
