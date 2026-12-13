@@ -63,6 +63,17 @@ cat "$1" > "$t"
 mv -f "$t" "$2"
 [ -z "${3:-}" ] || rm -f "$3""#;
 
+/// Puts the uploaded picture `$1` at `$2` only while scene `$3` is the one it shows
+/// (SHA-256 `$4`), checked just before the rename: a write that outlived its call
+/// (an ssh timeout) can't put a picture beside a newer scene. Exits 4 when it isn't.
+const SAVE_PICTURE: &str = r#"set -e
+trap 'rm -f "$1" "$t"' EXIT
+t="$2.tmp.$$"
+cat "$1" > "$t"
+h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
+[ "$h" = "$4" ] || exit 4
+mv -f "$t" "$2""#;
+
 /// The scene in `bead`'s canvas `canvas`, or `None` when it has no file yet.
 pub fn load_named(
     b: &KitchenBridge,
@@ -121,7 +132,7 @@ pub fn save_named(
         return Ok(Saved::Skipped);
     }
     let picture = format!("{stem}.png");
-    let mut scenes = b.canvas_scenes();
+    let _writing = b.canvas_lock();
     // A picture of the scene before is never left beside this one; `save_picture` adds the new one.
     put(
         b,
@@ -131,8 +142,7 @@ pub fn save_named(
         &rel,
         Some(&picture),
     )?;
-    scenes.insert(scene_key(project, &stem), scene_sha(scene));
-    drop(scenes);
+    drop(_writing);
     if linked {
         return Ok(Saved::Updated);
     }
@@ -166,31 +176,27 @@ pub fn save_picture(
 ) -> Result<()> {
     let stem = stem(bead, canvas)?;
     let picture = format!("{stem}.png");
-    let scenes = b.canvas_scenes();
+    let _writing = b.canvas_lock();
     let Some(png) = png else {
         return remove(b, project, &picture);
     };
     check_png(png)?;
-    // A newer scene was saved while this picture was on its way: its save took the
-    // old picture away, and its own picture follows. A scene this run of the app
-    // never saved has no record, and its picture is written.
-    if scenes
-        .get(&scene_key(project, &stem))
-        .is_some_and(|saved| saved != of)
-    {
-        return Ok(());
-    }
     let scene = format!("{stem}.excalidraw");
     if !exists(b, project, &scene)? {
         return Err(BridgeError::Invalid(
             "that canvas has no saved scene to picture".into(),
         ));
     }
-    put(b, project, "png", png, &picture, None)
-}
-
-fn scene_key(project: &Project, stem: &str) -> String {
-    format!("{}/{stem}", project.id)
+    let name = format!("yoke-canvas-{}.png", ulid::Ulid::new());
+    let tmp = b.put_temp_file(&project.kitchen.host, &name, png)?;
+    let out = sh(b, project, SAVE_PICTURE, &[&tmp, &picture, &scene, of])?;
+    match out.code {
+        Some(0) => Ok(()),
+        // The scene there now isn't the one pictured: a newer save took the old
+        // picture away, and its own picture follows.
+        Some(4) => Ok(()),
+        _ => Err(failed("saving", &picture, &out.stderr)),
+    }
 }
 
 /// The SHA-256 of `scene`, in lowercase hex: which scene a picture shows.
@@ -463,14 +469,20 @@ esac
     }
 
     #[test]
-    fn a_picture_of_a_scene_this_run_never_saved_is_written() {
+    fn a_picture_goes_only_beside_the_scene_it_shows() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
         let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
         fs::create_dir_all(&dir).unwrap();
+        // A scene this run of the app never saved, as after a restart.
         fs::write(dir.join("c1.excalidraw"), SCENE).unwrap();
-        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha("other")).unwrap();
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
         assert_eq!(fs::read(dir.join("c1.png")).unwrap(), PNG);
+        fs::remove_file(dir.join("c1.png")).unwrap();
+        // An edit made outside Yoke since the picture was drawn.
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha("other")).unwrap();
+        assert!(!dir.join("c1.png").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
     }
 
     #[test]
@@ -538,6 +550,9 @@ esac
             );
             let on_disk = fs::read_to_string(format!("{folder}/{}", rel_path("b-1").unwrap()));
             assert_eq!(on_disk.unwrap(), SCENE, "{host}");
+            save_picture(&rig.bridge, &p, "b-1", FIRST, Some(PNG), &scene_sha(SCENE)).unwrap();
+            let pic = fs::read(format!("{folder}/.yoke/canvas/b-1/{FIRST}.png"));
+            assert_eq!(pic.unwrap(), PNG, "{host}");
         }
     }
 
