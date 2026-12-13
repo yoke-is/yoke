@@ -1318,6 +1318,25 @@ describe("project-owned sharing without a Clerk organization", () => {
     expect(response.status).toBe(429);
     expect(limit).toHaveBeenCalledWith({ key: "198.18.4.1" });
   });
+  it("leaves legacy organization and control creation outside the new user budget", async () => {
+    const org = newOrg(), host = seat(org), jwt = await token(host);
+    const limit = vi.fn(async ({ key }: { key: string }) => ({ success: !key.startsWith("rooms:") }));
+    for (const kind of ["project", "control"]) {
+      const request = new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${jwt}` }, body: JSON.stringify({ org, kind }) });
+      expect((await worker.fetch(request, { ...(env as unknown as Env), ROOMS_RL: { limit } })).status).toBe(201);
+    }
+    expect(limit.mock.calls.map(([input]) => input.key)).toEqual(["unknown", "unknown"]);
+  });
+  it("does not charge the user budget for invalid project requests", async () => {
+    const jwt = await token(user("DROdio"));
+    const limit = vi.fn().mockResolvedValue({ success: true });
+    for (const body of [{ scope: "project", kind: "wrong" }, { scope: "project", org: "org_extra" }]) {
+      const request = new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${jwt}` }, body: JSON.stringify(body) });
+      expect((await worker.fetch(request, { ...(env as unknown as Env), ROOMS_RL: { limit } })).status).toBe(400);
+    }
+    expect(limit.mock.calls.map(([input]) => input.key)).toEqual(["unknown", "unknown"]);
+  });
+
   it("rate-limits the verified user even when their IP changes", async () => {
     const id = user("DROdio"), jwt = await token(id);
     const limit = vi.fn(async ({ key }: { key: string }) => ({ success: key !== `rooms:${id}` }));
