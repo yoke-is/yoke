@@ -10,6 +10,7 @@ import { phoneSection } from "./phone";
 import { onePasswordSection } from "./onePassword";
 import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
+import { instructionUpdatesSection } from "./instructionUpdates";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -144,6 +145,20 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
   let instructionsLoaded = false;
+  // The default as last loaded, so an accepted update shows in the editor unless it holds unsaved edits.
+  let instructionsShown = "";
+  const instructionUpdates = instructionUpdatesSection(call, () => {
+    void call<SettingsData>("get_settings")
+      .then((s) => {
+        if (instructions.value !== instructionsShown) {
+          status = "The instructions above have unsaved edits, so they don't show that update yet. Save writes over it.";
+          draw();
+          return;
+        }
+        instructions.value = instructionsShown = s.instructions;
+      })
+      .catch(() => {});
+  });
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -189,7 +204,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       guidelinesLoaded = true;
     }
     if (d && !instructionsLoaded) {
-      instructions.value = d.instructions;
+      instructions.value = instructionsShown = d.instructions;
       instructionsLoaded = true;
     }
     if (d && !homeLoaded) {
@@ -275,7 +290,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           "Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel.",
         ),
         instructions,
-        h("div", { class: "row" }, btn("Save", () => save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents."))),
+        h("div", { class: "row" }, btn("Save", () => save(() => call("set_default_instructions", { text: instructions.value }).then(() => (instructionsShown = instructions.value)), "Saved the instructions for new agents."))),
+        instructionUpdates,
       ),
       h(
         "section",

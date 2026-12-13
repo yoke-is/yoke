@@ -176,3 +176,46 @@ describe("Settings: Memory", () => {
     }
   });
 });
+
+describe("Settings > Agents: an accepted update", () => {
+  const setup = async () => {
+    let saved = "Start.\n";
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: saved, sparkle: { projects: [], has_key: false } };
+      if (cmd === "accounts_list") return [];
+      const u = { id: "s1#1", scan: "s1", target: "Instructions for new agents", replace: null, text: "Added.", why: "", source: "", state: "pending" };
+      if (cmd === "instruction_updates") return [u];
+      if (cmd === "instruction_update_accept") {
+        saved = "Start.\n\nAdded.\n";
+        return [{ ...u, state: "accepted" }];
+      }
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call, () => {});
+    document.body.append(el);
+    await flush();
+    return el;
+  };
+  const box = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')!;
+
+  it("shows in the editor for the default", async () => {
+    const el = await setup();
+    expect(box(el).value).toBe("Start.\n");
+    el.querySelector<HTMLButtonElement>('button[aria-label="Accept update 1"]')!.click();
+    await flush();
+    await flush();
+    expect(box(el).value).toBe("Start.\n\nAdded.\n");
+  });
+
+  it("doesn't overwrite unsaved edits, and says Save would write over the update", async () => {
+    const el = await setup();
+    box(el).value = "My edit.";
+    el.querySelector<HTMLButtonElement>('button[aria-label="Accept update 1"]')!.click();
+    await flush();
+    await flush();
+    expect(box(el).value).toBe("My edit.");
+    expect(el.textContent).toContain("unsaved edits");
+  });
+});

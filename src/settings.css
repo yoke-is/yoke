@@ -39,3 +39,11 @@
 .settings .phone-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 420px; }
 .settings .voiceprint p { margin: 0 0 10px; }
 .settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; border-left: 3px solid var(--amber); background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
+.settings .instruction-updates h3 { font-size: 13.5px; margin: 14px 0 4px; }
+.settings .instruction-updates ol { margin: 0 0 8px; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 10px; }
+.settings .instruction-updates li { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.settings .instruction-updates li p { margin: 0 0 6px; }
+.settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--amber); background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings .instruction-updates li.accepted blockquote, .settings .instruction-updates li.skipped blockquote { border-left-color: var(--line); }
+.settings .instruction-updates .muted { color: var(--ink-2); }
+.settings .instruction-updates a { color: var(--ink); overflow-wrap: anywhere; }
