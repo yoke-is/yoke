@@ -42,7 +42,7 @@ describe("live view", () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "idle", active: null, backend: "claude", blocked: "login" }] });
     const { lv, el } = await open();
     expect(el.querySelector(".live-name")!.className).toBe("live-name blocked mark-red");
-    expect(el.querySelector(".live-name .kind .mono")!.textContent).toBe("Cl");
+    expect(el.querySelector(".live-name .kind svg")).not.toBeNull();
     expect(el.querySelector(".live-name b")!.hasAttribute("title")).toBe(false);
     (await import("../agents")).agents.aliases = { p: { app: "Builder" } };
     lv.closeLive();

@@ -16,6 +16,8 @@ const clerk = {
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
   orgs: new Map<string, Map<string, Seat>>(),
+  /** Org id -> the org's name in Clerk. */
+  names: new Map<string, string>(),
 };
 const realFetch = globalThis.fetch;
 beforeEach(() => {
@@ -36,7 +38,7 @@ beforeEach(() => {
     const user = url.searchParams.get("user_id")!;
     const seat = org.get(user);
     const data = seat
-      ? [{ role: seat.role, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
+      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
       : [];
     return Response.json({ data, total_count: data.length });
   });
@@ -66,7 +68,7 @@ async function token(
     aud,
     typ = "at+jwt",
     key,
-  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string; typ?: string; key?: CryptoKey } = {},
+  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string | string[]; typ?: string; key?: CryptoKey } = {},
 ): Promise<string> {
   // Shaped like Clerk's: the OAuth app in client_id, and aud only when the client asked for a resource.
   const jwt = new SignJWT({ ...(client === null ? {} : { client_id: client }), ...(azp === undefined ? {} : { azp }) })
@@ -311,6 +313,9 @@ describe("Clerk tokens", () => {
       clientRightAzpOther: await token(user, { azp: "someone-else" }),
       clientOtherAzpRight: await token(user, { client: "someone-else", azp: env.CLERK_AUDIENCE }),
       aud: await token(user, { aud: "someone-else" }),
+      audIssuerOtherClient: await token(user, { client: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerOtherAzp: await token(user, { client: null, azp: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerLookalike: await token(user, { aud: `${env.CLERK_ISSUER}.evil.example` }),
       typ: await token(user, { typ: "JWT" }),
     };
     for (const [why, tok] of Object.entries(bad)) {
@@ -326,6 +331,27 @@ describe("Clerk tokens", () => {
     expect((await call("/api/rooms", { token: await token(user), body: { org } })).status).toBe(201);
   });
 
+  it("accepts an aud that is Clerk's own issuer, for our app only, and logs which aud matched", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const cases: [string | string[] | undefined, string | null][] = [
+      [env.CLERK_ISSUER, "the issuer"],
+      [`${env.CLERK_ISSUER}/`, "the issuer"],
+      [[env.CLERK_ISSUER, "https://other.example"], "the issuer"],
+      [env.CLERK_AUDIENCE, "this app"],
+      [undefined, null],
+    ];
+    for (const [aud, matched] of cases) {
+      info.mockClear();
+      const tok = await token(user, { client: null, azp: env.CLERK_AUDIENCE, aud });
+      expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
+      const logged = info.mock.calls.map((c) => c.join(" ")).join("\n");
+      if (matched) expect(logged).toContain(`aud matched ${matched}`);
+      else expect(logged).not.toContain("aud matched");
+    }
+  });
+
   it("accepts our client named in client_id, in azp, or both, with or without an aud naming it", async () => {
     const org = newOrg();
     const user = seat(org);
@@ -339,6 +365,45 @@ describe("Clerk tokens", () => {
     ]) {
       expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
     }
+  });
+});
+
+describe("org names", () => {
+  const ask = (org: string, tok?: string, method = "GET") =>
+    call(`/api/orgs/${org}`, { method, token: tok, from: `198.18.0.${++ip % 250}` });
+
+  it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "  Zight hackathon ");
+    const res = await ask(org, await token(seat(org)));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ org, name: "Zight hackathon" });
+  });
+
+  it("answers null when Clerk gives the org no name", async () => {
+    const org = newOrg();
+    expect(await (await ask(org, await token(seat(org)))).json()).toEqual({ org, name: null });
+  });
+
+  it("limits lookups per person, not per address", async () => {
+    const org = newOrg();
+    const busy = await token(seat(org));
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await ask(org, busy)).status;
+    expect(last).toBe(429);
+    expect((await ask(org, await token(seat(org)))).status).toBe(200);
+  });
+
+  it("tells no one else: not signed in, not a member, a bad id, or Clerk down", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "Secret org");
+    const outsider = seat(newOrg());
+    expect((await ask(org)).status).toBe(401);
+    expect((await ask(org, await token(outsider))).status).toBe(403);
+    expect((await ask("org_nope!", await token(outsider))).status).toBe(404);
+    expect((await ask(org, await token(seat(org)), "POST")).status).toBe(405);
+    clerk.down = true;
+    expect((await ask(org, await token(seat(org)))).status).toBe(503);
   });
 });
 

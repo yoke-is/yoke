@@ -90,8 +90,23 @@ async function load(p: Project, redraw = true) {
   revealFocus();
 }
 
-async function save(p: Project, key: string, text: string, priority: number | null) {
+/** Each project's saves, one after another: bd applies writes in the order they finish, and
+ *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
+const saving = new Map<string, Promise<void>>();
+
+function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const run = () => write(p, key, text, priority, mine);
+  // One that went wrong still lets the next one through.
+  const next = (saving.get(p.id) ?? Promise.resolve()).then(run, run);
+  saving.set(p.id, next);
+  void next.then(() => {
+    if (saving.get(p.id) === next) saving.delete(p.id);
+  });
+  return next;
+}
+
+async function write(p: Project, key: string, text: string, priority: number | null, mine: number) {
   try {
     await call("memory_save", { id: p.id, key, text, priority });
   } catch (e) {
@@ -155,17 +170,28 @@ export function memoryView(p: Project): HTMLElement {
     { class: "mem-body" },
     graphed.length
       ? graph(graphed, got.beads)
-      : h("p", { class: "mem-note" }, m === "loading" ? "Reading the chat…" : saved.length ? "No saved memory names a task yet." : "Nothing decided, remembered or assigned yet."),
+      : h("p", { class: "mem-note" }, emptyNote(m, saved.length > 0)),
     h("div", { class: "mem-lists" }, savedList(p, got, saved), timeline(found)),
   );
   return h("main", { class: "memory" }, head(), sparkleNote(p, m), body);
+}
+
+/** What the empty graph says: what is happening, or what would fill it. */
+function emptyNote(m: MemoryState | "loading", anySaved: boolean): string {
+  if (m === "loading") return "Reading the chat…";
+  if (anySaved) return "No saved memory names a task yet.";
+  if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
+  return "Nothing decided, remembered or assigned yet.";
 }
 
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading" || m.state === "ready") return null;
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
-  const words = m.state === "off" ? "Sparkle is off for this project, so only saved memories show." : "Add a Sparkle API key in Settings to find items in the chat.";
+  const words =
+    m.state === "off"
+      ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
+      : "Add a Sparkle API key in Settings, under Memory, to find the decisions, memories and actions in the chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
@@ -177,7 +203,7 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   const list = h("ol", { class: "mem-saved", "aria-label": "Saved memories" }, h("li", { class: "mem-day" }, "Saved"));
   if (raw === "loading") list.append(h("li", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
@@ -403,4 +429,5 @@ export function resetMemory() {
   edit(null);
   forPills.clear();
   asking.clear();
+  saving.clear();
 }

@@ -90,12 +90,12 @@ async function beads(): Promise<unknown[]> {
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
   return hooli ? HOOLI_BEADS : SAMPLE_BEADS;
 }
-const SAMPLE_BEADS = [
+const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
-  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
+  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", labels: ["voice", "size:S"], description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
-  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
+  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["voice", "ui", "size:M"] },
   // needs-you: the mock agent waits on a person, so its mark is amber.
   { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock", labels: ["needs-you"] },
 ];
@@ -731,12 +731,22 @@ mockIPC(async (cmd, args) => {
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
+    case "setup_install":
+      await new Promise((r) => setTimeout(r, 800));
+      return null;
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
-      const label = a.backend === "codex" ? "Codex" : "Claude Code";
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
-      if (hireMode === "signedout") return { state: "problem", message: `${label} isn't signed in on this Mac. Sign in in Terminal, then click Add again.`, command: a.backend === "codex" ? "codex login" : "claude auth login" };
-      if (hireMode === "missing") return { state: "problem", message: `Yoke can't find ${label} on this Mac. If it isn't installed, install it in Terminal and sign in, then click Add again.`, command: a.backend === "codex" ? "npm install -g @openai/codex" : "curl -fsSL https://claude.ai/install.sh | bash" };
+      // Like the backend on this Mac: Claude Code's fix is a Host setup step, Codex's is commands.
+      const codex = a.backend === "codex";
+      if (hireMode === "signedout")
+        return codex
+          ? { state: "problem", message: "Codex isn't signed in on this Mac. To sign in, run this in Terminal on this Mac, then click Add again.", commands: ["codex login"], setup: null }
+          : { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+      if (hireMode === "missing")
+        return codex
+          ? { state: "problem", message: "Yoke can't find Codex on this Mac. If it isn't installed, run these in Terminal on this Mac, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null }
+          : { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
       hiredCooks.push({ name: a.name, backend: a.backend });
       return { state: "hired" };
     }
@@ -760,7 +770,7 @@ mockIPC(async (cmd, args) => {
       return null;
     case "chat_attach": {
       const path = String(a.path);
-      return { path, name: path.split("/").pop() };
+      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb: mockThumb() } : {}) };
     }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
@@ -776,3 +786,28 @@ function saveSignin(label: string) {
 }
 
 await import("../src/main");
+
+/** A stand-in for sips' thumbnail: a little window-like picture. */
+function mockThumb(): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 160;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#f4f3ef";
+  g.fillRect(0, 0, 160, 160);
+  g.fillStyle = "#ffffff";
+  g.fillRect(14, 30, 132, 116);
+  g.fillStyle = "#e4e2dc";
+  g.fillRect(14, 14, 132, 16);
+  g.fillStyle = "#ffb200";
+  g.fillRect(26, 46, 60, 10);
+  g.fillStyle = "#c9c6bd";
+  for (let y = 66; y < 136; y += 14) g.fillRect(26, y, 108 - (y % 3) * 12, 6);
+  return c.toDataURL("image/png");
+}
+
+// ?attach: a file and a screenshot attached to the chat's next message, as if both icons were clicked.
+if (params.has("attach")) {
+  setTimeout(() => {
+    for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
+  }, 1500);
+}

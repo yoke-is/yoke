@@ -7,6 +7,8 @@ let memory: unknown = { state: "off" };
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
+/** When set, each memory_save waits here until the test lets it finish. */
+let gated: (() => void)[] | null = null;
 type Said = { by: string; at: number; message: string | null } | null;
 let saved: { key: string; text: string; priority: number | null; said: Said }[] = [
   { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
@@ -24,6 +26,7 @@ vi.mock("../app", () => ({
     }
     if (cmd === "memory_save") {
       if (holdSave) await holdSave;
+      if (gated) await new Promise<void>((done) => gated!.push(done));
       if (saveFails) throw { kind: "failed", message: "bd is locked" };
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
@@ -62,9 +65,30 @@ describe("the Memory view", () => {
     memory = { state: "off" };
     const el = await drawn();
     expect(el.querySelector(".mem-notice")!.textContent).toContain("Sparkle is off for this project");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Turn it on in Settings, under Memory");
     expect([...el.querySelectorAll(".mem-saved .mem-text")].map((t) => t.textContent)).toEqual(["Cap srch-44 at 4x", "No agent is idle"]);
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Open Settings")!.click();
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
+  });
+
+  it("says what would fill it when Sparkle found nothing and nothing is saved", async () => {
+    const was = saved;
+    saved = [];
+    memory = { state: "ready", moments: [] };
+    try {
+      const el = await drawn();
+      expect(el.querySelector(".mem-notice")).toBeNull();
+      expect(el.querySelector(".mem-note")!.textContent).toContain("in the chat, Sparkle finds it and it shows here");
+      expect(el.querySelector(".mem-saved .mem-empty")!.textContent).toBe("None yet. Ask in the chat to remember something, and it's saved here.");
+    } finally {
+      saved = was;
+    }
+  });
+
+  it("says where to add the Sparkle key when none is saved", async () => {
+    memory = { state: "no_key" };
+    const el = await drawn();
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Add a Sparkle API key in Settings, under Memory");
   });
 
   it("graphs and lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
@@ -142,6 +166,33 @@ describe("the Memory view", () => {
     const after = memoryView(p);
     expect(after.querySelector(".mem-edit")).toBeNull();
     expect(after.querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
+    memory = { state: "no_key" };
+    gated = [];
+    try {
+      focusMemory("never-idle");
+      const el = await drawn();
+      const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+      const text = editor.querySelector("textarea")!;
+      const save = () => [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      text.value = "first";
+      save();
+      text.value = "latest";
+      save();
+      // Each write finishes in the reverse of the order it was asked for, as far as it can.
+      for (let i = 0; i < 10; i++) {
+        await flush();
+        gated.pop()?.();
+      }
+      await flush();
+      expect(calls.filter(([c]) => c === "memory_save").map(([, a]) => a?.text)).toEqual(["first", "latest"]);
+      expect(saved.find((m) => m.key === "never-idle")?.text).toBe("latest");
+      expect(memoryView(p).querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("latest");
+    } finally {
+      gated = null;
+    }
   });
 
   it("says so when a pill names a memory the project doesn't have", async () => {

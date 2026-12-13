@@ -94,6 +94,21 @@ describe("sign-in", () => {
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 
+  it("joins the invite the person clicked Join on, even if another invite opens Yoke during sign-in", async () => {
+    const { takeJoinLink } = await import("./guest");
+    app.state.role = "fresh";
+    const form = welcome(() => {}).querySelector("form")!;
+    form.querySelector("textarea")!.value = "https://yoke.is/join/a#k=x&i=y";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementationOnce(async () => "yoke://join/b#k=x&i=z").mockImplementation(answer);
+    await takeJoinLink();
+    expect(form.querySelector("textarea")!.value).toBe("yoke://join/b#k=x&i=z");
+    await signInFromStep("Sign in to join this room");
+    expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/a#k=x&i=y", name: "Ana Lee" });
+    expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
+  });
+
   it("joins under the email's name, then the account id, when the Clerk profile has no name", async () => {
     for (const [as, name] of [
       [{ ...ANA, name: " " }, "ana"],
