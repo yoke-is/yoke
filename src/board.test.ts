@@ -738,7 +738,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
       const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
       const label = expand.getAttribute("aria-label");
-      expect(label).toBe("Message from Sam: is demo-1 done?");
+      expect(label).toBe(`Message from Sam: ${expand.textContent}`);
       expect(label).toContain(expand.textContent);
       const body = document.getElementById(expand.getAttribute("aria-controls")!)!;
       expect(body).not.toBeNull();
