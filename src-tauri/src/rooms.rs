@@ -501,6 +501,10 @@ mod tests {
         }
         assert!(!room::path(d.path(), "GONE").exists());
         assert!(untouched(&l), "the old relay was never called");
+        // Forgotten meanwhile (the host's forget raced the launch close): still fine.
+        let h = HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
+        std::fs::remove_file(room::path(d.path(), "GONE")).unwrap();
+        shut_saved(d.path(), NOWHERE, h).unwrap();
     }
 
     #[test]
