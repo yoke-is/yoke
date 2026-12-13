@@ -224,3 +224,43 @@ and about 300 lines of TypeScript and 150 of tests.
    data leaving the Mac. Recommended.
 2. Agents read secrets straight from a vault. That needs a service account per vault, which only
    you can create in 1Password, and it would be its own design.
+
+## Addendum: what 1Password Environments covers (checked 2026-12-13)
+Sources: 1Password's Environments docs (www.1password.dev/environments/, its local-env-file and
+programmatic-access pages) and the CLI page for managing Environments
+(www.1password.dev/cli/manage-environments). The `op` on this Mac is 2.35.0, which has no
+`environment` command (`op environment --help`: unknown command), so nothing below was run
+against an account. Homebrew offers 2.43.0.
+
+What Environments does:
+- An Environment holds one project's or stage's variables, separate from vault items. In the
+  desktop app, Developer > View Environments > Import .env file loads an existing file.
+- On a Mac or Linux device, the app can mount an Environment as a local `.env` file. Up to 25 can
+  be mounted per device. The contents go to the reading process through a named pipe and are
+  never stored on disk. The first read asks the person to Authorize, and access lasts until
+  1Password locks. Readers aren't told apart, concurrent reads aren't supported, and file
+  watchers such as Vite can loop on the pipe.
+- `op run --environment <id> -- <command>` (op 2.41+) gives a process the variables without a
+  file. `op environment …` and `op environment secret …` (op 2.43+) create, list, edit and delete
+  Environments and their variables. The docs describe no CLI import of a `.env` file.
+- An Owner or Administrator must turn on the Environments policy in the admin console.
+- Version history isn't mentioned. The docs say only that a deleted Environment can't be
+  restored.
+
+Against this design:
+- **Restore on a new Mac: covered.** A person who keeps a project's variables in an Environment
+  and mounts it at the project's `.env` path has them on any Mac and never on disk, which this
+  design's restore doesn't match.
+- **Backup of files already on the Mac: partly covered.** Import is a manual step in the app,
+  one file at a time. Yoke could import through the CLI only by setting each variable with
+  `op environment secret create`, which needs op 2.43 and the admin policy.
+- **Undo: not covered.** Without a documented version history, an import over an existing
+  Environment can't be undone. A Document item keeps its earlier versions (yoke-b5rx checks
+  whether `op` can fetch them).
+- **Reach: narrower.** Environments needs the policy turned on and a recent `op`. The Document
+  item design works with the `op` installed here and in any vault the person can write.
+
+Recommendation: keep v1 as specced, with Document items, a hash and undo. Add one line to the
+Settings section that points people who want their variables never stored on disk at
+1Password Environments, without building on it. Revisit if `op` gains a `.env` import and
+version history.
