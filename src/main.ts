@@ -3,6 +3,7 @@ import { call, loadProjects, onRender, setMode, refreshProject, selectedProject,
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
+import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { boardView } from "./components/boardView";
@@ -31,8 +32,27 @@ import { stopBar, watchStop } from "./stop";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
+let settingsMain: HTMLElement | null = null;
 
 function render() {
+  keepingScroll(root, () => {
+    renderWindow();
+    const p = state.selected ?? "none";
+    const screen = state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const main = root.querySelector<HTMLElement>("main");
+    if (main) main.dataset.scrollScope = screen;
+    const side = root.querySelector<HTMLElement>(".side");
+    if (side) side.dataset.scrollScope = "projects";
+    const panel = root.querySelector<HTMLElement>(".panel");
+    if (panel) panel.dataset.scrollScope = `agents:${p}`;
+    for (const dialog of root.querySelectorAll<HTMLElement>('[role="dialog"]')) {
+      const project = dialog.matches(".dialog, .live-view") ? p : "global";
+      dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
+    }
+  });
+}
+
+function renderWindow() {
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
@@ -62,11 +82,12 @@ function draw(top: HTMLElement[]) {
     // However Settings was left (Done, a project, Add project), pick up its bots;
     // a send that finds no bot checks again, in case a save was still landing.
     closeSettings();
+    settingsMain = null;
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
   if (state.mode.kind === "settings") {
-    main = h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)
