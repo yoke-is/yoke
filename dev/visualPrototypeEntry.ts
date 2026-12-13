@@ -1,6 +1,6 @@
 if (new URLSearchParams(location.search).has('visual-prototype')) {
-  await import('./visualPrototype');
+  void import('./visualPrototype');
 } else {
-  await import('./mock');
+  void import('./mock');
 }
 export {};
