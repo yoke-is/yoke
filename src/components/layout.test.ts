@@ -260,7 +260,7 @@ describe("toolbar", () => {
     withText(bar, "Add agent")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
-    if (chats) d.querySelector<HTMLElement>(".type-tile.plow")!.click();
+    if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
