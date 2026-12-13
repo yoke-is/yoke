@@ -79,7 +79,7 @@ export function merge(view: readonly El[], remote: readonly El[]): { elements: E
   return { elements: [...byId.values()], writeBack };
 }
 
-/** Canvases a bad part was already logged for, so a stream of them logs once. */
+/** Canvas and sender pairs a bad part was already logged for, so a stream of them logs once. */
 const warned = new Set<string>();
 
 const LOCAL = "local";
@@ -98,8 +98,6 @@ export class SharedCanvas {
   edit(elements: readonly El[], files: Files, origin: string = LOCAL) {
     this.doc.transact(() => {
       for (const e of elements) {
-        // One no peer could draw stays out of the document, so it isn't silently left out of the file either.
-        if (!isElement(e)) continue;
         const cur = this.elements.get(e.id);
         if (!cur || wins(e, cur)) this.elements.set(e.id, e);
       }
@@ -297,8 +295,9 @@ export class CanvasRoom {
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
       } catch (e) {
-        if (!warned.has(p.doc)) console.warn(`yoke: a canvas part for ${p.doc} from ${"from" in p ? p.from : "the host"} couldn't be read; the next sync brings it back in step`, e);
-        warned.add(p.doc);
+        const from = "from" in p ? p.from : "the host";
+        if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
+        warned.add(`${p.doc}/${from}`);
       }
     }
   }

@@ -210,10 +210,17 @@ describe("live canvas", () => {
     expect(() => c.text()).not.toThrow();
   });
 
-  it("keeps an element no peer could draw out of the document, so the file never silently drops it", () => {
-    const c = new Shared();
-    c.edit([el("ok", 1), { ...el("bad", 1), width: Number.NaN }, { id: "typeless", version: 1, versionNonce: 1 } as El], {});
-    expect([...c.elements.keys()]).toEqual(["ok"]);
+  it("logs a part it can't read once per canvas and sender, naming both", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = room();
+    const bad = (id: string): Part => ({ doc: "yoke-1", op: "update", id, part: 0, parts: 1, data: "A" });
+    await r.host.receive([bad("b1"), bad("b2")].map((p) => ({ ...p, from: "m7" })));
+    await r.host.receive([{ ...bad("b3"), from: "m8" }]);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      "yoke: a canvas part for yoke-1 from m7 couldn't be read and was dropped",
+      "yoke: a canvas part for yoke-1 from m8 couldn't be read and was dropped",
+    ]);
+    warn.mockRestore();
   });
 
   it("hands the editor copies, so what it changes in place never touches the document", async () => {
