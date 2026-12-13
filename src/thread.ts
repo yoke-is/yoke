@@ -327,12 +327,12 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
 }
 
 /** The marked questions newer than the viewer's last message in the thread, newest first. */
-function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   const asks: ChatEvent[] = [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
-    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot") || e.type === "agent_chat") && needsAnswer(e.text)) asks.push(e);
   }
   return asks;
 }
