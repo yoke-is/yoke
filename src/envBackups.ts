@@ -39,7 +39,12 @@ type Asking =
 interface Note {
   text: string;
   action: Action | null;
+  /** Marks where the notes from an earlier vault begin. */
+  divider?: true;
 }
+
+/** `n` without an Undo that acts in a vault: after a vault change it would act in the new one. */
+const withoutVaultUndo = (n: Note): Note => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n);
 
 interface ProjectState {
   list: EnvList | null;
@@ -94,7 +99,7 @@ export function envBackupsSection(call: Call): EnvBackups {
    *  before a vault change lose an Undo that acts in a vault. */
   const note = (p: Project, added: Note[], used: Action | null = null, since = vault) => {
     const s = of(p.id);
-    const kept = since === vault ? added : added.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n));
+    const kept = since === vault ? added : added.map(withoutVaultUndo);
     s.notes = [...kept, ...s.notes.map((n) => (used && n.action === used ? { ...n, action: null } : n))];
   };
 
@@ -268,7 +273,8 @@ export function envBackupsSection(call: Call): EnvBackups {
       s.list = null;
       s.error = "";
       if (s.asking && s.asking.kind !== "delete_replaced") s.asking = null;
-      if (s.notes.length) s.notes = [{ text: `Backups go to another vault now. The notes below were about ${was}.`, action: null }, ...s.notes.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n))];
+      // Nothing happened since the last change: its divider already heads the older notes.
+      if (s.notes.length && !s.notes[0].divider) s.notes = [{ text: `Backups go to another vault now. The notes below were about ${was}.`, action: null, divider: true }, ...s.notes.map(withoutVaultUndo)];
     }
     draw();
   }
