@@ -5,15 +5,17 @@
 const SPINNER = "·✢✳✶✻✽*◦•";
 /**
  * A spinner, its activity, then a parenthesis that opens with its running time or a key hint:
- * "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". The activity is one word
- * ("Razzle-dazzling…", Codex's "Working"), or several ending in "…" ("Compacting
- * conversation…"), which keeps bulleted prose ("* Bump the timeout (default 10s)") out.
+ * "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". The activity ends in "…"
+ * ("Razzle-dazzling…", "Compacting conversation…"), or is Codex's bare "Working": the same
+ * glyphs are list bullets, and "* Retry (30s timeout)" is prose, not a status.
  */
 const WORD = "\\p{L}[\\p{L}'’-]*";
-const ACTIVITY = `${WORD}(?:(?: ${WORD})*(?:…|\\.\\.\\.))?`;
-const WORKING = new RegExp(`^([${SPINNER}]) (${ACTIVITY}) \\(((?:\\d+[hms]\\b|esc |ctrl\\+)[^()]*)\\)$`, "u");
+const ACTIVITY = `${WORD}(?: ${WORD})*(?:…|\\.\\.\\.)|Working`;
+const WORKING = new RegExp(`^([${SPINNER}]) (${ACTIVITY}) \\(([^()]*)\\)$`, "u");
 /** A key hint segment: "esc to interrupt", "ctrl+t to show todos", "shift+tab to cycle". */
 const HINT = /^(?:esc|ctrl\+\w|shift\+tab)\b.* to /i;
+/** The parenthesis opens with a running time ("6s", "36m 3s") or a key hint. */
+const opens = (first: string) => /^\d+[hms]\b/.test(first) || HINT.test(first);
 
 /**
  * The lowest working line on an agent's screen, wherever it sits, without its key hints;
@@ -24,8 +26,10 @@ export function statusLine(screen: string[]): string | null {
     const line = screen[i].replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
     const m = WORKING.exec(line);
     if (!m) continue;
-    const kept = m[3].split(/ [·•] /).filter((x) => !HINT.test(x)).map(redact).join(" · ");
-    return `${m[1]} ${m[2]}${kept ? ` (${kept})` : ""}`;
+    const parts = m[3].split(/ [·•] /);
+    if (!opens(parts[0])) continue;
+    const kept = parts.filter((x) => !HINT.test(x)).map(redact).join(" · ");
+    return `${m[1]} ${redact(m[2])}${kept ? ` (${kept})` : ""}`;
   }
   return null;
 }
