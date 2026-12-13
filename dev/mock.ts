@@ -475,17 +475,23 @@ mockIPC(async (cmd, args) => {
       priorities.set(a.bead, Number(a.priority));
       return null;
     case "canvas_load":
-      return localStorage.getItem(CANVAS_KEY + a.bead);
+      return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     case "canvas_save": {
-      const had = localStorage.getItem(CANVAS_KEY + a.bead) !== null;
+      const canvas = a.canvas ?? "canvas";
+      const key = `${CANVAS_KEY}${a.bead}/${canvas}`;
+      const had = localStorage.getItem(key) !== null;
       if (a.empty && !had) return "skipped";
-      localStorage.setItem(CANVAS_KEY + a.bead, String(a.scene));
+      localStorage.setItem(key, String(a.scene));
       if ((args as { linked?: boolean }).linked) return "updated";
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
-      if (b) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
-      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
+      if (b && !(b.labels as string[] | undefined)?.includes("canvas")) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
+      const rel = `.yoke/canvas/${a.bead}/${canvas}`;
+      const text = `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at ${rel}.png when Yoke could draw one.`;
+      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text, created_at: new Date().toISOString() }]);
       return "linked";
     }
+    case "canvas_picture":
+      return null;
     case "open_in_app": {
       // `?apps=missing`: neither desktop app is installed.
       if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };

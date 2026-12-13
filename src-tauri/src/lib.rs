@@ -85,6 +85,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "canvas_load",
     "canvas_save",
+    "canvas_picture",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -819,31 +820,47 @@ async fn bead_write(
     .await
 }
 
-/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+/// A bead's canvas scene (its first canvas unless `canvas` names another), or
+/// null when nothing has been drawn on it yet.
 #[tauri::command]
-async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+async fn canvas_load(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: Option<String>,
+) -> R<Option<String>> {
     blocking(&b, move |b| {
-        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+        let canvas = canvas.as_deref().unwrap_or(canvas::FIRST);
+        Ok(canvas::load_named(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            canvas,
+        )?)
     })
     .await
 }
 
-/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+/// Save a bead's canvas scene as the host (its first canvas unless `canvas`
+/// names another), linking it from a bead that doesn't name it yet. Its old
+/// picture goes; `canvas_picture` writes the new one.
 #[tauri::command]
 async fn canvas_save(
     b: State<'_, Bridge>,
     id: String,
     bead: String,
+    canvas: Option<String>,
     scene: String,
     empty: bool,
     linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(canvas::save(
+        Ok(canvas::save_named(
             b,
             &b.store().get_project(&id)?,
             &bead,
+            canvas.as_deref().unwrap_or(canvas::FIRST),
             &scene,
             empty,
             linked,
@@ -851,6 +868,35 @@ async fn canvas_save(
         )?)
     })
     .await
+}
+
+/// Replace a canvas's picture with `png` (base64), or remove it with none.
+#[tauri::command]
+async fn canvas_picture(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: String,
+    png: Option<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let png = decode_png(png)?;
+        Ok(canvas::save_picture(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &canvas,
+            png.as_deref(),
+        )?)
+    })
+    .await
+}
+
+fn decode_png(png: Option<String>) -> Result<Option<Vec<u8>>, BridgeError> {
+    use base64::Engine;
+    png.map(|p| base64::engine::general_purpose::STANDARD.decode(p))
+        .transpose()
+        .map_err(|e| BridgeError::Invalid(format!("canvas picture isn't base64: {e}")))
 }
 
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
@@ -1653,6 +1699,7 @@ pub fn run() {
             bead_write,
             canvas_load,
             canvas_save,
+            canvas_picture,
             open_url,
             open_in_app,
             get_settings,
