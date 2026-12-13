@@ -249,6 +249,5 @@ export function splitMemoryKeys(text: string): { text: string; key?: string }[] 
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
   const names = missing.map((k) => `"${k}"`).join(" and ");
-  const what = missing.length === 1 && missing[0] === "memory" ? "memories" : "those";
-  return `Sparkle can't find ${what} for this project: your Sparkle organization has no live custom moment named ${names}. Whoever manages your Sparkle organization can add one; until then, Sparkle finds only decisions and actions here.`;
+  return `Sparkle is missing these live custom moments in your organization: ${names}. Memory can show other moments while these are unavailable.`;
 }
