@@ -21,6 +21,10 @@ function message(e: unknown): string {
 }
 
 const SAVED = "Saved in the project folder.";
+/** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
+const PICTURE_PX = 2400;
+/** A picture that takes longer is skipped: the canvas is kept without one. */
+const PICTURE_MS = 10_000;
 const NEW = "Draw, then add it to the task to keep it.";
 
 export interface CanvasOptions {
@@ -112,6 +116,8 @@ export class CanvasPanel {
     this.forcing ||= force;
     this.closing ??= (async () => {
       await this.queue.flush();
+      // A picture still to be written would land after a reopened canvas's own.
+      await this.pictures;
       if (this.draft && !this.draft.empty && !this.forcing) {
         this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
         this.status.classList.remove("error");
@@ -186,12 +192,19 @@ export class CanvasPanel {
     return { id: this.projectId, bead: this.bead, canvas: this.canvas };
   }
 
-  /** A PNG of `scene`, base64, or null when it can't be drawn. */
+  /** A PNG of `scene`, base64, or null when it can't be drawn in time. */
   private async png(scene: string): Promise<string | null> {
+    const lib = this.lib;
+    if (!lib) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
     try {
-      return this.lib ? base64(await this.lib.preview(scene)) : null;
+      const drawn = lib.preview(scene, PICTURE_PX).then(base64);
+      return await Promise.race([drawn, late]);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

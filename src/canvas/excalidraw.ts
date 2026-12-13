@@ -16,8 +16,6 @@ function png(elements: Elements, appState: Partial<Parameters<typeof serializeAs
   return exportToBlob({ elements: drawn, appState: { ...appState, exportBackground: true, exportWithDarkMode: false }, files, mimeType: "image/png", maxWidthOrHeight, exportPadding: 16 });
 }
 
-
-
 /** What a save would change: element versions, image ids and the background. Cursor moves and selection leave it alone. */
 function editKey(elements: Elements, files: Files, background: string): string {
   return `${background}|${elements.map((e) => `${e.id}:${e.version}`).join(",")}|${Object.keys(files).sort().join(",")}`;

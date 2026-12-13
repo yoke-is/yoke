@@ -125,8 +125,10 @@ pub fn save_named(
     }
     put(b, project, "excalidraw", scene.as_bytes(), &rel)?;
     let picture = format!("{stem}.png");
-    if let Some(png) = png {
-        put(b, project, "png", png, &picture)?;
+    match png {
+        Some(png) => put(b, project, "png", png, &picture)?,
+        // A picture of the scene before is never left beside this one; a new one may follow.
+        None => remove(b, project, &picture)?,
     }
     if linked {
         return Ok(Saved::Updated);
@@ -160,20 +162,28 @@ pub fn save_picture(
     canvas: &str,
     png: Option<&[u8]>,
 ) -> Result<()> {
-    let picture = format!("{}.png", stem(bead, canvas)?);
-    match png {
-        Some(png) => {
-            check_png(png)?;
-            put(b, project, "png", png, &picture)
-        }
-        None => {
-            let out = sh(b, project, r#"rm -f "$1""#, &[&picture])?;
-            if !out.success() {
-                return Err(failed("removing", &picture, &out.stderr));
-            }
-            Ok(())
-        }
+    let stem = stem(bead, canvas)?;
+    let picture = format!("{stem}.png");
+    let Some(png) = png else {
+        return remove(b, project, &picture);
+    };
+    check_png(png)?;
+    let scene = format!("{stem}.excalidraw");
+    let has_scene = sh(b, project, r#"[ -f "$1" ]"#, &[&scene])?.code == Some(0);
+    if !has_scene {
+        return Err(BridgeError::Invalid(
+            "that canvas has no saved scene to picture".into(),
+        ));
     }
+    put(b, project, "png", png, &picture)
+}
+
+fn remove(b: &KitchenBridge, project: &Project, rel: &str) -> Result<()> {
+    let out = sh(b, project, r#"rm -f "$1""#, &[rel])?;
+    if !out.success() {
+        return Err(failed("removing", rel, &out.stderr));
+    }
+    Ok(())
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -432,6 +442,49 @@ esac
         assert!(err.to_string().contains("picture is over 20 MB"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke").exists());
         assert!(bd_writes(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_scene_saved_without_a_picture_removes_the_old_one() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
+        let one: &[u8] = b"\x89PNG\r\n\x1a\none";
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            Some(one),
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            None,
+            false,
+            true,
+            "Pat",
+        )
+        .unwrap();
+        assert!(!pic.exists());
+    }
+
+    #[test]
+    fn a_picture_of_a_canvas_with_no_saved_scene_is_refused() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nx";
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(png)).unwrap_err();
+        assert!(err.to_string().contains("no saved scene"), "{err}");
+        assert!(!rig.dir.path().join("proj/.yoke").exists());
     }
 
     #[test]
