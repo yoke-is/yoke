@@ -410,6 +410,28 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(barState(c.view()).hint).toBe("");
   });
 
+  it("sends an empty draft only when the message carries something else", async () => {
+    for (const attached of [true, false]) {
+      const fb = fakeBackend();
+      const sent: string[] = [];
+      const c = new VoiceController({ backend: fb.backend, send: (t) => void sent.push(t), canSendEmpty: () => attached, prefs: prefs("send") });
+      await c.init();
+      c.sendNow();
+      await flush();
+      expect(sent).toEqual(attached ? [""] : []);
+    }
+  });
+
+  it("a failed send of only an attachment leaves the draft empty and says why", async () => {
+    const fb = fakeBackend();
+    const c = new VoiceController({ backend: fb.backend, send: () => Promise.reject(new Error("offline")), canSendEmpty: () => true, prefs: prefs("send") });
+    await c.init();
+    c.sendNow();
+    await flush();
+    expect(c.view().draft).toBe("");
+    expect(c.view().problem?.kind).toBe("send");
+  });
+
   it("says press Send for words a failed send handed back", async () => {
     const fb = fakeBackend();
     const c = new VoiceController({ backend: fb.backend, send: () => Promise.reject(new Error("offline")), prefs: prefs("speak") });
