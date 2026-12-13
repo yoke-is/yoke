@@ -1,3 +1,4 @@
+import { taskIdPill } from "./components/taskIdPill";
 // The board view: epics down the left, Backlog · Blocked · In progress · Done
 // to their right, and a card panel. Cards drag between columns; a move, a
 // rename or a comment is written to the bead and every move or comment is also
@@ -41,9 +42,6 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
-  needsYou,
-  pillDot,
-  pillWords,
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
@@ -774,6 +772,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
+      this.identityPill(s.epic, byId, undefined, true),
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -965,14 +964,16 @@ class Board {
     return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      if (run.kind === "bead") {
+        const pill = this.identityPill(byId.get(run.text)!, byId);
+        pill.classList.add("task-reference");
+        return pill;
+      }
+      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (run.kind === "bead") void this.open(run.text);
-        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
     })));
@@ -982,8 +983,6 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
-    const size = sizeOf(b);
-    const needs = needsYou(b);
     const el = h(
       "article",
       {
@@ -1000,11 +999,9 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
-        this.pill(b),
+        this.identityPill(b, byId, this.pill(b)),
         this.riskPill(b),
         ...this.assignee(b),
-        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1217,18 +1214,18 @@ class Board {
     return panel;
   }
 
-  /** The card's id with the same status dot as its card on the board. */
+  private identityPill(b: Bead, byId: Map<string, Bead>, priorityControl?: HTMLElement, passive = false): HTMLElement {
+    const size = sizeOf(b);
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, () => void this.open(b.id), priorityControl, passive);
+    if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
+    return pill;
+  }
+
+  /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
-    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
-    const known = byId.get(data.bead.id) ?? data.bead;
-    if (isEpic(known)) {
-      const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
-    }
-    const column = columnOf(known, byId);
-    const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
+    if (!data || "kind" in data) return taskIdPill({ id }, () => void this.open(id));
+    const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
+    return this.identityPill(byId.get(id) ?? data.bead, byId);
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1312,9 +1309,9 @@ class Board {
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
-  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
   private mentionBody(text: string): HTMLElement[] {
-    const inline = this.snippetPills();
+    const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
@@ -1325,7 +1322,7 @@ class Board {
 
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
    *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
-  private snippetPills(): (xs: Inline[]) => (Node | string)[] {
+  private snippetPills(interactive = false): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
     const known = new Set(byId.keys());
@@ -1334,8 +1331,7 @@ class Board {
         case "text":
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
-            const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
+            return this.identityPill(byId.get(r.text)!, byId, undefined, !interactive);
           });
         case "code":
           return [h("code", {}, x.text)];

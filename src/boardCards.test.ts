@@ -45,7 +45,8 @@ describe("a task card", () => {
       const card = el.querySelector<HTMLElement>(`[data-bead-id="s-${i}"]`)!;
       expect(card.className).toBe("card");
       const chip = card.querySelector<HTMLElement>(".chip")!;
-      expect([chip.style.getPropertyValue("--dot"), chip.title]).toEqual([color, words]);
+      expect(chip.style.getPropertyValue("--dot")).toBe(color);
+      expect(chip.title).toContain(words);
     });
     const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
     expect(css).toMatch(/\.chip::before\s*\{[^}]*background:\s*var\(--dot/);
@@ -117,7 +118,8 @@ describe("priority and size on a card", () => {
     // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
     expect(pills[1].getAttribute("role")).toBe("img");
     // Status dot and bead id first, then the chiclet.
-    expect(pills[1].previousElementSibling?.className).toBe("chip");
+    expect(pills[1].parentElement?.previousElementSibling?.className).toBe("pill-open");
+    expect(pills[1].closest(".task-id-pill")?.classList.contains("task-id-pill")).toBe(true);
     // A guest sees the chiclet but can't change it.
     expect(pills[0].getAttribute("tabindex")).toBeNull();
   });
@@ -227,4 +229,21 @@ describe("a priority change racing bd and the poll", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(pill().textContent).toBe("P4");
   });
+});
+
+it("uses the shared kind/priority/size pill inside task cards and their clickable headers", async () => {
+ const task = { ...beads[0], labels: ["size:XL"] };
+ const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [task] : { bead: task, comments: [] });
+ const el = boardView(room, call as never, true);
+ await vi.waitFor(() => expect(el.querySelector(".card .task-id-pill")).not.toBeNull());
+ const cardPill = el.querySelector<HTMLElement>(".card .task-id-pill")!;
+ expect(cardPill.querySelector(".pill-id")?.textContent).toBe("task-1");
+ expect(cardPill.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+ cardPill.querySelector<HTMLButtonElement>(".pill-open")!.click();
+ await vi.waitFor(() => expect(el.querySelector(".drawer-head .task-id-pill")).not.toBeNull());
+ const header = el.querySelector<HTMLElement>(".drawer-head .task-id-pill")!;
+ expect(header.querySelector(".pill-id")?.textContent).toBe("task-1");
+ expect(header.querySelector(".prio")?.textContent).toBe("P1");
+ expect(header.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+ expect(header.querySelector("button.pill-open")).not.toBeNull();
 });
