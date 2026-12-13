@@ -122,7 +122,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 
 const seed: Project[] = [
