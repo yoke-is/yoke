@@ -783,7 +783,7 @@ describe("Share and Export on a canvas", () => {
     landOn("t-1");
     let el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
-    expect(el.querySelector(".drawer .chip")?.textContent).toBe("t-1");
+    expect(el.querySelector(".drawer .chip")?.textContent).toBe("task-1");
     // The room is the host's to invite to.
     expect(el.querySelector<HTMLElement>(".share-canvas")!.hidden).toBe(true);
     stopBoard();
