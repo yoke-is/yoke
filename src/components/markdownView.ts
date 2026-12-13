@@ -8,11 +8,14 @@ import { codeBlock, codeChip, codeText } from "./codeSnippet";
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
 
-export function markdown(text: string, decorate: Decorate = (t) => [t]): HTMLElement[] {
+/** A button to show after a code block's copy button, or null for none. */
+export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
+
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction): HTMLElement[] {
   const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
   return parseMarkdown(text).map((b) => {
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
-    if (b.kind === "code") return codeBlock(b.text);
+    if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
   });

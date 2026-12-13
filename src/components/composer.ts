@@ -35,7 +35,7 @@ function choicesFor(query: string, leading: boolean): Choice[] {
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
   const bots = botSuggestions(query, chat.bots).map((s) =>
-    s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
+    s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: s.detail } : { insert: null, name: "@grok", detail: s.label },
   );
   return [...kitchens, ...cooks, ...bots];
 }

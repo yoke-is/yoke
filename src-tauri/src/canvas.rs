@@ -1,0 +1,363 @@
+//! A bead's canvas: one Excalidraw scene per bead, kept as a plain file in
+//! the project at `.yoke/canvas/<bead>/canvas.excalidraw`. Reads and writes go
+//! through the bridge, so a project on another Mac is reached over ssh like
+//! every other project call. A save links the canvas from a bead that isn't
+//! linked yet: a comment naming the file and a `canvas` label, each written
+//! only if the bead doesn't have it, so a retry never writes either twice.
+
+use crate::beads::{self, Write};
+use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
+use crate::store::Project;
+use serde::Serialize;
+
+pub const DIR: &str = ".yoke/canvas";
+pub const FILE: &str = "canvas.excalidraw";
+pub const LABEL: &str = "canvas";
+/// Larger scenes are refused: every save sends the whole file, pasted images included.
+pub const MAX_SCENE: usize = 20 * 1024 * 1024;
+
+/// The scene file, relative to the project folder.
+pub fn rel_path(bead: &str) -> Result<String> {
+    beads::check_bead_id(bead)?;
+    // One path component, never `.`, `..` or hidden.
+    if !bead.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Err(BridgeError::Invalid(format!("bad bead id: {bead:?}")));
+    }
+    Ok(format!("{DIR}/{bead}/{FILE}"))
+}
+
+/// Prints the file, or exits 3 when there is none.
+const LOAD: &str = r#"[ -f "$1" ] || exit 3; exec cat "$1""#;
+
+/// Copies the uploaded temp file `$1` over `$2`, in `$2`'s own folder first
+/// so the rename is atomic.
+const SAVE: &str = r#"set -e
+trap 'rm -f "$1" "$t"' EXIT
+mkdir -p "$(dirname "$2")"
+t="$2.tmp.$$"
+cat "$1" > "$t"
+mv -f "$t" "$2""#;
+
+/// The scene in `bead`'s canvas file, or `None` when it has none yet.
+pub fn load(b: &KitchenBridge, project: &Project, bead: &str) -> Result<Option<String>> {
+    let rel = rel_path(bead)?;
+    let out = sh(b, project, LOAD, &[&rel])?;
+    match out.code {
+        Some(0) => Ok(Some(out.stdout)),
+        Some(3) => Ok(None),
+        _ => Err(failed("reading", &rel, &out.stderr)),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Saved {
+    /// An empty canvas with no file yet: nothing written.
+    Skipped,
+    /// Written, and the bead, which didn't link the canvas yet, now does.
+    Linked,
+    Updated,
+}
+
+/// Write `scene` to `bead`'s canvas file. `empty` says the scene has nothing
+/// drawn: an empty canvas makes no file, but empties one that exists.
+/// `linked` says the board saw the `canvas` label on the bead. When it didn't,
+/// the bead is read and whichever of the comment and the label is missing is
+/// written, after the file, so a link that failed is finished by a later save.
+pub fn save(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    scene: &str,
+    empty: bool,
+    linked: bool,
+    actor: &str,
+) -> Result<Saved> {
+    let rel = rel_path(bead)?;
+    if scene.len() > MAX_SCENE {
+        return Err(BridgeError::Invalid(format!(
+            "this canvas is {:.1} MB; the most a canvas can hold is {} MB (pasted images count)",
+            scene.len() as f64 / (1024.0 * 1024.0),
+            MAX_SCENE / (1024 * 1024)
+        )));
+    }
+    check_scene(scene)?;
+    if empty && sh(b, project, r#"[ -f "$1" ]"#, &[&rel])?.code != Some(0) {
+        return Ok(Saved::Skipped);
+    }
+    let name = format!("yoke-canvas-{}.excalidraw", ulid::Ulid::new());
+    let tmp = b.put_temp_file(&project.kitchen.host, &name, scene.as_bytes())?;
+    let out = sh(b, project, SAVE, &[&tmp, &rel])?;
+    if !out.success() {
+        return Err(failed("saving", &rel, &out.stderr));
+    }
+    if linked {
+        return Ok(Saved::Updated);
+    }
+    let now = beads::show(b, project, bead)?;
+    if !now.comments.iter().any(|c| c.text.contains(&rel)) {
+        let text = format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw).");
+        beads::write(b, project, bead, &Write::Comment { text }, actor)?;
+    }
+    if !now.bead.labels.iter().any(|l| l == LABEL) {
+        let label = Write::Label {
+            label: LABEL.into(),
+        };
+        beads::write(b, project, bead, &label, actor)?;
+    }
+    Ok(Saved::Linked)
+}
+
+/// A scene is an Excalidraw document: a JSON object with an `elements` array.
+fn check_scene(scene: &str) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(scene)
+        .map_err(|e| BridgeError::Invalid(format!("canvas scene isn't JSON: {e}")))?;
+    if v.get("type").and_then(|t| t.as_str()) != Some("excalidraw")
+        || !v.get("elements").is_some_and(|e| e.is_array())
+    {
+        return Err(BridgeError::Invalid(
+            "canvas scene isn't an Excalidraw document".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn sh(
+    b: &KitchenBridge,
+    project: &Project,
+    script: &str,
+    args: &[&str],
+) -> Result<crate::exec::Output> {
+    if project.folder.is_empty() {
+        return Err(BridgeError::Invalid("project has no folder yet".into()));
+    }
+    let mut argv: Vec<String> = vec!["/bin/sh".into(), "-c".into(), script.into(), "sh".into()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        CALL_TIMEOUT,
+    )
+}
+
+fn failed(doing: &str, rel: &str, stderr: &str) -> BridgeError {
+    let first = stderr.trim().lines().next().unwrap_or("");
+    BridgeError::Failed(format!("{doing} {rel}: {first}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use std::fs;
+
+    const SCENE: &str =
+        r#"{"type":"excalidraw","version":2,"elements":[{"id":"a","type":"rectangle"}]}"#;
+
+    /// A `bd` that keeps one bead's labels and comments in files beside it and
+    /// logs each call's argv; `fail-label` makes the next label write fail.
+    const BD: &str = r#"#!/bin/sh
+d=$(dirname "$0"); touch "$d/labels" "$d/comments"
+for a; do printf '%s\0' "$a"; done >> "$d/bd.log"; printf '\036' >> "$d/bd.log"
+json() { printf '['; sep=; while IFS= read -r l; do printf '%s"%s"' "$sep" "$l"; sep=,; done < "$1"; printf ']'; }
+case "$1" in
+  show) printf '[{"id":"%s","labels":%s}]' "$2" "$(json "$d/labels")" ;;
+  comments) printf '['; sep=; while IFS= read -r l; do printf '%s{"text":"%s"}' "$sep" "$l"; sep=,; done < "$d/comments"; printf ']' ;;
+  comment) shift 5; printf '%s\n' "$1" >> "$d/comments" ;;
+  update) if [ -f "$d/fail-label" ]; then rm "$d/fail-label"; echo "database is locked" >&2; exit 1; fi
+    printf '%s\n' "$4" >> "$d/labels" ;;
+esac
+"#;
+
+    fn rig_with_folder() -> (Rig, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let bd = rig.dir.path().join("bd/bd");
+        fs::create_dir_all(bd.parent().unwrap()).unwrap();
+        fs::write(&bd, BD).unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge
+            .set_tool("bd", Some(bd.to_str().unwrap()))
+            .unwrap();
+        (rig, folder.to_str().unwrap().to_string())
+    }
+
+    /// The writes the bd stub saw (not its reads), as argv without argv[0].
+    fn bd_writes(rig: &Rig) -> Vec<Vec<String>> {
+        fs::read_to_string(rig.dir.path().join("bd/bd.log"))
+            .unwrap_or_default()
+            .split('\x1e')
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                l.split('\0')
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|a| a[0] == "comment" || a[0] == "update")
+            .collect()
+    }
+
+    #[test]
+    fn a_bead_id_that_would_leave_the_canvas_folder_is_refused() {
+        for bad in ["..", ".", ".hidden", "a/b", "", "-x", "a b"] {
+            assert!(rel_path(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            rel_path("yoke-865.2").unwrap(),
+            ".yoke/canvas/yoke-865.2/canvas.excalidraw"
+        );
+    }
+
+    #[test]
+    fn save_then_load_round_trips_on_this_mac_and_over_ssh() {
+        for host in ["local", "box"] {
+            let (rig, folder) = rig_with_folder();
+            let p = rig.project(host, "chef", &folder);
+            assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), None, "{host}");
+            let saved = save(&rig.bridge, &p, "b-1", SCENE, false, true, "Pat").unwrap();
+            assert_eq!(saved, Saved::Updated, "{host}");
+            assert_eq!(
+                load(&rig.bridge, &p, "b-1").unwrap().as_deref(),
+                Some(SCENE),
+                "{host}"
+            );
+            let on_disk = fs::read_to_string(format!("{folder}/{}", rel_path("b-1").unwrap()));
+            assert_eq!(on_disk.unwrap(), SCENE, "{host}");
+        }
+    }
+
+    #[test]
+    fn an_unlinked_bead_gets_the_comment_and_the_label_and_a_linked_one_nothing() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let first = save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        assert_eq!(first, Saved::Linked);
+        let again = SCENE.replace("rectangle", "ellipse");
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", &again, false, true, "Pat").unwrap(),
+            Saved::Updated
+        );
+        let w = bd_writes(&rig);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(&w[0][..4], ["comment", "b-1", "--actor", "Pat"]);
+        assert!(w[0][5].contains(".yoke/canvas/b-1/canvas.excalidraw"));
+        assert_eq!(
+            w[1],
+            ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
+        );
+    }
+
+    #[test]
+    fn a_link_whose_label_failed_is_finished_by_the_next_save_without_a_second_comment() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        fs::write(rig.dir.path().join("bd/fail-label"), "").unwrap();
+        assert!(save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").is_err());
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
+            Saved::Linked
+        );
+        let kinds: Vec<_> = bd_writes(&rig).iter().map(|w| w[0].clone()).collect();
+        assert_eq!(kinds, ["comment", "update", "update"]);
+        let labels = fs::read_to_string(rig.dir.path().join("bd/labels")).unwrap();
+        assert_eq!(labels, "canvas\n");
+    }
+
+    #[test]
+    fn a_bead_the_board_thought_unlinked_but_is_linked_gets_no_writes() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        assert_eq!(bd_writes(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_file_made_elsewhere_is_linked_on_the_first_save() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let file = format!("{folder}/{}", rel_path("b-1").unwrap());
+        fs::create_dir_all(std::path::Path::new(&file).parent().unwrap()).unwrap();
+        fs::write(&file, SCENE).unwrap();
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
+            Saved::Linked
+        );
+        assert_eq!(bd_writes(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_scene_over_the_cap_is_refused_before_anything_is_written() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let big = format!(
+            r#"{{"type":"excalidraw","elements":[],"files":{{"f":"{}"}}}}"#,
+            "a".repeat(MAX_SCENE)
+        );
+        let err = save(&rig.bridge, &p, "b-1", &big, false, false, "Pat").unwrap_err();
+        assert!(err.to_string().contains("is 20.0 MB; the most"), "{err}");
+        assert!(!rig.dir.path().join("proj/.yoke").exists());
+    }
+
+    #[test]
+    fn an_empty_canvas_makes_no_file_but_empties_one_that_exists() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let empty = r#"{"type":"excalidraw","elements":[]}"#;
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", empty, true, false, "Pat").unwrap(),
+            Saved::Skipped
+        );
+        assert!(!rig.dir.path().join("proj/.yoke").exists());
+        assert!(bd_writes(&rig).is_empty());
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        assert_eq!(
+            save(&rig.bridge, &p, "b-1", empty, true, true, "Pat").unwrap(),
+            Saved::Updated
+        );
+        assert_eq!(
+            load(&rig.bridge, &p, "b-1").unwrap().as_deref(),
+            Some(empty)
+        );
+    }
+
+    #[test]
+    fn a_save_leaves_no_temp_files_behind() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [FILE]);
+    }
+
+    #[test]
+    fn an_external_edit_is_what_the_next_load_returns() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        let edited = SCENE.replace("rectangle", "diamond");
+        fs::write(format!("{folder}/{}", rel_path("b-1").unwrap()), &edited).unwrap();
+        assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), Some(edited));
+    }
+
+    #[test]
+    fn a_scene_that_isnt_excalidraw_is_refused_before_anything_is_written() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        for bad in ["not json", "{}", r#"{"type":"excalidraw"}"#, "[1]"] {
+            assert!(
+                save(&rig.bridge, &p, "b-1", bad, false, false, "Pat").is_err(),
+                "{bad}"
+            );
+        }
+        assert!(!rig.dir.path().join("proj/.yoke").exists());
+    }
+}
