@@ -43,6 +43,18 @@ describe("bead pills in a reply", () => {
     expect(openBead).toHaveBeenCalledWith("yoke-1v8");
   });
 
+  it("uses the selected Remix glyph for saved-memory pills", async () => {
+    const { memoryChip } = await import("./chatView");
+    app.state.role = "guest";
+    try {
+      const pill = memoryChip("deploys-no-approval", "p");
+      expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+      expect(pill.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
+    } finally {
+      app.state.role = "host";
+    }
+  });
+
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
@@ -57,8 +69,7 @@ describe("bead pills in a reply", () => {
     // A key that is a bead id stays a memory pill; the same id on its own is still a bead pill.
     expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["deploys-no-approval", "yoke-1v8"]);
     expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("yoke-1v8");
-    expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
-    expect(pill.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
+    expect(pill.querySelector("svg")).not.toBeNull();
     expect(el.textContent).toContain("deploys-no-approval.");
     pill.click();
     expect(app.setView).toHaveBeenCalledWith("memory");
