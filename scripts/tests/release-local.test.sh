@@ -83,7 +83,7 @@ for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
 stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
-stub "$tmp/fake/npx" 'env | cut -d= -f1 > "'"$tmp"'/build-env"
+stub "$tmp/fake/npx" 'compgen -e > "'"$tmp"'/build-env"
 b=src-tauri/target/release/bundle
 mkdir -p "$b/macos/Yoke.app" "$b/dmg"; : > "$b/dmg/Yoke_1.0_aarch64.dmg"; : > "$b/dmg/icon.icns"
 cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
@@ -122,7 +122,7 @@ $dmg_up
 xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
 verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized
 updater-artifacts.sh macos/Yoke.app updater"
-check "a release gates, notarizes and staples the app then the DMG, then makes the update files" "0
+check "a release gates, notarizes and staples the app then the DMG, makes the update files, and the build sees no credential" "0
 $staged
 " "$(release)
 $(steps)
