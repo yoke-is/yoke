@@ -10,6 +10,37 @@ const beads = [{ id: "demo-1", title: "Make the button blue", description: "Bran
 
 afterEach(() => stopBoard());
 
+describe("an epic's detail header", () => {
+  it("uses the epic mark and epic alias instead of a status dot", async () => {
+    const epic = { ...beads[0], id: "yoke-kuok", issue_type: "epic" };
+    const call = vi.fn(async () => [epic]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    await openBead(epic.id);
+    const pill = el.querySelector<HTMLElement>(".drawer-head .chip")!;
+    expect(pill.textContent).toBe("epic-kuok");
+    expect(pill.querySelector("svg.epic-mark")).not.toBeNull();
+    expect(pill.hasAttribute("data-epic-pill")).toBe(true);
+    expect(pill.title).toContain("yoke-kuok · Epic");
+  });
+});
+
+describe("an epic header before its board list arrives", () => {
+  it("keeps the loading view until child tasks are known, then renders the epic mark", async () => {
+    const epic = { ...beads[0], id: "yoke-e", issue_type: "epic" };
+    const child = { ...beads[0], id: "yoke-e.1", parent: epic.id, labels: ["blocked"] };
+    let give!: (value: unknown) => void;
+    const list = new Promise((resolve) => { give = resolve; });
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? list : { bead: epic, comments: [] });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await openBead(epic.id);
+    expect(el.textContent).toContain("Loading tasks…");
+    expect(el.querySelector(".drawer-head .chip")).toBeNull();
+    give([epic, child]);
+    await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toContain("blocked"));
+  });
+});
+
 describe("a guest's board", () => {
   it("draws the host's snapshot and opens a card from it, asking the host for nothing more", async () => {
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? beads : Promise.reject({ kind: "host_only", message: "no" })));
