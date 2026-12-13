@@ -56,5 +56,11 @@ check "NOTARY_PROFILE wins over a key" "1 yes no" \
   "$(notary NOTARY_PROFILE=p APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8") $(said "keychain profile 'p'") $(said 'App Store Connect key')"
 check "half an App Store Connect key stops the release" "1 yes no" \
   "$(notary APPLE_API_KEY=ABC) $(said 'incomplete App Store Connect key') $(said "$stopped")"
+check "a stray APPLE_ID or APPLE_TEAM_ID keeps the profile" "1 yes yes" \
+  "$(notary APPLE_ID=a@b.c APPLE_TEAM_ID=T) $(said "keychain profile 'yoke-notary'") $(said "$stopped")"
+check "a whole Apple ID trio replaces the profile" "1 yes no" \
+  "$(notary APPLE_ID=a@b.c APPLE_PASSWORD=pw APPLE_TEAM_ID=T) $(said 'Apple ID credentials') $(said 'keychain profile')"
+check "a key path that isn't a file stops the release" "1 yes no" \
+  "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/none.p8") $(said 'not a file') $(said "$stopped")"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
