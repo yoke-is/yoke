@@ -579,11 +579,28 @@ pub fn read(
     let Some(open) = cache.open.as_mut() else {
         unreachable!("a conversation is open once lines were added or one was kept")
     };
-    let got = api.follow(
+    let got = match api.follow(
         &open.id,
         open.last_event.as_deref(),
         if new.is_empty() { CATCH_UP } else { wait },
-    )?;
+    ) {
+        Ok(got) => got,
+        Err(e) => {
+            // A conversation Sparkle no longer has takes no more lines: the next ones open another.
+            if e == GONE {
+                cache.open = None;
+                keep(&cache)?;
+            }
+            // Catching up is extra: what was kept still serves. Lines just sent wait for the next read.
+            if new.is_empty() {
+                return Ok(Read {
+                    moments: cache.moments,
+                    reading: false,
+                });
+            }
+            return Err(e);
+        }
+    };
     if got.last.is_some() {
         open.last_event = got.last;
     }
@@ -592,6 +609,8 @@ pub fn read(
     }
     for m in place(got.moments, &origins) {
         match cache.moments.iter_mut().find(|k| k.id == m.id) {
+            // One whose lines have scrolled out keeps the credit and time it was placed with.
+            Some(k) if m.message.is_none() && k.message.is_some() => {}
             Some(k) => *k = m,
             None => cache.moments.push(m),
         }
@@ -927,6 +946,8 @@ mod tests {
         ends: std::cell::Cell<bool>,
         /// Adding lines fails.
         refuses: std::cell::Cell<bool>,
+        /// Following the stream fails with this.
+        follow_fails: std::cell::Cell<Option<&'static str>>,
         turn: &'static str,
     }
     fn defined(name: &str, status: &str) -> CustomMoment {
@@ -1019,6 +1040,7 @@ mod tests {
             followed: RefCell::new(Vec::new()),
             ends: std::cell::Cell::new(false),
             refuses: std::cell::Cell::new(false),
+            follow_fails: std::cell::Cell::new(None),
             turn: "sent-m1",
         }
     }
@@ -1053,6 +1075,9 @@ mod tests {
             self.followed
                 .borrow_mut()
                 .push((id.into(), after.map(String::from), wait));
+            if let Some(e) = self.follow_fails.get() {
+                return Err(e.into());
+            }
             Ok(Followed {
                 moments: vec![RawMoment {
                     id: "mom_1".into(),
@@ -1133,6 +1158,49 @@ mod tests {
         assert_eq!(*api.opened.borrow(), 2);
         let added = api.added.borrow();
         assert_eq!((added[1].0.as_str(), added[1].1[0].start), ("cnv_2", 0.0));
+    }
+
+    #[test]
+    fn a_catch_up_that_fails_serves_what_was_kept_and_a_conversation_sparkle_lost_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        api.follow_fails.set(Some("Couldn't reach Sparkle (Io)."));
+        let r = go(&api, dir.path(), &events).unwrap();
+        assert_eq!((r.moments.len(), r.reading), (1, false));
+        assert!(
+            kept(dir.path()).get("open").is_some(),
+            "kept for the next read"
+        );
+        api.follow_fails.set(Some(GONE));
+        assert_eq!(go(&api, dir.path(), &events).unwrap().moments.len(), 1);
+        assert!(kept(dir.path()).get("open").is_none());
+        api.follow_fails.set(None);
+        events.push(sent("m2", 9, "And the docs", Author::default(), None));
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(api.added.borrow()[1].0, "cnv_2");
+    }
+
+    #[test]
+    fn a_moment_sent_again_after_its_lines_scrolled_out_keeps_its_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut api = fake();
+        let events = vec![sent(
+            "m1",
+            1_000,
+            "Ship it",
+            Author::guest("g1", "Lena Ortiz"),
+            None,
+        )];
+        go(&api, dir.path(), &events).unwrap();
+        api.turn = "a-line-that-scrolled-out";
+        let later = vec![sent("m2", 9_000, "And the docs", Author::default(), None)];
+        let m = go(&api, dir.path(), &later).unwrap().moments;
+        assert_eq!(
+            (m[0].human.as_deref(), m[0].message.as_deref(), m[0].at),
+            (Some("Lena Ortiz"), Some("m1"), 1_000)
+        );
     }
 
     #[test]
