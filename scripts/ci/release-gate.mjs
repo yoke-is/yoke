@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// The release gate: before a release is built, says which user-visible changes it carries and
+// whether the docs, the Features page and the changelog on yoke.is caught up with them.
+//
+//   node scripts/ci/release-gate.mjs [--since TAG] [--log FILE] [--waive KEY=REASON]...
+//
+// It reads the commits since the last release tag (TAG, default the newest v* tag). A commit
+// is user-visible unless the changelog's own rule calls it a chore (choreReason). With any
+// user-visible commit, three things must have happened since that tag:
+//   docs       a yoke-is/yoke-site commit touching a docs page (public/docs/). A site-wide nav
+//              edit touches every page and counts too; the report lists each commit so the
+//              person cutting the release can tell
+//   features   a yoke-site commit touching the Features page (public/features*), checked only
+//              once the page exists on yoke-site's main
+//   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
+// Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
+// --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
+// user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
+// Changelog gaps only warn while changelog-sync's latest finished run on main is not a success,
+// since entries can't arrive then; once it is green they block like the others. A check that
+// can't run (no network, gh not signed in) blocks: an unknown is not a pass. The report goes to
+// stdout and to FILE.
+
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { choreReason } from "../changelog/build-changelog.mjs";
+
+const SITE_REPO = "yoke-is/yoke-site";
+const APP_REPO = "yoke-is/yoke";
+const CHANGELOG_URL = "https://yoke.is/changelog";
+export const DOCS_PATHS = ["public/docs"];
+export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
+
+// An entry is found by an id starting with its commit's short sha. The page as fetched must have
+// at least one, so a markup change on yoke.is fails as that, rather than as every commit missing.
+const entryId = (short) => `id="${short}`;
+export function checkChangelogPage(html) {
+  if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
+  return html;
+}
+
+// Commits in RANGE (oldest last), with the files each touched.
+export function readRange(git, range) {
+  const raw = git(["log", "--no-merges", "--name-only", "--format=%x1e%H%x1f%s%x1f", range]);
+  return raw.split("\x1e").filter((r) => r.trim()).map((r) => {
+    const [sha, subject, files = ""] = r.split("\x1f");
+    return { sha: sha.trim(), subject: subject.trim(), files: files.split("\n").map((f) => f.trim()).filter(Boolean) };
+  });
+}
+
+// Parses --waive KEY=REASON values; a waiver needs a reason.
+export function parseWaivers(values) {
+  const waivers = new Map();
+  for (const v of values) {
+    const i = v.indexOf("=");
+    const key = i > 0 ? v.slice(0, i).trim() : "", reason = i > 0 ? v.slice(i + 1).trim() : "";
+    if (!key || !reason) throw new Error(`--waive needs KEY=REASON, got "${v}"`);
+    waivers.set(key, reason);
+  }
+  return waivers;
+}
+
+// The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
+// warning, or blocking), the report text, and whether the release is blocked.
+export function evaluate({ since, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, waivers = new Map() }) {
+  const visible = commits.filter((c) => !choreReason(c));
+  if (!visible.length) {
+    const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
+      "Nothing for the docs, the Features page or the changelog to catch up with.",
+      ...[...waivers.keys()].map((k) => `  (unused waiver ${k}: no such gap)`), "", "Release gate passed."].join("\n");
+    return { gaps: [], blocked: false, report };
+  }
+  const gaps = [];
+  if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
+  if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
+  for (const c of visible) {
+    const short = c.sha.slice(0, 7);
+    if (!changelogHtml.includes(entryId(short))) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
+  }
+  for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
+  const unused = [...waivers.keys()].filter((k) => !gaps.some((g) => g.key === k));
+
+  const lines = [`Release gate: changes since ${since}`, ""];
+  lines.push(`User-visible commits (${visible.length}):`, ...(visible.length ? visible.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`) : ["  none"]), "");
+  lines.push(`Docs changes on ${SITE_REPO} (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
+  if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
+  else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
+  lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
+  lines.push(gaps.length ? "Gaps:" : "Gaps: none");
+  for (const g of gaps) {
+    if (g.state === "waived") lines.push(`  WAIVED   ${g.key}: ${g.what}. Reason: ${waivers.get(g.key)}`);
+    else if (g.state === "warning") lines.push(`  WARNING  ${g.key}: ${g.what}`);
+    else lines.push(`  BLOCKING ${g.key}: ${g.what}. Fix it, or rerun with --waive ${g.key}="why this release needs none"`);
+  }
+  for (const k of unused) lines.push(`  (unused waiver ${k}: no such gap)`);
+  const blocked = gaps.some((g) => g.state === "blocking");
+  lines.push("", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed.");
+  return { gaps, blocked, report: lines.join("\n") };
+}
+
+// ---- Gathering the facts ----------------------------------------------------------------------------------
+
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+const gh = (args) => run("gh", args);
+
+// yoke-site commits on main since DATE touching any of PATHS, as "sha7 subject", newest first.
+function siteCommits(since, paths) {
+  const seen = new Map();
+  for (const p of paths) {
+    const out = gh(["api", "--paginate", `repos/${SITE_REPO}/commits?sha=main&since=${encodeURIComponent(since)}&path=${encodeURIComponent(p)}&per_page=100`,
+      "--jq", '.[] | "\\(.sha[0:7]) \\(.commit.committer.date) \\(.commit.message | split("\\n")[0])"']);
+    for (const line of out.split("\n").filter(Boolean)) {
+      const [sha, date, ...subject] = line.split(" ");
+      seen.set(sha, { date, text: `${sha} ${subject.join(" ")}` });
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
+}
+
+function featuresOnSite() {
+  try { gh(["api", `repos/${SITE_REPO}/contents/public/features.html?ref=main`, "--jq", ".path"]); return true; } catch (err) {
+    if (/HTTP 404/.test(String(err.stderr))) return false;
+    throw new Error(`could not check for the Features page: ${String(err.stderr || err.message).trim()}`);
+  }
+}
+
+function changelogSyncGreen() {
+  const out = gh(["run", "list", "-R", APP_REPO, "-w", "changelog-sync.yml", "-b", "main", "-s", "completed", "-L", "1", "--json", "conclusion", "--jq", ".[0].conclusion // \"\""]);
+  return out.trim() === "success";
+}
+
+async function main(argv) {
+  let since = "", log = "";
+  const waiveArgs = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i], v = argv[i + 1];
+    if (a === "--since" && v) { since = v; i++; } else if (a === "--log" && v) { log = v; i++; } else if (a === "--waive" && v) { waiveArgs.push(v); i++; } else throw new Error(`usage: release-gate.mjs [--since TAG] [--log FILE] [--waive KEY=REASON]...`);
+  }
+  const waivers = parseWaivers(waiveArgs);
+  const git = (args) => run("git", args);
+  since ||= git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).trim();
+  const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
+  const commits = readRange(git, `${since}..HEAD`);
+  // With nothing user-visible there is nothing to look up, so a release of chores doesn't
+  // depend on yoke.is or the site repo answering.
+  if (!commits.some((c) => !choreReason(c))) {
+    const result = evaluate({ since, commits, waivers });
+    console.log(result.report);
+    if (log) writeFileSync(log, result.report + "\n");
+    return 0;
+  }
+  let res;
+  try {
+    res = await fetch(CHANGELOG_URL, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new Error(`${CHANGELOG_URL}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
+  }
+  if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
+  const changelogHtml = checkChangelogPage(await res.text());
+  const featuresExists = featuresOnSite();
+  const result = evaluate({
+    since, commits, waivers, featuresExists,
+    docsCommits: siteCommits(sinceDate, DOCS_PATHS),
+    featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
+    changelogHtml,
+    changelogStrict: changelogSyncGreen(),
+  });
+  console.log(result.report);
+  if (log) writeFileSync(log, result.report + "\n");
+  return result.blocked ? 1 : 0;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then((code) => process.exit(code), (err) => {
+    console.error(`release gate: could not run, so the release is blocked: ${err.message}`);
+    process.exit(1);
+  });
+}
