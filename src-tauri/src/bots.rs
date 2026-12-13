@@ -6,7 +6,6 @@
 
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::exec::{self, Spec};
-use crate::quote::sh_quote;
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,23 +149,6 @@ fn plow(b: &KitchenBridge, home: Option<String>) -> Result<Plow> {
     Ok(Plow {
         program: b.tool(crate::store::LOCAL, "plow")?,
         home,
-    })
-}
-
-/// The Plow-chat agents, and `plow` as a shell command, for a sous on this Mac to
-/// message them itself; None with no agents, or when plow isn't found.
-pub fn for_sous(b: &KitchenBridge) -> Option<crate::preamble::PlowAgents> {
-    let s = load(b.store()).ok()?;
-    if s.aliases.is_empty() {
-        return None;
-    }
-    let program = sh_quote(&b.tool(crate::store::LOCAL, "plow").ok()?);
-    Some(crate::preamble::PlowAgents {
-        command: match s.plow_home {
-            Some(home) => format!("PLOW_HOME={} {program}", sh_quote(&home)),
-            None => program,
-        },
-        agents: s.aliases.into_iter().collect(),
     })
 }
 
