@@ -46,14 +46,14 @@ const PEERS: &str = "- These projects have their own kitchen and sous on this ma
   and never file its beads here:
 ";
 
-/// How the Plow-chat agents sit in the preamble; `PLOW` is the command that runs plow.
+/// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
     "- These agents answer in Plow chats that this Mac's Plow agent line is in. To
   hand one a task, send it and read its answer:
-  PLOW chat send CHAT - <<'EOF'
+  {{plow}} chat send CHAT - <<'EOF'
   (the task)
   EOF
-  PLOW chat read CHAT --limit 20
+  {{plow}} chat read CHAT --limit 20
   The read is JSON, newest first; messages with \"direction\": \"outbound\" are yours.
   A send is tried once: if it exits 5, read the chat before sending again. Name
   the agent you asked in your reply.
@@ -222,7 +222,7 @@ pub fn render_with(
             .collect();
         format!("{PEERS}{}\n", lines.join("\n"))
     };
-    // A guest's word alone doesn't send messages from the host's Plow line.
+    // A guest's message doesn't offer the host's Plow line; the guest lines cover the rest.
     let agents = match (&project.plow, author.role == Role::Guest) {
         (Some(p), false) if !p.agents.is_empty() => {
             let lines: Vec<String> = p
@@ -232,7 +232,7 @@ pub fn render_with(
                 .collect();
             format!(
                 "{}{}\n",
-                PLOW_AGENTS.replace("PLOW", &inline(&p.command)),
+                fill(PLOW_AGENTS, &[("plow", &inline(&p.command))]),
                 lines.join("\n")
             )
         }
