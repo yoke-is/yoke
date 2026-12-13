@@ -5,14 +5,14 @@ final class RegistrationTests: XCTestCase {
     func testPermissionDenialNeverRegisters() {
         let registration = Registration()
         var result: Registration.Outcome?
-        registration.begin(permission: { $0(false) }, register: { XCTFail("registered without permission") }, complete: { result = $0 })
+        registration.begin(permission: { $0(false) }, register: { _ in XCTFail("registered without permission") }, complete: { result = $0 })
         XCTAssertEqual(result, .denied)
     }
     func testTokenPreservesAllBytesAndResolvesOnce() {
         let registration = Registration()
         var registered = false
         var outcomes: [Registration.Outcome] = []
-        registration.begin(permission: { $0(true) }, register: { registered = true }, complete: { outcomes.append($0) })
+        registration.begin(permission: { $0(true) }, register: { _ in registered = true }, complete: { outcomes.append($0) })
         XCTAssertTrue(registered)
         let data = Data([0, 1, 15, 255] + Array(repeating: 10, count: 29))
         registration.received(data)
@@ -23,24 +23,43 @@ final class RegistrationTests: XCTestCase {
         for empty in [false, true] {
             let registration = Registration()
             var result: Registration.Outcome?
-            registration.begin(permission: { $0(true) }, register: {}, complete: { result = $0 })
+            registration.begin(permission: { $0(true) }, register: { _ in}, complete: { result = $0 })
             if empty { registration.received(Data()) } else { registration.failed() }
             XCTAssertEqual(result, .failed)
         }
     }
-    func testBusyAndLatePermissionCannotStartAnExpiredRequest() {
+    func testSlowPermissionResponseStillRegisters() {
         let registration = Registration()
         var reply: ((Bool) -> Void)?
-        var results: [Registration.Outcome] = []
-        let turn = registration.begin(permission: { reply = $0 }, register: { XCTFail("expired permission response") }, complete: { results.append($0) })!
-        XCTAssertNil(registration.begin(permission: { _ in XCTFail("busy") }, register: {}, complete: { _ in XCTFail("busy") }))
+        var result: Registration.Outcome?
+        var registered = false
+        let turn = registration.begin(permission: { reply = $0 }, register: { _ in registered = true }, complete: { result = $0 })!
         registration.expire(turn)
+        XCTAssertNil(result)
         reply?(true)
-        XCTAssertEqual(results, [.failed])
-        registration.begin(permission: { $0(true) }, register: {}, complete: { results.append($0) })
+        XCTAssertTrue(registered)
+        registration.received(Data(repeating: 11, count: 32))
+        XCTAssertEqual(result, .token(String(repeating: "0b", count: 32)))
+    }
+    func testBusyAndOldTimeoutDoNotReplaceTheCurrentRequest() {
+        let registration = Registration()
+        var results: [Registration.Outcome] = []
+        let turn = registration.begin(permission: { $0(true) }, register: { _ in }, complete: { results.append($0) })!
+        XCTAssertNil(registration.begin(permission: { _ in XCTFail("busy") }, register: { _ in }, complete: { _ in XCTFail("busy") }))
+        registration.expire(turn)
+        registration.begin(permission: { $0(true) }, register: { _ in }, complete: { results.append($0) })
         registration.expire(turn)
         registration.received(Data(repeating: 11, count: 32))
         XCTAssertEqual(results, [.failed, .token(String(repeating: "0b", count: 32))])
+    }
+    func testTokenLengthBoundariesMatchTheRegistryContract() {
+        for count in [31, 32, 100, 101] {
+            let registration = Registration()
+            var result: Registration.Outcome?
+            registration.begin(permission: { $0(true) }, register: { _ in }, complete: { result = $0 })
+            registration.received(Data(repeating: 11, count: count))
+            XCTAssertEqual(result, (32...100).contains(count) ? .token(String(repeating: "0b", count: count)) : .failed)
+        }
     }
     func testInjectedAppDelegateCallbackForwardsTheExactToken() {
         let delegate = FakeDelegate()

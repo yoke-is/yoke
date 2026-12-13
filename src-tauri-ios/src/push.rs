@@ -28,6 +28,10 @@ impl Push {
     pub fn begin(&self) -> u64 {
         *self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
+    pub fn unpair(&self, pairing: &dyn Secret) -> Result<Option<Receipt>, String> {
+        crate::store::forget(pairing)?;
+        Ok(self.invalidate())
+    }
     pub fn invalidate(&self) -> Option<Receipt> {
         let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *turn = turn.wrapping_add(1);
@@ -183,8 +187,9 @@ pub fn remove(r: &Receipt, jwt: &str) -> Result<(), String> {
         .set("Authorization", &format!("Bearer {jwt}"))
         .call()
     {
-        Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
-        Err(_) => Err("Couldn't remove notifications from the relay.".into()),
+        Ok(response) if response.status() == 200 || response.status() == 204 => Ok(()),
+        Err(ureq::Error::Status(404, _)) => Ok(()),
+        _ => Err("Couldn't remove notifications from the relay.".into()),
     }
 }
 
@@ -354,6 +359,49 @@ mod tests {
         let log = server.join().unwrap();
         assert!(log[1].0.starts_with("DELETE /api/rooms/room-1/devices/"));
     }
+    #[test]
+    fn failed_local_unpair_preserves_the_registration_and_generation() {
+        struct Locked;
+        impl Secret for Locked {
+            fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                Ok(None)
+            }
+            fn set(&self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+            fn delete(&self) -> Result<(), String> {
+                Err("locked".into())
+            }
+        }
+        let memory = Arc::new(Memory::default());
+        let push = Push::new(memory.clone());
+        let receipt = Receipt {
+            relay: "https://yoke.is".into(),
+            room: "room-1".into(),
+            id: ID.into(),
+        };
+        memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let turn = push.begin();
+        assert!(push.unpair(&Locked).is_err());
+        assert_eq!(push.begin(), turn);
+        assert!(memory.get().unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_redirect_is_not_a_successful_revoke() {
+        let (url, server) = fake(1, |_, _| (302, String::new()));
+        assert!(remove(
+            &Receipt {
+                relay: url,
+                room: "room-1".into(),
+                id: ID.into()
+            },
+            "test-jwt"
+        )
+        .is_err());
+        server.join().unwrap();
+    }
+
     #[test]
     fn renewing_the_same_id_does_not_rewrite_or_discard_its_existing_receipt() {
         struct ReadOnly(Vec<u8>);

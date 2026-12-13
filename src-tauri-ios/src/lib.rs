@@ -93,8 +93,7 @@ fn unpair(
     push: tauri::State<'_, Notifications>,
     session: tauri::State<'_, Session>,
 ) -> Result<(), String> {
-    let receipt = push.0.invalidate();
-    store::forget(s.0.as_ref())?;
+    let receipt = push.0.unpair(s.0.as_ref())?;
     // Local Unpair never waits for the network. The old room's revoke is best effort,
     // bounded by the registry client's five-second request timeout.
     if let Some(receipt) = receipt {
