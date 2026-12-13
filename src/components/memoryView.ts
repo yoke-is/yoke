@@ -33,11 +33,14 @@ let picked: string | null = null;
 let editing: string | null = null;
 let focusKey: string | null = null;
 let saveError: string | null = null;
+/** A saved memory whose list couldn't be read again after the save; the old list stays. */
+let reloadError: string | null = null;
 /** What's typed in the open editor, kept across redraws (chat polls redraw the window). */
 let draft: { key: string; text: string; priority: number | null } | null = null;
 
 function edit(key: string | null) {
   editing = key;
+  reloadError = null;
   draft = null;
   saveError = null;
 }
@@ -85,13 +88,15 @@ async function save(p: Project, key: string, text: string, priority: number | nu
     render();
     return;
   }
-  edit(null);
-  const got = loaded.get(p.id);
+  // Only the editor that was saved closes; another may have been opened meanwhile.
+  if (editing === key) edit(null);
+  reloadError = null;
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
+    const got = loaded.get(p.id);
     if (got) got.saved = saved;
   } catch (e) {
-    if (got) got.saved = { kind: "failed", message: `Saved, but couldn't reload the list: ${(e as UiError).message}` } as UiError;
+    reloadError = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
   }
   render();
 }
@@ -152,6 +157,7 @@ function savedList(p: Project, raw: Loaded["saved"], items: Item[]): HTMLElement
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
   else if (filter !== "all") list.append(h("li", { class: "mem-empty" }, "Saved memories show under All."));
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, "None yet."));
+  if (reloadError) list.append(h("li", { class: "mem-empty" }, reloadError));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;
