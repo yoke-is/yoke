@@ -60,14 +60,7 @@ impl Push {
             .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(old) = &old {
-            let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
-            let mut queue = self.queued();
-            if !queue.contains(old) {
-                queue.push(old.clone());
-                if self.keep(&queue).is_err() && !unsaved.contains(old) {
-                    unsaved.push(old.clone());
-                }
-            }
+            self.enqueue(old);
         }
         let _ = self.receipt.delete();
         old
@@ -102,7 +95,9 @@ impl Push {
             }
         };
         if !kept {
-            let _ = remove(&receipt, jwt);
+            if remove(&receipt, jwt).is_err() {
+                self.enqueue(&receipt);
+            }
             return Err("Push registration was cancelled or couldn't be saved.".into());
         }
         Ok(())
@@ -139,20 +134,25 @@ impl Push {
         let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
         // Re-pairing the same room renews the same device id: that registration is
         // current again and must not be deleted by its old Unpair.
+        // The id is the device, whichever account registered it.
         let current = self.saved();
+        let renewed = |r: &Receipt| {
+            current
+                .as_ref()
+                .is_some_and(|c| (&c.relay, &c.room, &c.id) == (&r.relay, &r.room, &r.id))
+        };
         let mut settled = vec![];
         for r in self.snapshot() {
-            if Some(&r) == current.as_ref()
-                || (r.account == account && removal(&r, jwt) != Removal::Failed)
-            {
+            if renewed(&r) || (r.account == account && removal(&r, jwt) != Removal::Failed) {
                 settled.push(r);
             }
         }
         // Removals queued while the requests were out stay queued.
         let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
-        let mut queue = self.queued();
-        queue.retain(|r| !settled.contains(r));
         unsaved.retain(|r| !settled.contains(r));
+        // An unreadable queue is left as it is: settled entries come back as 404s.
+        let mut queue = self.queued()?;
+        queue.retain(|r| !settled.contains(r));
         for r in unsaved.iter() {
             if !queue.contains(r) {
                 queue.push(r.clone());
@@ -162,9 +162,24 @@ impl Push {
         unsaved.clear();
         Ok(())
     }
+    /// Queues a removal, in memory when the Keychain can't be read or written, so a
+    /// locked Keychain never replaces the queue it couldn't read.
+    fn enqueue(&self, r: &Receipt) {
+        let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        let stored = self.queued().and_then(|mut queue| {
+            if !queue.contains(r) {
+                queue.push(r.clone());
+                self.keep(&queue)?;
+            }
+            Ok(())
+        });
+        if stored.is_err() && !unsaved.contains(r) {
+            unsaved.push(r.clone());
+        }
+    }
     fn snapshot(&self) -> Vec<Receipt> {
         let unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
-        let mut queue = self.queued();
+        let mut queue = self.queued().unwrap_or_default();
         for r in unsaved.iter() {
             if !queue.contains(r) {
                 queue.push(r.clone());
@@ -179,13 +194,13 @@ impl Push {
             .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok())
     }
-    fn queued(&self) -> Vec<Receipt> {
-        self.revokes
-            .get()
-            .ok()
-            .flatten()
+    /// A damaged queue reads as empty; a Keychain that can't be read is an error.
+    fn queued(&self) -> Result<Vec<Receipt>, String> {
+        Ok(self
+            .revokes
+            .get()?
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
     fn keep(&self, queue: &[Receipt]) -> Result<(), String> {
         if queue.is_empty() {
@@ -753,6 +768,92 @@ mod tests {
         let left: Vec<Receipt> = serde_json::from_slice(&revokes.get().unwrap().unwrap()).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].room, "room-2");
+    }
+
+    #[test]
+    fn a_keychain_read_failure_never_replaces_the_queue() {
+        struct Flaky(Memory, std::sync::atomic::AtomicBool);
+        impl Secret for Flaky {
+            fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                if self.1.load(SeqCst) {
+                    return Err("locked".into());
+                }
+                self.0.get()
+            }
+            fn set(&self, v: &[u8]) -> Result<(), String> {
+                self.0.set(v)
+            }
+            fn delete(&self) -> Result<(), String> {
+                self.0.delete()
+            }
+        }
+        let receipt = Arc::new(Memory::default());
+        let revokes = Arc::new(Flaky(Memory::default(), AtomicBool::new(false)));
+        let push = Push::new(receipt.clone(), revokes.clone());
+        let at = |room: &str, id: &str| Receipt {
+            relay: "http://127.0.0.1:1".into(),
+            room: room.into(),
+            id: id.into(),
+            account: "user_2".into(),
+        };
+        receipt
+            .set(&serde_json::to_vec(&at("room-1", ID)).unwrap())
+            .unwrap();
+        push.invalidate().unwrap();
+        revokes.1.store(true, SeqCst);
+        receipt
+            .set(&serde_json::to_vec(&at("room-2", "fedcba9876543210")).unwrap())
+            .unwrap();
+        push.invalidate().unwrap();
+        assert!(push.retry(&jwt(USER)).is_err());
+        revokes.1.store(false, SeqCst);
+        let kept: Vec<Receipt> = serde_json::from_slice(&revokes.get().unwrap().unwrap()).unwrap();
+        assert_eq!(kept, vec![at("room-1", ID)]);
+        assert_eq!(push.snapshot().len(), 2, "the second waits in memory");
+    }
+
+    #[test]
+    fn a_late_device_whose_delete_fails_is_queued() {
+        let memory = Arc::new(Memory::default());
+        let push = Arc::new(Push::new(memory.clone(), Arc::new(Memory::default())));
+        let concurrent = push.clone();
+        let (url, server) = fake(2, move |i, _| {
+            if i == 0 {
+                concurrent.invalidate();
+                created()
+            } else {
+                (503, String::new())
+            }
+        });
+        assert!(push
+            .register(push.begin(), &paired(url), native(), &jwt(USER))
+            .is_err());
+        server.join().unwrap();
+        assert!(push.pending());
+    }
+
+    #[test]
+    fn another_accounts_renewal_of_the_same_device_is_not_deleted() {
+        let receipt = Arc::new(Memory::default());
+        let push = Push::new(receipt.clone(), Arc::new(Memory::default()));
+        let mine = Receipt {
+            relay: "http://127.0.0.1:1".into(),
+            room: "room-1".into(),
+            id: ID.into(),
+            account: USER.into(),
+        };
+        receipt.set(&serde_json::to_vec(&mine).unwrap()).unwrap();
+        push.invalidate().unwrap();
+        let theirs = Receipt {
+            account: "user_2".into(),
+            ..mine
+        };
+        receipt.set(&serde_json::to_vec(&theirs).unwrap()).unwrap();
+        assert!(
+            push.retry(&jwt(USER)).is_ok(),
+            "must return before contacting an absent server"
+        );
+        assert!(!push.pending());
     }
 
     #[test]
