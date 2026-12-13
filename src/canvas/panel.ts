@@ -31,6 +31,8 @@ export interface LivePanel {
   saves: boolean;
   /** `f` hears what went wrong sharing it; returns a function that stops it. */
   problems(f: (message: string) => void): () => void;
+  /** Hand this Mac's unsent edits to the room now. */
+  flush(): Promise<void>;
   close(): void;
 }
 
@@ -285,12 +287,14 @@ export class CanvasPanel {
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
   private async ask(askHost: () => Promise<void>) {
+    this.status.textContent = "Asking the host to send it to agents…";
     this.status.classList.remove("error");
     try {
+      // The host snapshots its own copy: what was drawn here goes first, so it's in it.
+      await this.live?.flush();
       await askHost();
       this.status.textContent = "Asked the host to send it to agents. Your message in the chat shows how it went.";
     } catch (e) {
-      this.sendFailed = true;
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");
     }

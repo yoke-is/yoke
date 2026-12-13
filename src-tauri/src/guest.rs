@@ -953,6 +953,17 @@ fn session(
             changed();
         }
         if greeted {
+            // Canvas edits first: a Send to agents queued after them must reach the host after them.
+            for f in lock().take_canvas_out() {
+                if ws
+                    .send(Message::text(
+                        serde_json::to_string(&f).expect("serializable"),
+                    ))
+                    .is_err()
+                {
+                    return greeted;
+                }
+            }
             for (id, f) in lock().unacked() {
                 if sent.contains(&id) {
                     continue;
@@ -966,16 +977,6 @@ fn session(
                     return greeted;
                 }
                 sent.insert(id);
-            }
-            for f in lock().take_canvas_out() {
-                if ws
-                    .send(Message::text(
-                        serde_json::to_string(&f).expect("serializable"),
-                    ))
-                    .is_err()
-                {
-                    return greeted;
-                }
             }
         }
     }

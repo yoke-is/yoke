@@ -224,9 +224,12 @@ pub struct HostRoom {
     cursors: Vec<Seen>,
     /// When each guest's last cursor was taken in, and whether it was on a canvas.
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
-    /// The Sends to agents already handed to the window this run, by member and message id.
-    offered: std::collections::HashSet<(String, String)>,
+    /// The Sends to agents handed to the window, by member and message id, and when.
+    offered: std::collections::HashMap<(String, String), std::time::Instant>,
 }
+
+/// How long the window has to answer a guest's Send to agents before it is offered again.
+const OFFER_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The longest sealed body a cursor that left every canvas can have (it is about 110).
 pub(crate) const LEFT_MAX: usize = 200;
@@ -268,7 +271,7 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
-            offered: std::collections::HashSet::new(),
+            offered: std::collections::HashMap::new(),
         })
     }
 
@@ -624,15 +627,20 @@ impl HostRoom {
 
     /// Canvas parts and the newest cursors from guests since the last call.
     pub fn take_canvas(&mut self) -> HostTake {
+        let now = std::time::Instant::now();
+        // One the window took but never answered (it reloaded, say) is offered again.
+        let due = |at: Option<&std::time::Instant>| {
+            at.is_none_or(|t| now.duration_since(*t) >= OFFER_AGAIN)
+        };
         let asks: Vec<CanvasAsk> = self
             .room
             .asking
             .iter()
-            .filter(|h| !self.offered.contains(&(h.member.clone(), h.id.clone())))
+            .filter(|h| due(self.offered.get(&(h.member.clone(), h.id.clone()))))
             .filter_map(|h| self.asked(&h.member, &h.id).ok())
             .collect();
         for a in &asks {
-            self.offered.insert((a.member.clone(), a.id.clone()));
+            self.offered.insert((a.member.clone(), a.id.clone()), now);
         }
         HostTake {
             parts: std::mem::take(&mut self.canvas),
@@ -2211,6 +2219,26 @@ pub(crate) mod tests {
             matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == "there's nothing on it")
         );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_canvas_ticket_that_fails_after_the_snapshot_says_where_it_was_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        *sous.fail.borrow_mut() = Some("kitchen is down".into());
+        let (out, r) = h.canvas_answered("m1", "a1", Ok(("snap/dir".into(), false)), &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
+        let e = r.unwrap_err();
+        assert!(
+            e.contains("saved in snap/dir/") && e.contains("kitchen is down"),
+            "{e}"
+        );
+        assert!(
+            h.take_canvas().asks.is_empty(),
+            "answered: not offered again"
+        );
     }
 
     #[test]
