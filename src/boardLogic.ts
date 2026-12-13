@@ -19,6 +19,8 @@ export interface Bead {
   created_at: string | null;
   updated_at: string | null;
   closed_at: string | null;
+  /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
+  rank?: number | null;
 }
 
 export interface Comment {
@@ -133,12 +135,44 @@ function byPriorityThenAge(a: Bead, b: Bead): number {
   return (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff");
 }
 
+/** Ranked epics first, 1 up; the rest after them by priority, then age. */
+function byRankThenPriority(a: Bead, b: Bead): number {
+  const ra = a.rank ?? Infinity;
+  const rb = b.rank ?? Infinity;
+  if (ra !== rb) return ra - rb;
+  return byPriorityThenAge(a, b);
+}
+
+/** `ids` with `id` moved to index `to` (clamped); the others keep their order. */
+export function moveTo(ids: string[], id: string, to: number): string[] {
+  if (!ids.includes(id)) return ids;
+  const rest = ids.filter((x) => x !== id);
+  const at = Math.max(0, Math.min(rest.length, to));
+  return [...rest.slice(0, at), id, ...rest.slice(at)];
+}
+
+export interface RankWrite {
+  id: string;
+  /** null clears it: the epic is unranked again. */
+  rank: number | null;
+}
+
+/** The writes that make `order` the stored ranks 1..N: only epics whose rank changes. */
+export function rankWrites(order: string[], now: Map<string, number | null>): RankWrite[] {
+  return order.map((id, i) => ({ id, rank: i + 1 })).filter((w) => (now.get(w.id) ?? null) !== w.rank);
+}
+
+/** The writes that put back what `done` changed, from the ranks before it. */
+export function undoRankWrites(done: RankWrite[], before: Map<string, number | null>): RankWrite[] {
+  return done.map((w) => ({ id: w.id, rank: before.get(w.id) ?? null }));
+}
+
 function byRecentlyClosed(a: Bead, b: Bead): number {
   return (b.closed_at ?? b.updated_at ?? "").localeCompare(a.closed_at ?? a.updated_at ?? "");
 }
 
 /**
- * Epics down the left (open ones, plus a closed one while it is the filter),
+ * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
  * epic's children.
  */
@@ -147,7 +181,7 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
     .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
-    .sort(byPriorityThenAge)
+    .sort(byRankThenPriority)
     .map((e) => summarizeEpic(e, all, byId));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
   for (const b of all) {

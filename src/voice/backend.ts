@@ -19,7 +19,9 @@ export interface VoiceStatus {
 export type VoiceEvent =
   | { type: "level"; rms: number }
   | { type: "speaking"; speaking: boolean }
-  | { type: "partial"; text: string }
+  /** `voice`: how the segment scored against the owner's voiceprint; absent when there is none
+   *  or the segment was too short to judge. */
+  | { type: "partial"; text: string; voice?: VoiceMatch }
   /** The words of the stretch still being spoken, so far; replaced by the next interim or partial. */
   | { type: "interim"; text: string }
   | { type: "speech-end" }
@@ -32,6 +34,16 @@ export type VoiceEvent =
   /** The Mac woke or unlocked: Speak resumes if Yoke's window is in front and nothing's locked. */
   | { type: "resumed"; reason: "wake" | "unlock" };
 
+export type Unchecked = "model" | "measure";
+
+export interface VoiceMatch {
+  score: number;
+  matched: boolean;
+  /** Set when a voice is enrolled but this segment couldn't be checked; it is never matched.
+   *  "model": the model is missing or won't load. "measure": it measured nothing this time. */
+  unchecked?: Unchecked;
+}
+
 export interface VoiceError {
   kind: string;
   message: string;
@@ -41,8 +53,9 @@ export interface VoiceBackend {
   /** Rejects when this build has no voice (cargo feature `voice` off). */
   status(): Promise<VoiceStatus>;
   prepare(): Promise<void>;
-  /** Opens the mic; resolves with the input device's name. */
-  start(): Promise<string>;
+  /** Opens the mic; resolves with the input device's name. `judge`: score each segment against
+   *  the owner's voiceprint (Speak). */
+  start(opts?: { judge?: boolean }): Promise<string>;
   /** Closes the mic; resolves after the last `partial` and `final`. */
   stop(): Promise<string>;
   openSettings(): Promise<void>;
@@ -67,9 +80,9 @@ export function toVoiceError(e: unknown, fallback = "It didn't work."): VoiceErr
 }
 
 export function tauriVoiceBackend(): VoiceBackend {
-  const call = async <T>(cmd: string): Promise<T> => {
+  const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
     try {
-      return await invoke<T>(cmd);
+      return await invoke<T>(cmd, args);
     } catch (e) {
       throw toVoiceError(e);
     }
@@ -77,7 +90,7 @@ export function tauriVoiceBackend(): VoiceBackend {
   return {
     status: () => call<VoiceStatus>("voice_status"),
     prepare: () => call<void>("voice_prepare"),
-    start: () => call<string>("voice_start"),
+    start: (opts) => call<string>("voice_start", { judge: opts?.judge ?? false }),
     stop: () => call<string>("voice_stop"),
     openSettings: () => call<void>("voice_open_settings"),
     onEvent: (cb) => listen<VoiceEvent>(VOICE_EVENT, (e) => cb(e.payload)),

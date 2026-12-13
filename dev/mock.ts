@@ -16,6 +16,7 @@ const unreachable = params.has("unreachable");
 const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
+let shots = 0;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
@@ -41,6 +42,27 @@ const mockChats = [
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
 const hiredCooks: { name: string; backend: string }[] = [];
+// Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
+// name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
+const signinMode = params.get("signin") ?? "ok";
+let signin: { provider: string; polls: number; coded: boolean } | null = null;
+const nowSec = () => Math.floor(Date.now() / 1000);
+const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
+  id, provider, label, dir: id.endsWith("-default") ? "" : `/Users/me/Library/Application Support/is.yoke.app/accounts/${id}`,
+  expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
+});
+const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
+const savedAccounts: Record<string, unknown>[] = params.has("accounts")
+  ? [
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(62, 81) }),
+      mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) }),
+      mockAccount("codex-default", "codex", "This Mac's Codex login"),
+    ]
+  : [];
+// Grok (xAI API): `?grokkey=missing` (until a key is saved), `?grokkey=1password` or `?grokkey=error`;
+// `?grokask=badkey` makes xAI refuse the key. Answers are canned and echo how much context went.
+const grokKeyMode = params.get("grokkey") ?? "keychain";
+let grokKeySaved = false;
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -65,6 +87,18 @@ const SAMPLE_BEADS = [
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
   { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock" },
 ];
+// `?epics=1`: more epics to rank, short and long titles, ranked and not.
+if (params.has("epics")) {
+  SAMPLE_BEADS.push(
+    { id: "yoke-r4m", title: "Rooms", status: "open", issue_type: "epic", rank: 1 } as never,
+    { id: "yoke-r4m.1", title: "Invite by link", status: "in_progress", issue_type: "task", parent: "yoke-r4m", assignee: "eng2" },
+    { id: "yoke-r4m.2", title: "Seal every frame", status: "closed", issue_type: "task", parent: "yoke-r4m" },
+    { id: "yoke-b9z", title: "Board round 3: ranked epics, epic pills and the chat backlinks that jump to a message", status: "open", issue_type: "epic", rank: 2 } as never,
+    { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z" },
+    { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
+    { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
+  );
+}
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
@@ -82,9 +116,14 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
-// `?shared`: a second project run by the same kitchen as Yoke, with nothing blocked on its board.
+// `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
+// got its own kitchen are, with nothing blocked on its board.
 const SHARED = "01SEEDSHARED";
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
+
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean };
+const actions: MockAction[] = [];
+const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
@@ -183,6 +222,9 @@ const find = (id: unknown) => load().find((p) => p.id === id);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
+// `?voice=notyou`: every judged segment scores as someone else's voice, so Speak holds it.
+// `?voice=unchecked`: a voice is enrolled but the check fails, so Speak holds every segment.
+const VOICEPRINT_KEY = "yoke-mock-voiceprint";
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
@@ -197,7 +239,16 @@ mockIPC(async (cmd, args) => {
       case "voice_start":
         if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);
-        voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        voiceTimers = replayed
+          ? []
+          : (voiceEvents as { t: number; type: string }[]).map((e) => {
+              const judged = {
+                notyou: { score: 0.12, matched: false },
+                unchecked: { score: 0, matched: false, unchecked: "model" },
+              }[params.get("voice") ?? ""];
+              const ev = judged && e.type === "partial" ? { ...e, voice: judged } : e;
+              return window.setTimeout(() => void emit("voice://event", ev), e.t);
+            });
         replayed = true;
         return "MacBook Pro Microphone";
       case "voice_stop":
@@ -205,6 +256,17 @@ mockIPC(async (cmd, args) => {
         voiceTimers = [];
         void emit("voice://event", { type: "final", text: "" });
         return "";
+      case "voice_voiceprint":
+        return JSON.parse(localStorage.getItem(VOICEPRINT_KEY) ?? "null");
+      case "voice_enroll": {
+        await new Promise((r) => setTimeout(r, 3000));
+        const print = { enrolled_at: Math.floor(Date.now() / 1000) };
+        localStorage.setItem(VOICEPRINT_KEY, JSON.stringify(print));
+        return print;
+      }
+      case "voice_forget":
+        localStorage.removeItem(VOICEPRINT_KEY);
+        return null;
       default:
         return null;
     }
@@ -245,6 +307,8 @@ mockIPC(async (cmd, args) => {
       const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
+      if (a.host === "local")
+        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own Concierge in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
     }
     case "rename_project": {
@@ -262,6 +326,30 @@ mockIPC(async (cmd, args) => {
     case "remove_project":
       save(load().filter((p) => p.id !== a.id));
       return null;
+    case "team_offer": {
+      const all = load();
+      const p = all.find((x) => x.id === a.id);
+      return !!p && p.kitchen.host === "local" && all[0]?.id !== p.id && all.some((o) => o.id !== p.id && o.kitchen.host === "local" && o.kitchen.name === p.kitchen.name);
+    }
+    case "give_own_team": {
+      const all = load();
+      const p = all.find((x) => x.id === a.id)!;
+      const was = all.find((o) => o.id !== p.id && o.kitchen.name === p.kitchen.name);
+      const after = { host: "local", name: folderName(p.folder) };
+      save(all.map((x) => (x.id === p.id ? { ...x, kitchen: after } : x)));
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "own_team", summary: `Gave ${p.name} its own Concierge, started in ${p.folder}, and set up beads there. Before, it shared ${was?.name ?? p.kitchen.name}'s.`, before: p.kitchen, after, undone: false };
+      actions.push(act);
+      return act;
+    }
+    case "last_project_action":
+      return [...actions].reverse().find((x) => x.project === a.id && !x.undone) ?? null;
+    case "undo_project_action": {
+      const act = actions.find((x) => x.id === a.action)!;
+      act.undone = true;
+      if (act.kind === "own_team") save(load().map((x) => (x.id === act.project ? { ...x, kitchen: act.before! } : x)));
+      else save(load().filter((x) => x.id !== act.project));
+      return act;
+    }
     case "list_kitchens":
       return [{ id: "09d9", name: "yoke", cwd: "/Users/me/agents/yoke", running: true }];
     case "kitchen_status": {
@@ -332,6 +420,13 @@ mockIPC(async (cmd, args) => {
       comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
       return "linked";
     }
+    case "open_in_app": {
+      // `?apps=missing`: neither desktop app is installed.
+      if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };
+      ((window as unknown as { __openedApps?: unknown[] }).__openedApps ??= []).push({ app: a.app, text: a.text ?? null });
+      const max = a.app === "grok" ? 1000 : 8000;
+      return { prefilled: !!a.text && [...a.text].length <= max };
+    }
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
@@ -346,6 +441,7 @@ mockIPC(async (cmd, args) => {
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
       if (b && w.kind === "status") b.status = w.status;
+      if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
     }
@@ -411,8 +507,35 @@ mockIPC(async (cmd, args) => {
     // Accounts: `dev/accounts.local.json` (a real `yoke-live accounts`, not in git), else none.
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
-      return r?.ok ? r.json() : [];
+      // Vite answers a missing file with its HTML page.
+      return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
+    case "account_signin_start":
+      signin = { provider: a.provider, polls: 0, coded: false };
+      return { state: "starting", provider: a.provider };
+    case "account_signin_poll": {
+      if (!signin) return { state: "idle" };
+      const s = signin;
+      s.polls += 1;
+      if (s.polls < 2) return { state: "starting", provider: s.provider };
+      if (!s.coded && s.polls < 12) {
+        return s.provider === "claude"
+          ? { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A61592%2Fcallback", code: null }
+          : { state: "open", provider: "codex", url: "https://auth.openai.com/codex/device", code: "YCIC-LFHTS" };
+      }
+      if (signinMode === "fail") return { state: "failed", provider: s.provider, message: "Claude's sign-in ended without a token. Start it again, and sign in with a Pro or Max plan." };
+      if (signinMode === "noemail" || s.provider === "codex") return { state: "needs_name", provider: s.provider };
+      return saveSignin("new@example.com");
+    }
+    case "account_signin_code":
+      if (signin) signin.coded = true;
+      return null;
+    case "account_signin_name":
+      if (!a.label.trim()) throw { kind: "invalid", message: "Name the account" };
+      return saveSignin(a.label.trim());
+    case "account_signin_cancel":
+      signin = null;
+      return null;
     case "get_settings":
       return { auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
@@ -478,6 +601,29 @@ mockIPC(async (cmd, args) => {
     case "bot_poll":
       botPolls += 1;
       return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
+    case "grok_status":
+      await new Promise((r) => setTimeout(r, 300));
+      if (grokKeyMode === "error") throw { kind: "failed", message: "Keychain read failed (-25293)" };
+      if (grokKeyMode === "missing" && !grokKeySaved) return { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
+      return { state: "ready", source: grokKeyMode === "1password" ? "1password" : "keychain" };
+    case "grok_save_key":
+      if (!/^\S{8,}$/.test(a.key.trim())) throw { kind: "invalid", message: "that doesn't look like an xAI API key: paste the whole key, with no spaces" };
+      grokKeySaved = true;
+      return { state: "ready", source: "keychain" };
+    case "grok_add": {
+      const b = bots();
+      if (a.alias in b.aliases) throw { kind: "invalid", message: `@${a.alias} is already taken` };
+      b.aliases[a.alias] = "xai";
+      saveBots(b);
+      return b;
+    }
+    case "grok_ask": {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (params.get("grokask") === "badkey") throw { kind: "invalid", message: "xAI didn't accept the API key (401). Make a new one at console.x.ai, then save it with Add agent → Grok" };
+      const msgs = a.messages as unknown as { role: string; content: string }[];
+      const q = msgs[msgs.length - 1].content;
+      return { text: `Grok here. You asked: **${q}**\n\nI can see ${msgs.length - 2} earlier lines of this thread.`, model: "grok-4.7" };
+    }
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
@@ -491,10 +637,31 @@ mockIPC(async (cmd, args) => {
       return { state: "hired" };
     }
     case "plugin:dialog|open":
+      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    // ?noscreen: Yoke hasn't been given Screen Recording yet.
+    case "screenshot_access":
+      return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+    case "screenshot_take":
+      localStorage.setItem("yoke.mock.screenGranted", "1");
+      return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
+    case "screenshot_open_settings":
+      return null;
+    case "chat_attach": {
+      const path = String(a.path);
+      return { path, name: path.split("/").pop() };
+    }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
 }, { shouldMockEvents: true });
+
+function saveSignin(label: string) {
+  const provider = signin?.provider ?? "claude";
+  const acc = mockAccount(`01jnew${savedAccounts.length}`, provider, label, { email: provider === "claude" && label.includes("@") ? label : null });
+  savedAccounts.push(acc);
+  signin = null;
+  return { state: "saved", account: acc };
+}
 
 await import("../src/main");

@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
+import { noteLatest } from "./components/team";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -194,6 +195,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     state.selected = p.id;
     state.notice = null;
     loadProjects();
+    void noteLatest(p.id);
     return null;
   } catch (e) {
     return e as UiError;
