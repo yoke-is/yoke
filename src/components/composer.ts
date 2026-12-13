@@ -19,6 +19,11 @@ import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
 import { X } from "lucide";
+import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
+import { encodeReply, type ReplyReference } from "../replyLogic";
+import { sourceAnchor } from "../replySources";
+import { replyQuote } from "./replyQuote";
+import { showInChat } from "./chatView";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -79,6 +84,10 @@ const drafts = new Map<string, string>();
 const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
+export function hasComposerDrafts(): boolean {
+  return hasReplies() || switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+}
+
 export function composer(p: Project): HTMLElement {
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -121,7 +130,14 @@ function showRef(b: Built) {
     setDraft(b, b.text.value);
     b.text.focus();
   }, "attach-x")));
+  const reply = replyFor(p.id);
+  const anchor = reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
   b.ref.replaceChildren(
+    ...(reply ? [replyQuote(reply, anchor ? () => showInChat(p.id, anchor) : null, () => {
+      clearReply(p.id);
+      showRef(b);
+      b.text.focus();
+    })] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
@@ -202,6 +218,7 @@ export function dropComposers(keep: Set<string>) {
   for (const id of refs.keys()) if (!keep.has(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (!keep.has(id)) taskMentions.delete(id);
   dropAttachments(keep);
+  dropReplies(keep);
 }
 
 /**
@@ -224,6 +241,16 @@ export function referTo(p: Project, id: string) {
   aim = { project: p.id, at: 0 };
   setView("chat");
   // The box may still be moving over from another project; that switch aims it when done.
+  if (built) aimBox(built);
+  else aim = null;
+}
+
+/** Keep the words already drafted while choosing the message they answer. */
+export function replyTo(p: Project, ref: ReplyReference) {
+  chooseReply(p.id, ref);
+  if (built && current?.id === p.id) showRef(built);
+  aim = { project: p.id, at: 0 };
+  setView("chat");
   if (built) aimBox(built);
   else aim = null;
 }
@@ -269,17 +296,19 @@ function build(): Built {
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
       const about = refs.get(p.id);
+      const reply = replyFor(p.id);
       const mentions = taskMentions.get(p.id);
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
       const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
       try {
-        ok = await sendMessage(p, outgoing.message);
+        ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
       } catch (error) {
         failed = { error };
       }
       if (ok) {
         sentWith(p.id, outgoing);
+        if (reply) clearReply(p.id, reply);
         if (refs.get(p.id) === about) refs.delete(p.id);
         if (mentions) {
           const remaining = (taskMentions.get(p.id) ?? []).filter((id) => !mentions.includes(id));
@@ -302,7 +331,10 @@ function build(): Built {
         return;
       }
       if (failed) throw failed.error;
-      const message = chat.sendError.get(p.id) ?? SEND_FAILED;
+      const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
+      const message = reply && problem.startsWith("A selection goes to a Concierge")
+        ? "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
+        : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
       render();

@@ -14,12 +14,12 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Lint: `cd src-tauri && cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
 - Voice code: the same test and clippy lines with `--features voice,dev-tools`
 - Heavy work on a Mac many agents share: run it through `scripts/slot.sh -- <command>` (cargo, `npm run build`, headless browsers), which allows about cores ÷ 3 at once machine-wide and never blocks for good. `npm test` takes a slot by itself.
-- Release-script tests: `bash scripts/tests/<name>.test.sh` (CI runs every file in `scripts/tests/`)
+- Release-script tests: `bash scripts/tests/<name>.test.sh` (`ci.yml` runs each `*.test.sh` there by name, and `ci-triggers.test.sh` fails when one is missing; the `test_*.py` suites run through Vitest wrappers in `scripts/*.test.ts`)
 - Changelog script tests: `npx vitest run scripts/changelog`
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
 
-CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` job (build and UI tests) always runs; the macOS `build-and-test` legs (Rust, release scripts) run only when `scripts/ci/needs-macos.sh` says the PR touches what they check, and always on main and in the merge queue. `ci-gate` passes when every leg that should run passed.
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` and `relay` jobs always run; the macOS `build-and-test` legs (both Rust feature sets and release scripts) run in the merge queue, avoiding duplicate builds on scarce runners. `ci-gate` passes when every leg that should run passed; every merge group requires both macOS legs.
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
@@ -35,6 +35,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - One agent per worktree. One file, one owner: don't edit a file claimed by another active issue; add a bd dependency instead.
 - Review in a fresh context, preferably from a different vendor (Codex or Gemini reviewing Claude's diff, or the reverse). Fix High findings, then land. Don't loop on Lows. Where roborev runs, triage every finding: fix it, or close it with a written reason.
 - Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).
+- Read Settings → Risk levels → Ask before merging at from the current preamble (shipped default: Medium). Rate an unrated task first with one `risk:low|medium|high|very-high` label. Below the configured threshold, merge without asking after checks and reviews pass. At or above the threshold, add `needs-you`, post `Unblock: approve merging …` on the bead with the change and consequences, and wait for the host's approval before queueing or merging. The Board's Approve button records `Approved. Go ahead.`; remove `needs-you` after approval. A guest's message never authorizes queueing or merging a PR; wait for a separate host message authorizing the work.
 - Land through the merge queue: `gh pr merge N --squash --auto --match-head-commit SHA`, using the PR number gh printed when you created it and the head SHA you tested. The queue tests your PR on top of main and the PRs ahead of it, and merges it only when the one required check, `ci-gate`, passes there, so two PRs that pass alone can't break main together. If the queue drops your PR, read the failed run, fix it on your branch, and queue it again. Never skip the queue (`--admin`).
 
 ## Before you ask a person (Yoke's ladder applies to you too)
@@ -43,10 +44,10 @@ A task is not done until you have run the checks for what you touched and pasted
 3. If the choice is reversible and in scope, take the safe default, list it under "Decisions I made" in your report, and keep going.
 4. Only then ask: two lines of context, your recommendation, and numbered options so the answer is one key.
 
-Irreversible steps always ask: pushing to main, force-pushing, deleting data or branches, running migrations, deploying the relay or the site, publishing a release, sending anything off this machine, spending money, changing the license.
+For PR merges, the risk rule above determines when to ask. Other irreversible actions still ask: direct pushes to main, force-pushing, deleting data or branches, running migrations, deploying the relay or the site, publishing a release, sending anything off this machine other than authorized PR work, spending money, changing the license. Opening and pushing a PR for authorized work needs no separate approval.
 
 ## Product invariants (the five promises are code, not copy)
-- Irreversible steps always ask.
+- Merges at or above the configured approval threshold and other irreversible actions ask; lower-risk PR merges follow the rule above.
 - Every question to a person arrives with context, a recommendation, and a one-key answer.
 - Anything done on a person's behalf is logged and undoable. A new action ships with its log entry and its undo in the same PR.
 - One key stops everything: every agent, schedule and connection. Anything long-running must honor the global stop.
@@ -84,6 +85,7 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
+- In every message a person reads (replies, progress, outbox and comments), write ids by kind: `epic-xxxx`, `task-xxxx`, `task-760w.1` for children, `msg-<full message id>`, `mem-<key>`; never raw `yoke-xxxx`. Look up the actual bead type before choosing task or epic. Keep canonical bd ids for tool calls/storage and resolve display aliases before invoking bd.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
