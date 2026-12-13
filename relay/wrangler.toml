@@ -68,7 +68,8 @@ routes = [
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },
-  { pattern = "yoke.is/api/credits", zone_name = "yoke.is" },
+  # `*` also covers the query string, so paged reads (?before=N) reach the relay too.
+  { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },
