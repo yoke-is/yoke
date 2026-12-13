@@ -47,10 +47,8 @@ impl<R: Runtime> WebAuth<R> {
                 .run_mobile_plugin::<Redirect>("authenticate", args)
             {
                 Ok(r) => Ok(r.url),
-                Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r))
-                    if r.code.as_deref() == Some("cancelled") =>
-                {
-                    Err(WebAuthError::Cancelled)
+                Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r)) => {
+                    Err(rejected(r.code.as_deref(), r.message.unwrap_or_default()))
                 }
                 Err(e) => Err(WebAuthError::Failed(e.to_string())),
             }
@@ -62,6 +60,16 @@ impl<R: Runtime> WebAuth<R> {
                 "this sign-in sheet exists only on iOS".into(),
             ))
         }
+    }
+}
+
+/// The Swift side's rejection, by its code: a closed sheet, or a tap while one is already
+/// open (that sheet still answers), is no failure.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn rejected(code: Option<&str>, message: String) -> WebAuthError {
+    match code {
+        Some("cancelled" | "busy") => WebAuthError::Cancelled,
+        _ => WebAuthError::Failed(message),
     }
 }
 
@@ -90,4 +98,26 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             Ok(())
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_closed_or_already_open_sheet_counts_as_cancelled() {
+        assert_eq!(
+            rejected(Some("cancelled"), "x".into()),
+            WebAuthError::Cancelled
+        );
+        assert_eq!(rejected(Some("busy"), "x".into()), WebAuthError::Cancelled);
+        assert_eq!(
+            rejected(Some("other"), "the sheet failed".into()),
+            WebAuthError::Failed("the sheet failed".into())
+        );
+        assert_eq!(
+            rejected(None, "cancelled".into()),
+            WebAuthError::Failed("cancelled".into())
+        );
+    }
 }
