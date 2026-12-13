@@ -35,11 +35,14 @@ describe("bead pills in a reply", () => {
     app.state.projects = [p];
     chat.threads.set("p", [
       { type: "sent", id: "m2", at: 1, text: "remember that", to: "p", label: "Concierge" },
-      { type: "reply", id: "m2", at: 2, file: "m2.md", seq: null, is_final: true, text: "Got it, added to memory mem:deploys-no-approval." },
+      { type: "reply", id: "m2", at: 2, file: "m2.md", seq: null, is_final: true, text: "Got it, added to memory mem:deploys-no-approval. Also mem:yoke-1v8 for yoke-1v8." },
     ] as never);
     const el = chatView(p as never);
     const pill = el.querySelector<HTMLButtonElement>("button.mem-pill")!;
     expect(pill.textContent).toBe("deploys-no-approval");
+    // A key that is a bead id stays a memory pill; the same id on its own is still a bead pill.
+    expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["deploys-no-approval", "yoke-1v8"]);
+    expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("yoke-1v8");
     expect(pill.querySelector("svg")).not.toBeNull();
     expect(el.textContent).toContain("deploys-no-approval.");
     pill.click();

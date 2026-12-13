@@ -33,14 +33,21 @@ let picked: string | null = null;
 let editing: string | null = null;
 let focusKey: string | null = null;
 let saveError: string | null = null;
+/** What's typed in the open editor, kept across redraws (chat polls redraw the window). */
+let draft: { key: string; text: string; priority: number | null } | null = null;
+
+function edit(key: string | null) {
+  editing = key;
+  draft = null;
+  saveError = null;
+}
 
 /** Show saved memory `key` ready to edit, as a chat pill asks; the caller switches to this view. */
 export function focusMemory(key: string) {
   focusKey = key;
-  editing = key;
+  edit(key);
   picked = `mem:${key}`;
   filter = "all";
-  saveError = null;
 }
 /** The project the view was last drawn for; leaving and coming back reads again. */
 let shown: string | null = null;
@@ -49,7 +56,7 @@ let shown: string | null = null;
 export function leaveMemory() {
   shown = null;
   focusKey = null;
-  editing = null;
+  edit(null);
 }
 
 async function load(p: Project, redraw = true) {
@@ -73,13 +80,18 @@ async function load(p: Project, redraw = true) {
 async function save(p: Project, key: string, text: string, priority: number | null) {
   try {
     await call("memory_save", { id: p.id, key, text, priority });
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
-    const got = loaded.get(p.id);
-    if (got) got.saved = saved;
-    editing = null;
-    saveError = null;
   } catch (e) {
     saveError = (e as UiError).message;
+    render();
+    return;
+  }
+  edit(null);
+  const got = loaded.get(p.id);
+  try {
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
+    if (got) got.saved = saved;
+  } catch (e) {
+    if (got) got.saved = { kind: "failed", message: `Saved, but couldn't reload the list: ${(e as UiError).message}` } as UiError;
   }
   render();
 }
@@ -95,6 +107,11 @@ const toSettings = () => button("Open Settings", () => setMode({ kind: "settings
 
 export function memoryView(p: Project): HTMLElement {
   if (shown !== p.id) {
+    // Another project, picked while this view was open: what was open here doesn't carry over.
+    if (shown !== null) {
+      focusKey = null;
+      edit(null);
+    }
     shown = p.id;
     picked = null;
     // This draw already shows "Reading the chat…".
@@ -110,7 +127,9 @@ export function memoryView(p: Project): HTMLElement {
   const body = h(
     "div",
     { class: "mem-body" },
-    graphed.length ? graph(graphed, got.beads) : h("p", { class: "mem-note" }, m === "loading" ? "Reading the chat…" : "Nothing decided, remembered or assigned yet."),
+    graphed.length
+      ? graph(graphed, got.beads)
+      : h("p", { class: "mem-note" }, m === "loading" ? "Reading the chat…" : saved.length ? "No saved memory names a task yet." : "Nothing decided, remembered or assigned yet."),
     h("div", { class: "mem-lists" }, savedList(p, got.saved, saved), timeline(found)),
   );
   return h("main", { class: "memory" }, head(), sparkleNote(p, m), body);
@@ -142,10 +161,9 @@ function savedRow(it: Item): HTMLElement {
   const row = button(
     [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text), h("span", { class: "mem-id" }, `mem:${it.key}`)],
     () => {
-      editing = it.key!;
+      edit(it.key!);
       focusKey = it.key!;
       picked = it.id;
-      saveError = null;
       render();
       revealFocus();
     },
@@ -157,10 +175,13 @@ function savedRow(it: Item): HTMLElement {
 }
 
 function editor(p: Project, it: Item): HTMLElement {
+  const d = (draft ??= { key: it.key!, text: it.text, priority: it.priority ?? null });
   const text = h("textarea", { rows: "3", "aria-label": `Text of mem:${it.key}` });
-  text.value = it.text;
+  text.value = d.text;
+  text.addEventListener("input", () => (d.text = text.value));
   const pri = h("select", { "aria-label": "Priority" }, ...PRIORITIES.map((n) => h("option", { value: n === null ? "" : String(n) }, pLabel(n))));
-  pri.value = it.priority === null || it.priority === undefined ? "" : String(it.priority);
+  pri.value = d.priority === null ? "" : String(d.priority);
+  pri.addEventListener("change", () => (d.priority = pri.value === "" ? null : Number(pri.value)));
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
@@ -172,8 +193,7 @@ function editor(p: Project, it: Item): HTMLElement {
       pri,
       button("Save", () => void save(p, it.key!, text.value, pri.value === "" ? null : Number(pri.value)), "primary"),
       button("Cancel", () => {
-        editing = null;
-        saveError = null;
+        edit(null);
         render();
       }),
       saveError ? h("span", { class: "mem-error" }, saveError) : null,
@@ -308,7 +328,6 @@ export function resetMemory() {
   filter = "all";
   picked = null;
   shown = null;
-  editing = null;
   focusKey = null;
-  saveError = null;
+  edit(null);
 }

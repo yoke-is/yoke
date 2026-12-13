@@ -153,13 +153,14 @@ pub fn remember(
     .map(|_| ())
 }
 
-/// A memory key as Yoke writes and links them: `mem:<key>`.
+/// A memory key as Yoke writes and links them (`mem:<key>`): lowercase letters, digits and
+/// `-_.`, starting and ending with a letter or digit, as the chat's pills read them.
 pub fn is_memory_key(key: &str) -> bool {
-    let mut c = key.chars();
-    c.next()
-        .is_some_and(|f| f.is_ascii_lowercase() || f.is_ascii_digit())
-        && key.len() <= 100
-        && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    key.len() <= 100
+        && key.starts_with(alnum)
+        && key.ends_with(alnum)
+        && key.chars().all(|c| alnum(c) || "-_.".contains(c))
 }
 
 /// `text`'s leading `[Pn] ` as a priority, and the rest.
@@ -477,6 +478,11 @@ mod tests {
         );
         assert!(remember_args("Bad Key", "x", None, "Pat").is_err());
         assert!(remember_args("-k", "x", None, "Pat").is_err());
+        // A key the chat couldn't show as a pill can't be saved either.
+        for bad in ["a-", "a.", "_a", &"a".repeat(101)] {
+            assert!(remember_args(bad, "x", None, "Pat").is_err(), "{bad}");
+        }
+        assert!(remember_args("2026-plan.v2", "x", None, "Pat").is_ok());
         assert!(remember_args("k", "[P1] ", None, "Pat").is_err());
         assert!(remember_args("k", "x", Some(5), "Pat").is_err());
     }

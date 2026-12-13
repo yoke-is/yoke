@@ -241,8 +241,9 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
   return markdown(
     text,
     (t) =>
-      splitBeadIds(t, known).flatMap((r) =>
-        r.bead ? [beadChip(r.text, columns?.get(r.text))] : splitMemoryKeys(r.text).map((m) => (m.key ? memoryChip(m.key) : m.text)),
+      // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
+      splitMemoryKeys(t).flatMap((m) =>
+        m.key ? [memoryChip(m.key)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)),
       ),
     runAction(p),
   );
