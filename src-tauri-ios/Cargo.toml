@@ -21,6 +21,11 @@ tauri = { version = "2", features = [] }
 # Scans the Mac's pairing QR code. The crate is empty off mobile, but it stays a
 # dependency everywhere: the capability that grants it is checked on the Mac too.
 tauri-plugin-barcode-scanner = "2"
+# Sign-in: Clerk's page in iOS's sign-in sheet, PKCE, and Clerk's token endpoint.
+tauri-plugin-yoke-web-auth = { path = "plugins/web-auth" }
+sha2 = "0.10"
+getrandom = "0.2"
+ureq = { version = "2", features = ["json"] }
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 # The pairing (room id and key) in the Keychain, as a generic password.
