@@ -61,3 +61,13 @@ it("reveals a map Memory destination even when its author is filtered out of his
   pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
   expect(memoryView(project).querySelector('.mem-edit[data-id="mem:saved"]')).not.toBeNull();
 });
+
+it("keeps the selected history filter when the destination already matches it", async () => {
+  saved = [{ key: "saved", text: "Pat's memory", priority: null, said: { by: "Pat", at: 1, message: null } }];
+  focusMemory("saved");
+  let pane = await draw();
+  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "People")!.click();
+  pane = memoryView(project);
+  pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  expect(memoryView(project).querySelector('.mem-filter [aria-pressed="true"]')?.textContent).toBe("People");
+});
