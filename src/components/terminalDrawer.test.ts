@@ -328,6 +328,39 @@ describe("terminal drawer", () => {
       expect(opened()).toHaveLength(3);
     });
 
+    it("attaches immediately in a new agent-named tab without changing ordinary command pastes", async () => {
+      const result = await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d");
+      expect(result.ok).toBe(true);
+      expect(writes()).toEqual([{ id: expect.any(Number), data: "kitchen attach cx-d\r" }]);
+      expect(document.querySelector(".term-tab.on")!.textContent).toBe("cx-d");
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      expect(document.querySelector(".term-note")!.textContent).not.toContain("Press Return");
+      await run("pwd");
+      expect(opened()).toHaveLength(2);
+      expect(FakeTerminal.made[1].pasted).toEqual(["pwd"]);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("reports a failed attach write instead of claiming the session opened", async () => {
+      const original = call.getMockImplementation()!;
+      call.mockImplementation(async (...args: unknown[]) => {
+        if (args[0] === "terminal_write") throw { message: "closed" };
+        return original(...args);
+      });
+      expect(await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d")).toEqual({ ok: false, why: "Couldn't attach to the agent. Try again." });
+      expect(document.querySelectorAll(".term-tab")).toHaveLength(0);
+    });
+
+    it("rejects multiline attach commands before opening a shell", async () => {
+      expect((await td.attachInTerminal(here as never, "kitchen attach cx-d\necho other", "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
+    });
+
+    it.each(["", "   ", "kitchen\tattach cx-d"])("rejects unusable attach input %j without a tab", async command => {
+      expect((await td.attachInTerminal(here as never, command, "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
+    });
+
     it("pastes several lines only when the shell takes them as one paste", async () => {
       expect(await (await run("cd app\nnpm ci"))).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
       expect(FakeTerminal.made[0].pasted).toEqual([]);
