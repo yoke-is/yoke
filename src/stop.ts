@@ -31,7 +31,7 @@ async function loadSuspended() {
   try {
     stop.suspended = await call<KitchenRef[]>("stop_suspended_kitchens");
   } catch (e) {
-    stop.error = `Couldn't read which swarms are suspended: ${(e as UiError).message}`;
+    stop.error = `Couldn't read which kitchens are suspended: ${(e as UiError).message}`;
   }
   render();
 }
@@ -131,7 +131,7 @@ export function stopBar(): HTMLElement | null {
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {
     resume.setAttribute("disabled", "");
-    resume.setAttribute("title", "Waiting for every swarm to answer");
+    resume.setAttribute("title", "Waiting for every kitchen to answer");
   }
   const kitchens = (s.kitchens ?? []).map((k) =>
     h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),

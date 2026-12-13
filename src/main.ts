@@ -22,7 +22,6 @@ import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
-import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
@@ -153,7 +152,7 @@ async function boot() {
   void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
-  void startUpdates(updateSafety);
+  void startUpdates();
   watchStop();
   void loadPerson();
   watchRelay();

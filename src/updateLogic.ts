@@ -49,7 +49,7 @@ export function afterCheck(current: UpdateState, manual: boolean, outcome: Outco
   return { phase: "done", manual: shown, outcome };
 }
 
-/** The version the update prompt offers: a ready update, unless the popup’s X set that version aside. */
+/** The version the update prompt offers: a ready update, unless "Later" set that version aside. */
 export function promptFor(s: UpdateState, dismissed: string | null): string | null {
   return s.phase === "done" && s.outcome.kind === "ready" && s.outcome.version !== dismissed ? s.outcome.version : null;
 }

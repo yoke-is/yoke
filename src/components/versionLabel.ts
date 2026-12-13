@@ -1,7 +1,6 @@
 // The version in the sidebar's corner. Clicking it shows this version's notes and checks for an update; a ready
-// update offers "Update now", there and in a prompt in the window. Unless Settings
+// update offers "Restart to update", there and in a prompt in the window. Unless Settings
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
-import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
@@ -17,28 +16,6 @@ const updates = { version: "", state: { phase: "idle" } as UpdateState, dismisse
 /** Test builds restart from the prompt by themselves, this long after it appears. */
 let schedule: { e2e_restart_ms: number | null } = { e2e_restart_ms: null };
 let e2eArmed: string | null = null;
-export const AUTO_RESTART_KEY = "yoke.update.auto-restart";
-let automatic = false;
-let lastActivity = Date.now();
-let watch: AbortController | null = null;
-let timer: ReturnType<typeof setInterval> | undefined;
-let unlistenReady: (() => void) | null = null;
-const unavailable: UpdateSafety = { draft: true, recording: true, dialog: true, replying: true, editing: true, focused: false };
-let readSafety: () => UpdateSafety = () => unavailable;
-function readPreference() {
-  try { automatic = localStorage.getItem(AUTO_RESTART_KEY) === "true"; } catch { automatic = false; }
-}
-function maybeRestart() {
-  if (!automatic || !promptFor(updates.state, null)) return;
-  if (safeUpdateMoment(readSafety(), Date.now() - lastActivity)) void restartToUpdate();
-}
-/** Tear down this window's update watcher (also used by isolated UI tests). */
-export function stopUpdates() {
-  watch?.abort(); watch = null;
-  clearInterval(timer); timer = undefined;
-  unlistenReady?.(); unlistenReady = null;
-}
-
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
@@ -58,7 +35,6 @@ async function checkForUpdate() {
 }
 
 async function restartToUpdate() {
-  if (updates.state.phase === "restarting") return;
   updates.state = { phase: "restarting" };
   render();
   try {
@@ -70,29 +46,7 @@ async function restartToUpdate() {
 }
 
 /** Read the version and take the backend's background finds. */
-export async function startUpdates(safety: () => UpdateSafety = () => unavailable) {
-  stopUpdates();
-  readSafety = safety;
-  readPreference();
-  lastActivity = Date.now();
-  watch = new AbortController();
-  const signal = watch.signal;
-  for (const type of ["pointerdown", "pointermove", "keydown", "input", "wheel", "touchstart"]) {
-    document.addEventListener(type, event => {
-      lastActivity = Date.now();
-      const target = event.target;
-      if (type === "input" && target instanceof HTMLTextAreaElement) {
-        target.toggleAttribute("data-update-draft", !!target.value.trim());
-      }
-    }, { capture: true, passive: true, signal });
-  }
-  const activeAgain = () => { lastActivity = Date.now(); };
-  window.addEventListener("focus", activeAgain, { signal });
-  document.addEventListener("visibilitychange", activeAgain, { signal });
-  window.addEventListener("storage", event => {
-    if (event.key === AUTO_RESTART_KEY) { readPreference(); lastActivity = Date.now(); render(); }
-  }, { signal });
-  timer = setInterval(maybeRestart, 1000);
+export async function startUpdates() {
   try {
     updates.version = await call<string>("app_version");
     schedule = await call<typeof schedule>("update_schedule");
@@ -103,13 +57,12 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
   document.addEventListener("keydown", (e) => {
     // Escape closes an enlarged demo first, then the dialog.
     if (e.key === "Escape" && updates.whatsNew && !closeDemo()) closeWhatsNew();
-  }, { signal });
+  });
   void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
-    if (signal.aborted) return;
     updates.state = afterCheck(updates.state, false, e.payload);
     render();
-  }).then(unlisten => { if (signal.aborted) unlisten(); else unlistenReady = unlisten; }).catch(() => console.warn("Could not watch update notifications."));
+  });
 }
 
 /** This version's release notes: at launch only after an update, from the label always. */
@@ -164,7 +117,7 @@ export function whatsNewModal(): HTMLElement | null {
   return scrim;
 }
 
-/** Dismissal hides this version’s popup; the opt-in restart preference remains independent. */
+/** A ready update asks, in the window, to restart into it; "Later" hides it for that version. */
 export function updatePrompt(): HTMLElement | null {
   const version = promptFor(updates.state, updates.dismissed);
   if (!version) return null;
@@ -172,24 +125,15 @@ export function updatePrompt(): HTMLElement | null {
     e2eArmed = version;
     setTimeout(() => void restartToUpdate(), schedule.e2e_restart_ms);
   }
-  const dismiss = () => {
+  const later = () => {
     updates.dismissed = version;
     render();
   };
-  const checkbox = h("input", { type: "checkbox" });
-  checkbox.checked = automatic;
-  checkbox.addEventListener("change", () => {
-    automatic = checkbox.checked;
-    lastActivity = Date.now();
-    try { localStorage.setItem(AUTO_RESTART_KEY, String(automatic)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
-  });
   return h(
     "div",
     { class: "update-prompt", role: "dialog", "aria-label": "Update ready" },
-    closeX(dismiss),
     h("p", {}, h("strong", {}, `Yoke v${version} is ready.`), " It installs when Yoke restarts."),
-    h("div", { class: "actions" }, button("Update now", () => void restartToUpdate(), "btn primary")),
-    h("label", { class: "update-auto" }, checkbox, h("span", {}, "Automatically restart when agents are at a good stopping point")),
+    h("div", { class: "actions" }, button("Later", later, "btn"), button("Restart to update", () => void restartToUpdate(), "btn primary")),
   );
 }
 
@@ -199,9 +143,9 @@ export function versionLabel(): HTMLElement | null {
   return h(
     "div",
     { class: "version-row" },
-    withContext(button(`v${updates.version}`, () => { updates.dismissed = null; void showWhatsNew(true); void checkForUpdate(); }, "version"), controlContext("What's new, and check for a newer version of Yoke")),
+    withContext(button(`v${updates.version}`, () => (void showWhatsNew(true), void checkForUpdate()), "version"), controlContext("What's new, and check for a newer version of Yoke")),
     note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null,
-    note.restart ? button("Update now", () => void restartToUpdate(), "restart") : null,
+    note.restart ? button("Restart to update", () => void restartToUpdate(), "restart") : null,
     helpLink(),
   );
 }

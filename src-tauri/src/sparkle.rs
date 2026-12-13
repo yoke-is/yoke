@@ -372,7 +372,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&crate::chat::text_only(&text))
+                text: crate::secrets::redact(&text)
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -752,8 +752,7 @@ pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The last upload guard, even for turns built outside `turns`; strip before clipping there
-/// so clipping cannot leave part of an image payload. Names and text are screened for secrets. Turn ids stay as they
+/// `turns` as they leave the Mac: names and text screened for secrets. Turn ids stay as they
 /// are, so moments still map to their lines; random ids can look like high-entropy secrets.
 fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
@@ -761,7 +760,7 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
         .map(|t| Turn {
             name: crate::secrets::redact(&t.name),
             speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
+            text: crate::secrets::redact(&t.text),
             ..t.clone()
         })
         .collect()
@@ -845,17 +844,6 @@ mod tests {
             out[0].text, key,
             "the chat's own lines are left as they are"
         );
-    }
-
-    #[test]
-    fn image_bytes_never_leave_for_memory() {
-        let text = "Choose A\n\n![A](data:image/png;base64,aGVsbG8=)";
-        let events = vec![sent("m1", 1000, text, Author::default(), None)];
-        let (mut out, _) = turns(&events, "You");
-        assert!(!out[0].text.contains("base64,"));
-        out[0].text = text.into();
-        assert!(!screened(&out)[0].text.contains("base64,"));
-        assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == text));
     }
 
     #[test]

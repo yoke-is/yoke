@@ -13,12 +13,12 @@ import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
-import { composer, replyTo } from "./composer";
+import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
-import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
+import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -26,6 +26,7 @@ import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
 import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
+import { msgMenu } from "./msgMenu";
 import { memoryPill } from "./memoryReference";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
@@ -117,11 +118,6 @@ function time(at: number): string {
 
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
-  const replies: ReplyThread = {
-    events: () => chat.threads.get(p.id) ?? [],
-    choose: (ref) => replyTo(p, ref),
-    show: (key) => showInChat(p.id, key),
-  };
   // A posted message has no asker: it is this project's Concierge speaking.
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
   // Help's greeting is a bot line with no project, but it answers here.
@@ -132,14 +128,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), ...replyActions(t.id, () => t.text, replies)),
-    t.context ? quotedContext(t.context, replies) : null,
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), msgMenu(() => t.text)),
+    t.context ? selectionTagLine(t.context) : null,
     h(
       "div",
       { class: "bubble" },
       ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text))))),
       mine ? copyButton(() => t.text, "Copy message") : null,
-      ...(mine ? replyActions(t.id, () => t.text, replies) : []),
+      mine ? msgMenu(() => t.text) : null,
     ),
   );
   if (!t.posted) {
@@ -160,7 +156,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), ...replyActions(`${t.id}#${n}`, () => copyableReply(r.text), replies)),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
       ...paragraphs(p, withoutTicket(stripMarkers(r.text))),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
@@ -176,7 +172,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
-  if (!help && mine && ids && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
+  if (!help && mine && ids && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
@@ -212,7 +208,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's kitchen any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -245,7 +241,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitMemoryKeys(text, (key) => state.role !== "guest" && !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
+  return splitMemoryKeys(text).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
 /** Decorate only prose left over after task, memory and message references. */

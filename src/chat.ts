@@ -10,7 +10,7 @@ import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, saysSomething, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -24,8 +24,6 @@ export const chat = {
   onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
-  /** A reply verdict waits for its read; failure leaves absence unknown until a retry succeeds. */
-  beadReadPending: new Set<string>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
   /** Each project's chat messages that its beads cite, with the citing beads' ids. */
@@ -84,18 +82,14 @@ const loadingBeads = new Set<string>();
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
-export async function loadBeadIds(projectId: string, needsVerdict = false) {
-  if (needsVerdict) chat.beadReadPending.add(projectId);
+export async function loadBeadIds(projectId: string) {
   if (loadingBeads.has(projectId)) {
     beadsAgain.add(projectId);
     return;
   }
   loadingBeads.add(projectId);
   try {
-    const changed = noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }));
-    // Only this read can settle a reply's verdict; a queued successor may be fresher.
-    const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
-    if (changed || verdictReady) render();
+    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
     // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
@@ -260,8 +254,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     if (e.kind === "reply") {
       chat.live.delete(id);
       void record(p, line("bot", e.from, e.message.body));
-      // A reply can name a newly filed display alias; confirm it against bd once.
-      void loadBeadIds(p.id, true);
+      if (mayNameBeads(e.message.body, chat.beadIds.get(p.id) ?? [])) void loadBeadIds(p.id);
     } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
       // Only lines worth keeping: a plain "sent" is the waiting indicator, and
       // "stopped listening" after replies says nothing new.
@@ -378,7 +371,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
-    if (grew) void loadBeadIds(id, true);
+    if (grew) void loadBeadIds(id);
     if (changed) render();
   } catch (e) {
     if (cmd !== "chat_poll") return;

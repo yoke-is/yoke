@@ -8,8 +8,8 @@ export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
   const folder = h("input", { name: "folder", placeholder: "/path/to/project" });
   const host = h("input", { name: "host", value: "local", placeholder: "local or ssh host" });
-  const kitchenText = h("input", { name: "kitchenText", placeholder: "swarm name (blank = discover)" });
-  const kitchenLabel = h("label", {}, "Swarm", kitchenText);
+  const kitchenText = h("input", { name: "kitchenText", placeholder: "kitchen name (blank = discover)" });
+  const kitchenLabel = h("label", {}, "Kitchen", kitchenText);
   const ownTeam = h(
     "p",
     { class: "muted" },
@@ -54,7 +54,7 @@ export function addForm(): HTMLElement {
         button("Cancel", () => setMode({ kind: "view" }), "btn"),
       ),
     ),
-    controlContext("Form for adding a project: name, ssh host, folder, and a swarm for another Mac"),
+    controlContext("Form for adding a project: name, ssh host, folder, and a kitchen for another Mac"),
   );
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();

@@ -92,7 +92,7 @@ export function kitchenLine(k: KitchenStop): string {
 export function kitchensUnchecked(s: StopState): string | null {
   if (s.kitchens_problem) return `Agents may still run: ${s.kitchens_problem}`;
   if (s.settled === false || s.checked !== false) return null;
-  return "Agents may still run: their swarms haven't been stopped yet.";
+  return "Agents may still run: their kitchens haven't been stopped yet.";
 }
 
 /** A kitchen the stop didn't suspend can be asked again. */

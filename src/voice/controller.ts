@@ -290,11 +290,6 @@ export class VoiceController {
     };
   }
 
-  /** Work that would be lost or interrupted by restarting the window. */
-  blocksRestart(): boolean {
-    return this.sending || this.handingOff || this.pendingFinal !== null || this.s.starting || this.s.listening || this.s.pttHeld || this.s.speaking || !!this.s.draft.trim() || !!this.s.interim.trim() || !!this.s.held || !!this.s.countdown;
-  }
-
   view(): VoiceView {
     return this.s;
   }

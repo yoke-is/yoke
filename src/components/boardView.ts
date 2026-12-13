@@ -9,7 +9,6 @@ import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
-import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
@@ -40,7 +39,6 @@ export function boardView(p: Project): HTMLElement {
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
-    media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
