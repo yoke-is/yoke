@@ -537,11 +537,6 @@ impl Threads {
                     .unwrap_or_default()
                     .first()
                     .is_some_and(|p| p.id == project.id);
-                if !concierge {
-                    return Err(BridgeError::Invalid(
-                        "only the Concierge can hand off Plow work".into(),
-                    ));
-                }
                 let id = format!("plow-outbox-{}", post.file);
                 let event = |role: &str, text: String| Event::Bot {
                     id: id.clone(),
@@ -555,6 +550,17 @@ impl Threads {
                         ..Default::default()
                     },
                 };
+                if !concierge {
+                    self.record(
+                        thread,
+                        &event(
+                            "note",
+                            "Not sent: only the Concierge can hand off Plow work.".into(),
+                        ),
+                    )?;
+                    bridge.ack_outbox(project, &[post.file])?;
+                    continue;
+                }
                 let fresh = {
                     let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                     let seen = self
@@ -572,15 +578,14 @@ impl Threads {
                     !seen
                 };
                 if fresh {
-                    let result = crate::bots::for_alias(bridge, &alias).and_then(|(plow, chat)| {
-                        if !can_send() {
-                            return Err(BridgeError::Invalid("stopped".into()));
-                        }
-                        plow.send(&chat, body)
-                    });
-                    let text = match result {
-                        Ok(sent) if !sent.outcome_unknown => "Sent through Plow. The chat's participants can read this work; delivered messages cannot be recalled.",
-                        _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
+                    let text = match crate::bots::for_alias(bridge, &alias) {
+                        Err(_) => "Not sent: this Plow alias or tool isn't available. Check Settings, then request a new handoff.",
+                        Ok((plow, chat)) => match plow.send_if(&chat, body, can_send) {
+                            Ok(None) => "Not sent: Stop interrupted this handoff. After resuming, request a new handoff if it is still needed.",
+                            Ok(Some(sent)) if !sent.outcome_unknown => "Sent through Plow. The chat's participants can read this work; delivered messages cannot be recalled.",
+                            Err(BridgeError::Invalid(_) | BridgeError::MissingTool(_)) => "Not sent: Plow refused the request or isn't available. Check Settings, then request a new handoff.",
+                            _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
+                        },
                     };
                     self.record(thread, &event("note", text.into()))?;
                 }
@@ -1055,6 +1060,23 @@ exit 5
     }
 
     #[test]
+    fn unavailable_alias_is_reported_as_not_sent() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("work.md"), "<!-- yoke:plow missing -->\nwork").unwrap();
+        let events = Threads::new(rig.bridge.store().dir())
+            .outbox(&rig.bridge, &p.id, || true)
+            .unwrap()
+            .events;
+        assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: this Plow alias"))));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::Bot { text, .. } if text.contains("can't confirm"))));
+    }
+
+    #[test]
     fn plow_handoffs_require_an_explicit_valid_alias_and_the_concierge() {
         for text in [
             "@cedar do work",
@@ -1072,9 +1094,14 @@ exit 5
         fs::create_dir_all(&outbox).unwrap();
         fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        let err = t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap_err();
-        assert!(err.to_string().contains("only the Concierge"));
-        assert!(t.load(&p.id).unwrap().is_empty());
+        fs::write(outbox.join("normal.md"), "Research finished.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        let events = t.load(&p.id).unwrap();
+        assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
+        assert!(outbox.join("sent/work.md").exists());
     }
 
     #[test]
