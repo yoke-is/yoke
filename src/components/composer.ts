@@ -156,23 +156,30 @@ export function referTo(p: Project, id: string) {
   const words = `re: ${id} `;
   const live = built && current?.id === p.id ? built : null;
   const before = live ? live.text.value : (drafts.get(p.id) ?? "");
-  // A reference to another task at the start gives way to this one.
-  const text = words + before.replace(/^re: [a-z0-9]+-[a-z0-9.]+ /i, "").trimStart();
+  // A reference to another of the project's tasks at the start gives way to this one.
+  const earlier = /^re: (\S+) /.exec(before);
+  const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
+  const rest = task ? before.slice(earlier[0].length) : before;
+  const text = words + rest.trimStart();
   if (live) setDraft(live, text);
   else drafts.set(p.id, text);
   aim = { project: p.id, at: words.length };
   setView("chat");
-  // The box may still be moving over from another project; the switch aims it when done.
+  // The box may still be moving over from another project; that switch aims it when done.
   if (built) aimBox(built);
+  else aim = null;
 }
 
-/** Where the caret goes once the composer is writing to that project, if somewhere. */
+/** Where the caret goes once the composer is writing to that project. Used once: by
+ *  `referTo` itself, or by the switch under way, whichever project that lands on. */
 let aim: { project: string; at: number } | null = null;
 function aimBox(b: Built) {
-  if (!aim || current?.id !== aim.project || switching || !b.text.isConnected) return;
-  b.text.focus();
-  b.text.setSelectionRange(aim.at, aim.at);
+  if (!aim || switching) return;
+  const a = aim;
   aim = null;
+  if (current?.id !== a.project || !b.text.isConnected) return;
+  b.text.focus();
+  b.text.setSelectionRange(a.at, a.at);
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */

@@ -58,6 +58,8 @@ describe("writing about a task from its card", () => {
     app.state.projects = [p, q] as never;
     try {
       const m = await load();
+      // The board's poll has listed the project's tasks.
+      (await import("../chat")).chat.beadIds.set("p", new Set(["yoke-1v8", "yoke-96ij.5"]));
       document.body.replaceChildren(m.chatView(q as never));
       m.box().value = "for the site";
       document.body.replaceChildren();
@@ -70,6 +72,40 @@ describe("writing about a task from its card", () => {
     } finally {
       app.state.projects = [p];
     }
+  });
+
+  it("aims the caret only once: a later switch back to the project leaves focus alone", async () => {
+    const q = { ...p, id: "q", name: "Site" };
+    app.state.projects = [p, q] as never;
+    try {
+      const m = await load();
+      document.body.replaceChildren(m.chatView(q as never));
+      // The click lands while the chat isn't drawn (another view kept the screen).
+      app.setView.mockImplementationOnce(() => void document.body.replaceChildren());
+      m.referTo(p as never, "yoke-1v8");
+      // Later, and for another reason, the composer moves to that project while a field has focus.
+      const rename = document.createElement("input");
+      document.body.replaceChildren(m.chatView(p as never), rename);
+      rename.focus();
+      await vi.waitFor(() => expect(m.box().value).toBe("re: yoke-1v8 "));
+      await vi.waitFor(() => expect(m.box().disabled).toBe(false));
+      expect(document.activeElement).toBe(rename);
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
+  it("replaces an earlier reference only when it names one of the project's tasks", async () => {
+    const { chat } = await import("../chat");
+    const m = await load();
+    chat.beadIds.set("p", new Set(["my-proj-ab12"]));
+    m.referTo(p as never, "my-proj-ab12");
+    m.box().value = "re: my-proj-ab12 check this";
+    m.referTo(p as never, "yoke-1v8");
+    expect(m.box().value).toBe("re: yoke-1v8 check this");
+    m.box().value = "re: foo-bar is what I meant";
+    m.referTo(p as never, "yoke-1v8");
+    expect(m.box().value).toBe("re: yoke-1v8 re: foo-bar is what I meant");
   });
 
   it("starts the project's draft when the chat hasn't been drawn yet", async () => {
