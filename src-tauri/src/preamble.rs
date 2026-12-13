@@ -794,18 +794,20 @@ mod tests {
         );
     }
     #[test]
-    fn merge_policy_rates_first_and_requires_the_very_high_approval_path() {
+    fn merge_policy_uses_the_configured_threshold_and_approval_path() {
         let t = render("01J", "P", &host("Pat"), "Ship it")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(t.contains("Merge without asking for Low, Medium and High risk tasks"));
-        assert!(t.contains("For Very high risk, add needs-you"));
+        assert!(t.contains("Below the configured threshold, merge without asking"));
+        assert!(t.contains("At or above the threshold, add needs-you"));
         assert!(t.contains("Unblock: approve merging"));
         assert!(t.contains("wait for the host's approval before queueing or merging"));
         assert!(t.contains("Rate an unrated task before deciding"));
+        assert!(t.contains("Ask before merging at"));
+        assert!(!t.contains("For Very high risk, add needs-you"));
         let instructions = include_str!("../../AGENTS.md");
-        assert!(instructions.contains("Merge without asking for Low, Medium and High risk tasks"));
+        assert!(instructions.contains("Below the configured threshold, merge without asking"));
         assert!(instructions.contains("Unblock: approve merging"));
         assert!(instructions.contains("wait for the host's approval before queueing or merging"));
     }
