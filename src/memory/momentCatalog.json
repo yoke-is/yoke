@@ -188,15 +188,16 @@
       "name": "bug_report",
       "label": "Bug report",
       "fires_when": "Someone reports concrete actual behavior that differs from expected product or code behavior, with enough context to identify the affected operation.",
-      "not_when": "Ignore speculative defects, pure feature requests, subjective design dislike, and explicit previously-working regressions best captured as regression.",
+      "not_when": "Ignore speculative defects, pure feature requests, subjective design dislike, and behavior that is expected and working as documented. Include previously working behavior that is now broken while the separate regression candidate is disabled.",
       "examples": [
         "Clicking Retry sends the same upload twice; it should send once.",
         "The export drops the final row when the table has exactly 100 entries.",
-        "After switching projects, Save writes the note into the previous project."
+        "After switching projects, Save writes the note into the previous project.",
+        "Search used to work before the update and now returns nothing."
       ],
       "negatives": [
         "It would be nice to export to PDF.",
-        "Search used to work before yesterday's update and now returns nothing."
+        "The documentation says offline export is unsupported; I would like it added."
       ],
       "timing": "settle",
       "confidence": 0.8,
@@ -224,12 +225,12 @@
       "name": "convention",
       "label": "Convention",
       "fires_when": "A naming, style or structure norm (\"we use kebab-case for routes\").",
-      "not_when": "A proposed style that nobody has adopted. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A proposed style that nobody has adopted.",
       "examples": [
         "Route filenames use kebab-case here."
       ],
       "negatives": [
-        "A proposed style that nobody has adopted."
+        "Maybe we could try kebab-case, but we have not agreed on it."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -239,12 +240,12 @@
       "name": "architecture_decision",
       "label": "Architecture decision",
       "fires_when": "A structural choice plus its reasoning.",
-      "not_when": "A choice with no structural impact or rationale. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A choice with no structural impact or rationale.",
       "examples": [
         "We chose a local database so offline work survives network loss."
       ],
       "negatives": [
-        "A choice with no structural impact or rationale."
+        "I changed the button padding to eight pixels."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -254,12 +255,12 @@
       "name": "rejected_option",
       "label": "Rejected option",
       "fires_when": "\"We considered X and decided against it, because…\"",
-      "not_when": "An option still being evaluated. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An option still being evaluated.",
       "examples": [
         "We rejected polling because it drains the battery."
       ],
       "negatives": [
-        "An option still being evaluated."
+        "We are still comparing polling and streaming."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -269,12 +270,12 @@
       "name": "constraint",
       "label": "Constraint",
       "fires_when": "A hard limit: budget, platform, licence, latency, compliance.",
-      "not_when": "A preference that can be negotiated. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A preference that can be negotiated.",
       "examples": [
         "The dependency must permit commercial redistribution."
       ],
       "negatives": [
-        "A preference that can be negotiated."
+        "It would be nice to keep the bundle smaller."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -282,14 +283,14 @@
     },
     {
       "name": "preference_human",
-      "label": "Preference human",
-      "fires_when": "How this person likes to work or be communicated with.",
-      "not_when": "A claim about someone else's preferences. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "label": "Human preference",
+      "fires_when": "A person states a lasting preference about their own collaboration or communication style outside agent-specific work.",
+      "not_when": "A claim about someone else's preferences. Agent-specific working preferences are covered by preference; keep this candidate disabled while that overlap remains.",
       "examples": [
         "I prefer a short written recap before meetings."
       ],
       "negatives": [
-        "A claim about someone else's preferences."
+        "I think Morgan probably likes long meetings."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -297,14 +298,14 @@
     },
     {
       "name": "preference_agent_behavior",
-      "label": "Preference agent behavior",
-      "fires_when": "\"Stop doing X,\" or \"ask me before Y.\"",
-      "not_when": "A one-time task instruction without ongoing scope. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "label": "Agent working preference",
+      "fires_when": "A person states a lasting preference specifically about how agents should act or communicate with them.",
+      "not_when": "A one-time task instruction without ongoing scope. The enabled preference starter already covers this; keep this candidate disabled until the two rubrics are separated.",
       "examples": [
         "Ask me before deploying to production."
       ],
       "negatives": [
-        "A one-time task instruction without ongoing scope."
+        "Add one more button to this screen."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -314,12 +315,12 @@
       "name": "terminology",
       "label": "Terminology",
       "fires_when": "A term defined or redefined (project jargon).",
-      "not_when": "An ordinary word with no project-specific definition. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An ordinary word with no project-specific definition.",
       "examples": [
         "Here, a room means the encrypted shared chat."
       ],
       "negatives": [
-        "An ordinary word with no project-specific definition."
+        "I opened the chat room."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -329,12 +330,12 @@
       "name": "source_of_truth",
       "label": "Source of truth",
       "fires_when": "\"The real spec/doc/table for this is X.\"",
-      "not_when": "An unverified link offered as a possible reference. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An unverified link offered as a possible reference.",
       "examples": [
         "The OpenAPI file is authoritative for response fields."
       ],
       "negatives": [
-        "An unverified link offered as a possible reference."
+        "This unofficial blog might have an answer; I have not checked it."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -343,13 +344,13 @@
     {
       "name": "asset_provenance",
       "label": "Asset provenance",
-      "fires_when": "Where an icon, font or snippet came from and its licence. Your existing memory card on this is the model.",
-      "not_when": "A license guessed from appearance. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone identifies the origin of a specific asset or code snippet and its stated license or attribution requirements.",
+      "not_when": "A license guessed from appearance.",
       "examples": [
         "This icon came from the upstream icon set under its MIT license."
       ],
       "negatives": [
-        "A license guessed from appearance."
+        "This icon looks like it is probably free to use."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -358,13 +359,13 @@
     {
       "name": "test_pattern",
       "label": "Test pattern",
-      "fires_when": "A way of testing worth reusing (the async-UI deferred-response one).",
-      "not_when": "A test result without a reusable method. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone describes a reusable technique for testing a specific class of behavior, rather than merely reporting a test result.",
+      "not_when": "A test result without a reusable method.",
       "examples": [
         "Use deferred responses to test writes finishing out of order."
       ],
       "negatives": [
-        "A test result without a reusable method."
+        "The parser test passed."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -373,13 +374,13 @@
     {
       "name": "owner_assignment",
       "label": "Owner assignment",
-      "fires_when": "\"X owns this area or agent.\" Ties to the \"every agent belongs to a human\" principle.",
-      "not_when": "A person merely mentioned in the discussion. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone explicitly assigns ongoing ownership of an area, project, or agent to a named person.",
+      "not_when": "A person merely mentioned in the discussion.",
       "examples": [
         "Morgan owns the billing integration."
       ],
       "negatives": [
-        "A person merely mentioned in the discussion."
+        "Morgan joined today's discussion."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -389,12 +390,12 @@
       "name": "feature_idea",
       "label": "Feature idea",
       "fires_when": "An unprompted \"what if we…\" from the team.",
-      "not_when": "A capability someone has explicitly requested. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A capability someone has explicitly requested.",
       "examples": [
         "What if the board grouped tasks by customer impact?"
       ],
       "negatives": [
-        "A capability someone has explicitly requested."
+        "Please add PDF export; I need it for invoices."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -404,12 +405,12 @@
       "name": "regression",
       "label": "Regression",
       "fires_when": "\"This used to work.\"",
-      "not_when": "A new defect with no evidence of prior working behavior. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A new defect with no evidence of prior working behavior.",
       "examples": [
         "Search worked yesterday; after the update every query is empty."
       ],
       "negatives": [
-        "A new defect with no evidence of prior working behavior."
+        "This new feature has never supported attachments."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -417,14 +418,14 @@
     },
     {
       "name": "ux_friction",
-      "label": "Ux friction",
+      "label": "UX friction",
       "fires_when": "A moment of confusion, hesitation or extra clicks.",
-      "not_when": "A technical defect without interaction friction. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A technical defect without interaction friction.",
       "examples": [
         "I needed four clicks just to find the settings."
       ],
       "negatives": [
-        "A technical defect without interaction friction."
+        "The server returns HTTP 500 on every request."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -434,12 +435,12 @@
       "name": "magic_moment",
       "label": "Magic moment",
       "fires_when": "A reaction of delight, \"wow\" or \"this is new.\"",
-      "not_when": "Routine thanks or general praise. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "Routine thanks or general praise.",
       "examples": [
         "Wow, it remembered the decision from last week automatically!"
       ],
       "negatives": [
-        "Routine thanks or general praise."
+        "Thanks for the update."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -449,12 +450,12 @@
       "name": "user_pain_point",
       "label": "User pain point",
       "fires_when": "A problem described without a proposed solution.",
-      "not_when": "A feature proposal without a described problem. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A feature proposal without a described problem.",
       "examples": [
         "I lose track of decisions across all these chats."
       ],
       "negatives": [
-        "A feature proposal without a described problem."
+        "Add a green button to the toolbar."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -464,12 +465,12 @@
       "name": "customer_quote",
       "label": "Customer quote",
       "fires_when": "A verbatim line worth reusing in marketing or roadmap.",
-      "not_when": "An invented quote or an agent paraphrase. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An invented quote or an agent paraphrase.",
       "examples": [
         "As a customer, I spend half my morning chasing status."
       ],
       "negatives": [
-        "An invented quote or an agent paraphrase."
+        "Imagine a customer saying this saves them hours."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -478,13 +479,13 @@
     {
       "name": "competitor_mentioned",
       "label": "Competitor mentioned",
-      "fires_when": "A competitor or alternative comes up. This is the example you had open.",
-      "not_when": "A common word that happens to be a product name. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone discusses a named competing product or alternative in relation to this product or workflow.",
+      "not_when": "A common word that happens to be a product name.",
       "examples": [
         "We tried Linear before moving this workflow here."
       ],
       "negatives": [
-        "A common word that happens to be a product name."
+        "The layout uses a linear gradient."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -494,12 +495,12 @@
       "name": "pricing_signal",
       "label": "Pricing signal",
       "fires_when": "Willingness to pay, sticker shock, or packaging feedback.",
-      "not_when": "A price quoted without buying or packaging feedback. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A price quoted without buying or packaging feedback.",
       "examples": [
         "I'd pay twenty dollars a month if this saved the daily recap."
       ],
       "negatives": [
-        "A price quoted without buying or packaging feedback."
+        "The listed price is twenty dollars."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -509,12 +510,12 @@
       "name": "positioning_insight",
       "label": "Positioning insight",
       "fires_when": "A sharper way to describe what the product is.",
-      "not_when": "A generic compliment with no product framing. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A generic compliment with no product framing.",
       "examples": [
         "Describe it as a shared workspace for humans and agents."
       ],
       "negatives": [
-        "A generic compliment with no product framing."
+        "The app is nice."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -524,12 +525,12 @@
       "name": "naming_idea",
       "label": "Naming idea",
       "fires_when": "A candidate name for a feature, product or agent.",
-      "not_when": "An established name merely being used. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An established name merely being used.",
       "examples": [
         "Could we call the recap feature Morning Brief?"
       ],
       "negatives": [
-        "An established name merely being used."
+        "Open the existing Morning Brief tab."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -539,12 +540,12 @@
       "name": "scope_cut",
       "label": "Scope cut",
       "fires_when": "\"Not in v1\" or \"let's drop that.\"",
-      "not_when": "An unaccepted suggestion to drop scope. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An unaccepted suggestion to drop scope.",
       "examples": [
         "Drop calendar integration from the first release."
       ],
       "negatives": [
-        "An unaccepted suggestion to drop scope."
+        "Could we maybe drop calendars? We have not decided."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -554,12 +555,12 @@
       "name": "scope_creep",
       "label": "Scope creep",
       "fires_when": "A new requirement sneaking in mid-build.",
-      "not_when": "An explicitly agreed scope change. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An explicitly agreed scope change.",
       "examples": [
         "This ticket now also asks for mobile sync, beyond the approved search fix."
       ],
       "negatives": [
-        "An explicitly agreed scope change."
+        "We approved the expanded mobile scope yesterday."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -569,12 +570,12 @@
       "name": "acceptance_criteria",
       "label": "Acceptance criteria",
       "fires_when": "\"It's done when…\"",
-      "not_when": "A vague hope without an observable completion condition. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A vague hope without an observable completion condition.",
       "examples": [
         "Done means retries preserve the original message exactly once."
       ],
       "negatives": [
-        "A vague hope without an observable completion condition."
+        "Make it feel better."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -584,12 +585,12 @@
       "name": "task_spec",
       "label": "Task spec",
       "fires_when": "A well-formed task description an agent could pick up.",
-      "not_when": "A vague suggestion without actionable work. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A vague suggestion without actionable work.",
       "examples": [
         "Add a retry button to failed uploads and verify it resends only once."
       ],
       "negatives": [
-        "A vague suggestion without actionable work."
+        "We should improve things sometime."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -599,12 +600,12 @@
       "name": "task_handoff",
       "label": "Task handoff",
       "fires_when": "Work passed from one agent or person to another.",
-      "not_when": "A status update with no transfer of responsibility. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A status update with no transfer of responsibility.",
       "examples": [
         "Sam, take over the migration; the failing fixture is in tests/import."
       ],
       "negatives": [
-        "A status update with no transfer of responsibility."
+        "My parser work is almost finished."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -614,12 +615,12 @@
       "name": "dependency",
       "label": "Dependency",
       "fires_when": "\"A can't happen until B.\"",
-      "not_when": "Two tasks listed without an ordering dependency. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "Two tasks listed without an ordering dependency.",
       "examples": [
         "The release cannot start until the signing certificate is renewed."
       ],
       "negatives": [
-        "Two tasks listed without an ordering dependency."
+        "We have search work and export work on the board."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -629,12 +630,12 @@
       "name": "tech_debt",
       "label": "Tech debt",
       "fires_when": "A shortcut taken knowingly, to be repaid later.",
-      "not_when": "An accidental defect with no deliberate shortcut. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An accidental defect with no deliberate shortcut.",
       "examples": [
         "We are hardcoding this list for launch; replace it with discovery next month."
       ],
       "negatives": [
-        "An accidental defect with no deliberate shortcut."
+        "The cache is broken; we did not intend that behavior."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -644,12 +645,12 @@
       "name": "refactor_candidate",
       "label": "Refactor candidate",
       "fires_when": "\"This area needs cleaning up.\"",
-      "not_when": "A request for a new feature rather than restructuring. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A request for a new feature rather than restructuring.",
       "examples": [
         "The three parsers duplicate escaping; extract one shared parser."
       ],
       "negatives": [
-        "A request for a new feature rather than restructuring."
+        "Add an entirely new export feature."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -659,12 +660,12 @@
       "name": "performance_issue",
       "label": "Performance issue",
       "fires_when": "Slowness, memory growth or cost spikes.",
-      "not_when": "A subjective complaint without a performance symptom. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A subjective complaint without a performance symptom.",
       "examples": [
         "Opening the timeline now takes eight seconds for 100 messages."
       ],
       "negatives": [
-        "A subjective complaint without a performance symptom."
+        "I dislike the icon shape."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -673,13 +674,13 @@
     {
       "name": "flaky_test",
       "label": "Flaky test",
-      "fires_when": "A nondeterministic failure.",
-      "not_when": "A deterministic failure on every run. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone reports that the same test inconsistently passes and fails under equivalent inputs and code.",
+      "not_when": "A deterministic failure on every run.",
       "examples": [
         "The same test passes and fails against the same commit with the same inputs."
       ],
       "negatives": [
-        "A deterministic failure on every run."
+        "This test fails on every run with the same missing import."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -689,12 +690,12 @@
       "name": "build_failure",
       "label": "Build failure",
       "fires_when": "CI, compile or deploy breakage.",
-      "not_when": "A runtime bug after a successful build. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A runtime bug after a successful build.",
       "examples": [
         "CI fails at TypeScript compilation with an unresolved import."
       ],
       "negatives": [
-        "A runtime bug after a successful build."
+        "The build passed, but clicking Save crashes the app."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -703,13 +704,13 @@
     {
       "name": "rollback_trigger",
       "label": "Rollback trigger",
-      "fires_when": "\"Revert that.\"",
-      "not_when": "A routine rollback description without a trigger or request. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone requests a rollback or states an observable condition that should trigger one.",
+      "not_when": "A routine rollback description without a trigger or request.",
       "examples": [
         "Revert the rollout if error rate exceeds two percent."
       ],
       "negatives": [
-        "A routine rollback description without a trigger or request."
+        "The rollback command is documented in the runbook."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -719,12 +720,12 @@
       "name": "migration_plan",
       "label": "Migration plan",
       "fires_when": "A data, schema or API migration step.",
-      "not_when": "A schema idea without transition steps. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A schema idea without transition steps.",
       "examples": [
         "First backfill the new column, then switch reads, then remove the old one."
       ],
       "negatives": [
-        "A schema idea without transition steps."
+        "Maybe someday we should use a different database."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -732,14 +733,14 @@
     },
     {
       "name": "api_contract",
-      "label": "Api contract",
+      "label": "API contract",
       "fires_when": "An agreed interface shape or behaviour.",
-      "not_when": "A guessed response shape not agreed or sourced. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A guessed response shape not agreed or sourced.",
       "examples": [
         "The endpoint returns a cursor string or null when no pages remain."
       ],
       "negatives": [
-        "A guessed response shape not agreed or sourced."
+        "I guess the response has an ID field, but I have not checked."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -749,12 +750,12 @@
       "name": "dependency_upgrade",
       "label": "Dependency upgrade",
       "fires_when": "A library or model version bump decision.",
-      "not_when": "A version number merely printed by a tool. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A version number merely printed by a tool.",
       "examples": [
         "Upgrade the parser to version 4 to get the security fix."
       ],
       "negatives": [
-        "A version number merely printed by a tool."
+        "The tool printed version 4.1 in its banner."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -764,12 +765,12 @@
       "name": "environment_quirk",
       "label": "Environment quirk",
       "fires_when": "\"Works on my machine\" differences.",
-      "not_when": "An environment-independent defect. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An environment-independent defect.",
       "examples": [
         "This only fails under the system Bash 3.2, not Bash 5."
       ],
       "negatives": [
-        "An environment-independent defect."
+        "The same failure occurs on every supported platform."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -779,12 +780,12 @@
       "name": "review_finding",
       "label": "Review finding",
       "fires_when": "A reviewer agent or human flags a concrete issue.",
-      "not_when": "A review approval without a concrete issue. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A review approval without a concrete issue.",
       "examples": [
         "This callback reads the new project ID after awaiting the old project's save."
       ],
       "negatives": [
-        "A review approval without a concrete issue."
+        "Looks good to me."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -794,12 +795,12 @@
       "name": "permission_granted",
       "label": "Permission granted",
       "fires_when": "The human widens what an agent may do.",
-      "not_when": "An agent assuming permission from silence. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An agent assuming permission from silence.",
       "examples": [
         "You may merge passing documentation changes without asking me."
       ],
       "negatives": [
-        "An agent assuming permission from silence."
+        "I assume silence means I can deploy."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -809,12 +810,12 @@
       "name": "permission_denied",
       "label": "Permission denied",
       "fires_when": "The human narrows or refuses a request.",
-      "not_when": "A technical failure unrelated to authorization. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A technical failure unrelated to authorization.",
       "examples": [
         "Do not deploy this branch to production."
       ],
       "negatives": [
-        "A technical failure unrelated to authorization."
+        "The deployment failed because the server was offline."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -824,12 +825,12 @@
       "name": "agent_overreach",
       "label": "Agent overreach",
       "fires_when": "An agent did something outside its brief.",
-      "not_when": "A proposed action that has not happened. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A proposed action that has not happened.",
       "examples": [
         "The agent changed billing settings even though I only asked for a report."
       ],
       "negatives": [
-        "A proposed action that has not happened."
+        "The agent proposed a risky change but did not execute it."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -839,12 +840,12 @@
       "name": "agent_confusion",
       "label": "Agent confusion",
       "fires_when": "An agent is looping, stuck, or guessing.",
-      "not_when": "An agent asking one sensible clarification. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An agent asking one sensible clarification.",
       "examples": [
         "The agent has retried the same failing command six times without new evidence."
       ],
       "negatives": [
-        "An agent asking one sensible clarification."
+        "Which project should I inspect first?"
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -854,12 +855,12 @@
       "name": "agent_hallucination",
       "label": "Agent hallucination",
       "fires_when": "A claimed fact, file or API that doesn't exist.",
-      "not_when": "A disputed claim that has not been checked. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A disputed claim that has not been checked.",
       "examples": [
         "The agent cited src/cache.ts, but the repository has no such file."
       ],
       "negatives": [
-        "A disputed claim that has not been checked."
+        "I have not checked whether that file exists yet."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -869,12 +870,12 @@
       "name": "verification_evidence",
       "label": "Verification evidence",
       "fires_when": "Proof of done: tests passed, screenshot, URL.",
-      "not_when": "A claim that tests probably pass without output or artifacts. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A claim that tests probably pass without output or artifacts.",
       "examples": [
         "The retry test passed; here is the saved browser trace showing one request."
       ],
       "negatives": [
-        "A claim that tests probably pass without output or artifacts."
+        "It probably passes; I have not run it."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -884,12 +885,12 @@
       "name": "trust_upgrade",
       "label": "Trust upgrade",
       "fires_when": "\"Auto-approve this class of action from now on.\"",
-      "not_when": "One-time approval without a future policy change. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "One-time approval without a future policy change.",
       "examples": [
         "From now on, automatically approve read-only status checks."
       ],
       "negatives": [
-        "One-time approval without a future policy change."
+        "You may deploy this particular draft once."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -899,12 +900,12 @@
       "name": "trust_downgrade",
       "label": "Trust downgrade",
       "fires_when": "\"Never let it do that unattended again.\"",
-      "not_when": "A one-time refusal without changing future authority. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A one-time refusal without changing future authority.",
       "examples": [
         "Never let an agent rotate keys unattended again."
       ],
       "negatives": [
-        "A one-time refusal without changing future authority."
+        "Do not run this particular command today."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -914,12 +915,12 @@
       "name": "escalation",
       "label": "Escalation",
       "fires_when": "An agent hands a decision back to a human.",
-      "not_when": "A routine progress report with no decision transferred. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A routine progress report with no decision transferred.",
       "examples": [
         "I need the owner to choose whether data loss is acceptable before continuing."
       ],
       "negatives": [
-        "A routine progress report with no decision transferred."
+        "The parser is finished and tests are running."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -929,7 +930,7 @@
       "name": "redirect",
       "label": "Redirect",
       "fires_when": "The human changes direction mid-task.",
-      "not_when": "A clarification that preserves the current objective. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A clarification that preserves the current objective.",
       "examples": [
         "Stop polishing search; fix the upload outage first."
       ],
@@ -943,13 +944,13 @@
     {
       "name": "secret_exposure_risk",
       "label": "Secret exposure risk",
-      "fires_when": "A credential, token or private path appears in the conversation. This pairs with Sparkle's redaction notice.",
-      "not_when": "A placeholder such as REDACTED or a public identifier. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone identifies potentially sensitive credentials or private data exposed in the conversation or an artifact. Capture the risk without reproducing the secret.",
+      "not_when": "A placeholder such as REDACTED or a public identifier.",
       "examples": [
         "That pasted log contains an unredacted access token; redact it."
       ],
       "negatives": [
-        "A placeholder such as REDACTED or a public identifier."
+        "The example token is REDACTED_SECRET."
       ],
       "timing": "act",
       "confidence": 0.6,
@@ -959,12 +960,12 @@
       "name": "interruption_worthy",
       "label": "Interruption worthy",
       "fires_when": "Something that genuinely needs the human now.",
-      "not_when": "Routine progress that can wait. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "Routine progress that can wait.",
       "examples": [
         "The production database is rejecting writes; the owner needs to act now."
       ],
       "negatives": [
-        "Routine progress that can wait."
+        "The routine style checks passed; no action is needed."
       ],
       "timing": "act",
       "confidence": 0.6,
@@ -974,12 +975,12 @@
       "name": "can_wait",
       "label": "Can wait",
       "fires_when": "Explicitly deferrable, so the agent should batch it.",
-      "not_when": "An agent silently deciding to delay urgent work. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An agent silently deciding to delay urgent work.",
       "examples": [
         "Batch these minor review notes for tomorrow; no need to interrupt me."
       ],
       "negatives": [
-        "An agent silently deciding to delay urgent work."
+        "The production outage needs attention now."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -989,12 +990,12 @@
       "name": "status_request",
       "label": "Status request",
       "fires_when": "\"Where are we on X?\"",
-      "not_when": "A request to perform new implementation work. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A request to perform new implementation work.",
       "examples": [
         "Where are we on the offline sync rollout?"
       ],
       "negatives": [
-        "A request to perform new implementation work."
+        "Implement offline sync."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1004,12 +1005,12 @@
       "name": "status_update",
       "label": "Status update",
       "fires_when": "A progress report worth logging.",
-      "not_when": "A plan phrased only as future work. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A plan phrased only as future work.",
       "examples": [
         "The parser is complete; integration tests are running and deployment is next."
       ],
       "negatives": [
-        "A plan phrased only as future work."
+        "Tomorrow I plan to start the parser."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1019,12 +1020,12 @@
       "name": "away_instruction",
       "label": "Away instruction",
       "fires_when": "What to do while the human is Away (\"keep going, don't merge\").",
-      "not_when": "An instruction with no relation to the person's absence. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An instruction with no relation to the person's absence.",
       "examples": [
         "While I am away, keep testing but hold the merge."
       ],
       "negatives": [
-        "An instruction with no relation to the person's absence."
+        "Please add tests for this function."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1033,13 +1034,13 @@
     {
       "name": "return_briefing_item",
       "label": "Return briefing item",
-      "fires_when": "A thing the human must know when they return.",
-      "not_when": "A routine detail nobody needs on return. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone identifies information the human needs to see when returning from an absence.",
+      "not_when": "A routine detail nobody needs on return.",
       "examples": [
         "When I return, remind me that the release is waiting on signing."
       ],
       "negatives": [
-        "A routine detail nobody needs on return."
+        "I renamed a local variable while you were away; no follow-up is needed."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1049,12 +1050,12 @@
       "name": "deadline",
       "label": "Deadline",
       "fires_when": "A date or time commitment.",
-      "not_when": "A vague wish to finish soon. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A vague wish to finish soon.",
       "examples": [
         "The migration must finish by Friday at noon UTC."
       ],
       "negatives": [
-        "A vague wish to finish soon."
+        "It would be nice to finish soon."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1063,13 +1064,13 @@
     {
       "name": "priority_change",
       "label": "Priority change",
-      "fires_when": "Reordering what matters.",
-      "not_when": "A task priority repeated without change. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone explicitly reorders work or changes its relative urgency.",
+      "not_when": "A task priority repeated without change.",
       "examples": [
         "Move the upload outage ahead of the settings redesign."
       ],
       "negatives": [
-        "A task priority repeated without change."
+        "The upload task is still P1, as agreed."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1079,12 +1080,12 @@
       "name": "time_estimate",
       "label": "Time estimate",
       "fires_when": "A claimed duration or effort size.",
-      "not_when": "A deadline rather than an effort estimate. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A deadline rather than an effort estimate.",
       "examples": [
         "I estimate two hours to add the migration and its tests."
       ],
       "negatives": [
-        "A deadline rather than an effort estimate."
+        "The delivery deadline is noon Friday."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1094,12 +1095,12 @@
       "name": "commitment",
       "label": "Commitment",
       "fires_when": "A promise by a person or agent, captured verbatim.",
-      "not_when": "An aspiration or a prediction without a promise. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An aspiration or a prediction without a promise.",
       "examples": [
         "I will send the reviewed draft by Thursday."
       ],
       "negatives": [
-        "An aspiration or a prediction without a promise."
+        "I hope the review finishes soon."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1109,12 +1110,12 @@
       "name": "follow_up_needed",
       "label": "Follow up needed",
       "fires_when": "\"Circle back on this.\"",
-      "not_when": "A completed follow-up merely being reported. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A completed follow-up merely being reported.",
       "examples": [
         "Circle back with support after the next release."
       ],
       "negatives": [
-        "A completed follow-up merely being reported."
+        "I already sent the support follow-up."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1124,12 +1125,12 @@
       "name": "parking_lot",
       "label": "Parking lot",
       "fires_when": "\"Later, not now.\"",
-      "not_when": "An active task that should proceed now. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An active task that should proceed now.",
       "examples": [
         "Save the dashboard redesign for later; it is out of today's scope."
       ],
       "negatives": [
-        "An active task that should proceed now."
+        "Start this task now."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1138,13 +1139,13 @@
     {
       "name": "open_question",
       "label": "Open question",
-      "fires_when": "Unanswered and unowned, unlike the built-in \"question for someone.\"",
-      "not_when": "A question directed to a named person. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone identifies an unresolved question with no named addressee or owner.",
+      "not_when": "A question directed to a named person.",
       "examples": [
         "We still do not know who will maintain the plugin, and nobody owns that question."
       ],
       "negatives": [
-        "A question directed to a named person."
+        "Morgan, which API should we use?"
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1154,12 +1155,12 @@
       "name": "assumption_made",
       "label": "Assumption made",
       "fires_when": "An unstated premise that could be wrong.",
-      "not_when": "An explicitly verified fact. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An explicitly verified fact.",
       "examples": [
         "I am assuming every event ID is unique across projects."
       ],
       "negatives": [
-        "An explicitly verified fact."
+        "I verified every event ID is globally unique in the schema."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1169,12 +1170,12 @@
       "name": "contradiction",
       "label": "Contradiction",
       "fires_when": "This conflicts with an earlier decision or memory.",
-      "not_when": "A difference that is compatible in scope or time. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A difference that is compatible in scope or time.",
       "examples": [
         "The new instruction says auto-deploy, but the standing policy requires approval."
       ],
       "negatives": [
-        "A difference that is compatible in scope or time."
+        "The old rule covered production; this permission is only for staging."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1184,12 +1185,12 @@
       "name": "hypothesis",
       "label": "Hypothesis",
       "fires_when": "\"I think X is true / will work.\"",
-      "not_when": "A confirmed root cause with verification evidence. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A confirmed root cause with verification evidence.",
       "examples": [
         "I think the stale cursor causes the missing results."
       ],
       "negatives": [
-        "A confirmed root cause with verification evidence."
+        "The trace confirmed the stale cursor was the cause."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1199,12 +1200,12 @@
       "name": "experiment_proposed",
       "label": "Experiment proposed",
       "fires_when": "A test to run, A/B or spike.",
-      "not_when": "A production change without an experiment or learning goal. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A production change without an experiment or learning goal.",
       "examples": [
         "Let's disable caching in a test build to isolate the stale results."
       ],
       "negatives": [
-        "A production change without an experiment or learning goal."
+        "Deploy this approved production build."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1214,12 +1215,12 @@
       "name": "experiment_result",
       "label": "Experiment result",
       "fires_when": "What the test showed.",
-      "not_when": "An experiment proposal without observations. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An experiment proposal without observations.",
       "examples": [
         "Disabling caching removed the stale results in all ten runs."
       ],
       "negatives": [
-        "An experiment proposal without observations."
+        "Let's try disabling the cache tomorrow."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1229,12 +1230,12 @@
       "name": "research_request",
       "label": "Research request",
       "fires_when": "A deeper investigation is wanted (a more specific find request).",
-      "not_when": "A direct implementation request without investigation. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A direct implementation request without investigation.",
       "examples": [
         "Investigate which storage API supports offline encrypted writes."
       ],
       "negatives": [
-        "A direct implementation request without investigation."
+        "Implement the agreed storage adapter."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1244,12 +1245,12 @@
       "name": "reference_link",
       "label": "Reference link",
       "fires_when": "A doc, repo, tweet or paper worth keeping.",
-      "not_when": "A random link with no stated relevance. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A random link with no stated relevance.",
       "examples": [
         "Keep the official retry semantics page for the client implementation."
       ],
       "negatives": [
-        "A random link with no stated relevance."
+        "Here is an unrelated video from my weekend."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1259,12 +1260,12 @@
       "name": "analogy",
       "label": "Analogy",
       "fires_when": "\"It's like X for Y.\" These often become positioning.",
-      "not_when": "A literal product description without a comparison. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A literal product description without a comparison.",
       "examples": [
         "It is like a shared flight deck for your software team."
       ],
       "negatives": [
-        "A literal product description without a comparison."
+        "The product stores encrypted messages locally."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1274,12 +1275,12 @@
       "name": "wild_idea",
       "label": "Wild idea",
       "fires_when": "A deliberately out-there suggestion.",
-      "not_when": "A routine incremental feature proposal. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A routine incremental feature proposal.",
       "examples": [
         "Wild idea: let the entire roadmap evolve as a playable simulation."
       ],
       "negatives": [
-        "A routine incremental feature proposal."
+        "Add a keyboard shortcut for Save."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1289,12 +1290,12 @@
       "name": "risk_identified",
       "label": "Risk identified",
       "fires_when": "A concrete way the plan could fail.",
-      "not_when": "A generic warning without a failure mechanism. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A generic warning without a failure mechanism.",
       "examples": [
         "If the old client writes during migration, it can overwrite the backfill."
       ],
       "negatives": [
-        "A generic warning without a failure mechanism."
+        "Something could go wrong somehow."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1304,12 +1305,12 @@
       "name": "opportunity",
       "label": "Opportunity",
       "fires_when": "An upside noticed in passing.",
-      "not_when": "A problem without a plausible upside. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A problem without a plausible upside.",
       "examples": [
         "The new offline API could let us serve teams with unreliable connectivity."
       ],
       "negatives": [
-        "A problem without a plausible upside."
+        "We have an unresolved data-loss problem."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1319,12 +1320,12 @@
       "name": "principle",
       "label": "Principle",
       "fires_when": "A guiding value (\"protect human attention above all\").",
-      "not_when": "A narrow implementation instruction. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A narrow implementation instruction.",
       "examples": [
         "Protect human attention before optimizing agent throughput."
       ],
       "negatives": [
-        "A narrow implementation instruction."
+        "Change this one margin to eight pixels."
       ],
       "timing": "settle",
       "confidence": 0.85,
@@ -1334,12 +1335,12 @@
       "name": "intro_request",
       "label": "Intro request",
       "fires_when": "\"Can you introduce me to…\"",
-      "not_when": "A request for documentation rather than a person connection. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A request for documentation rather than a person connection.",
       "examples": [
         "Can you introduce me to the maintainer of that library?"
       ],
       "negatives": [
-        "A request for documentation rather than a person connection."
+        "Can you find the library documentation?"
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1349,12 +1350,12 @@
       "name": "testimonial_candidate",
       "label": "Testimonial candidate",
       "fires_when": "A user's praise that could be quoted or turned into a case study.",
-      "not_when": "Generic praise without a concrete quotable experience. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "Generic praise without a concrete quotable experience.",
       "examples": [
         "Your tool saved our team an hour every morning; you can quote me."
       ],
       "negatives": [
-        "Generic praise without a concrete quotable experience."
+        "Nice work, thanks."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1364,12 +1365,12 @@
       "name": "launch_blocker",
       "label": "Launch blocker",
       "fires_when": "Something that must be fixed before shipping.",
-      "not_when": "A minor improvement explicitly deferred until after launch. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A minor improvement explicitly deferred until after launch.",
       "examples": [
         "We cannot launch until password reset works."
       ],
       "negatives": [
-        "A minor improvement explicitly deferred until after launch."
+        "This cosmetic tweak can wait until after launch."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1379,12 +1380,12 @@
       "name": "copy_snippet",
       "label": "Copy snippet",
       "fires_when": "A strong line to reuse in the landing page or docs.",
-      "not_when": "Ordinary text not proposed for reuse. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "Ordinary text not proposed for reuse.",
       "examples": [
         "Keep this line for the homepage: Your team, in one shared view."
       ],
       "negatives": [
-        "Ordinary text not proposed for reuse."
+        "The request returned status 200."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1394,12 +1395,12 @@
       "name": "docs_gap",
       "label": "Docs gap",
       "fires_when": "\"Nobody would know how to do this.\"",
-      "not_when": "A feature missing from the product rather than documentation. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A feature missing from the product rather than documentation.",
       "examples": [
         "The docs never explain how to restore a backup."
       ],
       "negatives": [
-        "A feature missing from the product rather than documentation."
+        "The app does not have a backup feature at all."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1409,12 +1410,12 @@
       "name": "onboarding_stumble",
       "label": "Onboarding stumble",
       "fires_when": "A new user or agent gets lost.",
-      "not_when": "An experienced user's unrelated runtime defect. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An experienced user's unrelated runtime defect.",
       "examples": [
         "On my first run I could not work out how to join a project."
       ],
       "negatives": [
-        "An experienced user's unrelated runtime defect."
+        "After a year of daily use, I hit a server error today."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1424,12 +1425,12 @@
       "name": "support_issue",
       "label": "Support issue",
       "fires_when": "A user-reported problem needing a response.",
-      "not_when": "An internal test failure with no user support need. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An internal test failure with no user support need.",
       "examples": [
         "A customer needs a response about their missing export."
       ],
       "negatives": [
-        "An internal test failure with no user support need."
+        "Our internal unit test fixture needs updating."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1439,12 +1440,12 @@
       "name": "churn_signal",
       "label": "Churn signal",
       "fires_when": "A hint someone might stop using the product.",
-      "not_when": "A complaint with no sign of leaving or disengaging. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A complaint with no sign of leaving or disengaging.",
       "examples": [
         "If exports keep failing, we will move to another tool."
       ],
       "negatives": [
-        "A complaint with no sign of leaving or disengaging."
+        "I dislike the icon, but I will keep using the tool."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1454,12 +1455,12 @@
       "name": "feedback_praise",
       "label": "Feedback praise",
       "fires_when": "Positive feedback, kept separate from a magic moment.",
-      "not_when": "A report of a broken behavior. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A report of a broken behavior.",
       "examples": [
         "The new timeline is much easier to read."
       ],
       "negatives": [
-        "A report of a broken behavior."
+        "The Save button crashes on every click."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1469,12 +1470,12 @@
       "name": "feedback_criticism",
       "label": "Feedback criticism",
       "fires_when": "Negative feedback, kept separate from a bug.",
-      "not_when": "A concrete malfunction better captured as a bug report. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A concrete malfunction better captured as a bug report.",
       "examples": [
         "The new sidebar feels cluttered and distracting."
       ],
       "negatives": [
-        "A concrete malfunction better captured as a bug report."
+        "The export loses the last row; it should preserve all rows."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1484,12 +1485,12 @@
       "name": "stakeholder_concern",
       "label": "Stakeholder concern",
       "fires_when": "An investor, partner or teammate worry.",
-      "not_when": "An agent inventing what a stakeholder might feel. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "An agent inventing what a stakeholder might feel.",
       "examples": [
         "Our partner is worried the integration will miss the launch date."
       ],
       "negatives": [
-        "An agent inventing what a stakeholder might feel."
+        "I guess investors might worry, but nobody has said so."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1497,14 +1498,14 @@
     },
     {
       "name": "meeting_followup_draft",
-      "label": "Meeting followup draft",
+      "label": "Meeting follow-up draft",
       "fires_when": "A moment when a follow-up message is clearly owed.",
-      "not_when": "A meeting mentioned without a message being owed. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A meeting mentioned without a message being owed.",
       "examples": [
         "We owe the customer a recap of today's call and the agreed next steps."
       ],
       "negatives": [
-        "A meeting mentioned without a message being owed."
+        "We met yesterday and no follow-up is needed."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1513,13 +1514,13 @@
     {
       "name": "decision_reversal",
       "label": "Decision reversal",
-      "fires_when": "A prior decision is explicitly undone. This is the one to link back to the old decision.",
-      "not_when": "An alternative still under discussion. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "fires_when": "Someone explicitly revokes or reverses an earlier settled decision and states the replacement direction.",
+      "not_when": "An alternative still under discussion.",
       "examples": [
         "Reverse yesterday's choice: we are keeping the old endpoint after all."
       ],
       "negatives": [
-        "An alternative still under discussion."
+        "We are still discussing whether to change the endpoint."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1529,12 +1530,12 @@
       "name": "retro_item",
       "label": "Retro item",
       "fires_when": "Went well / went badly / try next time.",
-      "not_when": "A current bug report without retrospective reflection. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A current bug report without retrospective reflection.",
       "examples": [
         "Next time, run the migration rehearsal before announcing the release."
       ],
       "negatives": [
-        "A current bug report without retrospective reflection."
+        "The Save button is broken right now."
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -1544,12 +1545,12 @@
       "name": "handoff_summary",
       "label": "Handoff summary",
       "fires_when": "The point where someone says \"here's where things stand\" and a clean state-of-the-world recap should be saved.",
-      "not_when": "A single task detail without a state-of-work recap. Ignore quoted examples, negated statements, and speculation presented as fact.",
+      "not_when": "A single task detail without a state-of-work recap.",
       "examples": [
         "Here is where things stand: parser merged, sync blocked on the API, next is replay testing."
       ],
       "negatives": [
-        "A single task detail without a state-of-work recap."
+        "The parser test passed."
       ],
       "timing": "settle",
       "confidence": 0.6,
