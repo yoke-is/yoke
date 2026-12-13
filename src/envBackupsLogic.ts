@@ -20,7 +20,7 @@ export interface EnvList {
 export type Outcome =
   | { kind: "created"; item: string; version: number }
   | { kind: "updated" }
-  | { kind: "unfinished"; new_item: boolean }
+  | { kind: "unfinished"; new_item: boolean; item: string | null }
   | { kind: "failed"; message: string };
 
 export interface BackedUp {

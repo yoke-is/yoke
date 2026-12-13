@@ -21,8 +21,8 @@ describe("a project's .env rows", () => {
   it("say what a backup did, and never call an unfinished one done", () => {
     expect(outcomeText({ path: ".env", outcome: { kind: "created", item: "I", version: 2 } })).toBe("Backed up .env.");
     expect(outcomeText({ path: ".env", outcome: { kind: "updated" } })).toContain("1Password keeps the earlier version");
-    expect(outcomeText({ path: ".env", outcome: { kind: "unfinished", new_item: true } })).toContain("remove it in 1Password if you don't want it");
-    expect(outcomeText({ path: ".env", outcome: { kind: "unfinished", new_item: false } })).toContain("shows as changed");
+    expect(outcomeText({ path: ".env", outcome: { kind: "unfinished", new_item: true, item: "I" } })).toContain("remove it in 1Password if you don't want it");
+    expect(outcomeText({ path: ".env", outcome: { kind: "unfinished", new_item: false, item: null } })).toContain("shows as changed");
     expect(outcomeText({ path: ".env", outcome: { kind: "failed", message: "git tracks it, so it isn't backed up" } })).toBe(".env wasn't backed up: git tracks it, so it isn't backed up");
   });
 });

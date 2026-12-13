@@ -1060,13 +1060,19 @@ async fn env_backup(b: State<'_, Bridge>, id: String, paths: Vec<String>) -> R<V
             name: &p.name,
             vault: &choice.vault.id,
         };
+        let mut seen = std::collections::BTreeSet::new();
         Ok(paths
             .into_iter()
+            // The same path twice would create two items, and two backups block both.
+            .filter(|p| seen.insert(p.clone()))
             .map(|path| {
                 let outcome = envbackup::back_up(&run, &t, &found, &saved, &path);
                 let what = match &outcome {
                     envbackup::Outcome::Created { .. } => "backed up (new item)".to_string(),
                     envbackup::Outcome::Updated => "backed up".to_string(),
+                    envbackup::Outcome::Unfinished { item: Some(id), .. } => {
+                        format!("sent as new item {id}, hash not recorded")
+                    }
                     envbackup::Outcome::Unfinished { .. } => "sent, hash not recorded".to_string(),
                     envbackup::Outcome::Failed { message } => format!("not backed up: {message}"),
                 };

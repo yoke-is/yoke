@@ -96,7 +96,7 @@ pub fn scan(root: &Path, git: Option<&str>) -> io::Result<(GitState, Vec<Found>)
     let Some(git) = git else {
         return Ok((GitState::Missing, untracked(paths)));
     };
-    if !is_repo(root, git) {
+    if !is_repo(root, git)? {
         return Ok((GitState::NotRepo, untracked(paths)));
     }
     let tracked = git_set(root, git, &["ls-files", "-z", "--"], &paths, false)?;
@@ -165,9 +165,21 @@ fn git_run(
     .map_err(|e| io::Error::other(format!("git: {e}")))
 }
 
-fn is_repo(root: &Path, git: &str) -> bool {
+/// Whether `root` is in a git work tree. Only git's own "not a git repository" answer means
+/// no: any other failure (a timeout, a folder git won't trust) is an error, because reading it
+/// as "not a repository" would let a tracked file through as if nothing tracked it.
+fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
     let args = ["rev-parse", "--is-inside-work-tree"].map(String::from);
-    git_run(root, git, &args, None).is_ok_and(|o| o.code == Some(0) && o.stdout.trim() == "true")
+    let out = git_run(root, git, &args, None)?;
+    if out.code == Some(0) && out.stdout.trim() == "true" {
+        return Ok(true);
+    }
+    if out.stderr.contains("not a git repository") {
+        return Ok(false);
+    }
+    Err(io::Error::other(
+        "git couldn't tell whether this is a repository",
+    ))
 }
 
 /// Which of `paths` a git command names back. `on_stdin` sends them NUL-separated on stdin;
@@ -374,6 +386,24 @@ mod tests {
         assert_eq!(found.len(), 1);
         let (state, _) = scan(d.path(), None).unwrap();
         assert_eq!(state, GitState::Missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_fails_in_a_repository_is_an_error_not_no_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repo();
+        write(d.path(), ".env", "A=1\n");
+        git(d.path(), &["add", ".env"]);
+        let bin = tempfile::tempdir().unwrap();
+        let broken = bin.path().join("git");
+        fs::write(
+            &broken,
+            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        )
+        .unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(scan(d.path(), Some(broken.to_str().unwrap())).is_err());
     }
 
     #[cfg(unix)]

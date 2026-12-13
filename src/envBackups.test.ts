@@ -25,12 +25,14 @@ const call = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<
       rows: [
         { path: ".env", state: backedUp ? "backed_up" : "never_backed_up", ignored: true, updated_at: null },
         { path: "web/.env", state: "tracked_by_git", ignored: false, updated_at: null },
+        { path: "api/.env", state: "changed", ignored: true, updated_at: null },
       ],
     };
   }
   if (cmd === "env_backup") {
-    backedUp = true;
-    return [{ path: ".env", outcome: { kind: "created", item: "NEW1", version: 2 } }];
+    const path = (args!.paths as string[])[0];
+    if (path === ".env") backedUp = true;
+    return [{ path, outcome: { kind: "created", item: path === ".env" ? "NEW1" : "NEW2", version: 2 } }];
   }
   if (cmd === "env_undo_backup") {
     backedUp = false;
@@ -60,7 +62,7 @@ describe("Settings > 1Password > projects' .env files", () => {
     await flush();
     expect(calls).toEqual([["env_list", { id: "P1" }]]);
     const rows = [...el.querySelectorAll("li")].map((li) => li.textContent);
-    expect(rows).toEqual([".env Never backed up. Back up", "web/.env Tracked by git: not backed up."]);
+    expect(rows).toEqual([".env Never backed up. Back up", "web/.env Tracked by git: not backed up.", "api/.env Changed since the last backup. Back up"]);
     expect(button(el, "Back up web/.env")).toBeUndefined();
 
     button(el, "Back up .env")!.click();
@@ -88,6 +90,23 @@ describe("Settings > 1Password > projects' .env files", () => {
     expect(calls).toContainEqual(["env_undo_backup", { id: "P1", path: ".env", item: "NEW1", version: 2 }]);
     expect(el.textContent).toContain("Archived the backup of .env in 1Password.");
     expect(el.querySelector('li[data-path=".env"]')!.textContent).toContain("Never backed up");
+  });
+
+  it("keeps an earlier backup's Undo after another backup, and spends an Undo once tried", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    button(el, "Back up .env")!.click();
+    await flush();
+    button(el, "Back up api/.env")!.click();
+    await flush();
+    expect(button(el, "Undo the backup of .env")).toBeDefined();
+    expect(button(el, "Undo the backup of api/.env")).toBeDefined();
+    button(el, "Undo the backup of .env")!.click();
+    button(el, "Archive the backup of .env")!.click();
+    await flush();
+    expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    expect(button(el, "Undo the backup of api/.env")).toBeDefined();
   });
 
   it("says why a check failed and keeps Check offered", async () => {

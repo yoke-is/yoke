@@ -32,6 +32,7 @@ interface ProjectState {
   list: EnvList | null;
   error: string;
   busy: string;
+  /** Newest first, kept for the session so an earlier backup's Undo isn't lost. */
   notes: { text: string; undo: Undoable | null }[];
   asking: Undoable | null;
 }
@@ -70,7 +71,8 @@ export function envBackupsSection(call: Call): HTMLElement {
       const s = of(p.id);
       try {
         const done = await call<BackedUp[]>("env_backup", { id: p.id, paths: [path] });
-        s.notes = done.map((b) => ({ text: outcomeText(b), undo: b.outcome.kind === "created" ? { path: b.path, item: b.outcome.item, version: b.outcome.version } : null }));
+        const added = done.map((b) => ({ text: outcomeText(b), undo: b.outcome.kind === "created" ? { path: b.path, item: b.outcome.item, version: b.outcome.version } : null }));
+        s.notes = [...added, ...s.notes];
       } finally {
         s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
       }
@@ -80,12 +82,15 @@ export function envBackupsSection(call: Call): HTMLElement {
     work(p, `Removing the backup of ${u.path}…`, async () => {
       const s = of(p.id);
       s.asking = null;
+      let text: string;
       try {
         await call("env_undo_backup", { id: p.id, path: u.path, item: u.item, version: u.version });
-        s.notes = [{ text: `Archived the backup of ${u.path} in 1Password.`, undo: null }];
+        text = `Archived the backup of ${u.path} in 1Password.`;
       } catch (e) {
-        s.notes = [{ text: `Kept the backup of ${u.path}: ${msg(e)}`, undo: null }];
+        text = `Kept the backup of ${u.path}: ${msg(e)}`;
       }
+      // Tried once: whatever came of it, that Undo is spent.
+      s.notes = [{ text, undo: null }, ...s.notes.map((n) => (n.undo === u ? { ...n, undo: null } : n))];
       s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
     });
 
