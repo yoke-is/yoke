@@ -11,6 +11,7 @@ import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
+  beadLabel,
   COLUMNS,
   PRIORITIES,
   DROP_STATUS,
@@ -217,6 +218,7 @@ class Board {
       // An agent moving between cards redraws them too, not only a change in bd.
       const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey;
       this.beads = beads;
+      for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       this.land(beads);
@@ -294,27 +296,28 @@ class Board {
   async move(b: Bead, to: Column, reason = "") {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
-    if (from === to) return;
+    if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
     if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
-      return;
+      return false;
     }
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
-    if (actor === null) return;
+    if (actor === null) return false;
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
     this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
-    this.reread();
+    await this.reread();
+    return true;
   }
 
   /** Poll now, dropping a poll that started before the write. */
   private reread() {
     this.generation += 1;
     this.inflight = null;
-    void this.refresh();
+    return this.refresh();
   }
 
   private toast(text: string, undo?: () => void) {
@@ -988,7 +991,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, b.id),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
         this.pill(b),
         ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
@@ -1095,6 +1098,29 @@ class Board {
     this.reread();
   }
 
+  private readonly starting = new Set<string>();
+
+  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  private assigneeRow(b: Bead): Node | string {
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
+    const waiting = b.status === "in_progress";
+    const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
+    if (waiting && !this.room) return h("span", { class: "muted" }, why);
+    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
+    start.disabled = !!why || this.starting.has(b.id);
+    start.addEventListener("click", async () => {
+      if (this.starting.has(b.id)) return;
+      this.starting.add(b.id);
+      start.disabled = true;
+      try {
+        if (!(await this.move(b, "in_progress"))) this.starting.delete(b.id);
+      } finally {
+        this.render();
+      }
+    });
+    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+  }
+
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
@@ -1121,9 +1147,9 @@ class Board {
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
-          size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
+          size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, b.assignee || "nobody yet"),
+          h("dd", {}, this.assigneeRow({ ...known, assignee: b.assignee || known.assignee })),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
@@ -1164,12 +1190,12 @@ class Board {
 
   /** The card's id with the same status dot as its card on the board. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, id);
+    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const known = byId.get(data.bead.id) ?? data.bead;
     const column = columnOf(known, byId);
     const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, id);
+    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description. */
@@ -1275,7 +1301,7 @@ class Board {
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
             const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), r.text);
+            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
           });
         case "code":
           return [h("code", {}, x.text)];
