@@ -9,7 +9,7 @@
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
-use crate::seal::{valid_id, RoomKey};
+use crate::seal::{valid_id, RoomKey, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -404,10 +404,13 @@ impl Control {
         Wire {
             v: 1,
             kind: kind.into(),
-            body: Some(
-                self.key
-                    .seal(kind, &self.rec.room, id, plain.to_string().as_bytes()),
-            ),
+            body: Some(self.key.seal(
+                Sender::Host,
+                kind,
+                &self.rec.room,
+                id,
+                plain.to_string().as_bytes(),
+            )),
             ..Wire::default()
         }
     }
@@ -422,7 +425,12 @@ impl Control {
         }
         let (_, plain) = self
             .key
-            .open("presence", &self.rec.room, f.body.as_deref()?)
+            .open(
+                Sender::Remote,
+                "presence",
+                &self.rec.room,
+                f.body.as_deref()?,
+            )
             .ok()?;
         let asked: serde_json::Value = serde_json::from_slice(&plain).ok()?;
         // Sealed, so the relay can't change it: this Mac's own answer, relabelled as the
@@ -529,7 +537,10 @@ impl Control {
     /// Carry out one command; an answer to an ask no look has seen yet waits
     /// up to `wait` more looks.
     fn on_control(&mut self, seq: Option<u64>, body: &str, wait: u8, host: &dyn Host) -> Vec<Wire> {
-        let (id, plain) = match self.key.open("control", &self.rec.room, body) {
+        let (id, plain) = match self
+            .key
+            .open(Sender::Remote, "control", &self.rec.room, body)
+        {
             Ok(x) => x,
             Err(e) => {
                 eprintln!("yoke: a control frame didn't open: {e}");
@@ -1578,6 +1589,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reflected_host_ciphertext_cannot_become_a_phone_command() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, host) = (control(d.path()), Fake::new());
+        let mut reflected = c.out("control", "reflect", &serde_json::json!({"op": "stop"}));
+        reflected.seq = Some(1);
+        reflected.from = Some(OWNER.into());
+        reflected.device = Some("remote".into());
+        assert!(c.on_frame(reflected, &host).is_empty());
+        assert!(!c.rec.stop_pending);
+        assert!(c.rec.done.is_empty());
+    }
+
+    #[test]
     fn a_control_file_that_wont_parse_never_echoes_its_values() {
         let d = tempfile::tempdir().unwrap();
         let secret = "s3cr3t-room-key-AAAA";
@@ -1687,10 +1711,13 @@ mod tests {
             from: Some(from.into()),
             device: Some(device.into()),
             kind: "presence".into(),
-            body: Some(
-                c.key
-                    .seal("presence", &c.rec.room, "remote", plain.as_bytes()),
-            ),
+            body: Some(c.key.seal(
+                Sender::Remote,
+                "presence",
+                &c.rec.room,
+                "remote",
+                plain.as_bytes(),
+            )),
             ..Wire::default()
         }
     }
@@ -1710,13 +1737,17 @@ mod tests {
             .is_empty());
         assert!(c.on_frame(phone_beat(&c, OWNER, "host", 43), &h).is_empty());
         let mut bare = phone_beat(&c, OWNER, "remote", 0);
-        bare.body = Some(
-            c.key
-                .seal("presence", &c.rec.room, "remote", br#"{"remote":"online"}"#),
-        );
+        bare.body = Some(c.key.seal(
+            Sender::Remote,
+            "presence",
+            &c.rec.room,
+            "remote",
+            br#"{"remote":"online"}"#,
+        ));
         assert!(c.on_frame(bare, &h).is_empty(), "nothing to echo");
         let mut mine = phone_beat(&c, OWNER, "remote", 45);
         mine.body = Some(c.key.seal(
+            Sender::Host,
             "presence",
             &c.rec.room,
             "host",
@@ -1935,10 +1966,13 @@ mod tests {
             from: Some(OWNER.into()),
             device: Some("remote".into()),
             kind: "control".into(),
-            body: Some(
-                c.key
-                    .seal("control", &c.rec.room, id, op.to_string().as_bytes()),
-            ),
+            body: Some(c.key.seal(
+                Sender::Remote,
+                "control",
+                &c.rec.room,
+                id,
+                op.to_string().as_bytes(),
+            )),
             ..Wire::default()
         }
     }
@@ -1946,7 +1980,12 @@ mod tests {
     fn open(c: &Control, f: &Wire) -> serde_json::Value {
         let (_, plain) = c
             .key
-            .open(&f.kind, &c.rec.room, f.body.as_deref().unwrap())
+            .open(
+                Sender::Host,
+                &f.kind,
+                &c.rec.room,
+                f.body.as_deref().unwrap(),
+            )
             .unwrap();
         serde_json::from_slice(&plain).unwrap()
     }
