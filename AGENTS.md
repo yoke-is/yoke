@@ -64,7 +64,7 @@ For PR merges, the risk rule above determines when to ask. For reversible deploy
 - No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
 
 ## Hard boundaries
-- Agents coordinate through Yoke agent chat, never Plow/iMessage; Plow is for humans. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions. Replace `PROJECT_ID` with the sending project id from your preamble, `YOUR_ROSTER_NAME` with your roster name, and the JSON text with your request (keep valid JSON). Run:
+- Agents coordinate through Yoke agent chat, never over Plow or iMessage. Plow carries only the configured external agents the Concierge's preamble names, and only through Yoke's outbox. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions. Replace `PROJECT_ID` with the sending project id from your preamble, `YOUR_ROSTER_NAME` with your roster name, and the JSON text with your request (keep valid JSON). Run:
 ```sh
 (
   set -eu
