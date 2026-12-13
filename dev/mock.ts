@@ -862,6 +862,8 @@ mockIPC(async (cmd, args) => {
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
+      // ?memory=reading: lines were just sent and Sparkle is still reading them.
+      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), missing: [], reading: true };
       return { state: "ready", moments: hooliMoments(), missing: [] };
     }
     case "account_signin_start":

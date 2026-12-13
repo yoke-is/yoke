@@ -175,7 +175,7 @@ export function memoryView(p: Project): HTMLElement {
     h("section", { class: "mem-map", "aria-label": "Memory map", "aria-hidden": "true" }),
     h("div", { class: "mem-lists" }, savedList(p, got, saved), found.length ? timeline(found) : h("p", { class: "mem-note" }, emptyNote(m))),
   );
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is imported to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
@@ -190,8 +190,8 @@ function emptyNote(m: MemoryState | "loading"): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const missing = missingNote(m.missing);
-    return missing ? h("div", { class: "mem-notice" }, h("span", {}, missing)) : null;
+    const words = [missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
