@@ -125,14 +125,51 @@ describe("the board's layout", () => {
     const mark = card.querySelector<SVGElement>(".kind svg.epic-mark")!;
     expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
     expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
-    const groups = [...card.querySelectorAll(".strip .g")].map((g) => [g.className, g.querySelectorAll("i").length, g.querySelectorAll("i.empty").length]);
-    expect(groups).toEqual([
-      ["g g-backlog", 1, 1],
-      ["g g-blocked", 1, 1],
-      ["g g-in_progress", 1, 0],
-      ["g g-done", 2, 0],
+    // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
+    const cols = [...card.querySelectorAll(".epic-board .col")].map((g) => [g.className, g.querySelectorAll(".bar").length, g.querySelectorAll("i.empty").length]);
+    expect(cols).toEqual([
+      ["col col-backlog", 0, 1],
+      ["col col-blocked", 0, 1],
+      ["col col-in_progress", 1, 0],
+      ["col col-done", 2, 0],
     ]);
+    expect(card.querySelector<HTMLElement>(".col-done .bar")!.title).toBe("e-1.1: Make the button blue");
     expect(card.textContent).toContain("2 of 3 done");
+  });
+
+  it("opens a task from its bar on the epic's card, without filtering the board to the epic", async () => {
+    const show = vi.fn(async (cmd: string, args?: { bead?: string }) =>
+      cmd === "beads_list" ? [epic, ...kids] : cmd === "bead_show" ? { bead: [epic, ...kids].find((b) => b.id === args!.bead), comments: [] } : null,
+    );
+    const el = boardView({ ...room, folder: "/work" }, show as never, false);
+    await vi.waitFor(() => expect(el.querySelector(".epic .bar")).not.toBeNull());
+    el.querySelector<HTMLElement>('.epic .col-in_progress .bar')!.click();
+    await vi.waitFor(() => expect(el.querySelector(".drawer .chip")?.textContent).toBe("e-1.3"));
+    expect(el.querySelector(".epic.on")).toBeNull();
+  });
+
+  it("draws the epic's mini board in its panel between the details and the comments; a bar opens its task", async () => {
+    const all = [epic, ...kids];
+    const call = vi.fn(async (cmd: string, args?: { bead?: string }) =>
+      cmd === "beads_list" ? all : cmd === "bead_show" ? { bead: all.find((b) => b.id === args!.bead), comments: [] } : null,
+    );
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    el.querySelector<HTMLElement>(".epic")!.click();
+    const panel = () => el.querySelector<HTMLElement>(".drawer")!;
+    await vi.waitFor(() => expect(panel()?.querySelector(".epic-board")).not.toBeNull());
+    const board = panel().querySelector(".epic-board")!;
+    expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
+    // After the description, before the comments.
+    const order = [...panel().children].map((c) => c.className || c.tagName);
+    expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
+    expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
+    const bar = board.querySelector<HTMLButtonElement>(".col-done button.bar")!;
+    expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
+    bar.click();
+    await vi.waitFor(() => expect(panel().querySelector(".chip")?.textContent).toBe("e-1.1"));
+    // A task's panel has no mini board.
+    expect(panel().querySelector(".epic-board")).toBeNull();
   });
 
   it("writes the column headings and counts in black", async () => {

@@ -184,7 +184,8 @@ export function pillWords(column: Column, needsYou = false): string {
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;
-  bars: number;
+  /** The column's tasks, one bar each; a bar opens its task. */
+  tasks: { id: string; title: string }[];
 }
 
 export interface EpicSummary {
@@ -207,10 +208,11 @@ export function isEpic(b: Bead): boolean {
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
   const kids = all.filter((b) => b.parent === epic.id);
   const cols = kids.map((k) => columnOf(k, byId));
+  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
-  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s), p0 };
+  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, tasks: tasks(key) })), line: epicLine(s), p0 };
 }
 
 /** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
