@@ -48,13 +48,11 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
 async function orgName(request: Request, env: Env, org: string): Promise<Response> {
-  if (env.ROOMS_RL) {
-    const key = `org:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
-    if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
-  }
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
+  // Per person, so people sharing an address don't use up each other's lookups.
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   let person;
   try {
     person = await membership(env, org, token.user);
