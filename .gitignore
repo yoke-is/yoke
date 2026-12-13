@@ -31,3 +31,7 @@ PRD/
 
 # The bundled tmux, built by scripts/build-tmux.sh
 src-tauri/binaries/
+
+# Yoke for iPhone: the built page, and the Xcode project `tauri ios init` generates (CI makes it fresh)
+dist-mobile/
+src-tauri-ios/gen/
