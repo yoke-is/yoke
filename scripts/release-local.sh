@@ -61,6 +61,16 @@ die() { echo "release-local: $*" >&2; exit 1; }
 [ -z "$notes" ] || [ -s "$notes" ] || die "no release notes in $notes"
 [ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
+# Clerk's issuer and the "Yoke desktop" OAuth client id are public and compiled into the app
+# (src-tauri/src/auth.rs): from the environment, else this repository's variables.
+for v in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID; do
+  [ -n "${!v:-}" ] || export "$v=$(gh variable get "$v" --repo yoke-is/yoke 2>/dev/null || true)"
+done
+if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
+  echo "release-local: WARNING: no YOKE_CLERK_ISSUER or YOKE_CLERK_CLIENT_ID (environment or repository variables):" >&2
+  echo "release-local: this build can't sign in, so rooms won't work" >&2
+fi
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""
