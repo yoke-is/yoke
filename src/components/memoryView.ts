@@ -156,8 +156,12 @@ async function write(p: Project, key: string, text: string, priority: number | n
 }
 
 function revealFocus() {
-  if (!focusKey) return;
-  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  const row = focusKey ? document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`) : null;
+  const found = focusKey ? document.querySelector(`.mem-timeline [data-id="${CSS.escape(focusKey)}"]`) : document.querySelector(".mem-timeline .mem-row.memory.on");
+  if (!row && found) {
+    found.querySelector<HTMLButtonElement>(".mem-pill")?.click();
+    return;
+  }
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
