@@ -3,7 +3,7 @@
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
 import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
-import { stopView, type Stop } from "./stopLogic";
+import { stopView, type Stop, type StopAction } from "./stopLogic";
 
 export interface ShellState {
   tab: Tab;
@@ -30,8 +30,8 @@ export interface ShellActions {
   unpair(): void;
   signIn(): void;
   signOut(): void;
-  /** Stop: `ask` opens the question, `send` sends it, `cancel` closes it. */
-  stop(does: "ask" | "send" | "cancel"): void;
+  /** Stop: `ask` opens the question, `send` sends it, `cancel` closes it, `withdraw` takes a queued one back. */
+  stop(does: StopAction): void;
 }
 
 export function shellView(s: ShellState, act: ShellActions): HTMLElement {
@@ -66,7 +66,7 @@ function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HT
   if (!v) return [];
   return v.actions
     .filter((a) => (a.does === "ask") === (where === "ask"))
-    .map((a) => button(a.label, () => act.stop(a.does), a.does === "cancel" ? "stop-cancel" : "stop-button"));
+    .map((a) => button(a.label, () => act.stop(a.does), a.does === "send" || a.does === "ask" ? "stop-button" : "stop-cancel"));
 }
 
 function stopBar(s: ShellState, act: ShellActions): HTMLElement | null {
