@@ -34,11 +34,14 @@ export type VoiceEvent =
   /** The Mac woke or unlocked: Speak resumes if Yoke's window is in front and nothing's locked. */
   | { type: "resumed"; reason: "wake" | "unlock" };
 
+export type Unchecked = "model" | "measure";
+
 export interface VoiceMatch {
   score: number;
   matched: boolean;
-  /** Set when a voice is enrolled but this segment couldn't be checked; it is never matched. */
-  unchecked?: string;
+  /** Set when a voice is enrolled but this segment couldn't be checked; it is never matched.
+   *  "model": the model is missing or won't load. "measure": it measured nothing this time. */
+  unchecked?: Unchecked;
 }
 
 export interface VoiceError {

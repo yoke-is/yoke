@@ -114,10 +114,12 @@ describe("heldLine", () => {
     expect(heldLine({ ...base, held: { text: "Bye, five.", count: 3 } })).toBe("3 held, not sent. Latest: “Bye, five.”");
   });
 
-  it("says when the voice check itself failed, and how to fix it", () => {
-    const line = heldLine({ ...base, held: { text: "Bye, five.", count: 1, unchecked: true } });
-    expect(line).toContain("Couldn't check it was your voice");
-    expect(line).toContain("Record your voice again in Settings");
-    expect(line).toContain("Held, not sent: “Bye, five.”");
+  it("says when the check failed for the latest, and how to fix a broken model", () => {
+    const model = heldLine({ ...base, held: { text: "Bye, five.", count: 3, unchecked: "model" } });
+    expect(model).toBe(
+      "Couldn't check the latest was your voice: record your voice again in Settings to fix it. 3 held, not sent. Latest: “Bye, five.”",
+    );
+    const once = heldLine({ ...base, held: { text: "Bye, five.", count: 1, unchecked: "measure" } });
+    expect(once).toBe("Couldn't check the latest was your voice. Held, not sent: “Bye, five.”");
   });
 });
