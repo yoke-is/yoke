@@ -63,9 +63,10 @@ jobs:
       - name: Build for the simulator, unsigned
         run: |
           npx tauri ios build --target aarch64-sim --debug --no-sign --ci
-          # Every .app this project's build left, then the simulator one (not a device build).
-          find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null | tee apps.txt
-          app=$(grep -v -i 'iphoneos' apps.txt | head -1)
+          # Every .app this project's build left (gen/apple is named yoke-ios), then the simulator one.
+          apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null || true)
+          echo "$apps"
+          app=$( (grep -i -E 'iphonesimulator|-sim' <<<"$apps" || grep -v -i 'iphoneos' <<<"$apps" || true) | head -1)
           test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
           echo "APP=$app" >> "$GITHUB_ENV"
       - name: Launch on a simulator and take a screenshot
