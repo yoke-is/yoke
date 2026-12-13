@@ -12,7 +12,7 @@ const invokeApp: Invoke = async (cmd, args) => {
   return app.call(cmd, args);
 };
 
-type Info = { url: string; repo: string; state: "open" | "merged" | "closed" };
+type Info = { url: string; repo: string; state: "open" | "merged" | "closed" | null };
 const caches = new WeakMap<Invoke, Map<string, { at: number; value: Promise<Info | null> }>>();
 let active = 0;
 const waiting: (() => void)[] = [];
@@ -66,11 +66,11 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     if (info) {
       url = ref.url ?? info.url;
       pill.dataset.href = url;
-      pill.dataset.state = info.state;
+      if (info.state) pill.dataset.state = info.state;
       pill.disabled = false;
-      status.textContent = ` · ${info.state}`;
+      status.textContent = ` · ${info.state ?? "state unavailable"}`;
       glyph.replaceWith(icon(info.state === "merged" ? GitMerge : info.state === "closed" ? GitPullRequestClosed : GitPullRequest, 12));
-      pill.title = `${info.repo}#${ref.number} · ${info.state} · Open on GitHub`;
+      pill.title = `${info.repo}#${ref.number} · ${info.state ?? "state unavailable"} · Open on GitHub`;
     } else {
       status.textContent = " · state unavailable";
       pill.title = url ? `Open ${url} · state unavailable` : "Pull request details unavailable";
