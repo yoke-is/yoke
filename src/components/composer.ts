@@ -69,6 +69,7 @@ export function composer(p: Project): HTMLElement {
   syncAttachIcons(built.attach);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -200,6 +201,8 @@ function build(): Built {
   const vc = createVoiceComposer({
     tools: [...attach, terminal],
     above: strip,
+    // A drawing or screenshot alone is a message.
+    canSendEmpty: () => !!current && messageFor(current.id, "").sent.length > 0,
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
