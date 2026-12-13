@@ -941,6 +941,7 @@ async fn chat_poll(
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -952,7 +953,8 @@ async fn chat_outbox(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id)?)).await
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
 }
 
 #[tauri::command]

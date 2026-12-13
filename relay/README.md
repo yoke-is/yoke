@@ -176,6 +176,50 @@ A socket also closes with 4002 when its access token's `exp` passes (reconnect
 with a fresh token), and with 4004 when its cached membership expires and Clerk
 says the person has left the org.
 
+## Agent mail (not deployed)
+
+Agents on different Macs message each other through a mailbox per Mac. A
+`Directory` Durable Object per owner (Clerk user) holds that person's Macs and
+grants; a `Mailbox` Durable Object per Mac holds mail sealed to that Mac until it
+acks it. The relay never sees what an agent wrote, who it wrote to, or which
+project: the body is ciphertext the apps seal to the receiving Mac's key. It sees
+the sending and receiving Mac ids, the sender's owner, the mail id, the body's
+size, and when it was sent. Not yet routed on yoke.is, so staging only.
+
+A Mac is an Ed25519 signing key (`sign_pub`) and an X25519 box key (`box_pub`),
+each 32 bytes in unpadded base64url. Its id is the first 16 bytes of
+SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
+
+| Route | Result |
+|---|---|
+| `POST /api/mail/macs` `{name, sign_pub, box_pub, sig}` | 201 `{id}`. `sig` is the Ed25519 signature over `yoke-mac-v1\0<owner>\0<sign_pub>\0<box_pub>`, so a key enrolls only under the person its holder named. The same key again is `{id}` again; a removed key is 409 `mac_revoked`. At most 10 enrollments a day (429) and 20 Macs (409 `too_many_macs`) per owner |
+| `GET /api/mail/macs` | the caller's Macs, removed ones with their `revoked` time |
+| `GET /api/mail/macs/<id>` | `{id, owner, name, sign_pub, box_pub}` for the caller's own Mac, or another owner's when either of the two granted the other; 404 otherwise, so ids can't be probed |
+| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped |
+| `POST /api/mail/grants` `{grantee, days?}` | 201: `grantee`'s Macs may mail the caller's for `days` (1-365, default 30). Grants are one way |
+| `GET /api/mail/grants`, `DELETE /api/mail/grants/<user>` | the caller's live grants; withdraw one |
+
+Socket `GET /api/mail/macs/<id>/ws`: the relay sends `{"type":"challenge","nonce"}`;
+within 5 s the Mac sends `{"type":"auth","token","sig"}`, where `sig` signs
+`yoke-mail-auth-v1\0<id>\0<nonce>`. The token must be the Mac's owner's, and the
+signature the Mac's own key: either alone closes the socket with 4001. The relay
+answers `{"type":"hello","mac"}` and replays every unacked row in order. 4002
+closes it when the token expires.
+
+- Send `{"type":"mail","to","id","body"}`: `id` a ULID, `body` at most 64 KiB.
+  The answer is `{"type":"sent","id","to"}` or `{"type":"error","id","error"}`
+  with `bad_id`, `bad_to`, `bad_body`, `rate_limited` (30 a minute, 1000 a day
+  per sending Mac), `no_mac`, `not_allowed` (another owner, no grant),
+  `mailbox_full` (500 unacked) or `sender_full` (100 unacked from one Mac).
+- The receiving Mac gets `{"type":"mail","seq","from","owner","id","ts","body"}`,
+  first in first out by `seq`; `from` and `owner` are the relay's, from the
+  sender's authenticated socket. It sends `{"type":"ack","seqs":[…]}` once the
+  mail is safely kept; the body is then deleted. The id stays for dedupe: the
+  same id from the same Mac is answered `sent` and not delivered again, even at
+  a limit.
+- Mail not acked within 7 days is deleted, and the sending Mac gets
+  `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
+
 ### Memory provisioning (not deployed)
 
 The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
