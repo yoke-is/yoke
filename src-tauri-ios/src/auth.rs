@@ -315,18 +315,23 @@ impl Auth {
     }
 }
 
-/// Seconds until a JWT's `exp`, read without checking its signature: only to pace refreshes.
+/// The longest an access token is kept without asking Clerk again.
+const LONGEST: u64 = 3600;
+
+/// How long a JWT lasts, read without checking its signature: only to pace refreshes.
+/// `exp - iat` needs no clock; without `iat`, `exp` against this phone's clock. Capped.
 fn seconds_left(jwt: &str) -> Option<u64> {
     let payload = B64.decode(jwt.split('.').nth(1)?).ok()?;
-    let exp = serde_json::from_slice::<serde_json::Value>(&payload)
-        .ok()?
-        .get("exp")?
-        .as_u64()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some(exp.saturating_sub(now))
+    let claims = serde_json::from_slice::<serde_json::Value>(&payload).ok()?;
+    let exp = claims.get("exp")?.as_u64()?;
+    let from = match claims.get("iat").and_then(|v| v.as_u64()) {
+        Some(iat) => iat,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    };
+    Some(exp.saturating_sub(from).min(LONGEST))
 }
 
 /// A failed call, without its body (which can echo a token).
@@ -625,6 +630,19 @@ mod tests {
             .as_secs() as i64;
         let claims = format!(r#"{{"sub":"user_1","exp":{}}}"#, now + exp_from_now);
         format!("e30.{}.sig", B64.encode(claims))
+    }
+
+    #[test]
+    fn a_tokens_lifetime_comes_from_its_own_claims_and_is_capped() {
+        let t = |claims: &str| format!("e30.{}.sig", B64.encode(claims));
+        assert_eq!(seconds_left(&t(r#"{"iat":1000,"exp":1060}"#)), Some(60));
+        assert_eq!(
+            seconds_left(&t(r#"{"iat":1000,"exp":999999}"#)),
+            Some(LONGEST)
+        );
+        assert_eq!(seconds_left(&jwt(10 * 86400)), Some(LONGEST));
+        assert_eq!(seconds_left(&t(r#"{"sub":"u"}"#)), None);
+        assert_eq!(seconds_left("not.base64!.x"), None);
     }
 
     #[test]

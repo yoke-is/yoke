@@ -48,7 +48,7 @@ impl<R: Runtime> WebAuth<R> {
             {
                 Ok(r) => Ok(r.url),
                 Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r)) => {
-                    Err(rejected(r.code.as_deref(), r.message.unwrap_or_default()))
+                    Err(rejected(r.code.as_deref(), r.message))
                 }
                 Err(e) => Err(WebAuthError::Failed(e.to_string())),
             }
@@ -66,10 +66,14 @@ impl<R: Runtime> WebAuth<R> {
 /// The Swift side's rejection, by its code: a closed sheet, or a tap while one is already
 /// open (that sheet still answers), is no failure.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn rejected(code: Option<&str>, message: String) -> WebAuthError {
+fn rejected(code: Option<&str>, message: Option<String>) -> WebAuthError {
     match code {
         Some("cancelled" | "busy") => WebAuthError::Cancelled,
-        _ => WebAuthError::Failed(message),
+        _ => WebAuthError::Failed(
+            message
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "the sign-in sheet failed".into()),
+        ),
     }
 }
 
@@ -106,18 +110,19 @@ mod tests {
 
     #[test]
     fn only_a_closed_or_already_open_sheet_counts_as_cancelled() {
+        assert_eq!(rejected(Some("cancelled"), None), WebAuthError::Cancelled);
+        assert_eq!(rejected(Some("busy"), None), WebAuthError::Cancelled);
         assert_eq!(
-            rejected(Some("cancelled"), "x".into()),
-            WebAuthError::Cancelled
-        );
-        assert_eq!(rejected(Some("busy"), "x".into()), WebAuthError::Cancelled);
-        assert_eq!(
-            rejected(Some("other"), "the sheet failed".into()),
-            WebAuthError::Failed("the sheet failed".into())
+            rejected(Some("other"), Some("couldn't open it".into())),
+            WebAuthError::Failed("couldn't open it".into())
         );
         assert_eq!(
-            rejected(None, "cancelled".into()),
+            rejected(None, Some("cancelled".into())),
             WebAuthError::Failed("cancelled".into())
+        );
+        assert_eq!(
+            rejected(Some("other"), Some(String::new())),
+            WebAuthError::Failed("the sign-in sheet failed".into())
         );
     }
 }
