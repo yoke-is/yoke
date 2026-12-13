@@ -20,7 +20,8 @@ class ScanTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.support = self.root / 'support'
         self.outbox = self.root / 'outbox'
-        self.evidence = self.root / 'research.json'
+        self.evidence = self.support / 'instruction-research/2026-12-14.json'
+        self.evidence.parent.mkdir(parents=True)
         self.proposals = self.root / 'proposals.json'
         self.evidence.write_text(json.dumps({'date': '2026-12-14', 'results': [{'url': 'https://agents.md'}]}))
         self.update = {'target': 'default', 'replace': None, 'text': 'Run relevant checks.',
@@ -33,12 +34,13 @@ class ScanTests(unittest.TestCase):
     def test_missing_key_does_not_read_secret_search_or_write(self):
         vault = Mock(return_value=[])
         search = Mock(side_effect=AssertionError('must not search'))
-        result = scan.research(self.support, vault, search)
+        empty = self.root / 'empty'
+        result = scan.research(empty, vault, search)
         self.assertEqual(result, {'state': 'missing-key', 'message': scan.MISSING_KEY})
         self.assertEqual(vault.call_count, 1)
         self.assertEqual(vault.call_args.args[0][0:2], ['item', 'list'])
         search.assert_not_called()
-        self.assertFalse(self.support.exists())
+        self.assertFalse(empty.exists())
 
     def test_key_read_once_and_only_public_results_persist(self):
         vault = Mock(side_effect=[[{'title': scan.KEY_TITLE}], {'fields': [{'id': 'credential', 'value': 'fake-secret'}]}])
@@ -77,6 +79,7 @@ class ScanTests(unittest.TestCase):
         target = self.root / 'AGENTS.md'
         target.write_text('Keep original.')
         self.update['target'] = str(target)
+        (self.support / 'projects.json').write_text(json.dumps({'projects': [{'folder': str(self.root), 'kitchen': {'host': 'local'}}]}))
         self.proposals.write_text(json.dumps({'updates': [self.update]}))
         result = self.publish()
         self.assertEqual(result['count'], 1)
@@ -90,10 +93,44 @@ class ScanTests(unittest.TestCase):
         with self.assertRaises(scan.ScanError):
             self.publish()
 
+    def test_rejects_fabricated_research_location_and_unregistered_targets(self):
+        outside = self.root / 'fabricated.json'
+        outside.write_text(self.evidence.read_text())
+        with self.assertRaises(scan.ScanError):
+            scan.publish(self.support, self.outbox, outside, self.proposals)
+        target = self.root / 'CLAUDE.md'
+        target.write_text('Original.')
+        self.update['target'] = str(target)
+        self.proposals.write_text(json.dumps({'updates': [self.update]}))
+        with self.assertRaises(scan.ScanError):
+            self.publish()
+        self.assertEqual(target.read_text(), 'Original.')
+
+    def test_scheduled_missing_key_never_tickets_an_agent(self):
+        ticket = Mock()
+        result = scan.scheduled(self.support, self.outbox, self.root / 'missing-template',
+                                prepare=Mock(return_value={'state': 'missing-key', 'message': scan.MISSING_KEY}), ticket=ticket)
+        self.assertEqual(result['state'], 'missing-key')
+        ticket.assert_not_called()
+
+    def test_scheduled_tickets_completed_public_research_without_reading_key_again(self):
+        template = self.root / 'ticket.md'
+        template.write_text('Compare instructions locally; apply nothing.')
+        ticket = Mock()
+        prepared = Mock(return_value={'state': 'researched', 'sources': 1, 'research': str(self.evidence)})
+        result = scan.scheduled(self.support, self.outbox, template, prepare=prepared, ticket=ticket)
+        self.assertEqual(result['state'], 'queued')
+        prepared.assert_called_once_with(self.support)
+        argv = ticket.call_args.args[0]
+        self.assertEqual(argv[:4], ['kitchen', 'ticket', '--', 'sous'])
+        self.assertIn('Do not read the key or search again', argv[4])
+        self.assertIn('apply nothing', argv[4])
+        self.assertNotIn('fake-secret', argv[4])
+
     def test_empty_scan_posts_nothing(self):
         self.proposals.write_text('{"updates": []}')
         self.assertEqual(self.publish()['state'], 'no-updates')
-        self.assertFalse(self.support.exists())
+        self.assertFalse((self.support / 'instruction-updates').exists())
         self.assertFalse(self.outbox.exists())
 
     def test_refuses_wrong_targets_unsourced_or_oversized_proposals(self):
@@ -104,10 +141,10 @@ class ScanTests(unittest.TestCase):
         self.proposals.write_text(json.dumps({'updates': [self.update] * 8}))
         with self.assertRaises(scan.ScanError):
             self.publish()
-        self.assertFalse(self.support.exists())
+        self.assertFalse((self.support / 'instruction-updates').exists())
 
     def test_existing_publication_lock_is_preserved(self):
-        self.support.mkdir()
+        self.support.mkdir(exist_ok=True)
         lock = self.support / 'instruction-scan-publish.lock'
         lock.write_text('another run')
         with lock.open('a') as held:
@@ -118,7 +155,7 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(self.outbox.exists())
 
     def test_process_exit_releases_publication_lock(self):
-        self.support.mkdir()
+        self.support.mkdir(exist_ok=True)
         lock = self.support / 'instruction-scan-publish.lock'
         subprocess.run([sys.executable, '-c',
                         'import fcntl,os,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); os._exit(0)',

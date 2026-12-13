@@ -28,13 +28,25 @@ The weekly agent task text is [instructions-scan-ticket.md](../scripts/instructi
 The scheduler must use a stable deployed checkout and the registered project's outbox;
 a development worktree path must never become the permanent schedule target.
 
-## Integration still required
+## Settings and weekly schedule
 
-The runner is independently testable preparation, not the completed feature.
-The legacy schedule still needs to use the new gate/template, and Settings needs
-an asynchronous host-only status command and the missing-key message. The current
-implementation does not yet wire those integration points. Do not advertise the
-weekly feature as enabled from key presence alone: report schedule readiness too.
+Settings → Agents reads setup metadata with the host-only `instruction_scan_status`
+command. The setup line stays visible even when there are no recommendations.
+Vault failures are shown as connection errors, not as a missing key. The global stop
+prevents the metadata lookup; it never returns credential values.
+
+The scheduler runs `scheduled --support SUPPORT --outbox OUTBOX` once a week with
+a two-minute process deadline. This checks the key and performs Exa retrieval
+before ticketing the existing Concierge for local comparison. A missing key creates
+no research files or agent ticket. The Concierge receives only a research path and
+review instructions; it must not search or read the key again. Publishing uses only
+the canonical research file under `instruction-research/`, and file targets must
+resolve within a registered local project's folder. The publisher keeps only the
+review schema and bounds proposal lengths. No private instructions go to Exa.
+
+The deployed runner and template must be copied from the reviewed commit into a
+stable local folder before replacing the old weekly schedule. Preserve the previous
+schedule record for rollback; do not point the schedule at a disposable worktree.
 
 Run `python3 -B -m unittest discover -s scripts/tests -p test_instructions_scan.py`.
 The same suite is included in frontend CI by `scripts/instructions-scan.test.ts`.
