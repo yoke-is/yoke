@@ -1100,7 +1100,7 @@ class Board {
           "dl",
           {},
           h("dt", {}, "Status"),
-          h("dd", {}, `${lane} (${b.status})`),
+          h("dd", { title: `bd status: ${b.status}` }, lane),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
