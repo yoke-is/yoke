@@ -217,3 +217,52 @@ describe("a guest's live canvas tab", () => {
     expect(pictures[0].of).toBe(await sha256(saved[0]));
   }, 15_000);
 });
+
+describe("a guest's Send to agents, on the host", () => {
+  const scene = (elements: El[]) => JSON.stringify({ type: "excalidraw", elements, files: {} });
+  const box: El = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
+  const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
+
+  function host(file: string) {
+    const calls: [string, Record<string, unknown>][] = [];
+    const call = async (cmd: string, a: Record<string, unknown> = {}) => {
+      calls.push([cmd, a]);
+      if (cmd === "room_canvas_take") return { parts: [], cursors: [], asks: [ask] };
+      if (cmd === "canvas_load") return file;
+      if (cmd === "bead_show") return added;
+      return null;
+    };
+    return { calls, call: call as never };
+  }
+
+  it("snapshots the host's live copy and hands it to Rust as the guest's", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const h = host(scene([box]));
+    const took = live.hostTake("p7", h.call);
+    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
+    for (const go of drawing.held.values()) go();
+    drawing.held.clear();
+    await took;
+    const sent = h.calls.find((c) => c[0] === "room_canvas_send_for")![1];
+    expect(sent).toMatchObject({ id: "p7", member: "m1", ask: "a1" });
+    expect(JSON.parse(sent.scene as string).elements.map((e: El) => e.id)).toEqual(["box"]);
+    expect(sent.brief).toContain("yoke-1");
+    expect(sent.png).toEqual(expect.any(String));
+    expect(h.calls.map((c) => c[0])).not.toContain("room_canvas_refuse");
+  });
+
+  it("tells the guest why when there's nothing on the canvas", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const h = host(scene([]));
+    await live.hostTake("p8", h.call);
+    expect(h.calls.map((c) => c[0])).not.toContain("room_canvas_send_for");
+    expect(h.calls.find((c) => c[0] === "room_canvas_refuse")![1]).toEqual({
+      id: "p8",
+      member: "m1",
+      ask: "a1",
+      error: "the host's Yoke couldn't send it: there's nothing on the canvas to send",
+    });
+  });
+});

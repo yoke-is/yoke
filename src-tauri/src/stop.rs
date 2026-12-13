@@ -179,6 +179,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_answer", "send to an agent"),
     ("agent_paste_image", "send to an agent"),
     ("canvas_send", "send a canvas to agents"),
+    ("room_canvas_send_for", "send a canvas to agents"),
+    ("guest_canvas_ask", "send a canvas to agents"),
     ("bot_send", "ask a bot"),
     ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
@@ -248,6 +250,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A person's own drawing on a room's canvas, over a room that is already open.
     "room_canvas_take",
     "room_canvas_send",
+    "room_canvas_refuse",
     "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",

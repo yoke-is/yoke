@@ -680,7 +680,14 @@ mockIPC(async (cmd, args) => {
     case "guest_canvas_cursor":
       return null;
     case "room_canvas_take":
-      return { parts: [], cursors: [] };
+      return { parts: [], cursors: [], asks: [] };
+    case "room_canvas_send_for":
+    case "room_canvas_refuse":
+      return null;
+    // As a guest, a Send to agents: the mock host takes it like a message.
+    case "guest_canvas_ask":
+      await new Promise((r) => setTimeout(r, 300));
+      return null;
     // As a guest (?mode=guest), the mock plays the host: every task has two canvases, each
     // with a box on it, and `window.__hostDraw("bead/canvas")` has the host draw another
     // while the tab is open.
