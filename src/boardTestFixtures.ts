@@ -1,0 +1,35 @@
+import { vi } from "vitest";
+import { boardView } from "./board";
+import type { Bead } from "./boardLogic";
+import type { Project } from "./logic";
+
+// A guest room renders the host snapshot without a local folder.
+export const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" } };
+export const beads = [{ id: "demo-1", title: "Make the button blue", description: "Brand blue.", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }];
+
+const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+export const hostTask = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
+export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bead[] = []) => {
+  const bead = { ...hostTask, status, ...over };
+  const comments: { author: string; text: string; created_at: null }[] = [];
+  const writes: unknown[] = [];
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "beads_list") return [{ ...bead }, ...others];
+    if (cmd === "bead_show") return { bead: { ...bead }, comments: [...comments] };
+    if (cmd === "bead_write") {
+      const w = args!.write as { kind: string; title?: string; text?: string; status?: string };
+      writes.push(w);
+      if (w.kind === "title") bead.title = w.title!;
+      if (w.kind === "status") bead.status = w.status!;
+      if (w.kind === "comment") comments.push({ author: "DROdio", text: w.text!, created_at: null });
+      return "DROdio";
+    }
+    throw new Error(cmd);
+  });
+  const tell = vi.fn(async (_text: string) => true);
+  const el = boardView(proj, call as never, false, tell);
+  document.body.append(el);
+  return { el, call, tell, writes, bead, comments };
+};
+export const hostCard = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-bead="yoke-5si.6"]')!;
+export const hostDrawer = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer");
