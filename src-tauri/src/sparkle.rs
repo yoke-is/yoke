@@ -203,6 +203,7 @@ pub enum MemoryState {
     },
     Ready {
         moments: Vec<Moment>,
+        feedback: Vec<crate::moment_noise::Feedback>,
         /// Kinds Sparkle can't find for this key's organization: it defines no live moment for them.
         missing: Vec<String>,
         /// Lines were just sent and Sparkle may find more in them than it has so far.
@@ -220,6 +221,8 @@ struct Cache {
     #[serde(default, skip_serializing)]
     pending: Option<String>,
     moments: Vec<Moment>,
+    #[serde(default)]
+    noise: crate::moment_noise::Ledger,
     /// The conversation new lines go to, while Sparkle keeps it open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
@@ -450,6 +453,7 @@ pub struct Followed {
 /// A project's moments, and whether Sparkle may still be reading lines this read sent.
 #[derive(Debug)]
 pub struct Read {
+    pub feedback: Vec<crate::moment_noise::Feedback>,
     pub moments: Vec<Moment>,
     pub reading: bool,
 }
@@ -476,7 +480,9 @@ pub fn read(
     let _one = Reading::take(project);
     let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
-    let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     if cache.pending.take().is_some() {
         cache.turn_ids.clear();
     }
@@ -498,7 +504,12 @@ pub fn read(
     };
     // A moment kept from before moments carried their human is credited now. Only when that
     // changes something: a moment whose lines have scrolled out stays untraced.
-    let mut changed = false;
+    let mut changed = cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
     for m in cache.moments.iter_mut().filter(|m| m.message.is_none()) {
         if let Some(o) = first_origin(&m.turn_ids, &origins) {
             m.human = o.human.clone();
@@ -531,6 +542,7 @@ pub fn read(
             keep(&cache)?;
         }
         return Ok(Read {
+            feedback: cache.noise.dismissed(),
             moments: cache.moments,
             reading: false,
         });
@@ -596,6 +608,7 @@ pub fn read(
             // failure is reported while its acknowledgement remains checkpointed.
             if new.is_empty() {
                 return Ok(Read {
+                    feedback: cache.noise.dismissed(),
                     moments: cache.moments,
                     reading: false,
                 });
@@ -625,11 +638,84 @@ pub fn read(
             None => cache.moments.push(m),
         }
     }
+    cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
+        feedback: cache.noise.dismissed(),
         moments: cache.moments,
     })
+}
+
+/// Read the local ledger without contacting Sparkle. Existing cached moments seed older installs.
+pub fn noise(dir: &Path, projects: &[String]) -> Result<Vec<crate::moment_noise::Rate>, String> {
+    let mut rows = std::collections::BTreeMap::<String, crate::moment_noise::Rate>::new();
+    for project in projects {
+        let _one = Reading::take(project);
+        let path = dir.join("memory").join(format!("{project}.json"));
+        let Some(mut cache) = read_json::<Cache>(&path).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        cache.noise.observe(
+            cache
+                .moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+        for rate in cache.noise.rates() {
+            let row = rows
+                .entry(rate.kind.clone())
+                .or_insert_with(|| crate::moment_noise::Rate {
+                    kind: rate.kind.clone(),
+                    ..Default::default()
+                });
+            row.fires += rate.fires;
+            row.dismissed += rate.dismissed;
+        }
+    }
+    Ok(rows.into_values().collect())
+}
+
+/// Serialized with reading so feedback cannot be overwritten by a stream checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
+    let _one = Reading::take(project);
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|e| e.to_string())?
+        .ok_or("No found moments are available yet.")?;
+    cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
+    if !still_on() {
+        forget(dir, project);
+        return Err("Memory is off for this project.".into());
+    }
+    cache
+        .noise
+        .feedback(moment, dismissed, expected, actor, crate::chat::now_ms())?;
+    write_json(&path, &cache).map_err(|e| e.to_string())?;
+    if !still_on() {
+        forget(dir, project);
+        return Err("Memory is off for this project.".into());
+    }
+    Ok(cache.noise.dismissed())
 }
 
 /// Forget a project's kept moments (when it is opted out).
@@ -1120,6 +1206,81 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn feedback_survives_stream_replay_restart_and_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        let actions = feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(go(&api, dir.path(), &events).unwrap().feedback, actions);
+        let rates = noise(dir.path(), &["p1".into()]).unwrap();
+        assert_eq!((rates[0].fires, rates[0].dismissed), (1, 1));
+        std::fs::copy(
+            dir.path().join("memory/p1.json"),
+            dir.path().join("memory/p2.json"),
+        )
+        .unwrap();
+        let combined = noise(dir.path(), &["p1".into(), "p2".into()]).unwrap();
+        assert_eq!(
+            (combined[0].fires, combined[0].dismissed),
+            (2, 2),
+            "IDs are unique per project"
+        );
+        forget(dir.path(), "p2");
+        assert!(feedback(
+            dir.path(),
+            "p1",
+            "mom_1",
+            false,
+            Some(actions[0].action),
+            "Ada",
+            ON
+        )
+        .unwrap()
+        .is_empty());
+        assert_eq!(noise(dir.path(), &["p1".into()]).unwrap()[0].dismissed, 0);
+        let kept = read_json::<Cache>(&dir.path().join("memory/p1.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.noise.rates()[0].fires, 1);
+        forget(dir.path(), "p1");
+        assert!(noise(dir.path(), &["p1".into()]).unwrap().is_empty());
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).is_err());
+    }
+
+    #[test]
+    fn unreadable_history_is_not_replaced_or_reported_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        assert!(go(&fake(), dir.path(), &[]).is_err());
+        assert!(noise(dir.path(), &["p1".into()]).is_err());
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn opt_out_during_feedback_removes_both_history_and_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        go(
+            &api,
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let calls = std::cell::Cell::new(0);
+        let still_on = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        };
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", &still_on).is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
     const ON: StillOn = &|| true;
     fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Read, String> {
         read(api, dir, "p1", "Search", events, "Marcus Webb", WAIT, ON)
