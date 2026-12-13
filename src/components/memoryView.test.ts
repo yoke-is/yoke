@@ -590,15 +590,19 @@ it("shows catalog labels and distinct starter icons, and combines kind with spea
   expect(el.querySelector<HTMLSelectElement>('select[aria-label="Moment kind"]')?.value).toBe("all");
 });
 
-it("gives every enabled catalog kind its label and a distinct icon", async () => {
+it("gives all catalog kinds their labels and distinct icons", async () => {
   const { default: catalog } = await import("../memory/momentCatalog.json");
   const enabled = catalog.moments.filter((m) => m.enabled);
   memory = { state: "ready", moments: enabled.map((m, i) => moment(m.name, m.name, m.label, "person:Pat", i, "Pat", `message-${i}`)) };
   const el = await drawn();
   const icons = new Set<string>();
+  const { icon } = await import("./icons");
+  const { Tag } = await import("lucide");
+  const fallback = icon(Tag).innerHTML;
   for (const m of enabled) {
     const label = el.querySelector(`[data-id="${m.name}"] .mem-kind`)!;
     expect(label.textContent).toBe(m.label);
+    expect(label.querySelector("svg")!.innerHTML).not.toBe(fallback);
     icons.add(label.querySelector("svg")!.innerHTML);
   }
   expect(icons.size).toBe(enabled.length);

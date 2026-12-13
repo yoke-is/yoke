@@ -1,16 +1,49 @@
 # Coding moments
 
 `src/memory/momentCatalog.json` is the shared catalog for Memory labels and
-Sparkle synchronization. Version 1 contains 101 definitions: the 12 enabled
-starters and 89 disabled candidates. The candidates retain the names from the
-Chief brainstorm; `preference` is the starter covering personal agent working
-style, while the two narrower preference candidates remain disabled.
+Sparkle synchronization. Version 1 contains 101 definitions, all enabled by default.
+Every entry has a complete rubric, at least three positive examples and two
+negative examples, and a distinct icon in Memory. The catalog retains all 100
+Chief brainstorm names plus the general `preference` kind.
 
 Each entry has `name`, `label`, `fires_when`, `not_when`, `examples`, `negatives`,
-`timing`, `confidence`, and `enabled`. Disabled entries are discovery candidates,
-not instructions to disable an existing organization moment. Enabling a candidate
-requires reviewing its shorter rubric and examples for overlap first. Detection
-does not itself save a Beads memory, grant permission, or authorize an action.
+`timing`, `confidence`, and `enabled`. Synchronization selects every entry by
+default; it must not silently retain the earlier twelve-kind selection or truncate
+the catalog to an API limit. An explicit choice to disable an existing organization
+moment remains person-owned. Detection does not itself save a Beads memory, grant
+permission, contact anyone, or authorize an action.
+
+Confidence follows the cost of a false positive:
+
+| Signal | Threshold |
+| --- | --- |
+| Authority changes and established agent overreach or hallucination | 0.95 |
+| Corrections, unsupported completion claims, sensitive-data risks, commitments, deadlines | 0.90 |
+| Durable rules, facts, preferences, ownership and technical contracts | 0.80–0.90 |
+| Concrete engineering, workflow and customer observations | 0.65–0.85 |
+| Cheap exploratory ideas, analogies, naming and parking-lot notes | 0.50–0.60 |
+
+These are initial detector thresholds, not measured precision guarantees. Tune
+from actual false positives without granting broader authority. Near neighbors
+have explicit boundaries: `preference` applies across collaborators;
+`preference_human` is human-to-human; `preference_agent_behavior` is agent-specific.
+`bug_report` covers ordinary defects and `regression` requires previously working
+behavior. `lesson_learned` requires a cause and reusable prevention change;
+`retro_item` captures less developed retrospective observations. Immediate semantic
+`act` timing is reserved for approval, risky-action, secret-exposure and urgent
+attention signals; other kinds settle before detection.
+
+## Activation capacity
+
+The inspected Sparkle source cannot currently activate all 101 definitions:
+`go/internal/moments/custom/custom.go:32` sets `MaxLive = 25`, and explains that
+custom choices plus `none` must fit the classifier's 26 option letters.
+`go/internal/services/custommoment/manager.go:617` rejects another activation at
+that cap. Organization plan quotas can impose additional limits. This is a real
+capacity constraint, not a reason to turn off 76 catalog entries or claim all are
+live. A full rollout requires a Sparkle capacity change; until then sync must
+report the unavailable definitions accurately. No Sparkle source or real organization
+configuration was changed when writing this catalog.
 
 ## Sparkle API mapping
 
