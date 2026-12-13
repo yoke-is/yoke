@@ -8,10 +8,11 @@ export interface Attachment {
   thumb?: string;
 }
 
-/** The message as sent: the person's words, then each attachment's path on a line of its own. */
+/** The message as sent: the person's words (if any), then each attachment's path on a line of its own. */
 export function withAttachments(text: string, files: Attachment[]): string {
   if (!files.length) return text;
-  return `${text.trimEnd()}\n\nAttached:\n${files.map((f) => `- ${f.path}`).join("\n")}`;
+  const list = `Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`;
+  return text.trim() ? `${text.trimEnd()}\n\n${list}` : list;
 }
 
 /** Add `f` unless the same path is already attached. */
