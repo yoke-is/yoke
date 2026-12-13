@@ -267,7 +267,16 @@ pub fn render_with(
             ("room_ok", ROOM_OK),
         ],
     );
-    format!("{head}{}{tail}", text.trim_end())
+    // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
+    let agent_text = text
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            !(line.starts_with("![") && line.contains("](data:image/") && line.ends_with(')'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{head}{}{tail}", agent_text.trim_end())
 }
 
 /// The message text with a selection's context block ahead of it, as the
@@ -310,6 +319,14 @@ mod tests {
         );
         assert_eq!(with_context(Some("  \n"), "hi"), "hi");
         assert_eq!(with_context(None, "hi"), "hi");
+    }
+
+    #[test]
+    fn embedded_previews_do_not_fill_the_shell_argument() {
+        let body = "Attached:\n- /work/a.png\n\n![A](data:image/png;base64,aGVsbG8=)";
+        let ticket = render("01JTEST", "P", &host("Pat"), body);
+        assert!(ticket.contains("/work/a.png"));
+        assert!(!ticket.contains("base64,"));
     }
 
     #[test]
