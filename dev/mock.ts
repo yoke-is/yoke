@@ -933,6 +933,7 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "capacity_estimate":
+      if (params.has("capacity-unavailable")) return { agents: 0, complete: false, hosts: [{ host: "local", agents: null }, { host: "offline.local", agents: null }] };
       return { agents: 12, complete: false, hosts: [{ host: "local", agents: 8 }, { host: "studio.local", agents: 4 }, { host: "offline.local", agents: null }] };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
