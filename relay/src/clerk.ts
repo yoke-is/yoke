@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -45,12 +45,43 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
       algorithms: ["RS256"],
       requiredClaims: ["sub", "exp", "client_id"],
     });
-    if (payload.client_id !== env.CLERK_AUDIENCE) return null;
-    if (payload.aud !== undefined && ![payload.aud].flat().includes(env.CLERK_AUDIENCE)) return null;
-    return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : null;
-  } catch {
-    return null;
+    if (payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
+    if (payload.aud !== undefined && ![payload.aud].flat().includes(env.CLERK_AUDIENCE)) {
+      return refused(token, "aud doesn't name this app");
+    }
+    return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : refused(token, "sub isn't a user");
+  } catch (e) {
+    return refused(token, reason(e));
   }
+}
+
+/** Why jose refused a token, in words with no claim values. */
+function reason(e: unknown): string {
+  if (e instanceof errors.JWTExpired) return "expired";
+  if (e instanceof errors.JWTClaimValidationFailed) {
+    return e.claim === "client_id" && e.reason === "missing" ? "no client_id" : `"${e.claim}" ${e.reason}`;
+  }
+  if (e instanceof errors.JWSSignatureVerificationFailed) return "bad signature";
+  if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid) return "couldn't read Clerk's keys, not the token's fault";
+  // Anything else may be the key fetch, the relay's settings or the token: name it, don't guess.
+  return e instanceof errors.JOSEError ? e.code : e instanceof Error ? e.name : "unexpected error";
+}
+
+/**
+ * Logs why a token was refused and which claims it carried: names only, since a value could identify
+ * someone. The token may be forged, so only plain names are shown, at most 20 of them.
+ */
+function refused(token: string, why: string): null {
+  let names = "unreadable";
+  try {
+    const all = Object.keys(decodeJwt(token)).sort();
+    const plain = all.filter((n) => /^[A-Za-z0-9_.:-]{1,40}$/.test(n)).slice(0, 20);
+    names = plain.join(",") + (all.length > plain.length ? ` (+${all.length - plain.length} others)` : "");
+  } catch {
+    // Not a JWT at all.
+  }
+  console.warn(`relay: sign-in token refused (${why}); its claims: ${names}`);
+  return null;
 }
 
 /** The user's role, name and email in the org, from Clerk's Backend API; null if not a member. */

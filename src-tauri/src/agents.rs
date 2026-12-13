@@ -301,7 +301,7 @@ fn hire_in(
             None,
         );
     }
-    let account = match account.filter(|id| !id.is_empty() && !id.ends_with("-default")) {
+    let account = match accounts::saved_id(account) {
         None => None,
         Some(id) => {
             let acc = accounts::find(b.store(), id)?;
