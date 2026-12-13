@@ -1249,7 +1249,7 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    if (plan.approve && !plan.needsExplanation && !this.room) {
+    if (plan.approve && !this.room) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
@@ -1261,7 +1261,8 @@ class Board {
       h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
-      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...(plan.needsExplanation ? ["Ask the Concierge to explain this request in plain words. The original request is in the comments below."] : this.references(plan.how))),
+      plan.needsExplanation ? h("p", { class: "muted" }, "This request uses internal terms. Ask the Concierge to explain the steps in plain words.") : null,
+      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
