@@ -188,7 +188,7 @@
       "name": "bug_report",
       "label": "Bug report",
       "fires_when": "Someone reports concrete actual behavior that differs from expected product or code behavior, with enough context to identify the affected operation.",
-      "not_when": "Ignore speculative defects, pure feature requests, subjective design dislike, and behavior that is expected and working as documented. Include previously working behavior that is now broken while the separate regression candidate is disabled.",
+      "not_when": "Ignore speculative defects, pure feature requests, subjective design dislike, and behavior that is expected and working as documented.",
       "examples": [
         "Clicking Retry sends the same upload twice; it should send once.",
         "The export drops the final row when the table has exactly 100 entries.",
@@ -285,7 +285,7 @@
       "name": "preference_human",
       "label": "Human preference",
       "fires_when": "A person states a lasting preference about their own collaboration or communication style outside agent-specific work.",
-      "not_when": "A claim about someone else's preferences. Agent-specific working preferences are covered by preference; keep this candidate disabled while that overlap remains.",
+      "not_when": "Ignore guesses about another person and one-time requests. Exclude preferences specific to agent behavior.",
       "examples": [
         "I prefer a short written recap before meetings."
       ],
@@ -300,7 +300,7 @@
       "name": "preference_agent_behavior",
       "label": "Agent working preference",
       "fires_when": "A person states a lasting preference specifically about how agents should act or communicate with them.",
-      "not_when": "A one-time task instruction without ongoing scope. The enabled preference starter already covers this; keep this candidate disabled until the two rubrics are separated.",
+      "not_when": "Ignore one-time implementation tasks and repository coding requirements rather than personal agent working style.",
       "examples": [
         "Ask me before deploying to production."
       ],
@@ -935,7 +935,7 @@
         "Stop polishing search; fix the upload outage first."
       ],
       "negatives": [
-        "A clarification that preserves the current objective."
+        "Also, what does the config file look like?"
       ],
       "timing": "settle",
       "confidence": 0.6,
@@ -958,7 +958,7 @@
     },
     {
       "name": "interruption_worthy",
-      "label": "Interruption worthy",
+      "label": "Needs attention now",
       "fires_when": "Something that genuinely needs the human now.",
       "not_when": "Routine progress that can wait.",
       "examples": [
@@ -1108,7 +1108,7 @@
     },
     {
       "name": "follow_up_needed",
-      "label": "Follow up needed",
+      "label": "Follow-up needed",
       "fires_when": "\"Circle back on this.\"",
       "not_when": "A completed follow-up merely being reported.",
       "examples": [
@@ -1453,7 +1453,7 @@
     },
     {
       "name": "feedback_praise",
-      "label": "Feedback praise",
+      "label": "Positive feedback",
       "fires_when": "Positive feedback, kept separate from a magic moment.",
       "not_when": "A report of a broken behavior.",
       "examples": [
@@ -1468,7 +1468,7 @@
     },
     {
       "name": "feedback_criticism",
-      "label": "Feedback criticism",
+      "label": "Critical feedback",
       "fires_when": "Negative feedback, kept separate from a bug.",
       "not_when": "A concrete malfunction better captured as a bug report.",
       "examples": [

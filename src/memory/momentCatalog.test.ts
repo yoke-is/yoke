@@ -41,7 +41,13 @@ it("fits Sparkle's rubric limits and provides contrasting examples", () => {
 
 it("uses self-contained rubrics and does not route active bug reports to a disabled kind", () => {
   for (const m of catalog.moments) {
-    expect(m.fires_when).not.toMatch(/your existing|you had open|this is the one|the async-UI deferred-response one|redaction notice/i);
+    for (const rubric of [m.fires_when, m.not_when]) {
+      expect(rubric).not.toMatch(/your existing|you had open|this is the one|the async-UI deferred-response one|redaction notice|keep this candidate|disabled|enabled/i);
+    }
+    if (m.enabled) for (const other of catalog.moments.filter((m) => !m.enabled)) {
+      expect(m.not_when).not.toMatch(new RegExp(`\\b${other.name}\\b`));
+    }
+    for (const negative of m.negatives) expect(m.not_when).not.toContain(negative);
     expect(m.examples.some((line) => m.negatives.includes(line))).toBe(false);
   }
   const bug = catalog.moments.find((m) => m.name === "bug_report")!;
