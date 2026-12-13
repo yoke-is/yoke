@@ -123,6 +123,11 @@ describe("terminal drawer", () => {
     expect(copy.defaultPrevented).toBe(true);
     expect(writes()).toEqual([]);
     expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true);
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", metaKey: true }));
+    await flush();
+    expect(document.querySelector(".term-note")?.textContent).toBe("Copy failed. Select the text and try again.");
+    expect(writes()).toEqual([]);
     term.selection = "";
     expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", metaKey: true }))).toBe(true);
   });
