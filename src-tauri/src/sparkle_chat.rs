@@ -1,7 +1,7 @@
 //! Persisted chat delivery: import the initial history once, then append only unseen turns.
 use crate::chat::Event;
 use crate::sparkle::{self, Api, Moment, StillOn, Turn};
-use crate::sparkle_live::{Event as LiveEvent, Live, Stopped};
+use crate::sparkle_live::{AddError, Event as LiveEvent, Live, Stopped};
 use crate::store::{new_id, read_json, write_json};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -59,6 +59,32 @@ struct Conversation {
 struct Pending {
     key: String,
     turns: Vec<Turn>,
+}
+
+fn record_add_progress(state: &mut State, error: &AddError, conversation: &str) {
+    state.sent.extend(error.accepted.iter().cloned());
+    let rejected: HashSet<&str> = error.rejected.iter().map(|(id, _)| id.as_str()).collect();
+    state.held.extend(error.rejected.iter().map(|(id, status)| {
+        (
+            id.clone(),
+            Held {
+                status: *status,
+                conversation: conversation.into(),
+            },
+        )
+    }));
+    if let Some(pending) = &mut state.pending {
+        let before = pending.turns.len();
+        pending
+            .turns
+            .retain(|t| !state.sent.contains(&t.id) && !rejected.contains(t.id.as_str()));
+        if pending.turns.len() != before {
+            pending.key = new_id();
+        }
+        if pending.turns.is_empty() {
+            state.pending = None;
+        }
+    }
 }
 
 struct Guarded<'a> {
@@ -343,6 +369,11 @@ pub(crate) fn read(
         let conversation = state.conversation.as_ref().unwrap();
         allowed()?;
         if let Err(error) = live.add_key(&conversation.id, &pending.turns, &pending.key, &active) {
+            let id = conversation.id.clone();
+            let after = conversation.after.clone();
+            // Save confirmed progress before any fallible recovery connection.
+            record_add_progress(&mut state, &error, &id);
+            keep(&state)?;
             if matches!(error.status, Some(401 | 403))
                 || (recovered && !matches!(error.status, Some(400 | 413 | 422)))
             {
@@ -350,12 +381,11 @@ pub(crate) fn read(
             }
             // A failed request can have accepted a prefix of its batches. Before moving
             // to another conversation, reconcile against the old conversation's final turns.
-            let id = conversation.id.clone();
             let mut ended = false;
             let mut reset = false;
             live.follow_when(
                 &id,
-                conversation.after.as_deref(),
+                after.as_deref(),
                 &mut HashSet::new(),
                 &AtomicBool::new(false),
                 wait.min(Duration::from_secs(3)),
@@ -386,24 +416,10 @@ pub(crate) fn read(
                 }
             }
             if !ended {
-                if matches!(error.status, Some(400 | 413 | 422)) {
-                    state.sent.extend(error.accepted);
-                    let count = error.failed.len();
-                    let status = error.status.unwrap();
-                    state.held.extend(error.failed.into_iter().map(|turn| {
-                        (
-                            turn,
-                            Held {
-                                status,
-                                conversation: id.clone(),
-                            },
-                        )
-                    }));
-                    state.pending = None;
-                    keep(&state)?;
-                    return Err(format!("Sparkle rejected {count} chat {} (HTTP {status}). Those turns remain in local chat and are held aside for this conversation; they will be retried in the next conversation. Later messages can still be read.", if count == 1 { "turn" } else { "turns" }));
+                let count = error.rejected.len();
+                if count > 0 {
+                    return Err(format!("Sparkle rejected {count} chat {}. Those turns remain in local chat and are held aside for this conversation; they will be retried in the next conversation. Other unsent turns remain queued. {}", if count == 1 { "turn" } else { "turns" }, error.message));
                 }
-                keep(&state)?;
                 return Err(error.message);
             }
             if recovered {
@@ -412,11 +428,13 @@ pub(crate) fn read(
             }
             let accepted = live.final_ids(&id, &active)?;
             state.sent.extend(accepted.iter().cloned());
-            let pending = state.pending.as_mut().unwrap();
-            pending.turns.retain(|t| !accepted.contains(&t.id));
-            pending.key = new_id();
-            if pending.turns.is_empty() {
-                state.pending = None;
+            state.held.retain(|id, _| !accepted.contains(id));
+            if let Some(pending) = &mut state.pending {
+                pending.turns.retain(|t| !accepted.contains(&t.id));
+                pending.key = new_id();
+                if pending.turns.is_empty() {
+                    state.pending = None;
+                }
             }
             state.conversation = None;
             keep(&state)?;
