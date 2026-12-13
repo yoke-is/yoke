@@ -88,8 +88,11 @@ async function save(p: Project, key: string, text: string, priority: number | nu
   try {
     await call("memory_save", { id: p.id, key, text, priority });
   } catch (e) {
-    saveError = (e as UiError).message;
-    render();
+    // A failure belongs to the editor that saved; if that one is gone, there's nowhere to say it.
+    if (session === mine) {
+      saveError = (e as UiError).message;
+      render();
+    }
     return;
   }
   // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
