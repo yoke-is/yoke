@@ -16,6 +16,7 @@ pub mod devserver;
 pub mod exec;
 pub mod grok;
 pub mod guest;
+pub mod hired_on;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
@@ -472,6 +473,7 @@ async fn remove_project(
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
+        let _ = hired_on::forget_project(b.store(), &id);
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -505,6 +507,10 @@ async fn kitchen_status(
     blocking(&b, move |b| {
         let mut st = b.status(&b.store().get_project(&id)?)?;
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
+        // Which account each cook runs on only feeds Add agent's choice: never fail the status.
+        if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
+            eprintln!("yoke: couldn't read which account each agent runs on: {e}");
+        }
         Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
     })
     .await
@@ -1292,6 +1298,9 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = owners::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
         }
+        if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
+            eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+        }
         Ok(())
     })
     .await
@@ -1320,6 +1329,12 @@ async fn agent_hire(
         if hire == agents::Hire::Hired {
             if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
                 eprintln!("yoke: couldn't record {name}'s owner: {e}");
+            }
+            let on = account
+                .as_deref()
+                .filter(|id| !id.is_empty() && !id.ends_with("-default"));
+            if let Err(e) = hired_on::hired(b.store(), &id, &name, on) {
+                eprintln!("yoke: couldn't record {name}'s account: {e}");
             }
         }
         Ok(hire)
