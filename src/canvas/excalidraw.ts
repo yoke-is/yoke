@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { CaptureUpdateAction, Excalidraw, exportToBlob, MainMenu, reconcileElements, restore, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import type { CanvasAdapter } from "./adapter";
+import type { CanvasAdapter, CanvasPeer } from "./adapter";
 import { merge, type El } from "./canvasSync";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
@@ -48,6 +48,27 @@ export const adapter: CanvasAdapter = {
       if (writeBack.length) link?.edit(writeBack, {});
     };
     const stopRemote = link?.onRemote(remote);
+    // This window's pointer, in the canvas's coordinates, and what it has selected.
+    let pointer: { x: number; y: number } | null = null;
+    let selected: string[] = [];
+    const presence = link?.presence;
+    // Others' pointers and selections, drawn by the editor as collaborators.
+    let peers: CanvasPeer[] = [];
+    const drawPeers = () => {
+      if (!api || !loaded) return;
+      type Collaborators = NonNullable<Parameters<Api["updateScene"]>[0]["collaborators"]>;
+      const collaborators = new Map(
+        peers.map((p) => [
+          p.id,
+          { id: p.id, username: p.name, pointer: { x: p.x, y: p.y, tool: "pointer" as const }, selectedElementIds: Object.fromEntries(p.sel.map((s) => [s, true as const])) },
+        ]),
+      ) as unknown as Collaborators;
+      api.updateScene({ collaborators, captureUpdate: CaptureUpdateAction.NEVER });
+    };
+    const stopPeers = presence?.onPeers((p) => {
+      peers = p;
+      drawPeers();
+    });
     const resized = new ResizeObserver(refresh);
     resized.observe(host);
     host.addEventListener("pointerenter", refresh);
@@ -62,11 +83,25 @@ export const adapter: CanvasAdapter = {
             : null,
           // A pasted video or page link stays a link: an embed would be an iframe the CSP refuses.
           validateEmbeddable: false,
+          onPointerUpdate: presence
+            ? ({ pointer: p }) => {
+                pointer = { x: p.x, y: p.y };
+                presence.move(p.x, p.y, selected);
+              }
+            : undefined,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
             if (!loaded && !appState.isLoading) {
               loaded = true;
               for (const r of early.splice(0)) remote(r.elements, r.files);
+              drawPeers();
+            }
+            if (presence) {
+              const sel = Object.keys(appState.selectedElementIds).filter((k) => appState.selectedElementIds[k]).sort();
+              if (sel.join() !== selected.join()) {
+                selected = sel;
+                if (pointer) presence.move(pointer.x, pointer.y, selected);
+              }
             }
             const key = editKey(elements, files, appState.viewBackgroundColor);
             if (key === last) return;
@@ -91,6 +126,7 @@ export const adapter: CanvasAdapter = {
       toPng: () => (api ? png(api.getSceneElements(), api.getAppState(), api.getFiles()) : Promise.reject(new Error("The canvas isn't ready yet."))),
       destroy: () => {
         stopRemote?.();
+        stopPeers?.();
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);
         root.unmount();

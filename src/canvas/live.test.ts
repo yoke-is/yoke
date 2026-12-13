@@ -20,7 +20,7 @@ describe("a guest's live canvas tab", () => {
     const host = new CanvasRoom({ send: async (parts) => void sent.push(...parts) }, "host", async () => JSON.stringify({ type: "excalidraw", elements: [box], files: {} }));
     const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
       if (cmd === "guest_canvas_send") return host.receive(a.parts!.map((p) => ({ ...p, from: "m1" })));
-      if (cmd === "guest_canvas_take") return { parts: sent.splice(0), resync: false };
+      if (cmd === "guest_canvas_take") return { parts: sent.splice(0), resync: false, cursors: [] };
       throw new Error(cmd);
     }) as never;
     const tab = guestPanel(call, "yoke-1", "c1");
@@ -69,7 +69,7 @@ describe("a guest's live canvas tab", () => {
     let resync = false;
     const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
       if (cmd === "guest_canvas_send") asked.push(...a.parts!.filter((p) => p.op === "sync1"));
-      if (cmd === "guest_canvas_take") return { parts: [], resync };
+      if (cmd === "guest_canvas_take") return { parts: [], resync, cursors: [] };
       return null;
     }) as never;
     await live.guestPanel(call, "yoke-3", "c1").initial();
@@ -90,7 +90,7 @@ describe("a guest's live canvas tab", () => {
       cmds.push(cmd);
       if (cmd === "bead_show") return added;
       if (cmd === "room_canvas_send") sent.push(...a.parts!);
-      if (cmd === "room_canvas_take") return fromGuest;
+      if (cmd === "room_canvas_take") return { parts: fromGuest, cursors: [] };
       return null;
     };
     // A guest asks for, and edits, a canvas id the bead never had.
@@ -118,7 +118,7 @@ describe("a guest's live canvas tab", () => {
     );
     const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
       if (cmd === "guest_canvas_send") await host.receive(a.parts!.map((p) => ({ ...p, from: "m1" })));
-      if (cmd === "guest_canvas_take") return { parts: toGuest.splice(0), resync: false };
+      if (cmd === "guest_canvas_take") return { parts: toGuest.splice(0), resync: false, cursors: [] };
       return null;
     }) as never;
     const asked = live.guestCanvases(call, "yoke-1");
@@ -133,6 +133,56 @@ describe("a guest's live canvas tab", () => {
     vi.useRealTimers();
   });
 
+  it("host and guest see each other's pointer on the canvas both have open, and a closed tab's goes at once", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const { SEND_MS } = await import("./presence");
+    // Stands in for the Rust side: what each window sends, and what each takes in.
+    const hostOut: unknown[] = [];
+    const toGuest: unknown[] = [];
+    const toHost: unknown[] = [];
+    const hostCall = (async (cmd: string, a: { cursor?: { doc: string | null } } = {}) => {
+      if (cmd === "room_canvas_cursor") return void hostOut.push(a.cursor);
+      if (cmd === "room_canvas_take") return { parts: [], cursors: toHost.splice(0) };
+      if (cmd === "bead_show") return added;
+      if (cmd === "canvas_load") return null;
+      return null;
+    }) as never;
+    const guestCall = (async (cmd: string, a: { cursor?: { doc: string | null } } = {}) => {
+      if (cmd === "guest_canvas_cursor") return void toHost.push({ from: "m1", name: "Sam", cursor: a.cursor });
+      if (cmd === "guest_canvas_take") return { parts: [], resync: false, cursors: toGuest.splice(0) };
+      return null;
+    }) as never;
+    const hostTab = live.hostPanel("p1", hostCall, "yoke-1", "c1");
+    const guestTab = live.guestPanel(guestCall, "yoke-1", "c1");
+    const onHost: { name: string; x: number }[][] = [];
+    const onGuest: { name: string; x: number; sel: string[] }[][] = [];
+    const stopHost = hostTab.link.presence!.onPeers((p) => onHost.push(p));
+    guestTab.link.presence!.onPeers((p) => onGuest.push(p));
+    expect(onHost).toEqual([[]]);
+
+    guestTab.link.presence!.move(10, 20, ["e1"]);
+    await vi.waitFor(() => expect(toHost).toHaveLength(1));
+    await live.hostTake("p1", hostCall);
+    expect(onHost.at(-1)).toEqual([{ id: "m1", name: "Sam", x: 10, y: 20, sel: ["e1"] }]);
+
+    hostTab.link.presence!.move(7, 8, []);
+    await vi.waitFor(() => expect(hostOut).toHaveLength(1));
+    toGuest.push({ from: "host", name: "Host", cursor: hostOut[0] });
+    await live.guestTake(guestCall);
+    expect(onGuest.at(-1)!.map((p) => [p.name, p.x])).toEqual([["Host", 7]]);
+
+    // The guest closes its tab: its cursor leaves every canvas, and the host takes it down.
+    guestTab.close();
+    await new Promise((r) => setTimeout(r, SEND_MS + 20));
+    expect(toHost.at(-1)).toMatchObject({ cursor: { doc: null } });
+    await live.hostTake("p1", hostCall);
+    expect(onHost.at(-1)).toEqual([]);
+    stopHost();
+    hostTab.close();
+    live.hostClosed("p1");
+  });
+
   it("on the host, a picture of a canvas the room saved names the scene it shows, so a stale one is refused", async () => {
     vi.resetModules();
     const live = await import("./live");
@@ -143,7 +193,7 @@ describe("a guest's live canvas tab", () => {
     const call = async (cmd: string, a: { png?: string; of?: string; scene?: string } = {}) => {
       if (cmd === "bead_show") return added;
       if (cmd === "canvas_load") return null;
-      if (cmd === "room_canvas_take") return incoming.splice(0);
+      if (cmd === "room_canvas_take") return { parts: incoming.splice(0), cursors: [] };
       if (cmd === "canvas_save") saved.push(a.scene!);
       if (cmd === "canvas_picture") pictures.push({ png: atob(a.png!), of: a.of! });
       return null;
