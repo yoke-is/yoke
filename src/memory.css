@@ -22,7 +22,7 @@
 .memory .mem-note button { border: 1px solid var(--rule); padding: 6px 12px; color: var(--ink); background: var(--white); }
 .memory .mem-note button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
 
-.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 45fr) minmax(0, 55fr); flex: 1; min-height: 0; }
+.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 60fr) minmax(0, 40fr); flex: 1; min-height: 0; }
 
 .memory .mem-map { min-height: 0; border-bottom: 1px solid var(--rule); }
 
@@ -84,40 +84,6 @@
 .memory .bead-pill, .memory .msg-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--rule); background: var(--side); color: var(--ink); cursor: pointer; }
 .memory .bead-pill:hover, .memory .msg-pill:hover { background: var(--side-sel); }
 
-/* Recorded connections occupy the reserved upper pane; history has its own scroll. */
-.memory .mem-map { display: flex; flex-direction: column; overflow: hidden; }
-.memory .mem-map-head, .memory .mem-history-head { display: flex; align-items: center; gap: 12px; padding: 9px 22px; flex: none; }
-.memory .mem-map-head h2, .memory .mem-history-head h2 { font-size: 14px; margin: 0; }
-.memory .mem-map-head > span { color: var(--muted); font-size: 11px; }
-.memory .mem-map-head button { margin-left: auto; }
-.memory .mem-map-back, .memory .mem-history-head button { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rule); border-radius: 5px; padding: 4px 8px; background: var(--white); cursor: pointer; }
-.memory .mem-map-back:disabled { opacity: .45; cursor: default; }
-.memory .mem-connections { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 2fr); gap: 10px 24px; padding: 0 22px; min-height: 0; flex: 1; }
-.memory .mem-connections section { position: relative; z-index: 1; min-width: 0; min-height: 0; overflow: auto; }
-.memory .mem-connections h3 { font: 500 10px/1.4 var(--text); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 5px; }
-.memory .mem-map-context { grid-column: 1 / -1; display: flex; align-items: flex-start; justify-content: center; gap: 10px; }
-.memory .mem-map-context > .mem-thought { max-width: 280px; flex: 1; }
-.memory .mem-map-context h3 { align-self: center; flex: none; }
-.memory .mem-map-sources, .memory .mem-map-related { display: flex; flex-direction: column; gap: 5px; }
-.memory .mem-thought { background: var(--white); border: 1px solid var(--rule); border-radius: 6px; min-width: 0; }
-.memory .mem-thought-select { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 8px 10px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.memory .mem-thought-select:hover { background: var(--side); }
-.memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
-.memory .mem-thought-label { display: inline-flex; align-items: center; gap: 4px; font: 500 11px/1.4 ui-monospace, monospace; }
-.memory .mem-thought-title { font-size: 12px; line-height: 1.4; }
-.memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
-.memory .mem-thought-active { border-color: var(--ink); box-shadow: inset 3px 0 var(--amber); }
-.memory .mem-thought-active .mem-thought-title { font-size: 14px; font-weight: 550; }
-.memory .mem-thought-route { padding: 0 10px 7px; }
-.memory .mem-thought-route .mem-pill { font-size: 11px; margin: 0; }
-.memory .mem-map-empty { margin: 8px 22px; font-size: 12px; color: var(--muted); }
-.memory .mem-connections .mem-map-empty { margin: 0; }
-.memory .mem-map-lines { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.memory .mem-map-lines path { fill: none; stroke: #aaa69a; stroke-width: 1.2px; }
-.memory .mem-map-lines path.source { stroke-dasharray: 4 4; }
-.memory .mem-map-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 22px; color: var(--muted); font-size: 10px; }
-.memory .mem-map-line-key { width: 18px; border-top: 1px solid #aaa69a; }
-.memory .mem-map-dashed { border-top-style: dashed; margin-left: 10px; }
 .memory .mem-history { display: flex; flex-direction: column; min-height: 0; background: var(--white); }
 .memory .mem-history-head { border-bottom: 1px solid var(--rule); }
 .memory .mem-history-scope { display: flex; gap: 4px; margin-left: auto; }
@@ -129,16 +95,51 @@
 .memory .mem-saved-notes { flex: none; }
 .memory .mem-saved-notes:empty { display: none; }
 .memory .mem-saved-notes p { margin: 4px 22px; }
+
+/* A still-at-rest plex: full records stay beside the canvas. */
+.memory .mem-map { display: flex; flex-direction: column; overflow: hidden; }
+.memory .mem-map-head, .memory .mem-history-head { display: flex; align-items: center; gap: 12px; padding: 9px 22px; flex: none; }
+.memory .mem-map-head h2, .memory .mem-history-head h2 { font-size: 14px; margin: 0; }
+.memory .mem-map-head button, .memory .mem-plex-pagination button, .memory .mem-history-head button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--rule); border-radius: 5px; padding: 4px 8px; cursor: pointer; }
+.memory .mem-map-head .mem-map-back { margin-left: auto; }
+.memory .mem-map button:disabled { opacity: .45; cursor: default; }
+.memory .mem-plex { display: flex; flex: 1; min-height: 0; }
+.memory .mem-plex-viewport { overflow: auto; flex: 1; min-width: 0; }
+.memory .mem-project-plex { position: relative; height: 100%; min-height: 510px; min-width: 700px; overflow: hidden; }
+.memory .mem-project-lines, .memory .mem-plex-tags { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.memory .mem-project-lines path { stroke: var(--thought-color, #728cba); stroke-width: 1.2; fill: none; opacity: .55; }
+.memory .mem-thought-select, .memory .mem-plex-more { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 6px; max-width: 28%; padding: 4px 5px; background: #fafaf8; cursor: pointer; text-align: left; z-index: 1; }
+.memory .mem-thought-select svg { flex: none; color: var(--thought-color); }
+.memory .mem-thought-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory .mem-thought-select:hover .mem-thought-title { text-decoration: underline; }
+.memory .mem-plex-focus { font-size: 19px; font-weight: 600; max-width: 33%; z-index: 3; box-shadow: 0 2px var(--amber); }
+.memory .mem-plex-group { font-size: 14px; font-weight: 600; color: var(--thought-color); }
+.memory .mem-plex-group small { font-size: 10px; font-weight: 400; }
+.memory .mem-plex-leaf { font-size: 11px; line-height: 14px; }
+.memory .mem-plex-more { color: var(--thought-color); font-size: 11px; text-decoration: underline; }
+.memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
+.memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
+.memory .mem-map-detail { width: 240px; flex: none; border-left: 1px solid var(--rule); padding: 12px 18px; overflow: auto; background: var(--white); overflow-wrap: anywhere; }
+.memory .mem-map-detail h3 { font-size: 16px; margin: 10px 0; }
+.memory .mem-map-detail p { font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
+.memory .mem-map-detail .mem-map-empty { color: var(--muted); }
+.memory .mem-map-legend { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 5px 22px; color: var(--muted); font-size: 10px; flex: none; }
+.memory .mem-plex-pagination { display: flex; align-items: center; gap: 8px; }
+.memory .mem-tone-rules { --thought-color: #315c99; --thought-tint: #eaf0fa; }
+.memory .mem-tone-decisions { --thought-color: #76508f; --thought-tint: #f2ebf7; }
+.memory .mem-tone-preferences { --thought-color: #99602d; --thought-tint: #faf0e4; }
+.memory .mem-tone-people { --thought-color: #256b60; --thought-tint: #e6f3ee; }
+.memory .mem-tone-work { --thought-color: #77542b; --thought-tint: #f8efdf; }
+.memory .mem-tone-knowledge { --thought-color: #4c637b; --thought-tint: #edf1f5; }
+.memory .mem-project-tag { position: absolute; transform: translate(-50%, -50%); padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--thought-color) 22%, transparent); border-radius: 6px; font-size: 9px; color: var(--thought-color); background: var(--thought-tint); }
 @media (max-width: 1000px) {
-  .memory .mem-connections { gap: 8px 12px; padding-inline: 12px; }
   .memory .mem-map-head, .memory .mem-history-head { padding-inline: 12px; }
-  .memory .mem-map-head > span { display: none; }
-  .memory .mem-thought-route { padding-inline: 6px; }
+  .memory .mem-map-detail { width: 200px; padding-inline: 12px; }
 }
 @media (max-width: 750px) {
-  .memory .mem-connections { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto; overflow-y: auto; }
-  .memory .mem-map-center { grid-column: 1 / -1; grid-row: 2; }
-  .memory .mem-history-head { gap: 5px; flex-wrap: wrap; }
-  .memory .mem-history-head h2 { font-size: 12px; }
-  .memory .mem-history-head button { padding: 3px 5px; font-size: 11px; }
+  .memory .mem-plex { flex-direction: column; overflow: auto; }
+  .memory .mem-plex-viewport { min-height: 360px; flex: none; }
+  .memory .mem-project-plex { min-height: 510px; }
+  .memory .mem-map-detail { width: auto; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
+  .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }

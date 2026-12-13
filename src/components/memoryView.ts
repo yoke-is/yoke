@@ -233,7 +233,7 @@ export function memoryView(p: Project): HTMLElement {
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const saved = allSaved.filter((item) => passes(item.source, filter));
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name);
   const historyItems = graph.items.filter((item) => passes(item.source, filter));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
@@ -247,8 +247,7 @@ export function memoryView(p: Project): HTMLElement {
     } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
   }
   if ((!nav.focus || !graph.nodes.has(nav.focus)) && m !== "loading" && got.saved !== "loading") {
-    const first = graph.items.find((it) => it.origin === "saved" && (it.beads.length || it.message)) ?? graph.items[0];
-    nav.focus = first ? `item:${first.id}` : null;
+    nav.focus = "project";
   }
   const view = neighborhood(graph, nav.focus);
   const scoped = historyItems.filter((it) => view?.visible.has(`item:${it.id}`));

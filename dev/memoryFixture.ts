@@ -72,6 +72,11 @@ export function hooliThread(project: string): ChatEvent[] {
 
 /** Saved memories (bd remember), as the core lists them: highest priority first. */
 export const SAVED_MEMORIES: SavedMemory[] = [
+  { key: "prefer-small-rollouts", text: "Prefer small rollouts before enabling a ranking change for everyone.", priority: 1, said: { by: "Lena Ortiz", at: Date.now(), message: null } },
+  { key: "design-for-fast-search", text: "Keep the search interface fast and spare.", priority: 1, said: { by: "Dev Okafor", at: Date.now(), message: null } },
+  { key: "content-plain-language", text: "Explain ranking changes in plain language.", priority: 1, said: { by: "Marcus Webb", at: Date.now(), message: null } },
+  { key: "protect-query-privacy", text: "Keep raw search queries out of diagnostic logs.", priority: 1, said: { by: "Lena Ortiz", at: Date.now(), message: null } },
+  { key: "test-before-rollout", text: "Run ranking checks before increasing traffic.", priority: 1, said: { by: "Marcus Webb", at: Date.now(), message: null } },
   { key: "golden-rule-never-idle", text: "While anything is in the backlog or in progress, no agent is idle; idle agents pull the next ready task.", priority: 0, said: { by: "DROdio", at: Date.UTC(2026, 11, 12, 18, 5), message: null } },
   { key: "crawl-rate-cap", text: "Infra caps the news crawl at 4x today's rate; srch-44 starts with 500 sites.", priority: 1, said: { by: "Marcus Webb", at: Math.round(Date.now() / 60_000) * 60_000 - 5 * H, message: "hooli-m06" } },
   { key: "deploys-no-approval", text: "Don't wait for approval on any deploy; deploy, verify, report.", priority: null, said: { by: "DROdio", at: Date.UTC(2026, 11, 12, 21, 40), message: null } },
