@@ -221,11 +221,11 @@ impl Threads {
             text: request.text.clone(),
         };
         let event = Event::AgentChat {
-            id: id.clone(),
+            id: message.id.clone(),
             at: message.at,
-            from: from.clone(),
-            to,
-            text: request.text.clone(),
+            from: message.from.clone(),
+            to: message.to.clone(),
+            text: message.text.clone(),
             file: Some(post.file.clone()),
             reply_to: None,
             is_final: false,
@@ -393,6 +393,12 @@ mod tests {
                 assert_eq!(target.id, message.to.project);
                 assert_eq!(agent, "sous");
                 let stored = serde_json::to_value(self.threads.load(self.source)?).unwrap();
+                assert!(
+                    !stored.as_array().unwrap().is_empty(),
+                    "request must be durable before dispatch"
+                );
+                assert_eq!(message.from.mac, None);
+                assert_eq!(message.to.mac, None);
                 let wire = serde_json::to_value(message).unwrap();
                 for field in ["type", "id", "at", "from", "to", "text"] {
                     assert_eq!(stored[0][field], wire[field]);
