@@ -198,20 +198,27 @@ export async function draw(p: Project) {
     busy = true;
     done.disabled = cancel.disabled = true;
     status.textContent = "Attaching…";
+    const at = edits;
     try {
       let path = saved;
       if (path === null) {
-        const at = edits;
         path = await call<string>("drawing_save", { png: await base64(await editor.toPng()) });
         if (edits === at) saved = path;
       }
       // The drawing stays open until it is attached: a project on another Mac can fail to take it.
       await attach(p, path);
       busy = false;
-      close();
+      if (edits === at) return close();
+      // Drawn on while it was being attached: what went is the drawing as Done found it, and the
+      // newer strokes stay here to attach too, or to throw away.
+      saved = null;
+      done.disabled = !drawn;
+      cancel.disabled = false;
+      status.textContent = "Attached it as it was when you pressed Done. Your later changes are still here.";
     } catch (e) {
       busy = false;
-      done.disabled = cancel.disabled = false;
+      done.disabled = !drawn;
+      cancel.disabled = false;
       status.textContent = `Couldn't attach the drawing: ${(e as UiError).message ?? String(e)}`;
     }
   }

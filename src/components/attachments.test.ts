@@ -40,8 +40,10 @@ describe("composer attachments", () => {
       return null;
     });
     at = await import("./attachments");
+    // Like the app, which draws into its own root: a dialog open on the page stays through a render.
     app.render.mockImplementation(() => {
-      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null));
+      const open = [...document.querySelectorAll(".draw-scrim")];
+      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null), ...open);
     });
   });
   afterEach(() => {
@@ -249,6 +251,55 @@ describe("composer attachments", () => {
       expect(dialog()).toBeNull();
       expect(destroy).toHaveBeenCalledTimes(1);
       expect(document.querySelector<HTMLImageElement>(".attach-strip img.attach-thumb")!.alt).toBe("Drawing-1.png");
+    });
+
+    it("keeps strokes drawn while the drawing was being attached, and says what went", async () => {
+      const base = call.getMockImplementation()!;
+      let took: () => void = () => {};
+      let first = true;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
+        if (cmd === "chat_attach" && first) {
+          first = false;
+          await new Promise<void>((r) => (took = r));
+        }
+        return base(cmd, a);
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      onChange({ text: "{\"more\":1}", empty: false });
+      took();
+      await flush();
+      expect(dialog()).not.toBeNull();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Attached it as it was when you pressed Done. Your later changes are still here.");
+      expect(document.querySelectorAll(".attach-strip img.attach-thumb")).toHaveLength(1);
+      // Done attaches the newer drawing too, saved afresh.
+      btn("Done").click();
+      await flush();
+      expect(calls("drawing_save")).toHaveLength(2);
+      expect(dialog()).toBeNull();
+    });
+
+    it("doesn't offer Done again for a drawing erased while its attach failed", async () => {
+      const base = call.getMockImplementation()!;
+      let fail: (e: unknown) => void = () => {};
+      call.mockImplementation(async (cmd: string, a: unknown) => {
+        if (cmd === "chat_attach") return new Promise((_, no) => (fail = no));
+        return base(cmd, a);
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      onChange({ text: "{}", empty: true });
+      fail({ kind: "unreachable", message: "Couldn't reach imac." });
+      await flush();
+      expect(btn("Done").disabled).toBe(true);
+      btn("Cancel").click();
     });
 
     it("saves the drawing again when it changed while an attach that failed was under way", async () => {
