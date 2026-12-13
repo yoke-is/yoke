@@ -7,6 +7,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/ad
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment } from "../attachLogic";
+import { blobToBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
@@ -123,14 +124,6 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
-/** The PNG's bytes as base64, the way drawing_save takes them. */
-async function base64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
 export async function draw(p: Project) {
   if (document.querySelector(".draw-scrim")) return;
@@ -202,7 +195,7 @@ export async function draw(p: Project) {
     try {
       let path = saved;
       if (path === null) {
-        path = await call<string>("drawing_save", { png: await base64(await editor.toPng()) });
+        path = await call<string>("drawing_save", { png: await blobToBase64(await editor.toPng()) });
         if (edits === at) saved = path;
       }
       // The drawing stays open until it is attached: a project on another Mac can fail to take it.
