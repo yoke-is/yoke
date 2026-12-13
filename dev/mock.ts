@@ -7,7 +7,8 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
-import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { slugAlias } from "../src/addAgent";
+import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -48,7 +49,10 @@ const mockChats = [
 // Add agent's Claude and Codex tiles: `?hire=signedout`, `?hire=missing` or `?hire=error`; otherwise
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
-const hiredCooks: { name: string; backend: string }[] = [];
+const hiredCooks: { name: string; backend: string; swarm: string }[] = params.has("agentnames")
+  ? [{ name: "Atlas", backend: "claude" }, { name: "Cedar", backend: "codex" }, { name: "Finch", backend: "claude" }]
+      .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
+for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
 const signinMode = params.get("signin") ?? "ok";
@@ -276,11 +280,21 @@ const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
-const retired = new Set<string>();
+const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
+if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
+  const p = seed[0].id;
+  const at = Date.now() - 120_000;
+  record(p, { type: "sent", id: "01NAMEDATLAS", at, to: p, label: "Atlas", cook: "Atlas", text: "@Atlas make the map easier to scan." });
+  record(p, { type: "reply", id: "01NAMEDATLAS", at: at + 30_000, file: "atlas.md", seq: null, is_final: true, text: "The map is ready for a look. Cedar is checking the tests." });
+  record(p, { type: "sent", id: "01NAMEDCEDAR", at: at + 60_000, to: p, label: "Cedar", cook: "Cedar", text: "@Cedar check the compact layout and keyboard navigation." });
+  record(p, { type: "reply", id: "01NAMEDCEDAR", at: at + 90_000, file: "cedar.md", seq: null, is_final: true, text: "Both checks passed. Finch is reviewing the change." });
+}
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
@@ -378,6 +392,7 @@ const tickets: { to: string; body: string }[] = [];
 const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
+const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
@@ -577,7 +592,10 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio }));
+      const joined = hiredCooks.filter((c) => c.swarm === swarmOf(p)).map((c) => {
+        registerMockAgent(a.id, c.name, c.backend);
+        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio };
+      });
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
@@ -595,7 +613,7 @@ mockIPC(async (cmd, args) => {
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
-      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
@@ -1019,7 +1037,17 @@ mockIPC(async (cmd, args) => {
         return codex
           ? { state: "problem", message: "Yoke can't find Codex on this Mac. If it isn't installed, run these in Terminal on this Mac, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null }
           : { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
-      hiredCooks.push({ name: a.name, backend: a.backend });
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const roster = [...status.agents.filter((agent) => !retired.has(agent.name)), ...hiredCooks.filter((cook) => cook.swarm === swarm)];
+      const aliases = mockAgentAliases()[a.id] ?? {};
+      const occupied = [...roster.flatMap((agent) => [agent.name, aliases[agent.name] ?? ""]), "sous", "Concierge",
+        ...load().flatMap((p) => [p.chief ?? "", p.name, slugAlias(p.name)])];
+      if (occupied.some((name) => name.toLowerCase() === a.name.toLowerCase()))
+        return { state: "problem", message: `${a.name} is already used or reserved here: choose another name.`, commands: [], setup: null };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
     case "plugin:dialog|open":
