@@ -4,7 +4,7 @@ use crate::sparkle::{self, Api, Moment, StillOn, Turn};
 use crate::sparkle_live::{Event as LiveEvent, Live, Stopped};
 use crate::store::{new_id, read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -20,6 +20,10 @@ struct State {
     history: Option<Vec<Event>>,
     #[serde(default)]
     history_conversation: Option<String>,
+    #[serde(default)]
+    notice: Option<String>,
+    #[serde(default)]
+    held: HashMap<String, u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,15 +103,17 @@ pub(crate) fn read(
             if let Some(legacy) = legacy {
                 // The legacy window's last known turn separates history from new chat.
                 let last = turns.iter().rposition(|t| legacy.turn_ids.contains(&t.id));
-                if last.is_none() && !legacy.turn_ids.is_empty() {
-                    return Err("Memory's previous chat boundary is missing. Delivery is paused to avoid sending old turns again.".into());
-                }
+                let rebaseline = last.is_none() && !legacy.turn_ids.is_empty();
                 let mut sent: HashSet<String> = legacy.turn_ids.into_iter().collect();
                 if let Some(last) = last {
                     sent.extend(turns[..=last].iter().map(|t| t.id.clone()));
                 }
+                if rebaseline {
+                    sent.extend(turns.iter().map(|t| t.id.clone()));
+                }
                 State {
                     sent,
+                    notice: rebaseline.then(|| "Memory kept its saved moments and started a new chat boundary because the previous one was missing. Existing lines were not uploaded again; new messages will be read. Try again to continue.".into()),
                     moments: legacy.moments,
                     history_conversation: legacy.pending,
                     ..State::default()
@@ -145,6 +151,10 @@ pub(crate) fn read(
     };
     allowed()?;
     keep(&state)?;
+    if let Some(notice) = state.notice.take() {
+        keep(&state)?;
+        return Err(notice);
+    }
     if let Some(events) = &state.history {
         let result = sparkle::read(
             &Guarded {
@@ -239,7 +249,14 @@ pub(crate) fn read(
             }
         }
         if reset {
-            for moment in sparkle::place(history.moments(&id)?, &origins) {
+            for moment in sparkle::place(
+                (Guarded {
+                    api: history,
+                    allowed: &allowed,
+                })
+                .moments(&id)?,
+                &origins,
+            ) {
                 state.moments.retain(|m| m.id != moment.id);
                 state.moments.push(moment);
             }
@@ -255,7 +272,7 @@ pub(crate) fn read(
         allowed()?;
         let unseen: Vec<Turn> = turns
             .iter()
-            .filter(|t| !state.sent.contains(&t.id))
+            .filter(|t| !state.sent.contains(&t.id) && !state.held.contains_key(&t.id))
             .cloned()
             .collect();
         if state.pending.is_none() && unseen.is_empty() {
@@ -311,13 +328,14 @@ pub(crate) fn read(
         let conversation = state.conversation.as_ref().unwrap();
         allowed()?;
         if let Err(error) = live.add_key(&conversation.id, &pending.turns, &pending.key) {
-            if recovered || error.contains("refused the API key") {
-                return Err(error);
+            if recovered || matches!(error.status, Some(401 | 403)) {
+                return Err(error.message);
             }
             // A failed request can have accepted a prefix of its batches. Before moving
             // to another conversation, reconcile against the old conversation's final turns.
             let id = conversation.id.clone();
             let mut ended = false;
+            let mut reset = false;
             live.follow_when(
                 &id,
                 conversation.after.as_deref(),
@@ -333,13 +351,37 @@ pub(crate) fn read(
                             state.moments.push(moment);
                         }
                     }
-                    LiveEvent::Reset => {}
+                    LiveEvent::Reset => reset = true,
                 },
             )?;
             allowed()?;
+            if reset {
+                for moment in sparkle::place(
+                    (Guarded {
+                        api: history,
+                        allowed: &allowed,
+                    })
+                    .moments(&id)?,
+                    &origins,
+                ) {
+                    state.moments.retain(|m| m.id != moment.id);
+                    state.moments.push(moment);
+                }
+            }
             if !ended {
+                if matches!(error.status, Some(400 | 413 | 422)) {
+                    state.sent.extend(error.accepted);
+                    let count = error.failed.len();
+                    let status = error.status.unwrap();
+                    state
+                        .held
+                        .extend(error.failed.into_iter().map(|id| (id, status)));
+                    state.pending = None;
+                    keep(&state)?;
+                    return Err(format!("Sparkle rejected {count} chat turns (HTTP {status}). Those turns remain in local chat and are held aside from automatic delivery; later messages can still be read."));
+                }
                 keep(&state)?;
-                return Err(error);
+                return Err(error.message);
             }
             let accepted = live.final_ids(&id, &active)?;
             state.sent.extend(accepted.iter().cloned());
