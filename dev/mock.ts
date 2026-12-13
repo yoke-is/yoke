@@ -490,6 +490,10 @@ mockIPC(async (cmd, args) => {
     }
     case "relay_up":
       return params.get("relay") === "up";
+    case "ensure_project_swarms": {
+      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
+      save(projects); return projects;
+    }
     case "list_projects": {
       const p = load();
       save(p);
@@ -497,15 +501,15 @@ mockIPC(async (cmd, args) => {
     }
     case "add_project": {
       // On this Mac the project gets its own kitchen, named after its folder.
-      const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
+      const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
       if (a.host === "local")
-        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own Concierge in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
+        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
     }
     case "rename_project": {
-      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
+      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));
       return find(a.id);
     }
     case "set_remote_agent": {

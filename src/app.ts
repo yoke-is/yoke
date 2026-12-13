@@ -55,6 +55,7 @@ export const state = {
   projects: [] as Project[],
   /** False until the first project list (or its error) arrives. */
   loaded: false,
+  preparingSwarms: false,
   selected: null as string | null,
   view: (["board", "memory", "deploy"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
@@ -76,7 +77,14 @@ export function selectedProject(): Project | undefined {
   return state.projects.find((p) => p.id === state.selected);
 }
 
+const readySwarms = new Map<string, string>();
+const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
+const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (state.preparingSwarms && state.role !== "guest" && args.id && !swarmReady(String(args.id)) && !["rename_project", "remove_project"].includes(cmd)) {
+    throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
+  }
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
@@ -101,14 +109,36 @@ export function showNotice(msg: string) {
   render();
 }
 
+let projectLoad = 0;
 export async function loadProjects() {
+  const generation = ++projectLoad;
   try {
-    state.projects = await call<Project[]>("list_projects");
+    let projects = await call<Project[]>("list_projects");
+    if (generation !== projectLoad) return;
+    state.projects = projects;
+    state.loaded = true;
+    if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
+    if (state.role !== "guest" && projects.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
+      state.preparingSwarms = true;
+      for (const p of projects) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
+      render();
+      try {
+        const ready = await call<Project[]>("ensure_project_swarms");
+        if (Array.isArray(ready)) { projects = ready; for (const p of ready) readySwarms.set(p.id, swarmKey(p)); }
+      } catch (e) {
+        projects = await call<Project[]>("list_projects");
+        if ((e as UiError).kind !== "stopped") state.notice = (e as UiError).message;
+      }
+    }
+    if (generation !== projectLoad) return;
+    state.projects = projects;
     state.loadError = null;
     if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
   } catch (e) {
     state.loadError = e as UiError;
   }
+  if (generation !== projectLoad) return;
+  state.preparingSwarms = false;
   state.loaded = true;
   render();
   void loadThreads(state.projects);
@@ -127,6 +157,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
+  if (state.preparingSwarms && !swarmReady(id)) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
@@ -138,12 +169,8 @@ export async function refreshProject(id: string) {
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
-  // Discovery may have filled in a remote project's kitchen and folder.
-  try {
-    state.projects = await call<Project[]>("list_projects");
-  } catch {
-    /* keep what we have */
-  }
+  // Refresh can discover metadata, but must never provision swarms or run host work for guests.
+  try { state.projects = await call<Project[]>("list_projects"); } catch { /* keep what we have */ }
   render();
 }
 
@@ -156,9 +183,9 @@ export function select(id: string) {
   ensureBeadIds(id);
 }
 
-export async function renameProject(id: string, name: string, subtitle: string) {
+export async function renameProject(id: string, name: string, subtitle: string, folder?: string) {
   try {
-    await call("rename_project", { id, name, subtitle });
+    await call("rename_project", { id, name, subtitle, ...(folder === undefined ? {} : { folder }) });
   } catch (e) {
     state.notice = (e as UiError).message;
   }

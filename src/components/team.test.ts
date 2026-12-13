@@ -5,7 +5,7 @@ const action = {
   id: "A1",
   at: 1,
   project: "d",
-  kind: "own_team",
+  kind: "added",
   summary: "Gave DROdio its own Concierge, started in /d. Before, it shared Yoke's.",
   before: { host: "local", name: "yoke" },
   after: { host: "local", name: "d" },
@@ -88,4 +88,14 @@ describe("the own-team line", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("never offers manual separation or restores a sharing banner", async () => {
+  const {teamLine}=await import("./team");
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd:string)=>cmd==="team_offer"?true:null) as never);
+  const shared={...d,id:"shared-old",kitchen:yoke.kitchen};
+  teamLine(shared as never);await settle();
+  expect(teamLine(shared as never)).toBeNull();
+  expect(app.call.mock.calls.some(([cmd])=>cmd==="team_offer")).toBe(false);
 });
