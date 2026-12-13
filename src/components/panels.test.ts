@@ -169,6 +169,10 @@ describe("agents panel", () => {
     const asked = await panel();
     expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
     expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
+    // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
+    const cookAsked = await panel();
+    expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
     chat.threads.delete("p");
     const lv = await import("./liveView");
     lv.openLive(p as never, "stuck");
