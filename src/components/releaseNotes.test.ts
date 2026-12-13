@@ -179,3 +179,46 @@ describe("v0.1.11 feature captures", () => {
     expect(future.querySelector(".demo-agent-row")).not.toBeNull();
   });
 });
+
+
+describe("authored feature walkthroughs", () => {
+  afterEach(() => { closeDemo(); document.body.replaceChildren(); });
+  function tour() {
+    const scrim = document.createElement("div"); scrim.className = "whats-new-scrim";
+    const notes = document.createElement("div"); notes.className = "whats-new";
+    notes.append(...releaseNotes("### Agents and chat\n- **Task and epic pills:** task references.", "0.1.11"));
+    scrim.append(notes);document.body.replaceChildren(scrim);
+    const opener = notes.querySelector<HTMLButtonElement>(".demo-open")!;opener.click();
+    return {scrim, notes, opener, zoom:scrim.querySelector<HTMLElement>(".demo-zoom")!};
+  }
+  it("shows one pointed note with X and bounded Back/Next, and resets on reopening", () => {
+    const {scrim, notes, opener, zoom} = tour();
+    const note = zoom.querySelector(".demo-step-note")!;
+    const first = note.textContent;
+    const target = zoom.querySelector<HTMLElement>(".demo-target")!;
+    const firstPoint = target.style.cssText;
+    const back = zoom.querySelector<HTMLButtonElement>('[aria-label="Previous step"]')!;
+    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next step"]')!;
+    expect(back.disabled).toBe(true); expect(next.disabled).toBe(false);
+    expect(zoom.querySelectorAll(".demo-tour-card")).toHaveLength(1);
+    expect(notes.hasAttribute("inert")).toBe(true);
+    next.click();expect(note.textContent).not.toBe(first);expect(target.style.cssText).not.toBe(firstPoint);
+    expect(next.disabled).toBe(true);expect(back.disabled).toBe(false);
+    back.click();expect(note.textContent).toBe(first);expect(back.disabled).toBe(true);
+    zoom.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    expect(notes.hasAttribute("inert")).toBe(false);expect(notes.hasAttribute("aria-hidden")).toBe(false);
+    expect(document.activeElement).toBe(opener);
+    opener.click();expect(scrim.querySelector(".demo-step-count")?.textContent).toBe("1 of 2");
+  });
+  it("traps Tab in the enlarged view and Escape closes only that view", () => {
+    const {scrim,notes,zoom,opener} = tour();
+    const close = zoom.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next step"]')!;
+    next.focus();next.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}));
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",shiftKey:true,bubbles:true,cancelable:true}));
+    expect(document.activeElement).toBe(next);
+    next.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
+    expect(scrim.querySelector(".demo-zoom")).toBeNull();expect(notes.isConnected).toBe(true);expect(document.activeElement).toBe(opener);
+  });
+});

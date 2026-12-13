@@ -2,7 +2,8 @@
 // and beside each bullet that names one, its demo: a small looping thumbnail that a click
 // enlarges, over the dialog, with the bullet's words under it.
 
-import { releaseCapture } from "./releaseCaptures";
+import { demoTour } from "./demoTour";
+import { releaseCapture, stepsFor } from "./releaseCaptures";
 import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
@@ -59,7 +60,7 @@ function thumb(scene: HTMLElement, words: HTMLElement): HTMLElement {
 }
 
 // The enlarged demo, over the dialog; one at a time.
-let zoom: { el: HTMLElement; back: HTMLElement } | null = null;
+let zoom: { el: HTMLElement; back: HTMLElement; dispose(): void; parent: HTMLElement | null; inert: boolean; hidden: string | null } | null = null;
 
 function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
   closeDemo();
@@ -67,31 +68,59 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
   if (!dialog) return;
   const big = scene.cloneNode(true) as HTMLElement;
   const close = closeX(() => void closeDemo());
+  const steps = stepsFor(scene);
+  const stage = h("div", { class: "demo-stage" }, big);
+  const parent = dialog.querySelector<HTMLElement>(".whats-new");
+  const inert = parent?.hasAttribute("inert") ?? false;
+  const hidden = parent?.getAttribute("aria-hidden") ?? null;
+  parent?.setAttribute("inert", "");
+  parent?.setAttribute("aria-hidden", "true");
   const el = h(
     "div",
     { class: "demo-zoom-scrim" },
     h(
       "figure",
       { class: "demo-zoom", role: "dialog", "aria-modal": "true", "aria-label": big.getAttribute("aria-label") ?? "Demo" },
-      close,
-      h("div", { class: "demo-stage" }, big),
+      steps.length ? null : close,
+      stage,
       h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
     ),
   );
   el.addEventListener("click", (e) => e.target === el && closeDemo());
   dialog.append(el);
-  zoom = { el, back };
-  close.focus();
+  const tour = steps.length ? demoTour(stage, big, steps, () => void closeDemo()) : null;
+  if (tour) el.querySelector(".demo-zoom")?.classList.add("demo-tour");
+  zoom = { el, back, dispose: () => tour?.dispose(), parent, inert, hidden };
+  el.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDemo();
+    } else if (event.key === "Tab") {
+      const controls = [...el.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+  });
+  if (tour) tour.focus(); else close.focus();
 }
 
 /** Closes the enlarged demo, if one is showing, and says whether one was. */
 export function closeDemo(): boolean {
   if (!zoom) return false;
-  const { el, back } = zoom;
+  const { el, back, dispose, parent, inert, hidden } = zoom;
   zoom = null;
   // One left behind when its dialog went some other way isn't showing: Escape is the dialog's.
   const showing = el.isConnected;
+  dispose();
   el.remove();
+  if (parent) {
+    parent.toggleAttribute("inert", inert);
+    if (hidden === null) parent.removeAttribute("aria-hidden"); else parent.setAttribute("aria-hidden", hidden);
+  }
   if (back.isConnected) back.focus();
   return showing;
 }
