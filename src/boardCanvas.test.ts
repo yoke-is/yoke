@@ -748,6 +748,7 @@ describe("Share and Export on a canvas", () => {
     // Cancelled in the panel: nothing more is said.
     exportItem(el, "Picture (.png)");
     await vi.waitFor(() => expect(exports()).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 10));
     expect(status()).toBe("Exported to /Users/a/t-1-c1.excalidraw");
   });
 
@@ -758,10 +759,14 @@ describe("Share and Export on a canvas", () => {
     const menu = () => el.querySelector<HTMLElement>(".export-menu")!;
     el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
     expect(menu().hidden).toBe(false);
-    el.querySelector<HTMLElement>(".canvas-status")!.click();
+    // A press inside the menu leaves it open; one anywhere else on the page closes it.
+    menu().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(menu().hidden).toBe(false);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     expect(menu().hidden).toBe(true);
     el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
-    el.querySelector(".canvas-panel")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    // Escape with nothing focused in the panel.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu().hidden).toBe(true);
   });
 

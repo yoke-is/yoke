@@ -75,6 +75,11 @@ export class CanvasPanel {
   private readonly send: HTMLButtonElement;
   private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the room; the link opens on this card" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  private readonly exportBox: HTMLElement;
+  /** While the Export menu is open, a click anywhere else or Escape closes it. */
+  private readonly offMenu = (ev: Event) => {
+    if (ev instanceof KeyboardEvent ? ev.key === "Escape" : !this.exportBox.contains(ev.target as Node)) this.showExportMenu(false);
+  };
   /** An export's save panel is open: another waits for it. */
   private exporting = false;
   /** The scene as drawn now, for Send to agents. */
@@ -139,29 +144,19 @@ export class CanvasPanel {
     });
     this.share.hidden = !this.shares();
     this.share.addEventListener("click", () => this.opts.onShare?.());
-    const exporting = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
-    exporting.addEventListener("click", () => (this.exportMenu.hidden = !this.exportMenu.hidden));
-    // Any click elsewhere in the panel, or Escape, closes the menu.
-    const export_ = h("span", { class: "export" }, exporting, this.exportMenu);
-    this.el = h("aside");
-    this.el.addEventListener("click", (ev) => {
-      if (!export_.contains(ev.target as Node)) this.exportMenu.hidden = true;
-    });
-    this.el.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.exportMenu.hidden = true;
-    });
+    const exportButton = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
+    exportButton.addEventListener("click", () => this.showExportMenu(this.exportMenu.hidden));
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
-        this.exportMenu.hidden = true;
+        this.showExportMenu(false);
         void this.exportAs(ext);
       });
       this.exportMenu.append(item);
     }
-    const tools = h("span", { class: "canvas-tools" }, this.share, export_);
-    this.el.className = "canvas-panel";
-    this.el.setAttribute("aria-label", `Canvas for ${bead}`);
-    this.el.append(head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
+    this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
+    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -223,6 +218,7 @@ export class CanvasPanel {
       this.queue.dispose();
       window.removeEventListener("pagehide", this.leaving);
       document.removeEventListener("visibilitychange", this.hidden);
+      this.showExportMenu(false);
       this.editor?.destroy();
       this.editor = null;
       this.unheard();
@@ -275,6 +271,13 @@ export class CanvasPanel {
   /** Share is offered on an added canvas this Mac keeps: a guest's room is the host's to invite to. */
   private shares(): boolean {
     return this.attached && !!this.opts.onShare && !(this.live && !this.live.saves);
+  }
+
+  private showExportMenu(open: boolean) {
+    this.exportMenu.hidden = !open;
+    const listen = open ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
+    listen("pointerdown", this.offMenu, true);
+    listen("keydown", this.offMenu, true);
   }
 
   /** Write what's drawn, as it is at the click, for someone outside Yoke: a picture, or a

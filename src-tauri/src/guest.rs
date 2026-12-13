@@ -1333,9 +1333,18 @@ mod tests {
         room.relay = "https://relay.test".into();
         room.room = ROOM.into();
         let plain = invite_link(&room, "abc_-1");
-        let on_card = crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6"));
+        let on_card = crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6")).unwrap();
         assert_eq!(on_card, format!("{plain}&b=yoke-7k2.6"));
-        assert_eq!(crate::room::invite_link_on(&room, "abc_-1", None), plain);
+        assert_eq!(
+            crate::room::invite_link_on(&room, "abc_-1", None).unwrap(),
+            plain
+        );
+        for bad in ["x&k=evil", "x#y", "../x", ""] {
+            assert!(
+                crate::room::invite_link_on(&room, "abc_-1", Some(bad)).is_err(),
+                "{bad}"
+            );
+        }
         assert_eq!(
             parse_link(&on_card, "").unwrap(),
             parse_link(&plain, "").unwrap()
