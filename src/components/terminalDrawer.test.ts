@@ -328,6 +328,11 @@ describe("terminal drawer", () => {
       expect(opened()).toHaveLength(0);
     });
 
+    it.each(["", "   ", "kitchen\tattach cx-d"])("rejects unusable attach input %j without a tab", async command => {
+      expect((await td.attachInTerminal(here as never, command, "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
+    });
+
     it("pastes several lines only when the shell takes them as one paste", async () => {
       expect(await (await run("cd app\nnpm ci"))).toEqual({ ok: false, why: "Your shell would run each line at once. Copy it instead." });
       expect(FakeTerminal.made[0].pasted).toEqual([]);
