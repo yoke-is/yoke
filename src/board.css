@@ -45,6 +45,9 @@
 .board-view .epic-board.titled { gap: 8px; margin: 14px 0 4px; }
 .board-view .epic-board.titled .status-col { gap: 1.5px; align-items: flex-start; }
 .board-view .epic-board.titled i.no-tasks { height: 4px; margin: 0; }
+.board-view .epic-board .bead-pill { max-width: 100%; flex-wrap: wrap; color: var(--ink); cursor: pointer; }
+.board-view .epic-board .bead-pill::before { content: none; }
+.board-view .epic-board .bead-pill:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .board-view .epic-board .col-name { margin: 0 0 4px; font-size: 11.5px; font-weight: 600; color: var(--ink); }
 .board-view .epic-board .col-name span { font-weight: 400; }
 .board-view .epic .s { margin: 7px 0 0; font-size: 11.5px; color: var(--b-muted); }
@@ -286,6 +289,4 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   background: #f3f2ee; border: 1px solid var(--b-rule);
 }
 
-.board-view .epic-board .bead-pill { max-width: 100%; flex-wrap: wrap; color: var(--ink); cursor: pointer; }
-.board-view .epic-board .bead-pill::before { content: none; }
 .board-view .drawer .comment-box { margin: 0 0 10px; }

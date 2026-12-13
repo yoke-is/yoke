@@ -15,7 +15,7 @@ export function epicBoard(strip: StripGroup[], open: (id: string) => void, pill?
       const bars = g.tasks.map((t) => {
         const label = `${t.id}: ${t.title}`;
         const bar = pill ? pill(t.id, () => open(t.id)) : h("span", { class: "task-bar", title: label, style: `background-color: ${STATUS_COLOR[g.column]}` });
-        bar.setAttribute("aria-label", `Open ${label}`);
+        if (!pill) bar.setAttribute("aria-label", `Open ${label}`);
         bar.addEventListener("click", (e) => {
           // On a card, the card's own click would filter the board to the epic instead.
           e.stopPropagation();

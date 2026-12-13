@@ -5,8 +5,8 @@ import { button, h } from "../dom";
 import { markIcon } from "./beadMark";
 import { chiclet } from "./chiclet";
 
-export function beadPill(id: string, open: () => void, { mark, column, priority, size, showPriority = true }: {
-  mark?: BeadMark; column?: Column; priority?: number | null; showPriority?: boolean; size?: { code: string; meaning: string } | null;
+export function beadPill(id: string, open: () => void, { mark, column, priority, size, taskTitle, showPriority = true }: {
+  taskTitle?: string; mark?: BeadMark; column?: Column; priority?: number | null; showPriority?: boolean; size?: { code: string; meaning: string } | null;
 } = {}): HTMLElement {
   const kids: (HTMLElement | SVGElement | string)[] = [markIcon(mark, column)];
   if (showPriority && priority !== undefined) {
@@ -18,6 +18,8 @@ export function beadPill(id: string, open: () => void, { mark, column, priority,
   kids.push(beadLabel(id, mark?.epic));
   const pill = button(kids, open, "chip bead-pill");
   const name = priority !== undefined ? (priorityLabel(priority) ?? "No priority") : null;
-  pill.title = `${id}${mark ? ` · ${mark.words}${name ? ` · ${name}` : ""}` : ""} · open on the board`;
+  const label = taskTitle ? `${beadLabel(id, mark?.epic)}: ${taskTitle}` : id;
+  if (taskTitle) pill.setAttribute("aria-label", `Open ${label}${mark ? ` · ${mark.words}` : ""}${name ? ` · ${name}` : ""}`);
+  pill.title = `${label}${mark ? ` · ${mark.words}${name ? ` · ${name}` : ""}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
