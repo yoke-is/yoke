@@ -4,9 +4,10 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { ChefHat, Plus, Settings } from "lucide";
+import { Plus, Settings } from "lucide";
 import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
+import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
 import { personChip } from "../signin";
@@ -60,7 +61,7 @@ export function sidebar(): HTMLElement {
     personChip(),
     state.role === "guest"
       ? null
-      : withContext(button([icon(ChefHat), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
+      : withContext(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
     state.role === "guest"
       ? null
       : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),
