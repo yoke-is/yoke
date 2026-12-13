@@ -609,6 +609,13 @@ mockIPC(async (cmd, args) => {
       return null;
     case "canvas_load":
       return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
+    // Edit the stored scene in devtools while a room is open to see it taken in.
+    case "canvas_stamp": {
+      const scene = localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
+      if (scene === null) return null;
+      const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scene));
+      return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
     case "canvas_save": {
       const canvas = a.canvas ?? "canvas";
       const key = `${CANVAS_KEY}${a.bead}/${canvas}`;

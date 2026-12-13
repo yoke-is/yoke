@@ -88,6 +88,7 @@ function hostRoom(id: string, call: Call): CanvasRoom {
       problem,
       true,
       (bead) => added(id, call, bead),
+      (doc) => call<string | null>("canvas_stamp", { id, ...key(doc) }),
     );
     hosts.set(id, r);
   }
@@ -116,6 +117,7 @@ function guestRoom(call: Call): CanvasRoom {
 /** The host closed project `id`'s room: its canvases are no longer shared, and a
  *  room opened later starts again from the files. */
 export function hostClosed(id: string) {
+  hosts.get(id)?.close();
   hosts.delete(id);
   hostCursors.get(id)?.dispose();
   hostCursors.delete(id);

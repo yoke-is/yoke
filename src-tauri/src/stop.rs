@@ -775,6 +775,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage a room"),
+    // The host's window checks a shared canvas's file every few seconds: that pauses too.
+    (
+        "canvas_stamp",
+        "check a canvas file for edits made outside Yoke",
+    ),
     ("env_restore", "restore from 1Password"),
 ];
 

@@ -101,6 +101,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "canvas_load",
+    "canvas_stamp",
     "canvas_save",
     "canvas_picture",
     "canvas_send",
@@ -1028,6 +1029,25 @@ async fn canvas_load(
             &b.store().get_project(&id)?,
             &bead,
             canvas,
+        )?)
+    })
+    .await
+}
+
+/// The SHA-256 of a canvas's file as it is now, or null when it has none.
+#[tauri::command]
+async fn canvas_stamp(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: String,
+) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(canvas::stamp_named(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &canvas,
         )?)
     })
     .await
@@ -2500,6 +2520,7 @@ pub fn run() {
             bead_set_priority,
             bead_write,
             canvas_load,
+            canvas_stamp,
             canvas_save,
             canvas_picture,
             canvas_send,
