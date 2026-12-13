@@ -104,7 +104,7 @@ describe("the board's layout", () => {
     const board = panel().querySelector(".epic-board")!;
     expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
     // After the description, before the comments.
-    const order = [...panel().children].map((c) => c.className || c.tagName);
+    const order = [...panel().querySelector(".task-panel-content")!.children].map((c) => c.className || c.tagName);
     expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
     expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
     const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
