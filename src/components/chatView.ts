@@ -7,7 +7,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -149,9 +149,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
-      ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
+      ...paragraphs(p, withoutTicket(stripMarkers(r.text))),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
