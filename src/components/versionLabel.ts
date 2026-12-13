@@ -94,9 +94,8 @@ export function whatsNewModal(): HTMLElement | null {
     // Still in the page while the render builds: read where the reader is, and put it back
     // once the render (which attaches what this returns in the same task) has run.
     if (shown.el.isConnected) {
-      const boxes = [shown.el, ...shown.el.querySelectorAll("*")];
-      const tops = boxes.map((b) => b.scrollTop);
-      queueMicrotask(() => boxes.forEach((b, i) => (b.scrollTop = tops[i])));
+      const scrolled = [shown.el, ...shown.el.querySelectorAll("*")].filter((b) => b.scrollTop > 0).map((b) => [b, b.scrollTop] as const);
+      queueMicrotask(() => scrolled.forEach(([b, top]) => (b.scrollTop = top)));
     }
     return shown.el;
   }
