@@ -20,8 +20,8 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
-import { icon, iconButton } from "./icons";
-import { Brain, Trash2 } from "lucide";
+import { icon, iconButton, MemoryIcon } from "./icons";
+import { Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
@@ -257,7 +257,7 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
  *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
  *  (nor the project's memories), so theirs is only a label. */
 export function memoryChip(key: string, project: string): HTMLElement {
-  const parts = [icon(Brain, 13), key];
+  const parts = [icon(MemoryIcon, 13), key];
   if (state.role === "guest") return h("span", { class: "chip mem-pill", title: `Memory mem:${key}` }, ...parts);
   const pill = button(parts, () => {
     focusMemory(key);

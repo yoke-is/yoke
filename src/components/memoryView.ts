@@ -2,7 +2,7 @@
 // remembered and agreed to do as Sparkle found it in the chat. A graph of items around the tasks
 // and epics they name, then the saved memories beside a timeline.
 import "../memory.css";
-import { Bot, Brain, Gavel, SquareCheckBig, User, type IconNode } from "lucide";
+import { Bot, Gavel, SquareCheckBig, User } from "lucide";
 import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
@@ -10,12 +10,12 @@ import type { Project, UiError } from "../logic";
 import { chatKey, creditLine, graphOf, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
 import { threadTurns } from "../chat";
 import type { Turn } from "../thread";
-import { icon } from "./icons";
+import { icon, MemoryIcon, type Icon } from "./icons";
 import { showInChat } from "./chatView";
 
-const KIND: Record<Category, { icon: IconNode; word: string }> = {
+const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
-  memory: { icon: Brain, word: "Memory" },
+  memory: { icon: MemoryIcon, word: "Memory" },
   action: { icon: SquareCheckBig, word: "Action" },
 };
 const FILTERS: { key: Filter; label: string }[] = [
