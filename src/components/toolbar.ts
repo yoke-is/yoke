@@ -24,8 +24,10 @@ export function toolbar(): HTMLElement {
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
   const needs = chat.needsYou.get(p.id) ?? 0;
-  const count = needs || blocked;
-  const summary = needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : blocked ? `${blocked} waiting` : "";
+  const humanBlocks = [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadMarks.get(p.id)?.get(id)?.epic === false && chat.beadColumns.get(p.id)?.get(id) === "blocked").length;
+  const waiting = Math.max(0, blocked - humanBlocks);
+  const count = needs || waiting;
+  const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", waiting ? `${waiting} waiting` : ""].filter(Boolean).join(", ");
   const boardLabel = summary ? `Board, ${summary}` : "Board";
   // Memory sends the chat to Sparkle, which only the host can turn on.
   const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];

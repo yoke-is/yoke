@@ -28,3 +28,16 @@ describe("human attention versus waiting", () => {
     expect(statusLight([a], null, { blockedTasks: 3, needsYou: 1 })?.color).toBe("red");
   });
 });
+
+it("keeps an epic-only label out of task attention and preserves human count while unreachable", () => {
+  const epic = task("e", { issue_type: "epic", labels: ["needs-you"] });
+  expect(beadMark(epic, [epic], new Map([[epic.id, epic]])).color).toBe("var(--idle, #a8a69f)");
+  expect(statusLight(null, "imac", { needsYou: 1 })).toEqual({ color: "red", why: "1 task needs you; Can't reach imac" });
+});
+
+it("keeps dependency reasons alongside an unlabelled question", () => {
+  const light = statusLight([{ state: "busy", blocked: null }], null, { blockedTasks: 2, waiting: ["Bea"] });
+  expect(light?.color).toBe("amber");
+  expect(light?.why).toContain("2 tasks are blocked");
+  expect(light?.why).toContain("Bea is waiting on you");
+});
