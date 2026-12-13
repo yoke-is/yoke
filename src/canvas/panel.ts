@@ -61,6 +61,8 @@ export interface CanvasOptions {
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
   /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
   askHost?: () => Promise<void>;
+  /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
+  onShare?: () => void;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
   live?: LivePanel | null;
 }
@@ -72,6 +74,18 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the room; the link opens on this card" }, "Share");
+  private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  private readonly exportBox: HTMLElement;
+  /** While the Export menu is open, a click anywhere else or Escape closes it. */
+  private readonly offMenu = (ev: Event) => {
+    const escape = ev instanceof KeyboardEvent && ev.key === "Escape";
+    // This Escape is the menu's: the card behind it stays open.
+    if (escape) ev.stopPropagation();
+    if (escape || (!(ev instanceof KeyboardEvent) && !this.exportBox.contains(ev.target as Node))) this.showExportMenu(false);
+  };
+  /** An export's save panel is open: another waits for it. */
+  private exporting = false;
   /** The scene as drawn now, for Send to agents. */
   private scene: string | null = null;
   private sending: Promise<void> | null = null;
@@ -132,7 +146,21 @@ export class CanvasPanel {
       this.draft = null;
       (this.opts.onDiscard ?? (() => {}))();
     });
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.add, this.send, this.discard), this.host);
+    this.share.hidden = !this.shares();
+    this.share.addEventListener("click", () => this.opts.onShare?.());
+    const exportButton = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
+    exportButton.addEventListener("click", () => this.showExportMenu(this.exportMenu.hidden));
+    for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
+      const item = h("button", { type: "button", role: "menuitem" }, label);
+      item.addEventListener("click", () => {
+        this.showExportMenu(false);
+        void this.exportAs(ext);
+      });
+      this.exportMenu.append(item);
+    }
+    this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
+    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -194,6 +222,7 @@ export class CanvasPanel {
       this.queue.dispose();
       window.removeEventListener("pagehide", this.leaving);
       document.removeEventListener("visibilitychange", this.hidden);
+      this.showExportMenu(false);
       this.editor?.destroy();
       this.editor = null;
       this.unheard();
@@ -227,6 +256,7 @@ export class CanvasPanel {
       this.attached = true;
       this.add.hidden = true;
       this.send.hidden = !this.sends();
+      this.share.hidden = !this.shares();
       this.discard.hidden = true;
       // An edit made while it was being added is saved like any later one.
       if (this.draft !== draft && this.draft) this.queue.push(this.draft);
@@ -239,6 +269,38 @@ export class CanvasPanel {
       this.add.disabled = false;
     } finally {
       this.adding = false;
+    }
+  }
+
+  /** Share is offered on an added canvas this Mac keeps: a guest's room is the host's to invite to. */
+  private shares(): boolean {
+    return this.attached && !!this.opts.onShare && !(this.live && !this.live.saves);
+  }
+
+  private showExportMenu(open: boolean) {
+    this.exportMenu.hidden = !open;
+    const listen = open ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
+    listen("pointerdown", this.offMenu, true);
+    listen("keydown", this.offMenu, true);
+  }
+
+  /** Write what's drawn, as it is at the click, for someone outside Yoke: a picture, or a
+   *  file excalidraw.com opens. The save panel is the backend's, so only the person names the file. */
+  private async exportAs(ext: "png" | "excalidraw") {
+    const editor = this.editor;
+    if (!editor) return this.say("The canvas isn't ready yet.");
+    if (this.exporting) return;
+    this.exporting = true;
+    try {
+      const what = ext === "png" ? { png: await blobToBase64(await editor.toPng()) } : { scene: editor.toScene() };
+      const path = await this.call<string | null>("canvas_export", { name: `${this.bead}-${this.canvas}.${ext}`, ...what });
+      if (!path) return;
+      this.status.textContent = `Exported to ${path}`;
+      this.status.classList.remove("error");
+    } catch (e) {
+      this.say(`Couldn't export it: ${message(e)}`);
+    } finally {
+      this.exporting = false;
     }
   }
 

@@ -11,6 +11,8 @@ export interface CanvasEditor {
   destroy(): void;
   /** What's drawn, as a PNG. */
   toPng(): Promise<Blob>;
+  /** What's drawn, as `.excalidraw` file text. */
+  toScene(): string;
 }
 
 /** A canvas shared live with a room: this window's edits go out, others' come in. */

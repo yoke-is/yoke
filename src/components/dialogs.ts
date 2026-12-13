@@ -18,14 +18,15 @@ import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
-type Open = { kind: "invite" | "bots"; project: string } | Instructions | null;
+type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 
-export function openDialog(kind: "invite" | "bots", project: string) {
-  open = { kind, project };
+/** `bead`: Invite people opened from that card's canvas, so the link opens on it. */
+export function openDialog(kind: "invite" | "bots", project: string, bead?: string) {
+  open = { kind, project, bead };
   botsEl = null;
   render();
 }
@@ -70,7 +71,7 @@ export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
   if (!open || !p || p.id !== open.project) return (open = null);
   if (open.kind === "invite") {
-    return modal("Invite people", roomFacts(p));
+    return modal("Invite people", roomFacts(p, open.bead));
   }
   if (open.kind === "instructions") {
     const o = open;

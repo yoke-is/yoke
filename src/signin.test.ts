@@ -8,6 +8,8 @@ vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => 
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+const board = vi.hoisted(() => ({ landOn: vi.fn() }));
+vi.mock("./board", () => board);
 
 const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./signin");
 const { roomFacts } = await import("./room");
@@ -82,6 +84,43 @@ describe("sign-in", () => {
     expect(calls()).not.toContain("room_invite");
     await signInFromStep("Sign in to invite people");
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
+  });
+
+  it("Share from a card's canvas: outside a room it offers Create room first; in one, the link opens on that card", async () => {
+    await loadRoom(null, "p8");
+    const outside = roomFacts({ ...project, id: "p8" }, "t-1");
+    expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
+    const copy = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
+    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
+    if (signInOverlay()) await signInFromStep("Sign in to invite people");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1" });
+    expect(copy).toHaveBeenCalled();
+    expect(roomFacts({ ...project, id: "p9" }, "t-1").querySelector(".room-note")!.textContent).toContain("It opens on t-1 and its canvases.");
+  });
+
+  it("joins an invite naming a card and opens the board on it; a link without one stays in the chat", async () => {
+    app.state.role = "fresh";
+    const join = async (link: string) => {
+      const form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = link;
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      if (signInOverlay()) await signInFromStep("Sign in to join this room");
+      await vi.waitFor(() => expect(calls()).toContain("guest_join"));
+      await settle();
+    };
+    await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6");
+    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6");
+    expect((app.state as { view?: string }).view).toBe("board");
+    board.landOn.mockClear();
+    (app.state as { view?: string }).view = "chat";
+    app.call.mockClear();
+    await join("https://yoke.is/join/r#k=x&i=y&b=../../etc");
+    await join("https://yoke.is/join/r#k=x&i=y");
+    expect(board.landOn).not.toHaveBeenCalled();
+    expect((app.state as { view?: string }).view).toBe("chat");
   });
 
   it("puts Sign in before Join, then joins under the Clerk name", async () => {

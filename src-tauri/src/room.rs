@@ -1276,6 +1276,18 @@ pub fn invite_link(room: &Room, secret: &str) -> String {
     )
 }
 
+/// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
+pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<String, String> {
+    let link = invite_link(room, secret);
+    match bead {
+        Some(b) => {
+            crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
+            Ok(format!("{link}&b={b}"))
+        }
+        None => Ok(link),
+    }
+}
+
 /// A guest's message body, as the guest app seals it (and tests forge it).
 pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value) -> String {
     assert!(valid_id(id));
