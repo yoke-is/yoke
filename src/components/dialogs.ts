@@ -12,7 +12,7 @@ import { AGENT_TYPES, accountChoices, aliasFor, andList, listCommand, listProble
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
-import { APP_NAME } from "../openInApp";
+import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeChip, withCode } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
@@ -407,7 +407,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
 }
 
 /** A line under a tile's form that opens that agent's desktop app. */
-function openAppRow(app: "grok" | "codex", say: string, label: string): HTMLElement {
+function openAppRow(app: DesktopApp, say: string, label: string): HTMLElement {
   return h("p", { class: "help open-app" }, `${say} `, button(label, () => void openIn(app, null), "btn"));
 }
 

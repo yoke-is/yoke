@@ -90,6 +90,24 @@ describe("the user's own message bubble", () => {
   });
 });
 
+describe("a bot's answer", () => {
+  it("says via Plow only while its alias still reaches a Plow chat", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const answer = (alias: string) => [
+      { type: "bot", id: `b-${alias}`, at: 1, alias, role: "me", from: "me", text: `@${alias} hi` },
+      { type: "bot", id: `b-${alias}`, at: 2, alias, role: "bot", from: "Grok", text: "Hello." },
+    ];
+    chat.bots = { aliases: { plowed: "cht_a" }, plow_home: null };
+    chat.threads.set("p", [...answer("plowed"), ...answer("gone")] as never);
+    const who = [...chatView(p as never).querySelectorAll(".msg:not(.me) .who")].map((w) => w.textContent);
+    expect(who).toHaveLength(2);
+    expect(who[0]).toContain("via Plow");
+    expect(who[1]).not.toContain("via Plow");
+  });
+});
+
 describe("Run in terminal on a reply's command blocks", () => {
   const reply = (text: string) => [
     { type: "sent", id: "m9", at: 1, text: "how do I test?", to: "p", label: "Concierge" },

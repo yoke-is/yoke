@@ -32,7 +32,11 @@ pub struct BotSettings {
 const FILE: &str = "bots.json";
 
 pub fn load(store: &Store) -> Result<BotSettings> {
-    Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
+    let mut s: BotSettings = read_json(&store.dir().join(FILE))?.unwrap_or_default();
+    // Only a Plow chat can answer an alias; any other target, such as one an older version
+    // saved for an integration it no longer has, is left out and dropped at the next write.
+    s.aliases.retain(|_, chat| check_chat(chat).is_ok());
+    Ok(s)
 }
 
 /// Read-change-write `bots.json` under the store lock.
@@ -1077,6 +1081,20 @@ esac
         )
         .chats();
         assert!(matches!(other, Err(BridgeError::Failed(_))), "{other:?}");
+    }
+
+    #[test]
+    fn an_alias_to_anything_but_a_plow_chat_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"aliases":{"grok":"xai","codex":"cht_abc"},"plow_home":null}"#,
+        )
+        .unwrap();
+        let s = load(&store).unwrap();
+        assert_eq!(s.aliases.len(), 1);
+        assert_eq!(s.aliases.get("codex").map(String::as_str), Some("cht_abc"));
     }
 
     #[test]
