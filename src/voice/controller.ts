@@ -77,7 +77,7 @@ export interface VoiceView {
   /** Speech Speak held because it wasn't in the owner's voice: the latest segment's words and
    *  how many segments are held. Never sent; "It was me" moves the latest into the draft, and
    *  the one before it shows next. */
-  held: { text: string; count: number } | null;
+  held: { text: string; count: number; unchecked?: true } | null;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
 }
@@ -212,6 +212,7 @@ export const LOG_EVENTS = [
   "ptt-release",
   "ptt-held-short",
   "held-not-you",
+  "held-unchecked",
   "held-claimed",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
@@ -238,7 +239,7 @@ export class VoiceController {
    *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
-  private heldTexts: string[] = [];
+  private heldTexts: { text: string; unchecked: boolean }[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -423,7 +424,7 @@ export class VoiceController {
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {
-    const text = this.heldTexts.pop();
+    const text = this.heldTexts.pop()?.text;
     if (text === undefined) return;
     this.showHeld();
     this.log("held-claimed");
@@ -445,7 +446,8 @@ export class VoiceController {
 
   private showHeld(): void {
     const n = this.heldTexts.length;
-    this.s.held = n ? { text: this.heldTexts[n - 1], count: n } : null;
+    const latest = this.heldTexts[n - 1];
+    this.s.held = latest ? { text: latest.text, count: n, ...(latest.unchecked ? { unchecked: true } : {}) } : null;
   }
 
   private clearHeld(): void {
@@ -629,11 +631,13 @@ export class VoiceController {
       case "partial":
         this.log("partial", { words: wordCount(e.text), ...(e.voice ? { score: Math.round(e.voice.score * 100) } : {}) });
         this.s.interim = "";
-        // Not the owner's voice: Speak keeps it out of the draft. Push to talk takes it, since
-        // holding the key says who is talking.
+        // Not the owner's voice, or a voice is enrolled but the check failed: Speak keeps it out
+        // of the draft. Push to talk takes it, since holding the key says who is talking.
         if (this.s.mode === "speak" && e.voice && !e.voice.matched) {
-          this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
-          this.heldTexts.push(e.text.trim());
+          const unchecked = e.voice.unchecked !== undefined;
+          if (unchecked) this.log("held-unchecked", { words: wordCount(e.text) });
+          else this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
+          this.heldTexts.push({ text: e.text.trim(), unchecked });
           this.showHeld();
           break;
         }

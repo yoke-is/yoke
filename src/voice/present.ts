@@ -96,7 +96,11 @@ export interface Banner {
 export function heldLine(v: VoiceView): string | null {
   if (!v.held) return null;
   const quoted = `“${v.held.text}”`;
-  return v.held.count > 1 ? `${v.held.count} held, not sent. Latest: ${quoted}` : `Held, not sent: ${quoted}`;
+  const line = v.held.count > 1 ? `${v.held.count} held, not sent. Latest: ${quoted}` : `Held, not sent: ${quoted}`;
+  // The check itself failed: say so, and how to repair it (recording again fetches the model).
+  return v.held.unchecked
+    ? `Couldn't check it was your voice, so Speak holds it. Record your voice again in Settings to fix the check. ${line}`
+    : line;
 }
 
 /** The one-line notice under the bar, or null. The System Settings link appears only when

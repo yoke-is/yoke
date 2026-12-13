@@ -37,6 +37,8 @@ export type VoiceEvent =
 export interface VoiceMatch {
   score: number;
   matched: boolean;
+  /** Set when a voice is enrolled but this segment couldn't be checked; it is never matched. */
+  unchecked?: string;
 }
 
 export interface VoiceError {

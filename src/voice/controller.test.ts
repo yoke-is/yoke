@@ -734,6 +734,25 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().held?.count).toBe(1);
   });
 
+  it("holds speech it couldn't check once a voice is enrolled, and says so", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    // The shape the backend sends when the voice model is missing or fails to measure.
+    const unchecked = { score: 0, matched: false, unchecked: "voice model missing" };
+    fb.emit({ type: "partial", text: "Let's move all this stuff away from the door.", voice: unchecked });
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    expect(c.view().draft).toBe("");
+    expect(c.view().countdown).toBeNull();
+    expect(c.view().held).toEqual({ text: "Let's move all this stuff away from the door.", count: 1, unchecked: true });
+    expect(fb.logged).toContain('held-unchecked {"words":9}');
+    // It was me still moves it into the box, where it waits for Send.
+    c.claimHeld();
+    expect(c.view().draft).toBe("Let's move all this stuff away from the door.");
+    advance(20_000);
+    expect(sent).toEqual([]);
+  });
+
   it("passes words too short to judge to the usual rules", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Ship the fix now please." });
