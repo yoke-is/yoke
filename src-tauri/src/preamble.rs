@@ -1088,6 +1088,35 @@ mod tests {
     }
 
     #[test]
+    fn agents_coordinate_through_yoke_and_plow_carries_only_the_named_agents() {
+        const RULE: &str = "Coordinate with other agents through Yoke";
+        // Every agent gets the rule, with or without Plow agents set up.
+        let plain = render("01J", "P", &host("Pat"), "hi");
+        assert!(plain.contains(RULE), "{plain}");
+        assert!(plain.contains("never over Plow or iMessage"), "{plain}");
+        let mut s = scope("P");
+        s.plow = Some(PlowAgents {
+            command: "'/bin/plow'".into(),
+            agents: vec![
+                ("cedar".into(), "cht_a".into()),
+                ("swarm".into(), "cht_b".into()),
+            ],
+        });
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(RULE), "{t}");
+        // The Concierge's Plow block names the only agents Plow carries.
+        assert!(
+            head.contains("These are the only agents you reach over Plow"),
+            "{t}"
+        );
+        assert!(
+            head.contains("  - @cedar: chat cht_a\n") && head.contains("  - @swarm: chat cht_b\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn the_concierge_learns_the_plow_agents_but_not_from_a_guest() {
         let mut s = scope("P");
         s.plow = Some(PlowAgents {
