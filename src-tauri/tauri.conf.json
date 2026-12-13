@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Yoke",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "identifier": "is.yoke.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -46,6 +46,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["yoke"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYxMDg4NzA4NjdFNzVGRTQKUldUa1grZG5DSWNJWWNVbUsyZEo2VlhEclMyYW1oNE1Lb2dtb2k5TzlZSXB5cjVVYlEwQUlDTGEK",
       "endpoints": [

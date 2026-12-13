@@ -2,21 +2,26 @@
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, state } from "../app";
+import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
 import { keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import type { KitchenStatus, Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, aliasFor, andList, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
-import { codeChip, withCode } from "./codeSnippet";
+import { openIn } from "./msgMenu";
+import { APP_NAME, type DesktopApp } from "../openInApp";
+import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
-type Open = { kind: "invite" | "bots"; project: string } | null;
+type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
+type Open = { kind: "invite" | "bots"; project: string } | Instructions | null;
 let open: Open = null;
-/** The Add agent dialog keeps its element, and so its half-typed fields, across renders. */
+/** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
+let instructionsEl: HTMLElement | null = null;
 
 export function openDialog(kind: "invite" | "bots", project: string) {
   open = { kind, project };
@@ -24,9 +29,16 @@ export function openDialog(kind: "invite" | "bots", project: string) {
   render();
 }
 
+/** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
+export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
+  open = { kind: "instructions", project, cook, shown, reset };
+  instructionsEl = null;
+  render();
+}
+
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = null;
+  open = botsEl = instructionsEl = null;
   render();
 }
 
@@ -59,7 +71,57 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "invite") {
     return modal("Invite people", roomFacts(p));
   }
+  if (open.kind === "instructions") {
+    const o = open;
+    return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
+  }
   return (botsEl ??= modal("Add agent", addAgentForm(p)));
+}
+
+const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
+
+/** The agent's instructions, loaded into a box to edit (or, for a reset, the default to save). */
+function instructionsForm(p: Project, o: Instructions): HTMLElement {
+  const lead = h("p", { class: "help" }, "Loading…");
+  const box = h("textarea", { name: "instructions", rows: "12", "aria-label": `Instructions for ${o.shown}`, spellcheck: "false" });
+  box.readOnly = true;
+  const applies = h("p", { class: "help" });
+  const save = h("button", { type: "submit", class: "btn primary" }, instructionsCopy(o.shown, o.reset, null).save);
+  save.disabled = true;
+  const out = h("p", { class: "hire-status", role: "status" });
+  const form = h("form", { class: "instructions-form" }, lead, box, applies, h("div", { class: "row" }, save), out);
+  void (async () => {
+    try {
+      const got = await call<AgentInstructions>("agent_instructions", { id: p.id, cook: o.cook });
+      lead.textContent = instructionsCopy(o.shown, o.reset, got).lead;
+      box.value = o.reset ? (await call<{ instructions: string }>("get_settings")).instructions : got.text;
+      applies.textContent = got.locked ?? got.applies;
+      // A reset saves the default as shown; only an edit is typed.
+      box.readOnly = o.reset || !!got.locked;
+      save.disabled = !!got.locked;
+    } catch (e) {
+      lead.textContent = `Couldn't load ${o.shown}'s instructions: ${message(e)}`;
+    }
+  })();
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    save.disabled = true;
+    out.textContent = "Saving…";
+    const done = o.reset
+      ? call("agent_instructions_reset", { id: p.id, cook: o.cook })
+      : call("agent_instructions_set", { id: p.id, cook: o.cook, text: box.value });
+    done.then(
+      () => {
+        closeDialog();
+        showNotice(`${o.reset ? `Reset ${o.shown}'s instructions to the default.` : `Saved ${o.shown}'s instructions.`} ${applies.textContent}`);
+      },
+      (e) => {
+        out.textContent = `Couldn't save: ${message(e)}`;
+        save.disabled = false;
+      },
+    );
+  });
+  return form;
 }
 
 /** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent starts a chat or opens the chat picker. */
@@ -84,6 +146,8 @@ function addAgentForm(p: Project): HTMLElement {
       advanced.open = true;
       showChats();
       hireBox.querySelector("input")?.focus();
+    } else if (t.action.kind === "app") {
+      hireBox.replaceChildren(openAppRow(t.action.app, `${t.label} can't join this chat yet. Use it in its own app:`, `Open ${APP_NAME[t.action.app]}`));
     }
   };
   const tile = (t: AgentType) => {
@@ -122,14 +186,41 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  // Host setup's own step, run from here: the person types no command. Once a newer result has
+  // replaced its row, the step's outcome is old news and changes nothing.
+  const fixButton = (step: SetupFix) => {
+    const t = setupFixText(step);
+    const why = h("p", { class: "notice" });
+    const b = button(t.label, async () => {
+      b.disabled = true;
+      b.textContent = t.busy;
+      try {
+        await call("setup_install", { step });
+        if (row.isConnected) say(t.done);
+      } catch (e) {
+        if (!row.isConnected) return;
+        // The button stays, so the person can try the step again.
+        why.textContent = `${t.label} didn't work: ${(e as UiError).message}`;
+        b.disabled = false;
+        b.textContent = t.label;
+        if (!why.isConnected) row.before(why);
+      }
+    }, "btn");
+    const row = h("div", { class: "actions" }, b);
+    return row;
+  };
+  // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
+  const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
+    account?.el ?? null,
     h("div", { class: "actions" }, add),
     out,
   );
+  if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -139,16 +230,17 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     busy = add.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
-      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend });
+      const on = account?.chosen() ?? null;
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}) });
       if (r.state === "hired") {
         // Added on purpose: auto-retire leaves it be until the human says otherwise.
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
         name.value = nextCookName(backend, taken);
-        say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
+        say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
-        say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
+        out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
       }
     } catch (e) {
       say((e as UiError).message);
@@ -157,6 +249,198 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     }
   });
   return form;
+}
+
+/** Agents with work on each account, across this Mac's kitchens as last refreshed. */
+function busyOnThisMac(): Record<string, number> {
+  const local = state.projects
+    .filter((p) => p.kitchen.host === "local")
+    .map((p) => state.status.get(p.id))
+    .filter((st): st is KitchenStatus => typeof st === "object" && st !== null && "agents" in st);
+  return busyByAccount(local);
+}
+
+/** The picker whose sign-in the backend's one session belongs to now. */
+let signinOwner: object | null = null;
+
+/** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
+ * to add one. Nothing is chosen for the person: the picker starts on the account with the most
+ * headroom, and Add confirms it. */
+function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => { id: string; text: string } } {
+  const select = h("select", { name: "account", "aria-label": "Account" });
+  const panel = h("div", { class: "signin", role: "status" });
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  // A pick the person made stays picked when the list refreshes.
+  let touched = false;
+  select.addEventListener("change", () => (touched = true));
+  const show = (accounts: PickableAccount[], pick?: string) => {
+    const keep = touched ? select.value : undefined;
+    const choices = accountChoices(accounts, backend, nowSec());
+    select.replaceChildren(
+      ...choices.map((c) => {
+        const o = h("option", { value: c.id }, c.disabled ? `${c.text} (${c.disabled})` : c.text);
+        o.disabled = c.disabled !== null;
+        return o;
+      }),
+    );
+    const usable = (id?: string) => id !== undefined && choices.some((c) => c.id === id && !c.disabled);
+    select.value = usable(pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec(), busyOnThisMac());
+  };
+  const fill = async (pick?: string) => {
+    let accounts: PickableAccount[] = [];
+    try {
+      const listed = await call<PickableAccount[] | null>("accounts_list");
+      if (Array.isArray(listed)) accounts = listed;
+    } catch {
+      // This Mac's own login is still offered.
+    }
+    show(accounts, pick);
+  };
+  // This Mac's login until the saved accounts load.
+  show([]);
+  void fill();
+
+  // One sign-in at a time; `gen` tells a late answer from an earlier one apart from the current.
+  let gen = 0;
+  let active = false;
+  let timer: number | undefined;
+  let polling = false;
+  /** Polls in a row that failed; past `MAX_MISSES` the sign-in shows as failed. */
+  let misses = 0;
+  const MAX_MISSES = 5;
+  const me = {};
+  const signIn = button(`Sign in to another ${backend === "claude" ? "Claude" : "ChatGPT"} account…`, () => begin(), "btn");
+  const settle = () => {
+    if (signinOwner === me) signinOwner = null;
+    active = false;
+    signIn.disabled = false;
+    window.clearInterval(timer);
+    timer = undefined;
+  };
+  /** Run a sign-in command and draw its answer, unless a newer sign-in or a cancel came since.
+   * With `transient`, an error is skipped (the next poll asks again) instead of ending it. */
+  const act = async (cmd: string, args: Record<string, unknown> = {}, transient = false) => {
+    const mine = gen;
+    let s: Signin;
+    try {
+      s = await call<Signin>(cmd, args);
+      if (transient) misses = 0;
+    } catch (e) {
+      if (transient && ++misses < MAX_MISSES) return;
+      // Told it ended, so it must end: stop a backend session that may still be running.
+      if (transient && mine === gen && signinOwner === me) void call("account_signin_cancel").catch(() => {});
+      s = { state: "failed", provider: backend, message: (e as UiError).message };
+    }
+    if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);
+  };
+  const poll = () => {
+    // The dialog closed or another tile was chosen mid-sign-in: stop it, so nothing waits on a
+    // browser tab no one sees and no signed-in token is left unsaved. A newer picker's sign-in
+    // is left alone.
+    if (!panel.isConnected) {
+      gen++;
+      const mine = signinOwner === me;
+      settle();
+      if (mine) void call("account_signin_cancel").catch(() => {});
+      return;
+    }
+    // One poll at a time, so an older answer can't land after a newer one.
+    if (polling) return;
+    polling = true;
+    void act("account_signin_poll", {}, true).finally(() => (polling = false));
+  };
+  function begin() {
+    gen++;
+    settle();
+    const mine = gen;
+    active = true;
+    signIn.disabled = true;
+    signinOwner = me;
+    misses = 0;
+    shown = "";
+    // Polling starts once the backend has the session, and only for this sign-in; a dialog
+    // closed while it started stops it at once.
+    void act("account_signin_start", { provider: backend }).then(() => {
+      if (mine !== gen || !active) return;
+      if (!panel.isConnected) return poll();
+      timer = window.setInterval(poll, 1000);
+    });
+  }
+  const cancel = () => {
+    gen++;
+    const mine = signinOwner === me;
+    settle();
+    if (mine) void call("account_signin_cancel").catch(() => {});
+    shown = "";
+    panel.replaceChildren();
+  };
+
+  /** What the panel shows now, so a poll with nothing new leaves typing and "Link copied" alone. */
+  let shown = "";
+  function draw(s: Signin) {
+    const key = s.state === "open" ? `open ${s.url} ${s.code}` : s.state;
+    if (key === shown && (s.state === "open" || s.state === "needs_name" || s.state === "starting")) return;
+    shown = key;
+    const note = h("p", { class: s.state === "failed" ? "notice" : "muted" }, signinText(s));
+    const cancelBtn = button("Cancel", cancel, "btn");
+    switch (s.state) {
+      case "idle":
+        settle();
+        shown = "";
+        return panel.replaceChildren();
+      case "starting":
+        return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
+      case "open": {
+        const copy = button("Copy link", () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
+        }, "btn");
+        const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch(() => (open.textContent = "Couldn't open: copy the link")), "btn primary");
+        const parts: Node[] = [note];
+        if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));
+        parts.push(h("div", { class: "row" }, open, copy, cancelBtn));
+        if (s.provider === "claude") {
+          const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: "Code, if the page shows one" });
+          const send = button("Send code", () => {
+            if (!code.value.trim()) return code.focus();
+            const mine = gen;
+            void call("account_signin_code", { code: code.value }).then(
+              () => {
+                send.textContent = "Code sent";
+                if (mine === gen && active) poll();
+              },
+              () => (send.textContent = "Couldn't send: try again"),
+            );
+          }, "btn");
+          parts.push(h("div", { class: "row" }, code, send));
+        }
+        return panel.replaceChildren(...parts);
+      }
+      case "needs_name": {
+        // Polling goes on, only to notice the dialog closing (see `poll`).
+        const label = h("input", { name: "signin-label", "aria-label": "Account name", autocomplete: "off", placeholder: "e.g. you@example.com" });
+        const save = button("Save account", () => (label.value.trim() ? void act("account_signin_name", { label: label.value }) : label.focus()), "btn primary");
+        return panel.replaceChildren(note, h("div", { class: "row" }, label, save, cancelBtn));
+      }
+      case "saved":
+        settle();
+        void fill(s.account.id);
+        return panel.replaceChildren(note);
+      case "failed":
+        settle();
+        return panel.replaceChildren(note, h("div", { class: "row" }, button("Try again", begin, "btn")));
+    }
+  }
+
+  const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
+  return {
+    el,
+    chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
+  };
+}
+
+/** A line under a tile's form that opens that agent's desktop app. */
+function openAppRow(app: DesktopApp, say: string, label: string): HTMLElement {
+  return h("p", { class: "help open-app" }, `${say} `, button(label, () => void openIn(app, null), "btn"));
 }
 
 type Bots = { aliases: Record<string, string>; plow_home: string | null };
@@ -272,7 +556,7 @@ function botsForm(): HTMLElement {
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
         : problem
-          ? h("p", { class: "notice", role: "status" }, ...withCode(problem), " ", button("Try again", () => void list(), "link"))
+          ? h("div", { role: "status" }, h("p", { class: "notice" }, problem.text, " ", button("Try again", () => void list(), "link")), problem.command ? codeBlock(problem.command) : "")
           : h("ul", { class: "chat-picks", "aria-label": "Agents in your Plow chats" }, ...ready.filter((c) => c.kind === "agent").map((c) => pick(c, byChat.get(c.uid)))),
       listed ? others(ready.filter((c) => c.kind !== "agent"), byChat) : "",
       added.length ? h("h3", {}, "Added") : "",
@@ -284,10 +568,9 @@ function botsForm(): HTMLElement {
             h(
               "p",
               { class: "help" },
-              "For a chat that isn't listed: in Terminal, run ",
-              codeChip(listCommand(bots?.plow_home ?? null)),
-              " and copy the chat's \"uid\" (it starts with cht_). Give it a name to type after @.",
+              "For a chat that isn't listed, run this in Terminal and copy the chat's \"uid\" (it starts with cht_). Give it a name to type after @.",
             ),
+            codeBlock(listCommand(bots?.plow_home ?? null)),
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),

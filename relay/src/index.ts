@@ -14,6 +14,10 @@ export interface Env extends ClerkEnv {
   AUTH_TIMEOUT_MS?: string;
 }
 
+/** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
+ * sign-in; 1 took a host token, and apps that speak only 1 must not offer rooms here. */
+const PROTOCOL = 2;
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
@@ -45,13 +49,39 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   return json({ room, org, kind }, 201);
 }
 
+/** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
+async function orgName(request: Request, env: Env, org: string): Promise<Response> {
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  // Per person, so people sharing an address don't use up each other's lookups.
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
+  let person;
+  try {
+    person = await membership(env, org, token.user);
+  } catch (e) {
+    if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
+    throw e;
+  }
+  if (!person) return json({ error: "not_member" }, 403);
+  return json({ org, name: person.org_name ?? null });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
 
+    // The app shows room controls only when this names a protocol it speaks.
+    if (pathname === "/api/health") {
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
+    }
+
     if (pathname === "/api/rooms") {
       return request.method === "POST" ? createRoom(request, env) : json({ error: "method_not_allowed" }, 405);
     }
+
+    const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
+    if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);

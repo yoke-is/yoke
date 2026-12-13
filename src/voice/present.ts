@@ -92,6 +92,19 @@ export interface Banner {
   retry: boolean;
 }
 
+/** What the "Not you" line says about the speech Speak held, or null when nothing is held. */
+export function heldLine(v: VoiceView): string | null {
+  if (!v.held) return null;
+  const quoted = `“${v.held.text}”`;
+  const line = v.held.count > 1 ? `${v.held.count} held, not sent. Latest: ${quoted}` : `Held, not sent: ${quoted}`;
+  // The check itself failed for the latest. Recording again in Settings fetches a missing or
+  // broken model; a one-off failed measurement needs nothing.
+  if (v.held.unchecked === "model")
+    return `Couldn't check the latest was your voice: record your voice again in Settings to fix it. ${line}`;
+  if (v.held.unchecked === "measure") return `Couldn't check the latest was your voice. ${line}`;
+  return line;
+}
+
 /** The one-line notice under the bar, or null. The System Settings link appears only when
  *  Yoke is actually listed there (denied), never for a prompt nobody answered yet. */
 export function banner(v: VoiceView): Banner | null {

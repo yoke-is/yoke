@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
@@ -52,19 +52,25 @@ describe("a task card", () => {
   });
 
   it("has no colour fill; its bead pill's dot shows the status", async () => {
-    const statuses: [Partial<Bead>, string][] = [
-      [{}, "var(--idle, #a8a69f)"],
-      [{ labels: ["blocked"] }, "var(--bad, #a61b1b)"],
-      [{ status: "in_progress" }, "var(--ok, #2f9e5b)"],
-      [{ status: "closed" }, "var(--ink, #15140f)"],
+    const statuses: [Partial<Bead>, string, string][] = [
+      [{}, "var(--idle, #a8a69f)", "Backlog"],
+      [{ labels: ["blocked"] }, "var(--bad, #a61b1b)", "Blocked"],
+      [{ status: "in_progress" }, "var(--ok, #2f9e5b)", "In progress"],
+      [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
+      // The chat pills' four states: needing you is amber, unless it's blocked or done.
+      [{ labels: ["needs-you"] }, "var(--warn, #e07b00)", "Backlog, needs you"],
+      [{ status: "in_progress", labels: ["needs-you"] }, "var(--warn, #e07b00)", "In progress, needs you"],
+      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)", "Blocked"],
+      [{ status: "closed", labels: ["needs-you"] }, "var(--ink, #15140f)", "Done"],
     ];
     const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));
     const el = boardView(room, vi.fn(async () => all) as never, true);
-    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(4));
-    statuses.forEach(([, color], i) => {
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(statuses.length));
+    statuses.forEach(([, color, words], i) => {
       const card = el.querySelector<HTMLElement>(`[data-bead-id="s-${i}"]`)!;
       expect(card.className).toBe("card");
-      expect(card.querySelector<HTMLElement>(".chip")!.style.getPropertyValue("--dot")).toBe(color);
+      const chip = card.querySelector<HTMLElement>(".chip")!;
+      expect([chip.style.getPropertyValue("--dot"), chip.title]).toEqual([color, words]);
     });
     const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
     expect(css).toMatch(/\.chip::before\s*\{[^}]*background:\s*var\(--dot/);
@@ -115,7 +121,10 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const card = el.querySelector(".epic")!;
     expect(card.querySelector(".kind")!.textContent).toBe("Epic");
-    expect(card.querySelector(".kind svg")).not.toBeNull();
+    // Its layered icon in its status colour: a task under way, so on track.
+    const mark = card.querySelector<SVGElement>(".kind svg.epic-mark")!;
+    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     const groups = [...card.querySelectorAll(".strip .g")].map((g) => [g.className, g.querySelectorAll("i").length, g.querySelectorAll("i.empty").length]);
     expect(groups).toEqual([
       ["g g-backlog", 1, 1],
@@ -168,20 +177,35 @@ describe("priority and size on a card", () => {
   const host: Project = { ...room, id: "h1", folder: "/work/p" };
   const task = (id: string, over: Partial<Bead> = {}) => ({ ...beads[0], id, title: id, ...over });
 
-  it("shows a pill per priority: P0 red, P1 purple, P2 blue, P3 gray, P4 outlined", async () => {
-    const all = [0, 1, 2, 3, 4].map((p) => task(`p-${p}`, { priority: p }));
+  it("shows a chiclet per priority reading just P0…P4, in its colour, right after the id chip", async () => {
+    const all = [0, 1, 2, 3, 4, null].map((p) => task(`p-${p}`, { priority: p }));
     const el = boardView(room, vi.fn(async () => all) as never, true);
-    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(5));
-    const pills = [0, 1, 2, 3, 4].map((p) => el.querySelector<HTMLElement>(`[data-bead-id="p-${p}"] .prio`)!);
-    expect(pills.map((x) => [x.textContent, x.style.getPropertyValue("--pc"), x.classList.contains("outline")])).toEqual([
-      ["P0 Urgent", "var(--bad, #a61b1b)", false],
-      ["P1 High", "#7c3aed", false],
-      ["P2 Medium", "#2563eb", false],
-      ["P3 Low", "#8c8a82", false],
-      ["P4 Someday", "", true],
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(6));
+    const pills = [0, 1, 2, 3, 4, null].map((p) => el.querySelector<HTMLElement>(`[data-bead-id="p-${p}"] .prio`)!);
+    expect(pills.map((x) => [x.textContent, x.style.getPropertyValue("--pc"), x.classList.contains("outline"), x.title])).toEqual([
+      ["P0", "var(--bad, #a61b1b)", false, "P0 Urgent"],
+      ["P1", "#7c3aed", false, "P1 High"],
+      ["P2", "#2563eb", false, "P2 Medium"],
+      ["P3", "#6f6d66", false, "P3 Low"],
+      ["P4", "", true, "P4 Someday"],
+      ["P–", "", false, "No priority"],
     ]);
-    // A guest sees the pill but can't change it.
-    expect(pills[0].getAttribute("role")).toBeNull();
+    expect(pills[1].getAttribute("aria-label")).toBe("Priority P1 High");
+    expect(pills[5].getAttribute("aria-label")).toBe("Priority: none");
+    // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
+    expect(pills[1].getAttribute("role")).toBe("img");
+    // Status dot and bead id first, then the chiclet.
+    expect(pills[1].previousElementSibling?.className).toBe("chip");
+    // A guest sees the chiclet but can't change it.
+    expect(pills[0].getAttribute("tabindex")).toBeNull();
+  });
+
+  it("draws P4's outline: a chiclet with no --pc sets a whole border of its own", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/board.css`, "utf8");
+    // The base border is `1px solid var(--pc)`; with --pc unset that declaration drops to no border.
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio \{[^}]*border: 1px solid var\(--pc\)/);
+    expect(css).toMatch(/\.board-view \.prio\.outline, \.bead-pill \.prio\.outline \{[^}]*border: 1px solid #cfccc4/);
   });
 
   it("shows the size code from a size: label, and nothing without one", async () => {
@@ -193,22 +217,27 @@ describe("priority and size on a card", () => {
   });
 
   it("changes the priority from the pill's menu with bd, without opening the card", async () => {
-    const list = [task("a", { priority: 2 })];
+    const list = [task("a", { priority: 2 }), task("z", { priority: null })];
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : undefined));
     const el = boardView(host, call as never);
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
-    el.querySelector<HTMLElement>(".card .prio")!.click();
+    const none = el.querySelector<HTMLElement>('[data-bead-id="z"] .prio')!;
+    expect([none.textContent, none.getAttribute("aria-label"), none.title]).toEqual(["P–", "Priority: none, change", "No priority · Change priority"]);
+    const chip = el.querySelector<HTMLElement>(".card .prio")!;
+    expect([chip.getAttribute("role"), chip.getAttribute("aria-label"), chip.title]).toEqual(["button", "Priority P2 Medium, change", "P2 Medium · Change priority"]);
+    chip.click();
     const items = [...el.querySelectorAll<HTMLElement>(".prio-menu [role=menuitemradio]")];
-    expect(items.map((i) => [i.textContent, i.getAttribute("aria-checked")])).toEqual([
-      ["P0 Urgent", "false"],
-      ["P1 High", "false"],
-      ["P2 Medium", "true"],
-      ["P3 Low", "false"],
-      ["P4 Someday", "false"],
+    // Each choice shows the same chiclet the card does, with the name beside it.
+    expect(items.map((i) => [i.querySelector(".prio")?.textContent, i.textContent, i.getAttribute("aria-checked")])).toEqual([
+      ["P0", "P0 Urgent", "false"],
+      ["P1", "P1 High", "false"],
+      ["P2", "P2 Medium", "true"],
+      ["P3", "P3 Low", "false"],
+      ["P4", "P4 Someday", "false"],
     ]);
     items[0].click();
     expect(el.querySelector(".prio-menu")).toBeNull();
-    expect(el.querySelector(".card .prio")!.textContent).toBe("P0 Urgent");
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P0");
     expect(el.querySelector(".drawer")).toBeNull();
     expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "h1", bead: "a", priority: 0 });
   });
@@ -220,7 +249,7 @@ describe("priority and size on a card", () => {
     el.querySelector<HTMLElement>(".card .prio")!.click();
     el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
     await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: bd update: locked"));
-    expect(el.querySelector(".card .prio")!.textContent).toBe("P2 Medium");
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P2");
   });
 });
 
@@ -249,32 +278,32 @@ describe("a priority change racing bd and the poll", () => {
   it("keeps the new priority when a poll that started before it lands afterwards", async () => {
     const { gate, lists, writes, pill, pick } = setup();
     lists.shift()!(2);
-    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2"));
     window.dispatchEvent(new Event("focus"));
     expect(lists).toHaveLength(1);
     pick(0);
     gate.held = false;
     lists.shift()!(2);
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P0 Urgent");
+    expect(pill().textContent).toBe("P0");
     writes[0].ok();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P0 Urgent");
+    expect(pill().textContent).toBe("P0");
   });
 
   it("a failed first change doesn't undo a second one made meanwhile", async () => {
     const { gate, lists, writes, pill, pick } = setup();
     lists.shift()!(2);
-    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2"));
     gate.held = false;
     pick(0);
     pick(4);
     writes[0].no();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P4 Someday");
+    expect(pill().textContent).toBe("P4");
     writes[1].ok();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P4 Someday");
+    expect(pill().textContent).toBe("P4");
   });
 });
 
@@ -446,5 +475,387 @@ describe("the host's card panel and moves", () => {
     card(el).click();
     expect(drawer(el)).not.toBeNull();
     expect(writes.length).toBe(2);
+  });
+
+  it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
+    const other = { ...task, id: "yoke-9", title: "Site copy", labels: ["site"] };
+    const { el } = setup("open", { labels: ["size:S", "ui", "needs-you"] }, [other]);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".label-chip")).not.toBeNull());
+    const rows = [...drawer(el)!.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling!.textContent]);
+    expect(rows).toContainEqual(["Size", "S"]);
+    const chips = [...drawer(el)!.querySelectorAll<HTMLButtonElement>("button.label-chip")];
+    expect(chips.map((c) => c.textContent)).toEqual(["ui", "needs-you"]);
+    expect(el.querySelector(".board-filter")).toBeNull();
+
+    chips[0].click();
+    await vi.waitFor(() => expect(drawer(el)).toBeNull());
+    const shown = () => [...el.querySelectorAll<HTMLElement>(".lanes .card")].map((c) => c.dataset.bead);
+    expect(shown()).toEqual(["yoke-5si.6"]);
+    expect(el.querySelector(".board-filter")?.textContent).toContain("ui");
+
+    el.querySelector<HTMLButtonElement>(".board-filter button.clear")!.click();
+    expect(el.querySelector(".board-filter")).toBeNull();
+    expect(shown().sort()).toEqual(["yoke-5si.6", "yoke-9"]);
+  });
+});
+
+describe("a card's chat button", () => {
+  it("sits beside Close and starts a chat message about the card", async () => {
+    const refer = vi.fn();
+    const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, { mentions: () => [], show: vi.fn(), refer });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    const head = el.querySelector(".drawer .drawer-head")!;
+    const talk = head.querySelector<HTMLButtonElement>("button.refer")!;
+    expect(talk.getAttribute("aria-label")).toBe("Write about this in the chat");
+    expect(talk.nextElementSibling?.matches("button.close")).toBe(true);
+    talk.click();
+    expect(refer).toHaveBeenCalledWith("demo-1");
+  });
+
+  it("isn't drawn when there's no chat to write in", async () => {
+    const el = boardView(room, vi.fn(async () => beads) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer button.close")).not.toBeNull();
+    expect(el.querySelector(".drawer button.refer")).toBeNull();
+  });
+});
+
+describe("a card's 'Mentioned in chat' list", () => {
+  const two = [beads[0], { ...beads[0], id: "demo-9", title: "Another" }];
+  const mentions = (id: string) =>
+    id === "demo-1"
+      ? [
+          { key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), snippet: "Filed demo-1 for the blue button." },
+          { key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), snippet: "is demo-1 done?" },
+        ]
+      : [];
+
+  it("picks up a message that names the open card while it's open, keeping the list open and focused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const proj: Project = { id: "mh", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+      const found = [{ key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), snippet: "is demo-1 done?" }];
+      const links = { mentions: (id: string) => (id === "demo-1" ? [...found] : []), show: vi.fn() };
+      const call = vi.fn(async (cmd: string) => {
+        if (cmd === "beads_list") return [beads[0]];
+        if (cmd === "bead_show") return { bead: { ...beads[0] }, comments: [] };
+        throw new Error(cmd);
+      });
+      const el = boardView(proj, call as never, false, undefined, undefined, links);
+      document.body.append(el);
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      await vi.waitFor(() => expect(el.querySelector(".drawer .mentions-toggle")?.textContent).toBe("Mentioned in chat (1)"));
+      el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
+      // A reply naming the card arrives; the app re-renders and asks for the board again.
+      found.unshift({ key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), snippet: "Filed demo-1." });
+      expect(boardView(proj, call as never, false, undefined, undefined, links)).toBe(el);
+      await vi.advanceTimersByTimeAsync(9000);
+      const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
+      expect(toggle.textContent).toBe("Mentioned in chat (2)");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
+      expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed demo-1.", "is demo-1 done?"]);
+      // Unchanged mentions leave the panel as it is.
+      const panel = el.querySelector(".drawer");
+      boardView(proj, call as never, false, undefined, undefined, links);
+      expect(el.querySelector(".drawer")).toBe(panel);
+      // Focus on a message stays on that message through the next redraw.
+      el.querySelector<HTMLElement>('.drawer .mentions-list [data-msg="m1"]')!.focus();
+      found.unshift({ key: "m3", who: "Sam", at: Date.UTC(2026, 11, 12, 19), snippet: "demo-1 again" });
+      boardView(proj, call as never, false, undefined, undefined, links);
+      expect(el.querySelector(".drawer .mentions-toggle")!.textContent).toBe("Mentioned in chat (3)");
+      expect((document.activeElement as HTMLElement).dataset.msg).toBe("m1");
+    } finally {
+      vi.useRealTimers();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("is collapsed with a count, lists each message when opened, and shows the one clicked in the chat", async () => {
+    const show = vi.fn();
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
+    expect(toggle.textContent).toBe("Mentioned in chat (2)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+    document.body.append(el);
+    try {
+      toggle.click();
+      expect(document.activeElement?.classList.contains("mentions-toggle")).toBe(true);
+    } finally {
+      el.remove();
+    }
+    const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list button")];
+    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed demo-1 for the blue button.", "is demo-1 done?"]);
+    expect(items[1].querySelector(".who b")?.textContent).toBe("Sam");
+    expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
+    items[1].click();
+    expect(show).toHaveBeenCalledWith("m1");
+    // Another card starts collapsed, and says when nothing names it.
+    await openBead("demo-9");
+    expect(el.querySelector(".drawer .mentions-toggle")).toBeNull();
+    expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Not mentioned in chat.");
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+  });
+});
+
+describe("epic rank", () => {
+  const proj: Project = { id: "rk", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+  const epic = (id: string, rank: number | null, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Epic ${id}`, issue_type: "epic", rank, ...over });
+  /** A fake `bd` that stores each rank write, as `--set-metadata rank=N` would. */
+  const setup = (all: Bead[], room = false) => {
+    const store = all.map((b) => ({ ...b }));
+    const writes: { bead: string; rank: number | null }[] = [];
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return store.map((b) => ({ ...b }));
+      if (cmd === "bead_write") {
+        const w = args!.write as { kind: string; rank: number | null };
+        if (w.kind !== "rank") throw new Error(w.kind);
+        writes.push({ bead: String(args!.bead), rank: w.rank });
+        store.find((b) => b.id === args!.bead)!.rank = w.rank;
+        return "DROdio";
+      }
+      throw new Error(cmd);
+    });
+    const el = boardView(room ? { ...proj, folder: "" } : proj, call as never, room);
+    document.body.append(el);
+    return { el, writes, store };
+  };
+  const order = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".epics .epic")].map((e) => `${e.querySelector(".rank")?.textContent} ${e.dataset.epic}`);
+
+  afterEach(() => document.body.replaceChildren());
+
+  it("shows #1…#N down the column in rank order, unranked epics after", async () => {
+    const { el } = setup([epic("e-c", null), epic("e-b", 2), epic("e-a", 1)]);
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-c"]));
+  });
+
+  it("moves an epic picked from the badge's menu and stores only the ranks that change", async () => {
+    const { el, writes, store } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", null), epic("e-d", 4)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(4));
+    el.querySelector<HTMLElement>('[data-epic="e-c"] .rank')!.click();
+    const menu = el.querySelector<HTMLElement>(".rank-menu")!;
+    expect([...menu.querySelectorAll("button b")].map((b) => b.textContent)).toEqual(["#1", "#2", "#3", "#4"]);
+    expect(menu.querySelector("[aria-checked=true]")?.textContent).toBe("#4");
+    // Picking a rank must not also toggle the epic filter.
+    menu.querySelectorAll("button")[0].click();
+    expect(el.querySelector(".rank-menu")).toBeNull();
+    expect(order(el)).toEqual(["#1 e-c", "#2 e-a", "#3 e-b", "#4 e-d"]);
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("to #1"));
+    expect(writes).toEqual([
+      { bead: "e-c", rank: 1 },
+      { bead: "e-a", rank: 2 },
+      { bead: "e-b", rank: 3 },
+    ]);
+    expect(el.querySelector(".epic.on")).toBeNull();
+    // Undo puts back each rank, clearing the one that had none.
+    writes.length = 0;
+    el.querySelector<HTMLElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect(writes).toEqual([
+      { bead: "e-c", rank: null },
+      { bead: "e-a", rank: 1 },
+      { bead: "e-b", rank: 2 },
+    ]);
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-d", "#4 e-c"]));
+    expect(store.map((b) => b.rank)).toEqual([1, 2, null, 4]);
+  });
+
+  it("drops a dragged epic between the others", async () => {
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    // happy-dom lays nothing out: stack the cards 100px apart.
+    el.querySelectorAll<HTMLElement>(".epics .epic").forEach((e, i) => {
+      e.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80, left: 0, right: 200, width: 200, x: 0, y: i * 100, toJSON: () => ({}) });
+    });
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    const c = el.querySelector<HTMLElement>('[data-epic="e-c"]')!;
+    c.dispatchEvent(ptr("pointerdown", 210));
+    window.dispatchEvent(ptr("pointermove", 20));
+    expect(el.querySelector('[data-epic="e-a"]')!.classList.contains("drop-before")).toBe(true);
+    window.dispatchEvent(ptr("pointerup", 20));
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect(order(el)).toEqual(["#1 e-c", "#2 e-a", "#3 e-b"]);
+    expect(document.querySelector(".epic-ghost")).toBeNull();
+  });
+
+  it("numbers only open epics when a closed one with a rank is the filter", async () => {
+    const { el, store } = setup([epic("e-x", 1), epic("e-a", 2), epic("e-b", 3)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    el.querySelector<HTMLElement>('[data-epic="e-x"]')!.click();
+    store[0].status = "closed";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="e-x"] .rank')).toBeNull());
+    expect(el.querySelector('[data-epic="e-a"] .rank')!.textContent).toBe("#1");
+    expect(el.querySelector('[data-epic="e-b"] .rank')!.textContent).toBe("#2");
+  });
+
+  it("leaves the order alone when the drag is cancelled", async () => {
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(2));
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    el.querySelector<HTMLElement>('[data-epic="e-b"]')!.dispatchEvent(ptr("pointerdown", 150));
+    window.dispatchEvent(ptr("pointermove", 0));
+    expect(document.querySelector(".epic-ghost")).not.toBeNull();
+    window.dispatchEvent(ptr("pointercancel", 0));
+    expect(document.querySelector(".epic-ghost")).toBeNull();
+    expect(document.documentElement.classList.contains("yk-card-drag")).toBe(false);
+    window.dispatchEvent(ptr("pointerup", 0));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toEqual([]);
+  });
+
+  it("stores two quick moves in order, and puts back a batch that fails partway", async () => {
+    const store = [epic("e-a", 1), epic("e-b", 2), epic("e-c", 3)];
+    const log: string[] = [];
+    let failOn = "";
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return store.map((b) => ({ ...b }));
+      const w = args!.write as { rank: number | null };
+      // Each write takes a while, so a second move arrives while the first is being stored.
+      await new Promise((r) => setTimeout(r, 5));
+      if (`${args!.bead}=${w.rank}` === failOn) throw { kind: "failed", message: "bd update: locked" };
+      log.push(`${args!.bead}=${w.rank}`);
+      store.find((b) => b.id === args!.bead)!.rank = w.rank;
+      return "DROdio";
+    });
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    const pick = (id: string, n: number) => {
+      el.querySelector<HTMLElement>(`[data-epic="${id}"] .rank`)!.click();
+      el.querySelectorAll<HTMLElement>(".rank-menu button")[n].click();
+    };
+    pick("e-c", 0);
+    pick("e-a", 0);
+    expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]);
+    await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]));
+    expect(log).toEqual(["e-c=1", "e-a=2", "e-b=3", "e-a=1", "e-c=2"]);
+    // Moving e-b up: its write lands, e-a's fails, so both are put back; the move queued
+    // behind it assumed it landed and is dropped. Nothing is left half done.
+    log.length = 0;
+    failOn = "e-a=2";
+    pick("e-b", 0);
+    pick("e-c", 0);
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
+    expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
+    expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);
+    // The queue isn't stuck: the next move is stored.
+    failOn = "";
+    log.length = 0;
+    pick("e-b", 0);
+    await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=2", "e-b=1", "e-c=3"]));
+  });
+
+  it("shows an epic holding an open P0 first, marked, and keeps its #N; a drop above it means #1", async () => {
+    const urgent = { ...beads[0], id: "t-0", title: "Fix the outage", priority: 0, parent: "e-c" };
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3), urgent]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    expect(order(el)).toEqual(["#3 e-c", "#1 e-a", "#2 e-b"]);
+    expect(el.querySelector('[data-epic="e-c"] .p0-inside')?.textContent).toBe("P0 inside");
+    expect(el.querySelector('[data-epic="e-a"] .p0-inside')).toBeNull();
+    // The menu lists places in rank order, whatever the column shows first.
+    el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!.click();
+    expect([...el.querySelectorAll(".rank-menu button")].map((b) => b.textContent)).toEqual(["#1", "#2Epic e-b", "#3Epic e-c"]);
+    el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!.click();
+    // Drag e-b to the top of the column, above the P0 epic: it becomes #1.
+    el.querySelectorAll<HTMLElement>(".epics .epic").forEach((e, i) => {
+      e.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80, left: 0, right: 200, width: 200, x: 0, y: i * 100, toJSON: () => ({}) });
+    });
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    el.querySelector<HTMLElement>('[data-epic="e-b"]')!.dispatchEvent(ptr("pointerdown", 210));
+    window.dispatchEvent(ptr("pointermove", 5));
+    expect(el.querySelector('[data-epic="e-c"]')!.classList.contains("drop-before")).toBe(true);
+    window.dispatchEvent(ptr("pointerup", 5));
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes).toEqual([
+      { bead: "e-b", rank: 1 },
+      { bead: "e-a", rank: 2 },
+    ]);
+    // e-c's stored rank never changes for its P0.
+    await vi.waitFor(() => expect(order(el)).toEqual(["#3 e-c", "#1 e-b", "#2 e-a"]));
+  });
+
+  it("is shown but can't be changed in a guest's room, and a closed epic has none", async () => {
+    const { el } = setup([epic("e-a", 1), epic("e-x", null, { status: "closed" })], true);
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="e-a"] .rank')).not.toBeNull());
+    const badge = el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!;
+    expect(badge.getAttribute("role")).toBeNull();
+    expect(el.querySelector('[data-epic="e-a"]')!.hasAttribute("data-drag")).toBe(false);
+    badge.click();
+    expect(el.querySelector(".rank-menu")).toBeNull();
+  });
+});
+
+describe("whose agent has a card", () => {
+  const working = { ...beads[0], id: "demo-3", title: "Wire the relay", status: "in_progress", assignee: "DROdio" };
+  const idle = { ...beads[0], id: "demo-4", title: "Pick a colour", assignee: "Pat" };
+  const workers = () =>
+    new Map([["demo-3", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]);
+  const draw = async (w?: typeof workers) => {
+    const call = vi.fn(async () => [working, idle]);
+    const el = boardView(room, call as never, true, undefined, undefined, undefined, w);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-3"]')).not.toBeNull());
+    return el;
+  };
+
+  it("names the agent on a card and whose agent it is; a card no agent is on keeps bd's assignee", async () => {
+    const el = await draw(workers);
+    expect(el.querySelector('[data-bead-id="demo-3"] .worker')?.textContent).toBe("Builder · DROdio's agent");
+    // bd's assignee is the shared git user, the agent's owner: not said twice.
+    expect(el.querySelector('[data-bead-id="demo-3"] .assignee')).toBeNull();
+    expect(el.querySelector('[data-bead-id="demo-4"] .worker')).toBeNull();
+    expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
+  });
+
+  it("takes bd's assignee for the owner whatever its case", async () => {
+    const el = await draw(() => new Map([["demo-3", [{ agent: "Builder", owner: { name: "drodio", this_mac: true } }]]]));
+    expect(el.querySelector('[data-bead-id="demo-3"] .assignee')).toBeNull();
+  });
+
+  it("keeps a person assigned in bd beside an agent that isn't theirs", async () => {
+    const el = await draw(() => new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]));
+    expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent");
+    expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
+  });
+
+  it("redraws a card when an agent moves onto it, though nothing changed in bd", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let now = new Map<string, { agent: string; owner: { name: string; this_mac: boolean } }[]>();
+      const el = await draw(() => now);
+      expect(el.querySelector(".worker")).toBeNull();
+      now = new Map([["demo-4", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]);
+      await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-4"] .worker')?.textContent).toBe("Builder · DROdio's agent"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says in the card's detail which agent works on it and whose it is, beside bd's assignee", async () => {
+    const el = await draw(workers);
+    await openBead("demo-3");
+    const dl = el.querySelector(".drawer dl")!;
+    const rows = [...dl.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+    expect(rows).toContainEqual(["Assignee", "DROdio"]);
+    expect(rows).toContainEqual(["Agent", "Builder · DROdio's agent"]);
+    await openBead("demo-4");
+    expect([...el.querySelectorAll(".drawer dt")].map((d) => d.textContent)).not.toContain("Agent");
+  });
+
+  it("without agents to go by, shows bd's assignee as before", async () => {
+    const el = await draw();
+    expect(el.querySelector('[data-bead-id="demo-3"] .s')?.textContent).toContain("DROdio");
+    expect(el.querySelector(".worker")).toBeNull();
   });
 });

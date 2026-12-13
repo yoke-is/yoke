@@ -515,7 +515,7 @@ impl Control {
                         let Some(n) = option.filter(|n| *n >= 1 && *n <= a.options.len()) else {
                             return refuse("Pick one of the options.");
                         };
-                        let agent = a.agent.clone().unwrap_or_default();
+                        let agent = a.agent.clone();
                         // The screen is read again: an answer only ever goes to the prompt it was for.
                         let now = host
                             .screen(&a.project, &agent)
@@ -528,7 +528,7 @@ impl Control {
                             let gone = self.resolved(&a.id);
                             return (Ack::AlreadyHandled, vec![gone]);
                         };
-                        let expect: String = p.question.chars().take(EXPECT_MAX).collect();
+                        let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
                         self.note = Some(serde_json::json!({
                             "agent": agent, "question": p.question, "pressed": p.options[n - 1],
                         }));

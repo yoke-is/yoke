@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, priorityLabel, sizeOf, toggleFilter, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -127,10 +127,76 @@ describe("buildBoard", () => {
   });
 });
 
+describe("epic rank", () => {
+  const epic = (id: string, over: Partial<Bead> = {}) => bead(id, { issue_type: "epic", ...over });
+
+  it("orders epics by rank, then unranked ones by priority and age", () => {
+    const beads = [
+      epic("u-old", { priority: 2, created_at: "2026-01-01" }),
+      epic("r-2", { rank: 2, priority: 3 }),
+      epic("u-p0", { priority: 0, created_at: "2026-06-01" }),
+      epic("r-1", { rank: 1, priority: 4 }),
+      epic("r-5", { rank: 5 }),
+    ];
+    expect(buildBoard(beads, null).epics.map((e) => e.epic.id)).toEqual(["r-1", "r-2", "r-5", "u-p0", "u-old"]);
+  });
+
+  it("shows an epic holding an open P0 first, marked, without changing its place in the rank", () => {
+    const beads = [
+      epic("r-1", { rank: 1 }),
+      epic("r-2", { rank: 2 }),
+      epic("r-3", { rank: 3 }),
+      bead("t-urgent", { parent: "r-3", priority: 0 }),
+      bead("t-done-p0", { parent: "r-2", priority: 0, status: "closed" }),
+    ];
+    const m = buildBoard(beads, null);
+    expect(m.epics.map((e) => `${e.epic.id}${e.p0 ? " P0" : ""}`)).toEqual(["r-3 P0", "r-1", "r-2"]);
+    expect(epicRankOrder(beads)).toEqual(["r-1", "r-2", "r-3"]);
+  });
+
+  it("orders epics as the Concierge's work order does (preamble.rs fixture)", () => {
+    const beads = [
+      epic("e-a", { priority: 2, rank: 2 }),
+      epic("e-b", { priority: 3, rank: 1 }),
+      epic("e-p3", { priority: 3, created_at: "2026-01-01T00:00:00Z" }),
+      epic("e-p1", { priority: 1, created_at: "2026-06-01T00:00:00Z" }),
+    ];
+    expect(epicRankOrder(beads)).toEqual(["e-b", "e-a", "e-p1", "e-p3"]);
+  });
+
+  it("moves one id to a new place, the others keeping their order", () => {
+    expect(moveTo(["a", "b", "c", "d"], "d", 0)).toEqual(["d", "a", "b", "c"]);
+    expect(moveTo(["a", "b", "c", "d"], "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveTo(["a", "b", "c"], "b", 9)).toEqual(["a", "c", "b"]);
+    expect(moveTo(["a", "b", "c"], "b", -1)).toEqual(["b", "a", "c"]);
+    expect(moveTo(["a", "b"], "z", 0)).toEqual(["a", "b"]);
+  });
+
+  it("writes 1..N down the new order, only where the stored rank differs", () => {
+    const now = new Map<string, number | null>([["a", 1], ["b", 3], ["c", null], ["d", 4]]);
+    expect(rankWrites(["b", "a", "c", "d"], now)).toEqual([
+      { id: "b", rank: 1 },
+      { id: "a", rank: 2 },
+      { id: "c", rank: 3 },
+    ]);
+    expect(rankWrites(["a", "b"], new Map([["a", 1], ["b", 2]]))).toEqual([]);
+  });
+
+  it("undoes by writing back each changed epic's old rank, or clearing it", () => {
+    const before = new Map<string, number | null>([["a", 1], ["b", 3], ["c", null]]);
+    expect(undoRankWrites([{ id: "b", rank: 1 }, { id: "c", rank: 3 }], before)).toEqual([
+      { id: "b", rank: 3 },
+      { id: "c", rank: null },
+    ]);
+  });
+});
+
 describe("priority and size", () => {
   it("names each priority", () => {
     expect([0, 1, 2, 3, 4].map(priorityLabel)).toEqual(["P0 Urgent", "P1 High", "P2 Medium", "P3 Low", "P4 Someday"]);
     expect([null, 5, -1].map(priorityLabel)).toEqual([null, null, null]);
+    expect([0, 1, 2, 3, 4].map(priorityCode)).toEqual(["P0", "P1", "P2", "P3", "P4"]);
+    expect([null, 5, -1].map(priorityCode)).toEqual([null, null, null]);
   });
 
   it("reads the size from a size: label as its short code, and nothing without one", () => {
@@ -149,6 +215,23 @@ describe("epicLine", () => {
     expect(epicLine({ total: 4, done: 1, working: 0, blocked: 0 })).toBe("1 of 4 done");
     expect(epicLine({ total: 4, done: 0, working: 1, blocked: 0 })).toBe("0 of 4 done");
     expect(epicLine({ total: 4, done: 4, working: 0, blocked: 0 })).toBe("All 4 done");
+  });
+});
+
+describe("citedMessages", () => {
+  it("maps each chat message id a bead's description cites to the beads that cite it", () => {
+    const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const b = "01M9KKYA542DYAGQNWESGE13D7";
+    const cited = citedMessages([
+      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
+      bead("yoke-none", { description: null as unknown as string }),
+    ]);
+    expect([...cited]).toEqual([
+      [a, ["yoke-715", "yoke-tqi"]],
+      [b, ["yoke-tqi"]],
+    ]);
   });
 });
 
@@ -172,5 +255,104 @@ describe("helpers", () => {
   it("recognises bd's missing-database error", () => {
     expect(isNoBeads("command failed: bd list: Error: no beads database found")).toBe(true);
     expect(isNoBeads("can't reach imac")).toBe(false);
+  });
+});
+
+describe("lightCounts", () => {
+  it("counts blocked and in-progress tasks as the board shows them, and open beads that need the person", () => {
+    const beads = [
+      bead("a", { status: "in_progress" }),
+      bead("b", { status: "in_progress", dependencies: [blocks("c")] }),
+      bead("c"),
+      bead("e", { issue_type: "epic", status: "in_progress", labels: ["needs-you"] }),
+      bead("f", { labels: ["needs-you"] }),
+      bead("g", { status: "closed", labels: ["needs-you"] }),
+    ];
+    // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
+    expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
+    expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
+  });
+});
+
+describe("a bead pill's dot", () => {
+  it("takes the four status colours: red blocked, amber needs you, green in progress, gray not started", () => {
+    expect(pillDot("blocked")).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("in_progress")).toBe(STATUS_COLOR.in_progress);
+    expect(pillDot("backlog")).toBe(STATUS_COLOR.backlog);
+    expect(pillDot("backlog", true)).toBe("var(--warn, #e07b00)");
+    expect(pillDot("in_progress", true)).toBe("var(--warn, #e07b00)");
+    // Blocked outranks needs-you; a done bead needs no one.
+    expect(pillDot("blocked", true)).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("done", true)).toBe(STATUS_COLOR.done);
+  });
+
+  it("says so in words", () => {
+    expect(pillWords("in_progress", true)).toBe("In progress, needs you");
+    expect(pillWords("blocked", true)).toBe("Blocked");
+    expect(pillWords("backlog")).toBe("Backlog");
+  });
+});
+
+describe("a bead's mark", () => {
+  const mark = (b: Bead, kids: Bead[] = []) => {
+    const all = [b, ...kids];
+    const m = beadMark(b, all, new Map(all.map((x) => [x.id, x])));
+    return [m.epic, m.color, m.words];
+  };
+  const epic = bead("e", { issue_type: "epic" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
+  const AMBER = "var(--warn, #e07b00)";
+
+  it("is a task's dot in its own status colour", () => {
+    expect(mark(bead("t", { status: "in_progress" }))).toEqual([false, STATUS_COLOR.in_progress, "In progress"]);
+    expect(mark(bead("t", { labels: ["needs-you"] }))).toEqual([false, AMBER, "Backlog, needs you"]);
+  });
+
+  it("is an epic's icon coloured by it and its tasks: red > amber > green > gray, done apart", () => {
+    expect(mark(epic)).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
+    expect(mark(epic, [kid("a")])).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
+    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark({ ...epic, status: "in_progress" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, AMBER, "Epic, needs you"]);
+    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, AMBER, "Epic, needs you"]);
+    // A closed task's label waits on no one.
+    expect(mark(epic, [kid("a", { status: "closed", labels: ["needs-you"] }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "blocked" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    expect(mark({ ...epic, status: "blocked" })).toEqual([true, STATUS_COLOR.blocked, "Epic, blocked"]);
+    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    // Every task done: done, even if the epic itself still reads blocked.
+    expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+  });
+});
+
+describe("the label filter", () => {
+  const beads = [
+    bead("e-1", { issue_type: "epic", labels: ["ui"] }),
+    bead("e-1.1", { parent: "e-1", labels: ["ui", "size:S"] }),
+    bead("e-1.2", { parent: "e-1", labels: ["site"] }),
+    bead("t-3", { labels: ["ui"], status: "closed" }),
+    bead("t-4"),
+  ];
+  const ids = (m: ReturnType<typeof buildBoard>) => Object.values(m.columns).flat().map((b) => b.id).sort();
+
+  it("keeps only the tasks with that label in the lanes, done ones too, and every epic on the left", () => {
+    const m = buildBoard(beads, null, "ui");
+    expect(ids(m)).toEqual(["e-1.1", "t-3"]);
+    expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
+  });
+
+  it("narrows an epic filter further rather than replacing it", () => {
+    expect(ids(buildBoard(beads, "e-1", "site"))).toEqual(["e-1.2"]);
+    expect(ids(buildBoard(beads, null, null))).toEqual(["e-1.1", "e-1.2", "t-3", "t-4"]);
+  });
+});
+
+describe("plainLabels", () => {
+  it("leaves out the size label the Size row shows, and keeps the rest (a second size too) in order", () => {
+    expect(plainLabels(bead("a", { labels: ["ui", "size:M", "size:S", "needs-you"] }))).toEqual(["ui", "size:S", "needs-you"]);
+    expect(plainLabels(bead("a", { labels: ["size:huge"] }))).toEqual(["size:huge"]);
   });
 });

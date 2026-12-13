@@ -81,7 +81,7 @@ pub struct KitchenInfo {
     pub running: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentState {
     pub name: String,
     #[serde(default)]
@@ -103,6 +103,14 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
+    /// read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::owners::OwnerView>,
+    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
+    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -143,7 +151,7 @@ pub struct Sent {
 
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
-fn cancel_notice(id: &str, text: &str) -> String {
+fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
     const QUOTE: usize = 300;
     let mut quoted: String = text.trim().chars().take(QUOTE).collect();
     if text.trim().chars().count() > QUOTE {
@@ -154,10 +162,18 @@ fn cancel_notice(id: &str, text: &str) -> String {
         .map(|l| format!("> {l}"))
         .collect::<Vec<_>>()
         .join("\n");
-    format!(
-        "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
-         Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
-    )
+    match cook {
+        // A kitchen notice reaches only a sous, so the sous passes it on.
+        Some(cook) => format!(
+            "Yoke: the human cancelled their message {id} to your cook {cook} before it was answered:\n\n{quoted}\n\n\
+             It went to {cook} as a ticket. Tell {cook} to drop it: to stop if it started, and to skip it if it \
+             hasn't come up yet. Don't reply to it, and make sure {cook} doesn't either."
+        ),
+        None => format!(
+            "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
+             Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+        ),
+    }
 }
 
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
@@ -323,6 +339,17 @@ impl KitchenBridge {
         c.no_auto_update = !on;
         self.save_config(&c)?;
         Ok(on)
+    }
+
+    /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
+    pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
+        let mut c = self.config.lock().unwrap();
+        c.sparkle_projects.retain(|p| p != project);
+        if on {
+            c.sparkle_projects.push(project.to_string());
+        }
+        self.save_config(&c)?;
+        Ok(c.sparkle_projects.clone())
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -520,6 +547,11 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
+    /// The PATH Yoke gives the CLIs it runs on this Mac.
+    pub fn local_search_path(&self) -> Result<String> {
+        Ok(local_path(&self.tools(LOCAL)?))
+    }
+
     pub fn list_kitchens(&self, host: &str) -> Result<Vec<KitchenInfo>> {
         parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
     }
@@ -596,6 +628,7 @@ impl KitchenBridge {
             author,
             &guidelines,
             &preamble::with_context(context, text),
+            crate::chat::now_ms(),
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
@@ -605,12 +638,21 @@ impl KitchenBridge {
     }
 
     /// Tell the project's chief of staff that message `message_id` (whose text was
-    /// `text`) is cancelled: a notice, so no reply is asked for.
-    pub fn cancel_to_sous(&self, project: &Project, message_id: &str, text: &str) -> Result<()> {
+    /// `text`, sent to `cook` when it went to one) is cancelled: a notice, so no reply is asked for.
+    pub fn cancel_to_sous(
+        &self,
+        project: &Project,
+        message_id: &str,
+        text: &str,
+        cook: Option<&str>,
+    ) -> Result<()> {
         check_id(message_id)?;
+        if let Some(c) = cook {
+            crate::agents::check_cook(c)?;
+        }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text);
+        let body = cancel_notice(message_id, text, cook);
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -628,7 +670,13 @@ impl KitchenBridge {
                 Vec::new()
             }
         };
-        scope_of(project, &projects)
+        let mut scope = scope_of(project, &projects);
+        // The concierge's sous on this Mac can message the Plow-chat agents itself.
+        let concierge = projects.first().is_some_and(|c| c.id == scope.id);
+        if concierge && project.kitchen.host == LOCAL {
+            scope.plow = crate::bots::for_sous(self);
+        }
+        scope
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
@@ -876,6 +924,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         name: me.name.clone(),
         folder: me.folder.clone(),
         peers,
+        plow: None,
     }
 }
 
@@ -1593,11 +1642,30 @@ pub(crate) mod tests {
                     r#"#!/bin/sh
 for a; do printf '%s\0' "$a"; done >> {log}
 printf '\036' >> {log}
+# An `old-kitchen` file makes it one that predates per-cook instructions.
+if [ -e {dir}/old-kitchen ]; then
+  case " $* " in
+    " instructions "*) echo "error: unrecognized subcommand 'instructions'" >&2; exit 2 ;;
+    *" --instructions "*) echo "error: unexpected argument '--instructions' found" >&2; exit 2 ;;
+  esac
+fi
+prev=
+for a; do
+  case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
+  prev=$a
+done
 case "$1" in
+  instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo {status} ;;
+  hire) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
+      *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
-  peek) case "$*" in
+  # A `peek.json` file is the screen every peek shows.
+  peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
+    case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
@@ -1612,7 +1680,8 @@ case "$1" in
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap()),
-                    status = sh_quote(status)
+                    status = sh_quote(status),
+                    dir = sh_quote(d.to_str().unwrap())
                 ),
             );
             let ssh = write(
@@ -2042,6 +2111,32 @@ HOME={home} exec /bin/sh -s
         // A copy loaded before its folder was discovered gets the stored folder.
         let stale = proj("site", LOCAL, "site", "");
         assert_eq!(scope_of(&stale, &all).folder, "/s");
+    }
+
+    #[test]
+    fn only_the_concierge_on_this_mac_learns_the_plow_agents() {
+        let rig = Rig::new();
+        let all = [
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("site", LOCAL, "site", "/s"),
+        ];
+        rig.bridge.store().save_projects(&all).unwrap();
+        assert_eq!(rig.bridge.scope(&all[0]).plow, None, "no agents set up");
+        crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_a").unwrap();
+        crate::bots::set_plow_home(rig.bridge.store(), Some("/my home")).unwrap();
+        let plow = rig.bridge.config().tools.plow.unwrap();
+        assert_eq!(
+            rig.bridge.scope(&all[0]).plow,
+            Some(preamble::PlowAgents {
+                command: format!("PLOW_HOME='/my home' {}", sh_quote(&plow)),
+                agents: vec![("cedar".into(), "cht_a".into())],
+            })
+        );
+        assert_eq!(rig.bridge.scope(&all[1]).plow, None);
+        // A concierge whose kitchen is on another Mac can't use this Mac's plow.
+        let remote = [proj("yoke", "box", "yoke", "/y")];
+        rig.bridge.store().save_projects(&remote).unwrap();
+        assert_eq!(rig.bridge.scope(&remote[0]).plow, None);
     }
 
     #[test]

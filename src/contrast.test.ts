@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { PRIORITIES } from "./boardLogic";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
-const css = ["styles.css", "board.css", "agents.css", "voice/voice.css"]
+const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css"]
   .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
   .join("\n");
 
@@ -65,6 +66,30 @@ describe("text contrast", () => {
         expect(contrast(`var(${ink})`, bg)).toBeGreaterThanOrEqual(4.5);
       });
     }
+  }
+
+  for (const { p, color } of PRIORITIES) {
+    if (color === null) continue;
+    it(`white P${p} on its priority colour is at least 4.5:1`, () => {
+      expect(contrast("#ffffff", color)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
+  // The sidebar's project square: each status colour, with its letter in the base colour unless the status rule sets one.
+  const square = (sel: string) => new RegExp(`${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  const prop = (body: string, name: string) => new RegExp(`(?:^|[;\\s])${name}:\\s*([^;]+);`).exec(body)?.[1].trim();
+  const statuses = [...css.matchAll(/\.proj \.mono\.(\w+)\s*\{/g)].map((m) => m[1]);
+  it("finds the project square's status colours", () => {
+    expect(statuses).toEqual(expect.arrayContaining(["green", "gray", "red", "amber"]));
+  });
+  for (const status of statuses) {
+    it(`the project square's letter on ${status} is at least 4.5:1`, () => {
+      const rule = square(`.proj .mono.${status}`);
+      const bg = prop(rule, "background");
+      const letter = prop(rule, "color") ?? prop(square(".proj .mono"), "color");
+      expect(bg && letter).toBeTruthy();
+      expect(contrast(letter!, bg!)).toBeGreaterThanOrEqual(4.5);
+    });
   }
 
   it("amber is never a text colour: it is 1.8:1 on white", () => {

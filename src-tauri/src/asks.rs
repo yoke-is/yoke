@@ -1,7 +1,8 @@
-//! What is waiting on the person, found on the host: an agent stopped at a
-//! numbered choice on its screen (a permission prompt, a picker), and a task
-//! labelled `needs-you` on a project's board. The phone shows each as an ask
-//! and answers it in one tap; the host checks the ask is still there first.
+//! What is waiting on the person: an agent stopped at a numbered choice on
+//! its screen (a permission prompt, a picker), answered in one click, and a
+//! task labelled `needs-you` on a project's board, answered with a comment.
+//! Before a key is pressed the screen is read again and must still show the
+//! same ask.
 
 use regex::Regex;
 use serde::Serialize;
@@ -10,7 +11,7 @@ use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
-/// Lines of the agent's screen sent with a prompt, so the phone shows what it is about.
+/// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
 
@@ -28,13 +29,16 @@ pub struct Ask {
     pub id: String,
     pub project: String,
     pub kind: Kind,
-    /// The cook whose screen shows the prompt.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
+    /// The agent whose screen shows the prompt; empty for a task.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     /// The `needs-you` task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bead: Option<String>,
     pub question: String,
+    /// What the prompt is about, as plain lines (see [`Prompt::subject`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
     /// The screen around a prompt, verbatim.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub excerpt: String,
@@ -53,6 +57,9 @@ pub struct Prompt {
     /// What the prompt is about: the lines above its options, without the
     /// box, the cursor or anything that ticks while it waits.
     pub subject: String,
+    /// The most specific line of the subject as it is on screen (the
+    /// command, the file): what must still show for a key to be pressed.
+    pub anchor: String,
 }
 
 /// A status line that changes while a prompt waits, by its shape: one ending
@@ -123,7 +130,29 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
+    // The longest line inside the prompt's own box, past its header ("Bash
+    // command", "Edit file"), wins: "Do you want to proceed?" asks about every
+    // command, but the command's line is on screen only for its prompt. Lines
+    // above the box may be old output, so without a box (or with nothing past
+    // the header) the question is the anchor.
+    // The box must still be open above the options: a closed box higher up is
+    // old output.
+    let top = screen[..first]
+        .iter()
+        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']))
+        .filter(|&t| screen[t].trim_start().starts_with(['╭', '┌']));
+    let anchor = top
+        .map_or(&screen[first..first], |t| &screen[t + 1..first])
+        .iter()
+        .map(|l| inner(l))
+        .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .skip(1)
+        .filter(|l| *l != question)
+        .max_by_key(|l| l.chars().count())
+        .unwrap_or(&question)
+        .to_string();
     Some(Prompt {
+        anchor,
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
@@ -159,9 +188,10 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         id: format!("p{}", hash(&parts)),
         project: project.into(),
         kind: Kind::Prompt,
-        agent: Some(agent.into()),
+        agent: agent.into(),
         bead: None,
         question: p.question.clone(),
+        subject: p.subject.clone(),
         excerpt: p.excerpt.clone(),
         options: p.options.clone(),
     }
@@ -173,13 +203,14 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         id: format!("t{}", hash(&[project, bead])),
         project: project.into(),
         kind: Kind::Task,
-        agent: None,
+        agent: String::new(),
         bead: Some(bead.into()),
         question: if title.trim().is_empty() {
             bead.into()
         } else {
             title.trim().into()
         },
+        subject: String::new(),
         excerpt: String::new(),
         options: Vec::new(),
     }
@@ -217,6 +248,45 @@ mod tests {
             ]
         );
         assert!(p.excerpt.contains("Update(src/room.rs)"));
+        // An edit's box holds only its header and question; the question names the file.
+        assert_eq!(p.anchor, "Do you want to make this edit to room.rs?");
+        let bare = prompt(&lines("Proceed?\n❯ 1. Yes\n  2. No")).unwrap();
+        assert_eq!(bare.anchor, "Proceed?");
+    }
+
+    #[test]
+    fn the_anchor_is_the_longest_line_in_the_prompts_own_box() {
+        let s = "\
+⏺ A very long line of earlier output that is still on screen above the prompt box
+╭──────────────────────────────╮
+│ Bash command                 │
+│                              │
+│   git push origin main       │
+│   Push the branch            │
+│ Do you want to proceed?      │
+│ ❯ 1. Yes                     │
+│   2. No                      │
+╰──────────────────────────────╯";
+        assert_eq!(prompt(&lines(s)).unwrap().anchor, "git push origin main");
+        // A closed box above a prompt drawn without one is old output, not the prompt's.
+        let old = "\
+╭────────────────────────────────────────────╮
+│ Bash command                               │
+│   a long command that ran a while ago here │
+╰────────────────────────────────────────────╯
+Proceed with the deploy?
+❯ 1. Yes
+  2. No";
+        assert_eq!(
+            prompt(&lines(old)).unwrap().anchor,
+            "Proceed with the deploy?"
+        );
+        // A closed box, then the prompt's own open one: the new box's command.
+        let again = old.replace("Proceed with the deploy?\n❯ 1. Yes\n  2. No", s);
+        assert_eq!(
+            prompt(&lines(&again)).unwrap().anchor,
+            "git push origin main"
+        );
     }
 
     #[test]

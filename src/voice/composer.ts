@@ -9,7 +9,7 @@
 import "./voice.css";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, banner, barHeights, barState, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 export interface VoiceComposerOptions {
@@ -19,6 +19,8 @@ export interface VoiceComposerOptions {
   prefs?: Prefs;
   /** Icon buttons drawn just left of Send (the chat's terminal). */
   tools?: HTMLElement[];
+  /** Shown inside the box above the words (what's attached to the message); the box grows to hold it. */
+  above?: HTMLElement;
   /** Where the hold-⌘ gesture is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -85,6 +87,17 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const retryBtn = bannerEl.appendChild(el("button", "vc-link", { type: "button" }));
   retryBtn.textContent = "Try again";
 
+  // Speech Speak held because it wasn't the owner's voice.
+  const heldEl = el("div", "vc-held", { role: "status" });
+  const heldTag = heldEl.appendChild(el("span", "vc-tag"));
+  heldTag.textContent = "Not you";
+  const heldText = heldEl.appendChild(el("span", "vc-held-text"));
+  const claimBtn = heldEl.appendChild(el("button", "vc-link", { type: "button" }));
+  claimBtn.textContent = "It was me";
+  const dismissBtn = heldEl.appendChild(el("button", "vc-link", { type: "button" }));
+  dismissBtn.textContent = "Dismiss";
+  heldEl.hidden = true;
+
   const box = el("div", "vc-box");
   const text = el("textarea", "vc-text", { rows: "2", "aria-label": "Message" });
   text.placeholder = opts.placeholder ?? "Message";
@@ -112,8 +125,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
-  box.append(field, row);
-  root.append(listen, bannerEl, box);
+  box.append(...(opts.above ? [opts.above] : []), field, row);
+  root.append(listen, bannerEl, heldEl, box);
 
   let disabled = false;
 
@@ -172,6 +185,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       retryBtn.hidden = !b.retry;
     }
 
+    const held = heldLine(v);
+    heldEl.hidden = !held;
+    heldText.textContent = held ?? "";
+    heldText.title = held ?? "";
+    claimBtn.disabled = disabled;
+
     modeBtns.forEach((btn, i) => {
       const m = MODES[i];
       btn.setAttribute("aria-pressed", String(v.mode === m));
@@ -208,6 +227,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
   settingsBtn.addEventListener("click", () => controller.openSettings());
   retryBtn.addEventListener("click", () => controller.retry());
+  claimBtn.addEventListener("click", () => {
+    controller.claimHeld();
+    text.focus();
+  });
+  dismissBtn.addEventListener("click", () => controller.dismissHeld());
   // Once Push to talk is the mode, hold its button to talk, for when a hand isn't on the keyboard.
   // A click (shorter than a hold) talks to no one, so it never sends the draft.
   const pttBtn = modeBtns[MODES.indexOf("ptt")];

@@ -40,6 +40,16 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  /** The items in `name`'s ⋯ menu, opened. */
+  async function menuOf(name: string) {
+    const more = row(await panel(), name).querySelector(".more-btn")!;
+    if (more.getAttribute("aria-expanded") !== "true") click(more);
+    return [...row(await panel(), name).querySelectorAll<HTMLElement>(".agent-menu [role=menuitem]")];
+  }
+  /** Choose `label` from `name`'s ⋯ menu. */
+  async function pick(name: string, label: string) {
+    click((await menuOf(name)).find((b) => b.textContent === label)!);
+  }
 
   it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
     const el = await panel();
@@ -52,10 +62,10 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
     // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
-    for (const [tone, colour] of [["ok", "--ok"], ["problem", "--warn"], ["blocked", "--bad"]]) {
-      expect(css).toContain(`.agent.${tone} .kind, .live-name.${tone} .kind { color: var(${colour}); }`);
-      expect(css).toContain(`.bar .concierge-mark.${tone} .kind { color: var(${colour}); }`);
+    for (const [color, colour] of [["green", "--ok"], ["amber", "--warn"], ["red", "--bad"]]) {
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
     }
+    expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
     expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
@@ -72,11 +82,14 @@ describe("agents panel", () => {
       chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
       chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
+      chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
       const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
+      // The narrow name row: no priority chiclet, the priority in the tooltip.
       expect(pill.textContent).toBe("yoke-131");
+      expect(pill.querySelector(".prio")).toBeNull();
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · open on the board");
+      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
       click(pill);
@@ -88,6 +101,7 @@ describe("agents panel", () => {
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
       expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
+      chat.beadPriority.delete("p");
     } finally {
       vi.doUnmock("../board");
     }
@@ -148,6 +162,56 @@ describe("agents panel", () => {
     expect(chat.beadClaims.get("q")?.get("app")).toBe("x-2");
   });
 
+  it("colours each agent's mark by its state and its task bead, as the project square, live view included", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents.push({ name: "asker", role: "eng", state: "busy", active: "t3" }, { name: "stuck", role: "eng", state: "idle", active: null });
+    const { agents } = await import("../agents");
+    agents.briefs.set("p", { tickets: { t1: "yoke-1: build", t3: "yoke-3: needs a token" }, last_reports: {} });
+    const { chat } = await import("../chat");
+    chat.beadIds.set("p", new Set(["yoke-1", "yoke-3", "yoke-4"]));
+    chat.beadColumns.set("p", new Map([["yoke-1", "in_progress"], ["yoke-3", "in_progress"], ["yoke-4", "blocked"]]));
+    chat.beadClaims.set("p", new Map([["stuck", "yoke-4"]]));
+    chat.beadNeedsYou.set("p", new Set(["yoke-3"]));
+    // The panel reads the board again; it answers with the same beads, so a read that failed
+    // (and dropped the claims above) can't be what the colours come from.
+    const bead = (id: string, assignee: string | null, labels: string[]) => ({ id, title: id, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    call.mockImplementation(async (cmd) => (cmd === "beads_list" ? [bead("yoke-1", null, []), bead("yoke-3", null, ["needs-you"]), bead("yoke-4", "stuck", ["blocked"])] : null));
+    try {
+      const el = await panel();
+      const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
+      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
+      expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
+      expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
+      // A question the Concierge asked in the thread waits on the person's answer.
+      const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
+      chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
+      const asked = await panel();
+      expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+      expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
+      // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
+      const cookAsked = await panel();
+      expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
+      chat.threads.delete("p");
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "stuck");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
+      lv.closeLive();
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
+
+  it("counts a change in which beads need you as news", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const b = (id: string, labels: string[]) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    noteBeads("n", [b("n-1", ["needs-you"]), b("n-2", [])]);
+    expect(noteBeads("n", [b("n-1", ["needs-you"]), b("n-2", [])])).toBe(false);
+    // Same count, another bead.
+    expect(noteBeads("n", [b("n-1", []), b("n-2", ["needs-you"])])).toBe(true);
+    expect([...chat.beadNeedsYou.get("n")!]).toEqual(["n-2"]);
+  });
+
   it("keeps a ticket's words after its bead id, whatever separates them", async () => {
     const { ticketWords } = await import("./agentsPanel");
     expect(ticketWords("yoke-131: Build it", "yoke-131")).toBe("Build it");
@@ -170,6 +234,24 @@ describe("agents panel", () => {
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
+  it("shows whose agent each one is under its name, and no line while the owner is unknown", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "DROdio", this_mac: false };
+    st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
+    const el = await panel();
+    const owner = (name: string) => row(el, name).querySelector(".owner");
+    expect(owner("Concierge")!.textContent).toBe("DROdio's agent");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("app")!.textContent).toBe("Dan Rodio's agent · this Mac");
+    expect(owner("rev")).toBeNull();
+    // Under the name, above what it's doing (the live preview, or its line).
+    const kids = [...row(el, "app").children].map((c) => c.className);
+    const doing = kids.findIndex((c) => c === "now" || c === "peek");
+    expect(kids.indexOf("owner")).toBeGreaterThan(kids.indexOf("who"));
+    expect(doing).toBeGreaterThan(-1);
+    expect(kids.indexOf("owner")).toBeLessThan(doing);
+  });
+
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
     const el = await panel();
@@ -189,26 +271,19 @@ describe("agents panel", () => {
     call.mockImplementation(async () => null);
   });
 
-  it("makes renaming findable: a pencil on hover or focus, and Rename in the row's hover actions", async () => {
+  it("keeps the name as it is on hover: the row's actions are in its ⋯ menu, and clicking the name renames", async () => {
     const el = await panel();
     for (const name of ["Concierge", "app", "rev"]) expect(row(el, name).querySelector("button.name svg.pencil")).toBeTruthy();
-    expect(row(el, "Concierge").querySelector(".hover-acts")).toBeNull();
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).toMatch(/\.agent button\.name \.pencil \{[^}]*opacity: 0/);
     expect(css).toContain(".agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }");
-    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
+    // Nothing appears over the name on hover: no hover layer, no Rename in its place.
+    expect(el.querySelector(".hover-acts")).toBeNull();
+    expect(css).not.toContain("hover-acts");
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Edit instructions", "Reset to default", "Retire"]);
+    click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
-  });
-
-  it("keeps the hover actions off a row while its name is being edited, so they can't cover the box", async () => {
-    const el = await panel();
-    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
-    const editing = (await panel()).querySelector("form.agent-rename")!.closest<HTMLElement>(".agent")!;
-    expect(editing.querySelector(".who form.agent-rename")).toBeTruthy();
-    expect(editing.querySelector(".hover-acts")).toBeNull();
-    editing.querySelector<HTMLInputElement>("form.agent-rename input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    await Promise.resolve();
-    expect(row(await panel(), "rev").querySelector(".hover-acts")).toBeTruthy();
   });
 
   it("renames the Concierge from its row, as the project's Concierge", async () => {
@@ -227,19 +302,23 @@ describe("agents panel", () => {
 
   it("offers Retire on every agent but the Concierge, and retires an idle one at once", async () => {
     let el = await panel();
-    expect(row(el, "Concierge").querySelector(".retire")).toBeNull();
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
     expect(el.querySelectorAll(".agent .trash")).toHaveLength(0);
-    expect(row(el, "app").querySelector(".retire")!.textContent).toBe("Retire");
-    click(row(el, "rev").querySelector(".retire"));
+    expect((await menuOf("app")).map((b) => b.textContent)).toContain("Retire");
+    await pick("rev", "Retire");
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
   });
 
   it("warns before retiring a working agent what it loses", async () => {
-    let el = await panel();
-    click(row(el, "app").querySelector(".retire"));
-    el = await panel();
+    await pick("app", "Retire");
+    const el = await panel();
+    // The question takes a line of its own, and the menu is closed.
+    expect(el.querySelector(".agent-menu")).toBeNull();
+    // While it's asked, the menu offers no second Retire.
+    expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Retire");
+    click(row(await panel(), "app").querySelector(".more-btn"));
     expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
       "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
     );
@@ -247,7 +326,7 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
-  it("shows the countdown only on hover: time left over the name line, its number in a gray ring over the mark; Keep pins the agent", async () => {
+  it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
@@ -262,32 +341,33 @@ describe("agents panel", () => {
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // The time shows on hover, in the name line's own grid cell so the row keeps its height.
+    // The time left heads the ⋯ menu, above Keep; the row keeps its name and height.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^5 min until retiredKeepRenameRetire$/);
+    await menuOf("rev");
+    el = await panel();
+    expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
-    expect(css).toMatch(/\.agent \.hover-acts \{ grid-row: 1; grid-column: 2;/);
     expect(css).not.toMatch(/padding-bottom/);
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 2;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
     const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
-    const time = row(el, "rev").querySelector<HTMLElement>(".hover-acts [data-retires-at]")!;
+    const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
     time.dataset.retiresAt = n.dataset.retiresAt = String(Date.now() + 35_200);
     tickClocks();
     expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
-    expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
+    expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
     el = await panel();
     expect(row(el, "app").querySelector(".ring")).toBeNull();
-    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
+    await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRenameRetire");
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Let it auto-retire", "Edit instructions", "Reset to default", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -307,23 +387,38 @@ describe("agents panel", () => {
     status.agents[0].backend = "claude";
     let mark = toolbar().querySelector(".concierge-mark")!;
     expect(toolbar().querySelector("img")).toBeNull();
-    expect(mark.classList.contains("idle")).toBe(true);
-    expect(mark.querySelector(".kind .mono")!.textContent).toBe("Cl");
+    expect(mark.classList.contains("mark-gray")).toBe(true);
+    expect(mark.querySelector(".kind svg")).not.toBeNull();
     expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
     status.agents[0].state = "busy";
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect(mark.classList.contains("ok")).toBe(true);
+    expect(mark.classList.contains("mark-green")).toBe(true);
     expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
     (status.agents[0] as { blocked?: unknown }).blocked = "waiting on a login";
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("blocked"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
     delete (status.agents[0] as { blocked?: unknown }).blocked;
+    // Like its agents-panel row, it takes red or amber from its task bead too.
+    status.agents[0].state = "idle";
+    const { chat } = await import("../chat");
+    chat.beadIds.set("p", new Set(["yoke-9rp"]));
+    chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
+    chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
+    chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
+    chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
+    chat.beadNeedsYou.delete("p");
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);
     // Before its status is known, or when it can't be read: a plain gray dot.
     for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
       if (st === undefined) app.state.status.delete("p");
       else app.state.status.set("p", st as never);
       mark = toolbar().querySelector(".concierge-mark")!;
-      expect(mark.classList.contains("idle")).toBe(true);
+      expect(mark.classList.contains("mark-gray")).toBe(true);
       expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
       expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
     }
@@ -332,7 +427,8 @@ describe("agents panel", () => {
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
-    click(row(agentsPanel(p as never), "app").querySelector(".retire"));
+    click(row(agentsPanel(p as never), "app").querySelector(".more-btn"));
+    click([...row(agentsPanel(p as never), "app").querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent === "Retire")!);
     expect(row(agentsPanel({ ...p, id: "q" } as never), "app").querySelector(".ask-del")).toBeNull();
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
@@ -361,6 +457,7 @@ describe("remote agents", () => {
     const r = group.querySelector(".agent")!;
     expect([r.querySelector(".name")!.textContent, r.querySelector(".badge")!.textContent, r.querySelector(".now")!.textContent]).toEqual(["Pool House iMac", "remote", "AP · imac"]);
     expect(r.classList.contains("ok")).toBe(true);
+    expect(r.classList.contains("mark-green")).toBe(true);
     // Messaging works as before: it opens the agent's own chat.
     click(r.querySelector("button.name"));
     expect(app.select).toHaveBeenCalledWith("ph");
@@ -372,18 +469,20 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
     click([...agentsPanel(p as never).querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
     app.state.role = "guest";
     expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
-    expect(agentsPanel(p as never).querySelector(".remote-group .hover-acts")).toBeNull();
+    expect(agentsPanel(p as never).querySelector(".remote-group .more-btn")).toBeNull();
   });
 
   it("forgets a remote agent from its Remote row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click(agentsPanel(p as never).querySelector(".remote-group .hover-acts .trash"));
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Forget")!);
     const ask = agentsPanel(p as never).querySelector(".remote-group .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
@@ -392,7 +491,9 @@ describe("remote agents", () => {
 
   it("renames a remote agent from its Remote row", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group .hover-acts button")].find((b) => b.textContent === "Rename")!);
+    // Its name opens the chat, so Rename is in the ⋯ menu.
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Rename")!);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "ph" });
     app.state.mode = { kind: "rename", id: "ph" };
     try {
@@ -482,7 +583,7 @@ describe("sidebar", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
     expect(panel.querySelectorAll(".agent")).toHaveLength(2);
-    expect(panel.querySelectorAll(".trash, .retire, .live-btn, button.name")).toHaveLength(0);
+    expect(panel.querySelectorAll(".trash, .retire, .peek, .preview, button.name")).toHaveLength(0);
   });
 
   it("removes a project from the trash can only after a confirmation", async () => {

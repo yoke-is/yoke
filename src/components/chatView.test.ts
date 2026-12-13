@@ -45,14 +45,18 @@ describe("cancelling a message still being worked on", () => {
     expect(after.querySelector(".working.note.cancelled")?.textContent).toBe("Cancelled");
   });
 
-  it("offers no trash on a message to a cook, which a kitchen notice can't reach", async () => {
+  it("offers the trash on a message to a cook too", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
     chat.threads.set("p", [{ ...sent, cook: "eng1" }]);
+    app.call.mockImplementation((async () => [{ ...sent, cook: "eng1" }, { type: "cancelled", id: "m1", at: Date.now() }]) as never);
     const view = chatView(p as never);
     expect(view.querySelector(".working .dots")).not.toBeNull();
-    expect(view.querySelector(".working .cancel")).toBeNull();
+    view.querySelector<HTMLButtonElement>(".working .cancel")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: "m1" });
+    expect(chatView(p as never).querySelector(".working.note.cancelled")?.textContent).toBe("Cancelled");
   });
 
   it("offers no trash on someone else's message", async () => {
@@ -87,5 +91,93 @@ describe("the user's own message bubble", () => {
     expect([named.querySelector(".mention")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
     expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
+  });
+});
+
+describe("a bot's answer", () => {
+  it("says via Plow only while its alias still reaches a Plow chat", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const answer = (alias: string) => [
+      { type: "bot", id: `b-${alias}`, at: 1, alias, role: "me", from: "me", text: `@${alias} hi` },
+      { type: "bot", id: `b-${alias}`, at: 2, alias, role: "bot", from: "Grok", text: "Hello." },
+    ];
+    chat.bots = { aliases: { plowed: "cht_a" }, plow_home: null };
+    chat.threads.set("p", [...answer("plowed"), ...answer("gone")] as never);
+    const who = [...chatView(p as never).querySelectorAll(".msg:not(.me) .who")].map((w) => w.textContent);
+    expect(who).toHaveLength(2);
+    expect(who[0]).toContain("via Plow");
+    expect(who[1]).not.toContain("via Plow");
+  });
+});
+
+describe("Run in terminal on a reply's command blocks", () => {
+  const reply = (text: string) => [
+    { type: "sent", id: "m9", at: 1, text: "how do I test?", to: "p", label: "Concierge" },
+    { type: "reply", id: "m9", at: 2, file: "r1", seq: 1, is_final: true, text },
+  ];
+  const view = async (text: string) => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", reply(text) as never);
+    return chatView(p as never);
+  };
+
+  it("sits beside the copy button on shell and unlabelled blocks only", async () => {
+    app.state.role = "host";
+    const v = await view("Run:\n```sh\nnpm test\n```\nor\n```\nnpm run build\n```\nThe config:\n```json\n{}\n```");
+    const blocks = [...v.querySelectorAll(".code-block")];
+    expect(blocks.map((b) => !!b.querySelector(".code-run"))).toEqual([true, true, false]);
+    expect(blocks[0].querySelector(".code-run")!.getAttribute("aria-label")).toBe("Run in terminal (pastes it; you press Return)");
+  });
+});
+
+describe("a message's More menu", () => {
+  it("opens the message, or the reply, in Grok or Codex", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "ship it?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "a.md", seq: null, is_final: true, text: "Yes, **today**." },
+    ]);
+    app.call.mockClear();
+    app.call.mockImplementation((async () => ({ prefilled: true })) as never);
+    const view = chatView(p as never);
+    document.body.append(view);
+    try {
+      const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
+      expect(menus.length).toBe(2);
+      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open in Grok", "Open in Codex"]);
+      menus[0].open = true;
+      menus[0].querySelector<HTMLButtonElement>("button")!.click();
+      expect(menus[0].open).toBe(false);
+      menus[1].querySelectorAll<HTMLButtonElement>("button")[1].click();
+      const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
+      await vi.waitFor(() => expect(opened()).toHaveLength(2));
+      expect(opened()).toEqual([
+        ["open_in_app", { app: "grok", text: "ship it?" }],
+        ["open_in_app", { app: "codex", text: "Yes, **today**." }],
+      ]);
+      // A click elsewhere closes an open menu; so do Escape and tabbing out.
+      menus[1].open = true;
+      document.body.click();
+      expect(menus[1].open).toBe(false);
+      menus[1].open = true;
+      menus[1].querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(menus[1].open).toBe(false);
+      menus[1].open = true;
+      // Pressing an item in WebKit blurs to nothing: the menu stays for the click.
+      menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: null }));
+      expect(menus[1].open).toBe(true);
+      menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: document.body }));
+      expect(menus[1].open).toBe(false);
+      expect(menus[1].querySelector("button")!.getAttribute("role")).toBe("menuitem");
+    } finally {
+      view.remove();
+      app.call.mockReset();
+    }
   });
 });

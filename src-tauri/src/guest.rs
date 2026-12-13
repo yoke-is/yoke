@@ -68,6 +68,15 @@ pub struct Invite {
     pub secret: String,
 }
 
+/// The invite among the URLs macOS opened Yoke with: the first `yoke://join/…` link
+/// that reads as one. Anything else sent to the scheme is ignored.
+pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    urls.into_iter()
+        .map(str::trim)
+        .find(|u| u.starts_with("yoke://join/") && parse_link(u, "").is_ok())
+        .map(str::to_string)
+}
+
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
@@ -163,7 +172,7 @@ impl Redeem for RelayRedeem {
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
                     (401, _) => "The room's relay didn't accept your sign-in. Sign out and sign in again.".into(),
-                    (403, "not_member") => "You aren't in the host's organization yet. Ask the host to add you to their team, then open the link again.".into(),
+                    (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
                     (409, _) => "This is your own room: open it from the project instead.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
@@ -1040,6 +1049,27 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_url_counts_only_when_it_is_a_yoke_join_invite() {
+        let key = RoomKey::random().encode();
+        let good = format!("yoke://join/{ROOM}#k={key}&i=abc");
+        let web = format!("https://relay.test/join/{ROOM}#k={key}&i=abc");
+        assert_eq!(
+            join_link_in(["yoke://settings", web.as_str(), good.as_str()]),
+            Some(good.clone())
+        );
+        assert_eq!(join_link_in([format!(" {good}\n").as_str()]), Some(good));
+        for bad in [
+            format!("yoke://join/{ROOM}"),
+            format!("yoke://join/nothex#k={key}&i=abc"),
+            format!("yoke://other/{ROOM}#k={key}&i=abc"),
+            web,
+        ] {
+            assert_eq!(join_link_in([bad.as_str()]), None, "{bad}");
+        }
+        assert_eq!(join_link_in([]), None);
+    }
+
+    #[test]
     fn links_parse_in_both_forms_and_bad_ones_are_refused() {
         let key = RoomKey::random().encode();
         let i = parse_link(
@@ -1350,6 +1380,10 @@ mod tests {
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
         );
         let org = var("YOKE_TEST_ORG");
+        assert!(
+            relay::answers(&base),
+            "the relay's health check names a protocol we speak"
+        );
         let d = tempfile::tempdir().unwrap();
         let room_id = relay::create(&base, &host_token, &org).unwrap();
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
@@ -1802,7 +1836,7 @@ mod tests {
             .redeem(&invite(&base), "typed", "tok-1")
             .unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("organization"), "{err}");
+        assert!(err.contains("email you signed in with"), "{err}");
     }
 
     #[test]
@@ -1821,7 +1855,7 @@ mod tests {
         let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("organization"), "{err}");
+        assert!(err.contains("email you signed in with"), "{err}");
     }
 
     #[test]

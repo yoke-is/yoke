@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
+import { noteLatest } from "./components/team";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -17,7 +18,8 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "kitchens" };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -54,7 +56,7 @@ export const state = {
   /** False until the first project list (or its error) arrives. */
   loaded: false,
   selected: null as string | null,
-  view: (localStorage.getItem("yoke.view") === "board" ? "board" : "chat") as View,
+  view: (["board", "memory"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -194,6 +196,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     state.selected = p.id;
     state.notice = null;
     loadProjects();
+    void noteLatest(p.id);
     return null;
   } catch (e) {
     return e as UiError;
