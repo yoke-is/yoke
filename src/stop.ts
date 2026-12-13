@@ -87,6 +87,16 @@ export async function stopAll(by: "key" | "button") {
   render();
 }
 
+async function retryReopen() {
+  stop.error = "";
+  try {
+    take(await call<StopState>("stop_retry_reopen"));
+  } catch (e) {
+    stop.error = (e as UiError).message;
+  }
+  render();
+}
+
 async function resumeAll() {
   stop.error = "";
   stop.dismissedReopen = "";
@@ -107,14 +117,16 @@ export function stopBar(): HTMLElement | null {
   const errors = [stop.error, stop.readError].filter(Boolean);
   if (!s?.stopped) {
     const failed = s?.not_reopened ?? [];
-    if (failed.length && JSON.stringify(failed) !== stop.dismissedReopen) errors.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
+    const shown = failed.length > 0 && JSON.stringify(failed) !== stop.dismissedReopen;
+    if (shown) errors.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
     if (!errors.length) return null;
+    const retry = shown ? button("Retry", () => void retryReopen(), "stop-retry") : null;
     const dismiss = button("Dismiss", () => {
       stop.error = stop.readError = "";
       stop.dismissedReopen = JSON.stringify(failed);
       render();
     }, "stop-resume");
-    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
+    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), retry, dismiss);
   }
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {

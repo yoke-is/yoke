@@ -65,6 +65,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     // The host's own project kitchens.
     "stop_suspended_kitchens",
+    "stop_retry_reopen",
     // The host's window keeps the room's canvases and their files.
     "room_canvas_take",
     "room_canvas_send",
@@ -390,6 +391,15 @@ fn resume_all(
             kind: "failed".into(),
             message,
         })
+}
+
+/// Reopen again the kitchens the last Resume couldn't reopen.
+#[tauri::command]
+fn stop_retry_reopen(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
+    s.inner().retry_reopen().map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// The project kitchens not running now, for the person to tick when Yoke couldn't read
@@ -2480,6 +2490,7 @@ pub fn run() {
             stop_state,
             stop_all,
             resume_all,
+            stop_retry_reopen,
             stop_suspended_kitchens,
             relay_up,
             phone_pair,
