@@ -1316,6 +1316,7 @@ class Board {
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills();
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
