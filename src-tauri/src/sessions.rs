@@ -153,6 +153,37 @@ pub fn moments(dir: &Path, project: &str) -> Vec<Moment> {
         .collect()
 }
 
+/// Session moments supplement a successful chat read; they never hide a chat/key error.
+/// With chat off, kept sessions remain readable even while a key is missing.
+pub fn display(
+    chat: Option<crate::sparkle::MemoryState>,
+    found: Vec<Moment>,
+    has_key: bool,
+) -> crate::sparkle::MemoryState {
+    use crate::sparkle::MemoryState;
+    match chat {
+        Some(MemoryState::Ready {
+            mut moments,
+            missing,
+            reading,
+        }) => {
+            moments.extend(found);
+            MemoryState::Ready {
+                moments,
+                missing,
+                reading,
+            }
+        }
+        Some(other) => other,
+        None if has_key || !found.is_empty() => MemoryState::Ready {
+            moments: found,
+            missing: vec![],
+            reading: false,
+        },
+        None => MemoryState::NoKey,
+    }
+}
+
 fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("static pattern"))
 }
@@ -1281,6 +1312,57 @@ mod tests {
         assert!(
             !load(dir.path(), "p1").cooks["eng1"].pending.is_empty()
                 || load(dir.path(), "p1").cooks["eng1"].delivery.is_some()
+        );
+    }
+
+    #[test]
+    fn session_display_preserves_chat_status_and_only_supplements_ready_results() {
+        use crate::sparkle::MemoryState;
+        let dir = tempfile::tempdir().unwrap();
+        let api = Fake {
+            imports: RefCell::new(vec![]),
+            done: true,
+        };
+        round(dir.path(), &api, 60, 1000);
+        let found = moments(dir.path(), "p1");
+        assert_eq!(found.len(), 1);
+        let ready = MemoryState::Ready {
+            moments: found.clone(),
+            missing: vec!["memory".into()],
+            reading: true,
+        };
+        match display(Some(ready), found.clone(), true) {
+            MemoryState::Ready {
+                moments,
+                missing,
+                reading,
+            } => {
+                assert_eq!(moments.len(), 2);
+                assert_eq!(missing, ["memory"]);
+                assert!(reading);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            display(Some(MemoryState::NoKey), found.clone(), false),
+            MemoryState::NoKey
+        ));
+        assert!(matches!(
+            display(
+                Some(MemoryState::Error {
+                    message: "chat unavailable".into()
+                }),
+                found.clone(),
+                true
+            ),
+            MemoryState::Error { .. }
+        ));
+        assert!(
+            matches!(display(None, found.clone(), false), MemoryState::Ready { moments, reading: false, .. } if moments == found)
+        );
+        assert!(matches!(display(None, vec![], false), MemoryState::NoKey));
+        assert!(
+            matches!(display(None, vec![], true), MemoryState::Ready { moments, .. } if moments.is_empty())
         );
     }
 

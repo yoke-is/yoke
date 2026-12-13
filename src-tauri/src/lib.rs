@@ -1832,6 +1832,7 @@ async fn sessions_tick(
             let list: Vec<sessions::Agent> = st
                 .agents
                 .iter()
+                .take_while(|_| !stopped.is_stopped())
                 .map(|a| sessions::Agent {
                     cook: a.name.clone(),
                     screen: agents::peek(b, &p, &a.name, true)
@@ -1929,7 +1930,7 @@ async fn memory_read(
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        let scope = session_scope(b)?;
+        let mut scope = session_scope(b)?;
         let chat_on = if let Some(user) = &scope.user {
             with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?))?
         } else {
@@ -1962,29 +1963,25 @@ async fn memory_read(
                 Err(message) => return Ok(sparkle::MemoryState::Error { message }),
             }
         };
+        if let Some(user) = &scope.user {
+            scope.epoch = with_memory(b, |a| {
+                if a.user != user {
+                    return Ok(None);
+                }
+                a.session_epoch()
+            })?;
+        }
         let found = if session_on && (scope.user.is_none() || session_current(b, &scope)) {
             sessions::moments(&scope.root, &id)
         } else {
             Vec::new()
         };
-        let key = match key {
-            Some(key) => key,
-            None if !chat_on && !found.is_empty() => {
-                return Ok(sparkle::MemoryState::Ready {
-                    moments: found,
-                    missing: vec![],
-                    reading: false,
-                })
-            }
-            None => return Ok(sparkle::MemoryState::NoKey),
-        };
         if !chat_on {
-            return Ok(sparkle::MemoryState::Ready {
-                moments: found,
-                missing: vec![],
-                reading: false,
-            });
+            return Ok(sessions::display(None, found, key.is_some()));
         }
+        let Some(key) = key else {
+            return Ok(sparkle::MemoryState::NoKey);
+        };
         let root = &scope.root;
         let user = &scope.user;
         let p = b.store().get_project(&id)?;
@@ -1994,7 +1991,7 @@ async fn memory_read(
         Ok(
             match sparkle::read(
                 &http,
-                &root,
+                root,
                 &id,
                 &p.name,
                 &events,
@@ -2009,10 +2006,7 @@ async fn memory_read(
                     }
                 },
             ) {
-                Ok(sparkle::Read {
-                    mut moments,
-                    reading,
-                }) => {
+                Ok(sparkle::Read { moments, reading }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
                     // memory kind. Asked only while none are found; a check that fails, or a list
                     // it can't read whole, says nothing rather than guess.
@@ -2026,14 +2020,20 @@ async fn memory_read(
                     if !session_current(b, &scope) {
                         return Ok(sparkle::MemoryState::Off);
                     }
-                    if sessions_on(b, &scope, &id) {
-                        moments.extend(found.clone());
-                    }
-                    sparkle::MemoryState::Ready {
-                        moments,
-                        missing,
-                        reading,
-                    }
+                    let found = if sessions_on(b, &scope, &id) {
+                        found.clone()
+                    } else {
+                        vec![]
+                    };
+                    sessions::display(
+                        Some(sparkle::MemoryState::Ready {
+                            moments,
+                            missing,
+                            reading,
+                        }),
+                        found,
+                        true,
+                    )
                 }
                 Err(message) => sparkle::MemoryState::Error { message },
             },
