@@ -422,6 +422,21 @@ describe("hands-free sends (yoke-07q)", () => {
     }
   });
 
+  it("a send queued behind one in flight doesn't go empty once the attachment has gone", async () => {
+    const fb = fakeBackend();
+    let attached = true;
+    let finish: () => void = () => {};
+    const sent: string[] = [];
+    const c = new VoiceController({ backend: fb.backend, send: (t) => (sent.push(t), new Promise<void>((r) => (finish = r))), canSendEmpty: () => attached, prefs: prefs("send") });
+    await c.init();
+    c.sendNow();
+    c.sendNow();
+    attached = false;
+    finish();
+    await flush();
+    expect(sent).toEqual([""]);
+  });
+
   it("a failed send of only an attachment leaves the draft empty and says why", async () => {
     const fb = fakeBackend();
     const c = new VoiceController({ backend: fb.backend, send: () => Promise.reject(new Error("offline")), canSendEmpty: () => true, prefs: prefs("send") });
