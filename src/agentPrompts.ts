@@ -69,20 +69,19 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
 
 const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).join(" ");
 
-/** The shown names of the project's agents waiting at a prompt, the Concierge first. */
+/** The kitchen names of the project's agents waiting at a prompt. */
+export function waitingAgents(p: Project): string[] {
+  return (prompts.open.get(p.id) ?? []).map((x) => x.agent);
+}
+
+/** The shown names of `waitingAgents`, the Concierge first. */
 export function waitingNames(p: Project): string[] {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  const list = prompts.open.get(p.id) ?? [];
   const role = (name: string) => roster.find((a) => a.name === name)?.role ?? "";
-  return [...list]
-    .sort((a, b) => Number(role(b.agent) === "sous") - Number(role(a.agent) === "sous"))
-    .map((x) => agentName(p, { name: x.agent, role: role(x.agent) }, agents.aliases[p.id]));
-}
-
-/** The kitchen names of the project's agents waiting at a prompt (the same list as `waitingNames`). */
-export function waitingAgents(p: Project): string[] {
-  return (prompts.open.get(p.id) ?? []).map((x) => x.agent);
+  return waitingAgents(p)
+    .sort((a, b) => Number(role(b) === "sous") - Number(role(a) === "sous"))
+    .map((name) => agentName(p, { name, role: role(name) }, agents.aliases[p.id]));
 }
 
 /** Press option `n` (1-based) of `ask`, if that same prompt is still on screen. */
