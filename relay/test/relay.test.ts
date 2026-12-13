@@ -314,6 +314,15 @@ describe("org names", () => {
     expect(await (await ask(org, await token(seat(org)))).json()).toEqual({ org, name: null });
   });
 
+  it("limits lookups per person, not per address", async () => {
+    const org = newOrg();
+    const busy = await token(seat(org));
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await ask(org, busy)).status;
+    expect(last).toBe(429);
+    expect((await ask(org, await token(seat(org)))).status).toBe(200);
+  });
+
   it("tells no one else: not signed in, not a member, a bad id, or Clerk down", async () => {
     const org = newOrg();
     clerk.names.set(org, "Secret org");
