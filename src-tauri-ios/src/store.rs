@@ -55,8 +55,6 @@ impl Secret for Keychain {
         use security_framework::access_control::{ProtectionMode, SecAccessControl};
         use security_framework::passwords::{self, PasswordOptions};
         let failed = |_| "The Keychain couldn't save the pairing.".to_string();
-        // Added fresh, so the item always carries this protection.
-        self.delete()?;
         let mut o = PasswordOptions::new_generic_password(self.service, self.account);
         o.set_access_control(
             SecAccessControl::create_with_protection(
@@ -65,6 +63,8 @@ impl Secret for Keychain {
             )
             .map_err(failed)?,
         );
+        // Added fresh, so the item always carries this protection.
+        self.delete()?;
         passwords::set_generic_password_options(value, o).map_err(failed)
     }
 
