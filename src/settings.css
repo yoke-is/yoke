@@ -1,4 +1,15 @@
-.settings { max-width: 720px; display: flex; flex-direction: column; gap: 8px; }
+.settings { max-width: 940px; display: flex; flex-direction: column; gap: 8px; }
+.settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
+.settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 180px); overflow-y: auto; padding: 6px 0; }
+.settings .settings-nav button { border: 0; background: none; padding: 6px 10px; text-align: left; color: var(--ink-2); }
+.settings .settings-nav button:hover { background: var(--side); }
+.settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); box-shadow: inset 3px 0 var(--amber); font-weight: 600; }
+.settings-content { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.settings-content > section { scroll-margin-top: 16px; }
+@media (max-width: 700px) {
+  .settings-layout { grid-template-columns: 126px minmax(0, 1fr); gap: 14px; }
+  .settings .settings-nav button { padding: 6px 8px; }
+}
 .settings-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .settings h2 { font-size: 15px; margin: 18px 0 4px; }
 .settings .help { color: var(--ink-2); margin: 0 0 10px; }
