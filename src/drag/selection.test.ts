@@ -175,3 +175,19 @@ group("the prompt rail", () => {
     expect(startsAsk(tick, true)).toBe(false);
   });
 });
+
+it("redacts nested selection strings and location without changing the originals", () => {
+  const key = "sk-ant-oat01-" + "a".repeat(60);
+  const item = { kind: "region", text: `Keep this, hide ${key}` } as YokeContext;
+  const block = contextBlock([item], `Project ${key}`);
+  expect(block).not.toContain(key);
+  expect(parseContextBlock(block)).toEqual([{ kind: "region", text: "Keep this, hide [REDACTED SECRET]" }]);
+  expect((item as { text: string }).text).toContain(key);
+});
+
+it("redacts text before the selection's length limit can cut a token", () => {
+  const token = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL";
+  const sel = { left: 0, top: 0, right: 100, bottom: 100 };
+  const text = textUnder([{ text: "safe ".repeat(77) + token, rects: [sel] }], sel);
+  expect(text).not.toContain(token.slice(0, 12));
+});
