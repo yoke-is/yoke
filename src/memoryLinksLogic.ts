@@ -1,6 +1,6 @@
 // Resolve only recorded provenance: chat lines still present, named tasks, and their ancestors.
 import type { Bead } from "./boardLogic";
-import { beadFinder, chatKey, type Item } from "./memoryLogic";
+import { chatKey, type Item } from "./memoryLogic";
 import type { ChatEvent, Turn } from "./thread";
 
 export function memoryLinks(item: Item, beads: Bead[], turns: Turn[], events: ChatEvent[]): { beads: string[]; chats: string[] } {
@@ -19,14 +19,7 @@ export function memoryLinks(item: Item, beads: Bead[], turns: Turn[], events: Ch
     if (key) chats.add(key);
   }
   const byId = new Map(beads.map((b) => [b.id, b]));
-  const refs = beadFinder(new Set(byId.keys()));
   const linked = new Set(item.beads.filter((id) => byId.has(id)));
-  for (const key of chats) {
-    const [id, reply] = key.split("#");
-    const turn = turns.find((t) => t.id === id)!;
-    const text = reply === undefined ? turn.text : turn.replies[Number(reply)]?.text ?? "";
-    for (const id of refs(text)) linked.add(id);
-  }
   // A seen set also bounds malformed cyclic parent chains.
   for (const id of linked) {
     const parent = byId.get(id)?.parent;
