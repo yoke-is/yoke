@@ -39,9 +39,14 @@ it.each(["task", "epic"])("opens a canonical %s pill alongside Chat, using the B
   const again = chatTaskPanel(p)!;
   expect(again).toBe(panel);
   expect(again.querySelector<HTMLTextAreaElement>('[name="comment"]')?.value).toBe("Half-written comment");
+  const replacement = beadChip(b.id, p.id);
+  const conversation = document.createElement("main");
+  conversation.className = "chat";
+  conversation.append(replacement);
+  document.body.replaceChildren(conversation, panel);
   panel.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(chatTaskPanel(p)).toBeNull());
-  expect(document.activeElement).toBe(pill.querySelector("button"));
+  expect(document.activeElement).toBe(replacement.querySelector("button"));
   expect(chat.beadIds.get(p.id)?.has(b.id)).toBe(true);
 });
 

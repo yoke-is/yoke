@@ -24,7 +24,7 @@ function close() {
   clearChatTask();
   render();
   // A thread refresh can replace the original pill while its details are open.
-  const back = old?.back?.isConnected ? old.back : [...document.querySelectorAll<HTMLElement>('.chat .bead-pill')].find(el => el.title.startsWith(old?.id + " ·"))?.querySelector<HTMLElement>('button');
+  const back = old?.back?.isConnected ? old.back : old ? [...document.querySelectorAll<HTMLElement>('.chat .bead-pill')].find(el => el.dataset.beadId === old.id)?.querySelector<HTMLElement>('button') : null;
   back?.focus({preventScroll:true});
 }
 

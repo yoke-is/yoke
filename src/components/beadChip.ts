@@ -8,17 +8,19 @@ import { controlContext, withContext } from "../context";
 import { taskIdPill } from "./taskIdPill";
 
 export function beadChip(id: string, project: string): HTMLElement {
+  const inChat = () => state.view === "chat" && state.selected === project;
   const column = chat.beadColumns.get(project)?.get(id);
   const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
   const mark = chat.beadMarks.get(project)?.get(id) ?? (column ? { epic: false, color: pillDot(column, needsYou), words: pillWords(column, needsYou) } : undefined);
   const priority = chat.beadPriority.get(project);
   const pill = taskIdPill({ id, mark, column, priority: priority?.has(id) ? priority.get(id) ?? null : undefined, size: chat.beadSizes.get(project)?.get(id) }, () => {
-    if (state.view === "chat" && state.selected === project) {
+    if (inChat()) {
       openChatTask(project, id, pill.querySelector<HTMLElement>(".pill-open"));
     } else {
       setView("board");
       void openBead(id);
     }
-  }, { action: state.view === "chat" ? "Open task details" : "Open on the board" });
-  return withContext(pill, controlContext(`Open details for ${id}`));
+  }, { action: inChat() ? "Open task details" : "Open on the board" });
+  pill.dataset.beadId = id;
+  return withContext(pill, controlContext(inChat() ? `Open details for ${id}` : `Open bead ${id} on the board`));
 }
