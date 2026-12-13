@@ -20,3 +20,14 @@ export function messageReferences(text: string, show: (id: string) => void, deco
   parts.push(...decorate(text.slice(at)));
   return parts;
 }
+
+/** Decorate prose text nodes while preserving any existing bead, PR or copy controls. */
+export function decorateMessageReferences(root: HTMLElement, show: (id: string) => void): void {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walk.nextNode()) {
+    const node = walk.currentNode as Text;
+    if (node.data.includes("Yoke msg ") && !node.parentElement?.closest("button, a, code, pre")) nodes.push(node);
+  }
+  for (const node of nodes) node.replaceWith(...messageReferences(node.data, show));
+}
