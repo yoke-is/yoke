@@ -8,6 +8,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
+import releasedNotes from "./whatsNewReleaseFixture.json";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -725,11 +726,19 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     case "whats_new":
+      if (params.get("release") === releasedNotes.version) {
+        const seen = localStorage.getItem("yoke-mock-release-seen");
+        return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
+      }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
     case "whats_new_seen":
+      if (params.get("release") === releasedNotes.version) {
+        localStorage.setItem("yoke-mock-release-seen", String(a.version));
+        return null;
+      }
       localStorage.setItem("yoke-mock-seen", String(a.version));
       return null;
     case "update_check": {
