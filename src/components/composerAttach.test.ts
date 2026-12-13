@@ -71,8 +71,19 @@ describe("the composer's attachments", () => {
     send().click();
     await flush();
     expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "Attached:\n- /Users/me/shot.png" }));
-    // Sent: nothing attached, nothing typed, Send is off again.
+    // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);
+    const enter = () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    enter();
+    await flush();
+    expect(sends()).toBe(1);
+    // Enter sends an attachment alone, like the button.
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    enter();
+    await flush();
+    expect(sends()).toBe(2);
   });
 });
