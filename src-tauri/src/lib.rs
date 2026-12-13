@@ -24,6 +24,7 @@ pub mod rooms;
 pub mod seal;
 pub mod setup;
 pub mod store;
+pub mod team;
 pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -63,6 +64,10 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "list_kitchens",
     "bd_init",
+    "team_offer",
+    "give_own_team",
+    "last_project_action",
+    "undo_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
@@ -495,6 +500,29 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// Whether project `id` shares its kitchen, so "give this project its own team" is offered.
+#[tauri::command]
+async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(team::offer(b, &id)?)).await
+}
+
+/// Move project `id` to its own kitchen; the logged action, for Undo.
+#[tauri::command]
+async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
+}
+
+/// The latest action on project `id` that can still be undone.
+#[tauri::command]
+async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+#[tauri::command]
+async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -1280,6 +1308,10 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
+            team_offer,
+            give_own_team,
+            last_project_action,
+            undo_project_action,
             chat_history,
             chat_send,
             chat_poll,
