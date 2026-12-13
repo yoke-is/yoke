@@ -233,20 +233,8 @@ export class CanvasPanel {
     return { id: this.projectId, bead: this.bead, canvas: this.canvas };
   }
 
-  /** A PNG of `scene`, base64, or null when it can't be drawn in time. */
   private async png(scene: string): Promise<string | null> {
-    const lib = this.lib;
-    if (!lib) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
-    try {
-      const drawn = lib.preview(scene, PICTURE_PX).then(base64);
-      return await Promise.race([drawn, late]);
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
+    return this.lib ? picture(this.lib, scene) : null;
   }
 
   /** A problem sharing the canvas, in words already. */
@@ -259,6 +247,20 @@ export class CanvasPanel {
     this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
+  }
+}
+
+/** A PNG of `scene` for agents, base64, or null when it can't be drawn in time. */
+export async function picture(lib: CanvasAdapter, scene: string): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
+  try {
+    const drawn = lib.preview(scene, PICTURE_PX).then(base64);
+    return await Promise.race([drawn, late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -1259,6 +1259,16 @@ mod tests {
         let f = from_guest(&mut g, part("other-9", "AAEC"), &mut seq);
         h.on_frame(f, &sous, &sam());
         assert!(h.take_canvas().is_empty(), "a bead outside the project");
+        let mut ask = part("other-9", "");
+        ask.op = "list".into();
+        ask.doc = "other-9".into();
+        let f = from_guest(&mut g, ask.clone(), &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert!(h.take_canvas().is_empty(), "nor a list of its canvases");
+        ask.doc = "yoke-1".into();
+        let f = from_guest(&mut g, ask, &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert_eq!(h.take_canvas()[0].part.op, "list");
 
         // The host's parts reach the guest; another guest's never do.
         let p = part("yoke-1", "AQID");
