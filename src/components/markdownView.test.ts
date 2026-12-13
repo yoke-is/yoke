@@ -48,3 +48,18 @@ describe("images in persisted chat Markdown", () => {
     }
   });
 });
+
+describe("Markdown tables", () => {
+  it("renders header and body cells with safe inline formatting and escaped pipes", async () => {
+    const { markdown } = await import("./markdownView");
+    const host = document.createElement("div");
+    host.append(...markdown("Summary:\n| Moment | Details |\n| :--- | ---: |\n| **Decision** | `a\\|b` |\n| <img src=x onerror=alert(1)> | [Read](https://example.test) |\n\nAfter."));
+    expect([...host.querySelectorAll("th")].map(e => e.textContent)).toEqual(["Moment", "Details"]);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(host.querySelector("td strong")?.textContent).toBe("Decision");
+    expect(host.querySelector("td code")?.textContent).toBe("a|b");
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("td a")?.getAttribute("data-href")).toBe("https://example.test");
+    expect(host.lastElementChild?.textContent).toBe("After.");
+  });
+});
