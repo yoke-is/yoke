@@ -233,8 +233,8 @@ const SKETCHES: Record<string, { label: string; svg: string }> = {
 };
 
 function sketch(id: string): HTMLElement | null {
+  if (!Object.hasOwn(SKETCHES, id)) return null;
   const s = SKETCHES[id];
-  if (!s) return null;
   const el = scene(id, s.label);
   el.classList.add("demo-sketch");
   // A fixed drawing from SKETCHES above.

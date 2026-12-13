@@ -79,6 +79,18 @@ describe("What's new with demos", () => {
     expect(el.querySelector(".demo-zoom")).toBeNull();
   });
 
+  it("an id that only an Object has (constructor) is no demo", () => {
+    expect(demo("constructor")).toBeNull();
+    expect(demo("to-string")).toBeNull();
+  });
+
+  it("a demo left behind by a dialog that went away doesn't take the next Escape", () => {
+    const el = shown();
+    el.querySelector<HTMLElement>(".demo-open")!.click();
+    el.remove();
+    expect(closeDemo()).toBe(false);
+  });
+
   it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
     const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => p.demos.filter((d): d is string => d !== null));
