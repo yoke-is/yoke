@@ -73,6 +73,7 @@ const HOST_ONLY: &[&str] = &[
     "give_own_team",
     "last_project_action",
     "undo_project_action",
+    "dismiss_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
@@ -540,6 +541,12 @@ async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store
 #[tauri::command]
 async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
     blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
+}
+
+/// Close an action's Undo for good; the action stays in the log.
+#[tauri::command]
+async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
+    blocking(&b, move |b| Ok(team::dismiss(b, &action)?)).await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -1382,6 +1389,7 @@ pub fn run() {
             give_own_team,
             last_project_action,
             undo_project_action,
+            dismiss_project_action,
             chat_history,
             chat_send,
             chat_poll,

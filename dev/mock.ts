@@ -121,7 +121,7 @@ const seed: Project[] = [
 const SHARED = "01SEEDSHARED";
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 
@@ -352,7 +352,10 @@ mockIPC(async (cmd, args) => {
       return act;
     }
     case "last_project_action":
-      return [...actions].reverse().find((x) => x.project === a.id && !x.undone) ?? null;
+      return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "dismiss_project_action":
+      actions.find((x) => x.id === a.action)!.dismissed = true;
+      return null;
     case "undo_project_action": {
       const act = actions.find((x) => x.id === a.action)!;
       act.undone = true;
