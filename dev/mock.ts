@@ -52,6 +52,7 @@ const hiredCooks: { name: string; backend: string }[] = [];
 // Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
 const signinMode = params.get("signin") ?? "ok";
+let workerSupervisorSigned = false;
 let signin: { provider: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
@@ -590,10 +591,11 @@ mockIPC(async (cmd, args) => {
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:true}], demo: true };
-    case "worker_install": return { phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true}],detail:"Tools are ready. Sign in once to run Codex agents.",demo:true };
-    case "worker_login": return { phase:"signin",free_gb:39.6,tools:[],detail:"Complete sign-in in your browser, then check sign-in here.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",demo:true };
-    case "worker_status": return { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
+    case "worker_check": return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true},{id:"Session host",ready:true},{id:"Supervisor",ready:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Complete sign-in in your browser, then check sign-in here.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
+    case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
+    case "worker_status": return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
     case "worker_start": return { phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
     case "worker_disconnect":
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Setup cancelled. Installed tools and your project files were kept.",demo:true };

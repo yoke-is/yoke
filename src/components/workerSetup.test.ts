@@ -37,3 +37,34 @@ it('does not start polling after a rejected sign-in request',async()=>{
  app.call.mockRejectedValueOnce(new Error('sign-in failed'));click(view,'Sign in to Codex');await flush();
  expect(timer.mock.calls.some(([,ms])=>ms===2000)).toBe(false);timer.mockRestore();
 });
+it('shows supervisor and worker sign-ins in one stage and sends only the pasted one-use code',async()=>{
+ const view=await form();
+ const claude={phase:'signin',free_gb:40,tools:[],detail:'Sign in to supervisor',provider:'claude'};
+ app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+ expect(view.textContent).toContain('Sign in to Claude');
+ app.call.mockResolvedValueOnce({...claude,url:'https://claude.ai/oauth/authorize?fake=1'});
+ click(view,'Sign in to Claude');await flush();
+ const input=view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;
+ expect(input).not.toBeNull();input.value='fake-once#state';
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in to worker',provider:'codex'});
+ click(view,'Complete Claude sign-in');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({target:{host:'fake-worker.local',folder:'/Users/fake/project',name:'Worker',signin_code:'fake-once#state'},action:'login_code'});
+ expect(view.textContent).toContain('Sign in to Codex');
+ expect(view.textContent).not.toContain('fake-once#state');
+});
+it('polls after submitting a Claude code while the remote token exchange is still pending',async()=>{
+ const view=await form();
+ const claude={phase:'signin',provider:'claude',free_gb:40,tools:[],detail:'Sign in',url:'https://claude.ai/oauth/authorize?fake=1'};
+ app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+ view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!.value='fake-once#state';
+ const timer=vi.spyOn(globalThis,'setTimeout');
+ try {
+  app.call.mockResolvedValueOnce(claude);click(view,'Complete Claude sign-in');await flush();
+  const index=timer.mock.calls.findIndex(([,ms])=>ms===2000);
+  expect(index).toBeGreaterThanOrEqual(0);
+  clearTimeout(timer.mock.results[index].value);
+  app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in to Codex'});
+  (timer.mock.calls[index][0] as ()=>void)();await flush();
+  expect(view.textContent).toContain('Sign in to Codex');
+ } finally {timer.mock.calls.forEach(([,ms],i)=>{if(ms===2000)clearTimeout(timer.mock.results[i].value);});timer.mockRestore();}
+});
