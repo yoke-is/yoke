@@ -1,7 +1,7 @@
 // The phone app's frame: a title, where it is connected to, the current tab's page, and the tab bar.
 
 import { button, h } from "../dom";
-import { accountView, type Account } from "./accountLogic";
+import { accountView, type Account, type Pending } from "./accountLogic";
 import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
 
 export interface ShellState {
@@ -14,8 +14,8 @@ export interface ShellState {
   pairError: string | null;
   /** Who is signed in; null until the app has read it. */
   account: Account | null;
-  /** The sign-in sheet is up. */
-  signingIn: boolean;
+  /** A sign-in or sign-out under way. */
+  pending: Pending;
   /** Why the last sign-in or sign-out didn't happen. */
   accountError: string | null;
 }
@@ -81,7 +81,7 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
 }
 
 function accountSection(s: ShellState, act: ShellActions): (HTMLElement | null)[] {
-  const v = accountView(s.account, s.signingIn);
+  const v = accountView(s.account, s.pending);
   let action: HTMLElement | null = null;
   if (v.action) {
     const b = button(v.action.label, v.action.does === "sign_in" ? act.signIn : act.signOut, "action");

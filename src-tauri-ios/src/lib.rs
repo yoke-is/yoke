@@ -133,11 +133,25 @@ async fn sign_in(
         Err(WebAuthError::Cancelled) => Err(AuthError::Cancelled),
         Err(WebAuthError::Failed(why)) => Err(AuthError::Failed(why)),
     };
+    match settle(finished) {
+        Settled::Now(a) => Ok(a),
+        Settled::AsBefore => Ok(account(off_thread(&session, Auth::person).await)),
+        Settled::Failed(why) => Err(why),
+    }
+}
+
+enum Settled {
+    Now(Account),
+    /// The person closed the sheet: no error to show, just how things stood.
+    AsBefore,
+    Failed(String),
+}
+
+fn settle(finished: Result<Person, AuthError>) -> Settled {
     match finished {
-        Ok(person) => Ok(Account::SignedIn { person }),
-        // The person closed the sheet: no error to show, just how things stand.
-        Err(AuthError::Cancelled) => Ok(account(off_thread(&session, Auth::person).await)),
-        Err(e) => Err(e.to_string()),
+        Ok(person) => Settled::Now(Account::SignedIn { person }),
+        Err(AuthError::Cancelled) => Settled::AsBefore,
+        Err(e) => Settled::Failed(e.to_string()),
     }
 }
 
@@ -194,6 +208,27 @@ mod tests {
             unknown,
             serde_json::json!({"kind": "unknown", "error": "Sign-in didn't finish: couldn't reach Clerk"})
         );
+    }
+
+    #[test]
+    fn a_closed_sheet_is_not_an_error_and_a_failure_is_in_words() {
+        assert!(matches!(
+            settle(Err(AuthError::Cancelled)),
+            Settled::AsBefore
+        ));
+        assert!(matches!(
+            settle(Err(AuthError::Failed("couldn't reach Clerk".into()))),
+            Settled::Failed(w) if w == "Sign-in didn't finish: couldn't reach Clerk"
+        ));
+        let jane = Person {
+            sub: "u1".into(),
+            name: "Jane".into(),
+            email: String::new(),
+        };
+        assert!(matches!(
+            settle(Ok(jane.clone())),
+            Settled::Now(Account::SignedIn { person }) if person == jane
+        ));
     }
 
     #[test]

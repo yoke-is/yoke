@@ -27,9 +27,11 @@ const state: ShellState = {
   scanning: false,
   pairError: null,
   account: null,
-  signingIn: false,
+  pending: null,
   accountError: null,
 };
+/** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
+let accountTurn = 0;
 
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
@@ -97,30 +99,27 @@ async function unpair() {
   }
 }
 
-async function signIn() {
-  if (state.signingIn) return;
-  state.signingIn = true;
+async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
+  if (state.pending) return;
+  accountTurn++;
+  state.pending = cmd;
   state.accountError = null;
   render();
   try {
-    state.account = await invoke<Account>("sign_in");
+    state.account = await invoke<Account>(cmd);
   } catch (e) {
-    state.accountError = failure(e, "Sign-in didn't finish. Try again.");
+    const error = failure(e, fallback);
+    // Already showing why it couldn't tell: say the newer reason there, once.
+    if (state.account?.kind === "unknown") state.account = { kind: "unknown", error };
+    else state.accountError = error;
   } finally {
-    state.signingIn = false;
+    state.pending = null;
   }
   render();
 }
 
-async function signOut() {
-  state.accountError = null;
-  try {
-    state.account = await invoke<Account>("sign_out");
-  } catch (e) {
-    state.accountError = failure(e, "Sign-out didn't finish. Try again.");
-  }
-  render();
-}
+const signIn = () => accountCall("sign_in", "Sign-in didn't finish. Try again.");
+const signOut = () => accountCall("sign_out", "Sign-out didn't finish. Try again.");
 
 render();
 // Outside the app (the mock page in a browser) there is no version or pairing to read.
@@ -141,10 +140,16 @@ invoke<PairedView | null>("paired").then(
     render();
   },
 );
+const launchTurn = accountTurn;
 invoke<Account>("account_state").then(
   (a) => {
+    if (accountTurn !== launchTurn) return;
     state.account = a;
     render();
   },
-  () => {},
+  (e) => {
+    if (accountTurn !== launchTurn) return;
+    state.account = { kind: "unknown", error: failure(e, "Yoke couldn't check your sign-in.") };
+    render();
+  },
 );

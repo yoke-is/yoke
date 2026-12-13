@@ -10,7 +10,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
     scanning: false,
     pairError: null,
     account: null,
-    signingIn: false,
+    pending: null,
     accountError: null,
     ...over,
   };
@@ -53,7 +53,7 @@ describe("signing in from Settings", () => {
   });
 
   it("can't be pressed twice while the sheet is up", () => {
-    const el = shellView(state({ account: { kind: "signed_out" }, signingIn: true }), actions());
+    const el = shellView(state({ account: { kind: "signed_out" }, pending: "sign_in" }), actions());
     const b = [...el.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === "Signing in…")!;
     expect(b.disabled).toBe(true);
   });

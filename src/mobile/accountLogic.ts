@@ -18,10 +18,18 @@ export interface AccountView {
   action: { label: string; does: "sign_in" | "sign_out"; busy: boolean } | null;
 }
 
-/** `account` is null until the app has read it; `signingIn` while the sign-in sheet is up. */
-export function accountView(account: Account | null, signingIn: boolean): AccountView {
-  const signIn = { label: signingIn ? "Signing in…" : "Sign in", does: "sign_in" as const, busy: signingIn };
-  if (signingIn) return { lines: ["Finish signing in on the page that opened."], action: signIn };
+/** What is in flight: the sign-in sheet is up, or a sign-out is under way. */
+export type Pending = "sign_in" | "sign_out" | null;
+
+/** `account` is null until the app has read it. */
+export function accountView(account: Account | null, pending: Pending): AccountView {
+  const signIn = { label: "Sign in", does: "sign_in" as const, busy: false };
+  if (pending === "sign_in") {
+    return {
+      lines: ["Finish signing in on the page that opened."],
+      action: { ...signIn, label: "Signing in…", busy: true },
+    };
+  }
   if (!account) return { lines: ["Checking your sign-in…"], action: null };
   switch (account.kind) {
     case "not_configured":
@@ -32,7 +40,8 @@ export function accountView(account: Account | null, signingIn: boolean): Accoun
       const { name, email } = account.person;
       const lines = [`Signed in as ${name || email || "you"}`];
       if (name && email) lines.push(email);
-      return { lines, action: { label: "Sign out", does: "sign_out", busy: false } };
+      const out = pending === "sign_out";
+      return { lines, action: { label: out ? "Signing out…" : "Sign out", does: "sign_out", busy: out } };
     }
     case "unknown":
       return { lines: [account.error], action: signIn };
