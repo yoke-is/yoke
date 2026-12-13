@@ -4,7 +4,9 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
-import { ChevronDown, ChevronRight, Layers, Send, Undo2, X } from "lucide";
+import { chiclet } from "./components/chiclet";
+import { markIcon } from "./components/beadMark";
+import { ChevronDown, ChevronRight, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -19,7 +21,6 @@ import {
   moveTicket,
   moveTo,
   isNoBeads,
-  priorityCode,
   rankWrites,
   undoRankWrites,
   priorityLabel,
@@ -31,6 +32,7 @@ import {
   type Column,
   type EpicSummary,
   type RankWrite,
+  beadMark,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -462,7 +464,7 @@ class Board {
         "div",
         { class: "board-main" },
         model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id))))
+          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id), byId)))
           : null,
         h(
           "div",
@@ -526,7 +528,8 @@ class Board {
     return form;
   }
 
-  private epicCard(s: EpicSummary, index: number): HTMLElement {
+  private epicCard(s: EpicSummary, index: number, byId: Map<string, Bead>): HTMLElement {
+    const mark = beadMark(s.epic, this.beads ?? [], byId);
     const on = this.filter === s.epic.id;
     // A closed epic shows only while it is the filter: it has no place in the order.
     const ranked = s.epic.status !== "closed";
@@ -543,7 +546,8 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
       ranked ? this.rankBadge(s.epic, index + 1) : null,
-      h("p", { class: "kind" }, icon(Layers, 12), "Epic"),
+      // The epic's layered icon in its status colour, as its pills in chat draw it.
+      h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic"),
       h("p", { class: "t" }, s.epic.title),
       h(
         "div",
@@ -1080,8 +1084,3 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
-/** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
-function chiclet(p: number | null): HTMLElement {
-  const color = PRIORITIES.find((x) => x.p === p)?.color;
-  return h("span", { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" }, priorityCode(p) ?? "P–");
-}
