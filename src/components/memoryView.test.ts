@@ -121,4 +121,19 @@ describe("the Memory view", () => {
     const el = await drawn();
     expect(el.textContent).toContain("Nothing is saved as mem:gone in this project.");
   });
+
+  it("keeps what's typed in the editor when the window redraws", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    const text = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+    text.value = "Cap srch-44 at 3x";
+    text.dispatchEvent(new Event("input"));
+    const select = el.querySelector<HTMLSelectElement>(".mem-edit select")!;
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    const again = memoryView(p);
+    expect(again.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Cap srch-44 at 3x");
+    expect(again.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("2");
+  });
 });
