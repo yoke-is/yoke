@@ -821,32 +821,56 @@ async fn bead_write(
     .await
 }
 
-/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+/// A bead's canvas scene (its first canvas unless `canvas` names another), or
+/// null when nothing has been drawn on it yet.
 #[tauri::command]
-async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+async fn canvas_load(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: Option<String>,
+) -> R<Option<String>> {
     blocking(&b, move |b| {
-        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+        let canvas = canvas.as_deref().unwrap_or(canvas::FIRST);
+        Ok(canvas::load_named(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            canvas,
+        )?)
     })
     .await
 }
 
-/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+/// Save a bead's canvas scene as the host (its first canvas unless `canvas`
+/// names another), with `png`, a base64 picture of it, beside it; linking it
+/// from a bead that doesn't name it yet.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn canvas_save(
     b: State<'_, Bridge>,
     id: String,
     bead: String,
+    canvas: Option<String>,
     scene: String,
+    png: Option<String>,
     empty: bool,
     linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
+        use base64::Engine;
+        let png = png
+            .map(|p| base64::engine::general_purpose::STANDARD.decode(p))
+            .transpose()
+            .map_err(|e| BridgeError::Invalid(format!("canvas picture isn't base64: {e}")))?;
         let actor = b.host_author().name;
-        Ok(canvas::save(
+        Ok(canvas::save_named(
             b,
             &b.store().get_project(&id)?,
             &bead,
+            canvas.as_deref().unwrap_or(canvas::FIRST),
             &scene,
+            png.as_deref(),
             empty,
             linked,
             &actor,

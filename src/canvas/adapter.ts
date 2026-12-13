@@ -8,12 +8,16 @@ export interface CanvasScene {
 }
 
 export interface CanvasEditor {
+  /** A PNG of what's drawn now, base64, for agents to look at; null when nothing is. */
+  picture(): Promise<string | null>;
   destroy(): void;
 }
 
 export interface CanvasAdapter {
   /** Draw `initial` (null for a blank canvas) in `host`; `onChange` gets each edit, not cursor moves or selection. */
   mount(host: HTMLElement, initial: string | null, onChange: (scene: CanvasScene) => void): CanvasEditor;
+  /** A small PNG of a saved scene, at most `size` px on its longer side. */
+  preview(scene: string, size: number): Promise<Blob>;
 }
 
 /** Fonts and other files the editor fetches, served from the app itself (see vite.config.ts). */
