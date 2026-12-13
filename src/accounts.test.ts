@@ -26,12 +26,12 @@ describe("meter captions", () => {
 
   it("says why there is no meter", () => {
     expect(meterHint({ ...base, logged_in: false, pending: true })).toMatch(/Terminal/);
-    expect(meterHint({ ...base, tap: false })).toBe("Usage shows once an agent in kitchen on this account has replied.");
+    expect(meterHint({ ...base, tap: false })).toBe("Usage shows once a swarm agent on this account has replied.");
     expect(meterHint({ ...base, provider: "codex" })).toMatch(/Codex session/);
   });
 
   it("says a kitchen reading comes from the agents, and how old a status-line reading is", () => {
-    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, 1000)).toBe("Reported by your kitchen agents");
+    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, 1000)).toBe("Reported by your swarm agents");
     expect(meterSource({ windows: [], plan: "pro", as_of: 880, source: "status line" }, 1000)).toBe("As of 2m ago · plan pro");
   });
 });
@@ -51,10 +51,10 @@ describe("accountsSection", () => {
     expect(mine.textContent).toContain("As of 2m ago");
     expect(mine.textContent).not.toContain("Remove");
     expect(work.querySelector(".warn")?.textContent).toContain("x@y.z");
-    expect(mine.textContent).not.toContain("Meter sessions outside kitchen");
-    expect(work.textContent).toContain("Agents in kitchen report this account's usage on their own.");
+    expect(mine.textContent).not.toContain("Meter sessions outside swarms");
+    expect(work.textContent).toContain("Swarm agents report this account's usage on their own.");
     expect(work.textContent).toContain("Yoke can add a status line to /a/w/settings.json.");
-    const optIn = [...work.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside kitchen")!;
+    const optIn = [...work.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
     expect(optIn.classList.contains("primary")).toBe(false);
     optIn.click();
     await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_meter_on", { id: "w" }]));
