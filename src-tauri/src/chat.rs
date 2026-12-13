@@ -13,16 +13,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod agent;
+
+/// An agent as named in the project's roster. Project ids disambiguate Macs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentPeer {
+    pub name: String,
+    pub project: String,
+}
+
 /// Unanswered messages older than this are no longer polled.
 const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Whether a message's author runs this kitchen (the host) or joined their room.
+/// Whether the author is the host, a room guest, or a peer agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     #[default]
     Host,
     Guest,
+    Agent,
 }
 
 /// Who sent a message. A line recorded without one is the host's.
@@ -89,6 +99,23 @@ pub fn display_name(name: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// One direction of an agent exchange. Replies are standalone lines, linked
+    /// internally to the request so a restarted poll can deduplicate reply files.
+    AgentChat {
+        id: String,
+        at: u64,
+        from: AgentPeer,
+        to: AgentPeer,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
+        #[serde(default)]
+        is_final: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_hash: Option<String>,
+    },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
     Sent {
@@ -484,8 +511,50 @@ impl Threads {
     /// isn't a project's has no outbox); returns the whole thread. Apart from `poll`, so a slow
     /// kitchen never holds back a thread's replies.
     pub fn outbox(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        self.outbox_with_delivery(bridge, thread, true)
+    }
+
+    /// While stopped, ordinary posts can still be read; agent requests wait.
+    pub fn outbox_with_delivery(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        deliver: bool,
+    ) -> Result<Polled> {
+        self.outbox_while(bridge, thread, &|| deliver)
+    }
+
+    /// Recheck the live stop flag for every request, including a batch already
+    /// being read when Stop was pressed.
+    pub fn outbox_while(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<Polled> {
+        // Outbox reads claim files on the source Mac. Serialize through dispatch
+        // and acknowledgment as well, so overlapping polls cannot ticket twice.
+        let key = format!("outbox/{thread}");
+        let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
+        if !polling.insert(key.clone()) {
+            return Ok(Polled {
+                events: self.load(thread)?,
+                errors: Vec::new(),
+            });
+        }
+        drop(polling);
+        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.1);
+            }
+        }
+        let _done = Done(&self.polling, key);
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self.poll_outbox(bridge, thread, &project).err();
+            let why = self.poll_outbox(bridge, thread, &project, deliver).err();
             let why = why.map(|e| e.to_string());
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
@@ -513,19 +582,49 @@ impl Threads {
         }
     }
 
-    fn poll_outbox(&self, bridge: &KitchenBridge, thread: &str, project: &Project) -> Result<()> {
+    fn poll_outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        project: &Project,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let posts = bridge.poll_outbox(project)?;
         if posts.is_empty() {
             return Ok(());
         }
-        let files: Vec<String> = posts.iter().map(|p| p.file.clone()).collect();
+        let mut files = Vec::new();
+        let mut ordinary = Vec::new();
+        let mut failed = None;
+        for post in posts {
+            if post.text.starts_with(agent::MARKER) {
+                if !deliver() {
+                    continue;
+                }
+                match self.agent_outbox(bridge, project, &post, deliver) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        continue;
+                    }
+                }
+            } else {
+                ordinary.push(post.clone());
+            }
+            files.push(post.file);
+        }
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh = new_posts(&self.load(thread)?, posts, now_ms());
+            let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
             self.append(thread, &fresh)?;
         }
         // Every file read is recorded now; one a failed move leaves won't show twice.
-        bridge.ack_outbox(project, &files)
+        bridge.ack_outbox(project, &files)?;
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
@@ -533,7 +632,9 @@ impl Threads {
         let replies = bridge.poll_replies(&project, id)?;
         let fresh = {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh = new_replies(&self.load(thread)?, id, replies, now_ms());
+            let events = self.load(thread)?;
+            let fresh = agent::replies(&events, id, &replies)
+                .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
             self.append(thread, &fresh)?;
             fresh
         };
@@ -548,7 +649,12 @@ impl Threads {
 
 fn file_of(e: &Event) -> Option<String> {
     match e {
-        Event::Reply { file, .. } => Some(file.clone()),
+        Event::Reply { file, .. }
+        | Event::AgentChat {
+            file: Some(file),
+            reply_to: Some(_),
+            ..
+        } => Some(file.clone()),
         _ => None,
     }
 }
@@ -563,6 +669,11 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
                 id, is_final: true, ..
             }
             | Event::Cancelled { id, .. } => Some(id.as_str()),
+            Event::AgentChat {
+                reply_to: Some(id),
+                is_final: true,
+                ..
+            } => Some(id.as_str()),
             _ => None,
         })
         .collect();
@@ -573,6 +684,15 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
                 if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS =>
             {
                 Some((id.clone(), to.clone()))
+            }
+            Event::AgentChat {
+                id,
+                at,
+                to,
+                reply_to: None,
+                ..
+            } if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS => {
+                Some((id.clone(), to.project.clone()))
             }
             _ => None,
         })
@@ -900,6 +1020,170 @@ mod tests {
         );
         assert_eq!(again.len(), 1);
         assert_eq!(file_of(&again[0]).as_deref(), Some("A.md"));
+    }
+
+    #[test]
+    fn documented_agent_commands_reach_the_fake_remote_and_record_its_reply() {
+        for documentation in ["agents", "preamble"] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = rig.project("box", "ad", "/");
+            let target = rig.project("box", "ap", "/");
+            let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+            rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+            let rendered = crate::preamble::render_with(
+                "MSG",
+                &crate::preamble::Scope {
+                    id: source.id.clone(),
+                    ..Default::default()
+                },
+                &Author::default(),
+                "",
+                "hello",
+                0,
+            );
+            let doc = if documentation == "agents" {
+                include_str!("../../AGENTS.md")
+            } else {
+                &rendered
+            };
+            let command = doc
+                .split_once("```sh\n")
+                .expect("documented shell command")
+                .1
+                .split_once("```")
+                .unwrap()
+                .0
+                .replace("PROJECT_ID", &source.id)
+                .replace("YOUR_ROSTER_NAME", "AD");
+            let result = std::process::Command::new("/bin/sh")
+                .args(["-c", &command])
+                .env("HOME", rig.dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{documentation}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+            let files: Vec<_> = fs::read_dir(&outbox)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect();
+            assert_eq!(files.len(), 1, "no temporary files left behind");
+            assert_eq!(files[0].extension().unwrap(), "md");
+            let threads = Threads::new(rig.bridge.store().dir());
+            let sent = threads.outbox(&rig.bridge, &source.id).unwrap();
+            let Event::AgentChat {
+                id, from, to, text, ..
+            } = &sent.events[0]
+            else {
+                panic!("agent request")
+            };
+            assert_eq!(from.name, "AD");
+            assert_eq!(to.project, target.id);
+            assert_eq!(text, "@AP your request");
+            let calls = rig.calls();
+            let ticket = calls.iter().find(|a| a[0] == "ticket").unwrap();
+            assert_eq!(&ticket[..5], ["ticket", "--kitchen", "ap", "--", "sous"]);
+            assert!(ticket[5].contains("@AP your request"));
+            let replies = rig.dir.path().join(".yoke/replies");
+            fs::create_dir_all(&replies).unwrap();
+            fs::write(
+                replies.join(format!("{id}.md")),
+                "Fake AP received the request",
+            )
+            .unwrap();
+            let reopened = Threads::new(rig.bridge.store().dir());
+            let received = reopened.poll(&rig.bridge, &source.id).unwrap();
+            assert!(
+                matches!(&received.events[1], Event::AgentChat { from, to, text, is_final: true, .. }
+                if from.name == "AP" && to.name == "AD" && text == "Fake AP received the request")
+            );
+            assert_eq!(
+                reopened.poll(&rig.bridge, &source.id).unwrap().events.len(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn agent_outbox_crosses_ssh_and_replies_survive_restart_without_duplicates() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let target = rig.project("box", "ap", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let request =
+            "<!-- yoke:agent-chat -->\n{\"from\":\"AD\",\"text\":\"@AP report the test result\"}";
+        fs::write(outbox.join("ask-ap.md"), request).unwrap();
+        let first = t.outbox(&rig.bridge, &source.id).unwrap();
+        let lines = serde_json::to_value(&first.events).unwrap();
+        assert_eq!(lines[0]["type"], "agent_chat");
+        assert_eq!(
+            lines[0]["from"],
+            serde_json::json!({"name":"AD", "project":source.id})
+        );
+        assert_eq!(
+            lines[0]["to"],
+            serde_json::json!({"name":"AP", "project":target.id})
+        );
+        let id = lines[0]["id"].as_str().unwrap();
+        let calls = rig.calls();
+        let ticket = calls
+            .iter()
+            .find(|a| a.first().is_some_and(|x| x == "ticket"))
+            .unwrap();
+        assert_eq!(
+            &ticket[..6],
+            [
+                "ticket",
+                "--kitchen",
+                "ap",
+                "--",
+                "sous",
+                ticket[5].as_str()
+            ]
+        );
+        assert!(ticket[5].contains("agent AD"));
+        assert!(ticket[5].contains("@AP report the test result"));
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(format!("{id}.1.md")), "Checking").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let progress = t.poll(&rig.bridge, &source.id).unwrap();
+        assert_eq!(progress.events.len(), 2);
+        fs::write(replies.join(format!("{id}.md")), "Test passed").unwrap();
+        let final_reply = t.poll(&rig.bridge, &source.id).unwrap();
+        let lines = serde_json::to_value(&final_reply.events).unwrap();
+        assert_eq!(lines[2]["type"], "agent_chat");
+        assert_eq!(lines[2]["from"]["name"], "AP");
+        assert_eq!(lines[2]["to"]["name"], "AD");
+        assert_eq!(lines[2]["text"], "Test passed");
+        assert!(open_messages(&final_reply.events, now_ms()).is_empty());
+        // A failed outbox acknowledgment must never re-ticket the same file.
+        fs::write(outbox.join("ask-ap.md"), request).unwrap();
+        let restarted = Threads::new(rig.bridge.store().dir());
+        assert_eq!(
+            restarted
+                .outbox(&rig.bridge, &source.id)
+                .unwrap()
+                .events
+                .len(),
+            4
+        );
+        assert_eq!(
+            restarted
+                .poll(&rig.bridge, &source.id)
+                .unwrap()
+                .events
+                .len(),
+            4
+        );
+        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
 
     #[test]

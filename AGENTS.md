@@ -63,6 +63,21 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 - No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
 
 ## Hard boundaries
+- Agents coordinate through Yoke agent chat, never Plow/iMessage; Plow is for humans. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions. Replace `PROJECT_ID` with the sending project id from your preamble, `YOUR_ROSTER_NAME` with your roster name, and the JSON text with your request (keep valid JSON). Run:
+```sh
+(
+  set -eu
+  outbox="$HOME/.yoke/outbox/PROJECT_ID"
+  mkdir -p "$outbox"
+  request=$(mktemp "$outbox/agent.tmp.XXXXXXXX")
+  cat > "$request" <<'YOKE_AGENT_JSON'
+<!-- yoke:agent-chat -->
+{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}
+YOKE_AGENT_JSON
+  mv -f "$request" "$request.md"
+)
+```
+
 - Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Yoke doesn't start, nudge or revive agents itself, and it doesn't call model APIs.
 - API-key agents (xAI's Grok, models through OpenRouter) are planned as kitchen cooks too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
 - Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the kitchen boundary.
