@@ -13,6 +13,8 @@ export interface Person {
   role: string;
   name: string;
   email: string;
+  /** The org's own name, when Clerk gave it. */
+  org_name?: string;
 }
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
@@ -101,7 +103,7 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (res.status === 404) return null;
   if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
   const body = await res
-    .json<{ data?: { role: string; public_user_data?: Record<string, string | null> }[] }>()
+    .json<{ data?: { role: string; organization?: { name?: unknown }; public_user_data?: Record<string, string | null> }[] }>()
     .catch(() => {
       throw new ClerkUnavailable("unreadable answer");
     });
@@ -109,5 +111,8 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  return { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
+  if (org_name) person.org_name = org_name;
+  return person;
 }
