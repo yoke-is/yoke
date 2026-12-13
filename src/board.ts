@@ -4,7 +4,6 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
-import { decorateMessageReferences } from "./components/messageReference";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
@@ -54,6 +53,7 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
+import { decorateMessageReferences } from "./components/messageReference";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
