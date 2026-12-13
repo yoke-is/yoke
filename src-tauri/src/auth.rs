@@ -184,6 +184,8 @@ pub struct Auth {
     http: ureq::Agent,
     access: Option<Access>,
     person: Option<Person>,
+    /// The room relay, asked for an org's name the token leaves out; `None` asks no one.
+    relay: Option<String>,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
 }
@@ -200,6 +202,8 @@ impl Auth {
             http,
             access: None,
             person: None,
+            // Tests never reach the real relay; one that wants a relay sets its own.
+            relay: (!cfg!(test)).then(crate::relay::base),
             clock: SystemTime::now,
         }
     }
@@ -289,12 +293,15 @@ impl Auth {
                 .join(" ");
             let name = info.name.filter(|n| !n.trim().is_empty()).unwrap_or(parts);
             let org = org_claim(&token);
+            let org_name = org.as_deref().and_then(|id| {
+                org_name(&token, id).or_else(|| self.org_name_from_relay(&token, id))
+            });
             self.person = Some(Person {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
-                org: org.clone(),
-                org_name: org.and_then(|id| org_name(&token, &id)),
+                org,
+                org_name,
             });
         }
         Ok(self.person.clone())
@@ -375,6 +382,36 @@ fn claims(jwt: &str) -> Option<serde_json::Value> {
     let body = B64.decode(jwt.split('.').nth(1)?).ok()?;
     serde_json::from_slice(&body).ok()
 }
+
+impl Auth {
+    /// Org `id`'s name from the relay (`GET /api/orgs/<id>`), which asks Clerk for members only.
+    /// Only for the chip: any failure leaves the name out and sign-in goes on.
+    fn org_name_from_relay(&self, token: &str, id: &str) -> Option<String> {
+        let relay = self.relay.as_deref()?.trim_end_matches('/');
+        if !id.starts_with("org_") || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            name: Option<String>,
+        }
+        let a: Answer = self
+            .http
+            .get(&format!("{relay}/api/orgs/{id}"))
+            .timeout(ORG_NAME_TIMEOUT)
+            .set("Authorization", &format!("Bearer {token}"))
+            .call()
+            .ok()?
+            .into_json()
+            .ok()?;
+        a.name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+    }
+}
+
+/// How long the chip's org name may hold up reading who is signed in.
+const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The org the person picked on Clerk's consent screen, from the access token's claims.
 fn org_claim(jwt: &str) -> Option<String> {
@@ -746,6 +783,60 @@ mod tests {
         assert_eq!(org_name(&two, "org_3"), None);
         let blank = jwt(r#"{"org_id":"org_1","granted_orgs":[{"id":"org_1","name":"  "}]}"#);
         assert_eq!(org_name(&blank, "org_1"), None);
+    }
+
+    /// A signed-in Auth whose token names `org_9` alone, with the fake as its relay too.
+    fn one_org(relay_answer: (u16, &'static str)) -> (Auth, Seen) {
+        let at = format!(
+            "h.{}.s",
+            B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#)
+        );
+        let (cfg, seen) = fake_clerk(move |path, _| match path {
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","name":"Jane Doe"}"#.into()),
+            "/api/orgs/org_9" => (relay_answer.0, relay_answer.1.into()),
+            _ => (404, "{}".into()),
+        });
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let relay = cfg.issuer.clone();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.relay = Some(relay);
+        (auth, seen)
+    }
+
+    #[test]
+    fn with_one_org_the_relay_names_it() {
+        let (mut auth, seen) = one_org((200, r#"{"org":"org_9","name":" Zight hackathon "}"#));
+        let p = auth.person().unwrap().unwrap();
+        assert_eq!(p.org.as_deref(), Some("org_9"));
+        assert_eq!(p.org_name.as_deref(), Some("Zight hackathon"));
+        let paths: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(paths.iter().filter(|p| *p == "/api/orgs/org_9").count(), 1);
+        // Read once: asking again asks no one.
+        auth.person().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), paths.len());
+    }
+
+    #[test]
+    fn a_relay_that_cant_name_the_org_leaves_it_out_and_sign_in_goes_on() {
+        for answer in [
+            (500, "{}"),
+            (403, r#"{"error":"not_member"}"#),
+            (200, r#"{"org":"org_9","name":null}"#),
+            (200, "not json"),
+        ] {
+            let (mut auth, _) = one_org(answer);
+            let p = auth.person().unwrap().unwrap();
+            assert_eq!(
+                (p.name.as_str(), p.org_name),
+                ("Jane Doe", None),
+                "{answer:?}"
+            );
+        }
     }
 
     #[test]
