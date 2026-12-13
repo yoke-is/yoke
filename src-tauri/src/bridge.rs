@@ -198,6 +198,7 @@ pub struct KitchenBridge {
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
     canvas_lock: Mutex<()>,
+    recovery_lock: Mutex<()>,
 }
 
 impl KitchenBridge {
@@ -241,6 +242,7 @@ impl KitchenBridge {
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
+            recovery_lock: Mutex::new(()),
         }
     }
 
@@ -723,11 +725,50 @@ impl KitchenBridge {
         author: &Author,
         id: &str,
     ) -> Result<Sent> {
+        let threads = crate::chat::Threads::new(self.store.dir());
+        self.send_ticket_in_thread(
+            project,
+            agent,
+            text,
+            context,
+            author,
+            id,
+            &project.id,
+            &threads,
+        )
+    }
+
+    /// Preserve recovery activity in the project that initiated the message.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_ticket_in_thread(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
+        let _recovery = (project.kitchen.host != LOCAL)
+            .then(|| self.recovery_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let recovered = if author.role != Role::Guest {
+            match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
+                Ok(recovered) => recovered,
+                Err(error) => {
+                    crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.")?;
+                    return Err(error);
+                }
+            }
+        } else {
+            false
+        };
         let k = self.kitchen_of(project)?;
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
@@ -740,7 +781,24 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        if project.kitchen.host != LOCAL {
+            crate::remote_recovery::running(self)?;
+        }
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        if recovered {
+            // Delivery already happened. A failed activity write must not invite a retry.
+            if let Err(e) = crate::remote_recovery::note(
+                threads,
+                thread,
+                project,
+                agent,
+                "Message queued for the remote agent after declining its permission request.",
+            ) {
+                crate::report::record(&format!(
+                    "remote recovery delivery activity could not be saved: {e}"
+                ));
+            }
+        }
         Ok(Sent {
             message_id: id.to_string(),
             ticket: out.trim().to_string(),
@@ -1933,7 +1991,7 @@ HOME={home} exec /bin/sh -s
                 .unwrap();
             assert!(sent.ticket.contains("t1"));
             let calls = rig.calls();
-            let argv = &calls[0];
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
             assert_eq!(
                 &argv[..5],
                 &["ticket", "--kitchen", "chef", "--", "sous"],

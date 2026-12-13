@@ -214,9 +214,16 @@ impl Threads {
             role: Role::Agent,
             ..Author::default()
         };
-        if let Err(error) =
-            bridge.send_ticket_with_id(&target, &cook, &request.text, Some(&context), &author, &id)
-        {
+        if let Err(error) = bridge.send_ticket_in_thread(
+            &target,
+            &cook,
+            &request.text,
+            Some(&context),
+            &author,
+            &id,
+            &source.id,
+            self,
+        ) {
             eprintln!("yoke: agent request {id}: {error}");
             self.uncertain_note(&source.id, &id)?;
         } else {
@@ -578,9 +585,12 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         let first = t.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&first.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery") && text.contains("will not resend automatically"))
-        );
+        assert!(matches!(
+            first.events.first(),
+            Some(Event::AgentChat { .. })
+        ));
+        assert!(first.events.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery") && text.contains("will not resend automatically"))));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, reply_to: Some(_), .. } if text.contains("needs-answer"))));
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
         request(&rig, &source, "ask.md", "AD", "@AP hello");

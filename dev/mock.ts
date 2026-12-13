@@ -281,6 +281,19 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?remote-recovery`: a fake remote permission recovery, with no network calls.
+if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "01RECOVERYDONE")) {
+  const at = Date.now() - 60_000;
+  const from = { name: "Yoke", project: seed[0].id };
+  const to = { name: "AP · Fake worker", project: seed[1].id };
+  record(seed[0].id, { type: "posted", id: "01RECOVERYPREVIEW", at, file: "remote-preview.md", text: "Browser preview · fake remote only. No Mac contacted." });
+  for (const [i, text] of [
+    "AP is waiting on a permission prompt on Fake worker. Checking the refusal option.",
+    "Declined the permission request. Nothing was approved.",
+    "Message queued for AP: Continue with the fake fixture; leave the protected file alone.",
+  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 2 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
+}
+
 // `?agentchats`: both directions of an agent exchange among human-facing messages.
 if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
   const project = seed[0].id;

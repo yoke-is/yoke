@@ -343,10 +343,16 @@ impl Threads {
         author: &Author,
     ) -> Result<Event> {
         let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let sent = match cook {
-            Some(c) => bridge.send_ticket_with(to, c, text, context, author)?,
-            None => bridge.send_to_sous_with(to, text, context, author)?,
-        };
+        let sent = bridge.send_ticket_in_thread(
+            to,
+            cook.unwrap_or("sous"),
+            text,
+            context,
+            author,
+            &crate::store::new_id(),
+            thread,
+            self,
+        )?;
         let e = Event::Sent {
             id: sent.message_id,
             at: now_ms(),
@@ -443,6 +449,12 @@ impl Threads {
             self.append(thread, std::slice::from_ref(&e))?;
         }
         Ok(self.load(thread)?)
+    }
+
+    /// Persist internal recovery activity under the same lock as other thread writes.
+    pub(crate) fn recovery_activity(&self, thread: &str, event: &Event) -> io::Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, std::slice::from_ref(event))
     }
 
     /// Record a bot-exchange line the UI saw (kitchen events come only from
