@@ -98,6 +98,8 @@ export interface EpicSummary {
   /** A mini board: every column, even an empty one, so the picture keeps its shape. */
   strip: StripGroup[];
   line: string;
+  /** It holds an open P0 task: shown first and marked, its stored rank unchanged. */
+  p0: boolean;
 }
 
 export function isEpic(b: Bead): boolean {
@@ -105,10 +107,12 @@ export function isEpic(b: Bead): boolean {
 }
 
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
-  const cols = all.filter((b) => b.parent === epic.id).map((k) => columnOf(k, byId));
+  const kids = all.filter((b) => b.parent === epic.id);
+  const cols = kids.map((k) => columnOf(k, byId));
+  const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
-  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s) };
+  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s), p0 };
 }
 
 /** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
@@ -133,6 +137,15 @@ function byPriorityThenAge(a: Bead, b: Bead): number {
   const pb = b.priority ?? 9;
   if (pa !== pb) return pa - pb;
   return (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff");
+}
+
+/** Open epics in rank order, top first: what #N counts and what a rank write renumbers.
+ *  The Concierge's work order (preamble) sorts epics the same way. */
+export function epicRankOrder(all: Bead[]): string[] {
+  return all
+    .filter((b) => isEpic(b) && b.status !== "closed")
+    .sort(byRankThenPriority)
+    .map((b) => b.id);
 }
 
 /** Ranked epics first, 1 up; the rest after them by priority, then age. */
@@ -183,6 +196,8 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
     .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
     .sort(byRankThenPriority)
     .map((e) => summarizeEpic(e, all, byId));
+  // An epic holding an open P0 shows first; each group keeps rank order.
+  epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
   for (const b of all) {
     if (isEpic(b)) continue;

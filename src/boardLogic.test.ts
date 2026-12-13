@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, epicRankOrder, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -139,6 +139,29 @@ describe("epic rank", () => {
       epic("r-5", { rank: 5 }),
     ];
     expect(buildBoard(beads, null).epics.map((e) => e.epic.id)).toEqual(["r-1", "r-2", "r-5", "u-p0", "u-old"]);
+  });
+
+  it("shows an epic holding an open P0 first, marked, without changing its place in the rank", () => {
+    const beads = [
+      epic("r-1", { rank: 1 }),
+      epic("r-2", { rank: 2 }),
+      epic("r-3", { rank: 3 }),
+      bead("t-urgent", { parent: "r-3", priority: 0 }),
+      bead("t-done-p0", { parent: "r-2", priority: 0, status: "closed" }),
+    ];
+    const m = buildBoard(beads, null);
+    expect(m.epics.map((e) => `${e.epic.id}${e.p0 ? " P0" : ""}`)).toEqual(["r-3 P0", "r-1", "r-2"]);
+    expect(epicRankOrder(beads)).toEqual(["r-1", "r-2", "r-3"]);
+  });
+
+  it("orders epics as the Concierge's work order does (preamble.rs fixture)", () => {
+    const beads = [
+      epic("e-a", { priority: 2, rank: 2 }),
+      epic("e-b", { priority: 3, rank: 1 }),
+      epic("e-p3", { priority: 3, created_at: "2026-01-01T00:00:00Z" }),
+      epic("e-p1", { priority: 1, created_at: "2026-06-01T00:00:00Z" }),
+    ];
+    expect(epicRankOrder(beads)).toEqual(["e-b", "e-a", "e-p1", "e-p3"]);
   });
 
   it("moves one id to a new place, the others keeping their order", () => {
