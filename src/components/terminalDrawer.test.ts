@@ -24,6 +24,11 @@ class FakeTerminal {
   constructor() {
     FakeTerminal.made.push(this);
   }
+  selection = "";
+  keyHandler: ((e: KeyboardEvent) => boolean) | undefined;
+  attachCustomKeyEventHandler(handler: (e: KeyboardEvent) => boolean) { this.keyHandler = handler; }
+  getSelection() { return this.selection; }
+  hasSelection() { return this.selection.length > 0; }
   loadAddon() {}
   open() {}
   write(s: string) {
@@ -102,6 +107,29 @@ describe("terminal drawer", () => {
     expect(icon.getAttribute("aria-pressed")).toBe("true");
     // Typing goes straight to the shell.
     expect(FakeTerminal.made[0].focused).toBeGreaterThan(0);
+  });
+
+  it("copies selected terminal text with Cmd-C without sending an interrupt to the shell", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    td.toggleTerminal(here as never);
+    await flush();
+    const term = FakeTerminal.made[0];
+    term.selection = "selected output";
+    const copy = new KeyboardEvent("keydown", { key: "c", metaKey: true, cancelable: true });
+    expect(term.keyHandler?.(copy)).toBe(false);
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("selected output");
+    expect(copy.defaultPrevented).toBe(true);
+    expect(writes()).toEqual([]);
+    expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true);
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", metaKey: true }));
+    await flush();
+    expect(document.querySelector(".term-note")?.textContent).toBe("Copy failed. Select the text and try again.");
+    expect(writes()).toEqual([]);
+    term.selection = "";
+    expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", metaKey: true }))).toBe(true);
   });
 
   it("keeps the keyboard in the shell when the window is drawn again", async () => {
@@ -298,6 +326,39 @@ describe("terminal drawer", () => {
       expect((await (await run("pwd"))).ok).toBe(true);
       expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([["pwd"], ["kitchen attach a"], ["kitchen attach b"]]);
       expect(opened()).toHaveLength(3);
+    });
+
+    it("attaches immediately in a new agent-named tab without changing ordinary command pastes", async () => {
+      const result = await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d");
+      expect(result.ok).toBe(true);
+      expect(writes()).toEqual([{ id: expect.any(Number), data: "kitchen attach cx-d\r" }]);
+      expect(document.querySelector(".term-tab.on")!.textContent).toBe("cx-d");
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      expect(document.querySelector(".term-note")!.textContent).not.toContain("Press Return");
+      await run("pwd");
+      expect(opened()).toHaveLength(2);
+      expect(FakeTerminal.made[1].pasted).toEqual(["pwd"]);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("reports a failed attach write instead of claiming the session opened", async () => {
+      const original = call.getMockImplementation()!;
+      call.mockImplementation(async (...args: unknown[]) => {
+        if (args[0] === "terminal_write") throw { message: "closed" };
+        return original(...args);
+      });
+      expect(await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d")).toEqual({ ok: false, why: "Couldn't attach to the agent. Try again." });
+      expect(document.querySelectorAll(".term-tab")).toHaveLength(0);
+    });
+
+    it("rejects multiline attach commands before opening a shell", async () => {
+      expect((await td.attachInTerminal(here as never, "kitchen attach cx-d\necho other", "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
+    });
+
+    it.each(["", "   ", "kitchen\tattach cx-d"])("rejects unusable attach input %j without a tab", async command => {
+      expect((await td.attachInTerminal(here as never, command, "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
     });
 
     it("pastes several lines only when the shell takes them as one paste", async () => {

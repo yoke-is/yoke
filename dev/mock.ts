@@ -120,9 +120,9 @@ async function beads(): Promise<unknown[]> {
 const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
-  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", labels: ["voice", "size:S"], description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
-  { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"], dependencies: [{ depends_on_id: "yoke-7k2.4", type: "blocks" }], description: "Waiting on yoke-7k2.4. Review yoke-is/yoke#48 and set YOKE_CLERK_ISSUER in clerk.json." },
-  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["voice", "ui", "size:M"] },
+  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", labels: ["voice", "size:S", "risk:low"], description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
+  { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked", "risk:high"], dependencies: [{ depends_on_id: "yoke-7k2.4", type: "blocks" }], description: "Waiting on yoke-7k2.4. Review yoke-is/yoke#48 and set YOKE_CLERK_ISSUER in clerk.json." },
+  { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["voice", "ui", "size:M", "risk:medium"] },
   // needs-you: the mock agent waits on a person, so its mark is amber.
   { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock", labels: ["needs-you"] },
 ];
@@ -325,6 +325,14 @@ if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEP
   };
   ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
   ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+}
+
+// `?media`: a reply carries its pictures in the same Markdown stored by the backend.
+if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) {
+  const id = "01MEDIA";
+  record(seed[0].id, { type: "sent", id, at: Date.now() - 1000, text: "Show me the options for yoke-7k2.4", to: seed[0].id, label: "AD" });
+  const text = `**Choose a look** for yoke-7k2.4. I recommend A.\n\n![Option A](${mockThumb(640)})`;
+  record(seed[0].id, { type: "reply", id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -774,6 +782,16 @@ mockIPC(async (cmd, args) => {
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
+    case "ai_status": {
+      const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
+      const unavailable = params.has("credits-unavailable");
+      const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const balance = unavailable ? null : Math.max(0, value);
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+    }
+    case "set_ai_enabled":
+      localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
+      return a.on;
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
@@ -892,8 +910,21 @@ mockIPC(async (cmd, args) => {
     case "account_signin_cancel":
       signin = null;
       return null;
+    case "set_risk_levels": {
+      const definitions = a.definitions as unknown as Record<string, string>;
+      if (!["low", "medium", "high", "very-high"].includes(definitions.ask_before_merging_at ?? "medium")) throw { kind: "invalid", message: "Choose a risk level." };
+      if (["low", "medium", "high", "very_high"].some((key) => typeof definitions[key] !== "string" || !definitions[key].trim() || [...definitions[key]].length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
+      localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
+      return null;
+    }
     case "get_settings":
-      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
+        ask_before_merging_at: "medium",
+        low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
+        medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
+        high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
+        very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
+      }, sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -1018,7 +1049,7 @@ mockIPC(async (cmd, args) => {
       }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
-      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb } : {}) };
+      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
@@ -1036,10 +1067,11 @@ function saveSignin(label: string) {
 await import("../src/main");
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
-function mockThumb(): string {
+function mockThumb(size = 160): string {
   const c = document.createElement("canvas");
-  c.width = c.height = 160;
+  c.width = c.height = size;
   const g = c.getContext("2d")!;
+  g.scale(size / 160, size / 160);
   g.fillStyle = "#f4f3ef";
   g.fillRect(0, 0, 160, 160);
   g.fillStyle = "#ffffff";

@@ -21,3 +21,9 @@ describe("attachments in a message", () => {
     expect(adding(adding([], a), a)).toEqual([a]);
   });
 });
+
+
+it("persists an image alongside the path agents can read", () => {
+  const image = "data:image/png;base64,aGVsbG8=";
+  expect(withAttachments("A?", [{ path: "/tmp/a.png", name: "Option A", image }])).toContain(`![Option A](${image})`);
+});
