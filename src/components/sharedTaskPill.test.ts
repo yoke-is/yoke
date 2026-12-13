@@ -1,0 +1,31 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+vi.mock("../app", () => ({ setView: vi.fn(), call: vi.fn(), render: vi.fn(), state: { projects: [] } }));
+vi.mock("../board", () => ({ openBead: vi.fn() }));
+it("shows kind, priority and size together for both task and epic references", async () => {
+ const { noteBeads } = await import("../chat");
+ const { beadChip } = await import("./beadChip");
+ const { openBead } = await import("../board");
+ for (const kind of ["task", "epic"]) {
+  const id = `yoke-${kind}`;
+  noteBeads("p", [{ id, issue_type: kind, status: "open", priority: 1, labels: ["size:XS"], title: kind, description: "", parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }] as never);
+  const pill = beadChip(id, "p");
+  expect(pill.classList.contains("task-id-pill")).toBe(true);
+  expect(pill.querySelector(".pill-id")?.textContent).toBe(`${kind}-${kind}`);
+  expect(pill.querySelector(".prio")?.textContent).toBe("P1");
+  expect(pill.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XS");
+  pill.querySelector<HTMLButtonElement>(".pill-open")!.click();
+  expect(openBead).toHaveBeenCalledWith(id);
+ }
+});
+it("refreshes size-only metadata and clears it after a failed metadata read", async () => {
+ const { chat, noteBeads, loadBeadIds } = await import("../chat");
+ const b = { id: "yoke-size", issue_type: "task", status: "open", priority: 1, labels: ["size:S"], title: "Size", description: "", parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
+ noteBeads("p", [b] as never);
+ expect(noteBeads("p", [{ ...b, labels: ["size:XL"] }] as never)).toBe(true);
+ expect(chat.beadSizes.get("p")?.get(b.id)).toBe("XL");
+ const { call } = await import("../app");
+ vi.mocked(call).mockRejectedValueOnce(new Error("offline"));
+ await loadBeadIds("p");
+ expect(chat.beadSizes.has("p")).toBe(false);
+});
