@@ -32,6 +32,7 @@ pub mod said;
 pub mod seal;
 pub mod setup;
 pub mod sparkle;
+pub mod sparkle_live;
 pub mod store;
 pub mod team;
 pub mod terminal;
