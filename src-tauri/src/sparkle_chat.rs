@@ -23,13 +23,19 @@ struct State {
     #[serde(default)]
     notice: Option<String>,
     #[serde(default)]
-    held: HashMap<String, u16>,
+    held: HashMap<String, Held>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Opening {
     key: String,
     title: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Held {
+    status: u16,
+    conversation: String,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +119,7 @@ pub(crate) fn read(
                 }
                 State {
                     sent,
-                    notice: rebaseline.then(|| "Memory kept its saved moments and started a new chat boundary because the previous one was missing. Existing lines were not uploaded again; new messages will be read. Try again to continue.".into()),
+                    notice: rebaseline.then(|| "Memory kept its saved moments, but earlier chat lines were skipped because its previous reading could not be matched. Only messages added after this read will be uploaded. Try again to show saved moments and continue.".into()),
                     moments: legacy.moments,
                     history_conversation: legacy.pending,
                     ..State::default()
@@ -150,6 +156,7 @@ pub(crate) fn read(
         Ok(())
     };
     allowed()?;
+    state.held.retain(|id, _| origins.contains_key(id));
     keep(&state)?;
     if let Some(notice) = state.notice.take() {
         keep(&state)?;
@@ -272,7 +279,15 @@ pub(crate) fn read(
         allowed()?;
         let unseen: Vec<Turn> = turns
             .iter()
-            .filter(|t| !state.sent.contains(&t.id) && !state.held.contains_key(&t.id))
+            .filter(|t| {
+                !state.sent.contains(&t.id)
+                    && !state.held.get(&t.id).is_some_and(|held| {
+                        state
+                            .conversation
+                            .as_ref()
+                            .is_some_and(|conversation| conversation.id == held.conversation)
+                    })
+            })
             .cloned()
             .collect();
         if state.pending.is_none() && unseen.is_empty() {
@@ -327,8 +342,10 @@ pub(crate) fn read(
         let pending = state.pending.as_ref().unwrap();
         let conversation = state.conversation.as_ref().unwrap();
         allowed()?;
-        if let Err(error) = live.add_key(&conversation.id, &pending.turns, &pending.key) {
-            if recovered || matches!(error.status, Some(401 | 403)) {
+        if let Err(error) = live.add_key(&conversation.id, &pending.turns, &pending.key, &active) {
+            if matches!(error.status, Some(401 | 403))
+                || (recovered && !matches!(error.status, Some(400 | 413 | 422)))
+            {
                 return Err(error.message);
             }
             // A failed request can have accepted a prefix of its batches. Before moving
@@ -373,13 +390,23 @@ pub(crate) fn read(
                     state.sent.extend(error.accepted);
                     let count = error.failed.len();
                     let status = error.status.unwrap();
-                    state
-                        .held
-                        .extend(error.failed.into_iter().map(|id| (id, status)));
+                    state.held.extend(error.failed.into_iter().map(|turn| {
+                        (
+                            turn,
+                            Held {
+                                status,
+                                conversation: id.clone(),
+                            },
+                        )
+                    }));
                     state.pending = None;
                     keep(&state)?;
-                    return Err(format!("Sparkle rejected {count} chat turns (HTTP {status}). Those turns remain in local chat and are held aside from automatic delivery; later messages can still be read."));
+                    return Err(format!("Sparkle rejected {count} chat {} (HTTP {status}). Those turns remain in local chat and are held aside for this conversation; they will be retried in the next conversation. Later messages can still be read.", if count == 1 { "turn" } else { "turns" }));
                 }
+                keep(&state)?;
+                return Err(error.message);
+            }
+            if recovered {
                 keep(&state)?;
                 return Err(error.message);
             }
@@ -399,6 +426,9 @@ pub(crate) fn read(
         state
             .sent
             .extend(pending.turns.iter().map(|t| t.id.clone()));
+        for turn in &pending.turns {
+            state.held.remove(&turn.id);
+        }
         state.pending = None;
         keep(&state)?;
     }

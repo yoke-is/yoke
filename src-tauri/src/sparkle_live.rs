@@ -178,42 +178,104 @@ impl Live {
     /// Add turns to conversation `id`, at most `MAX_TURNS_PER_ADD` a request. A turn sent again
     /// with the same id replaces the first.
     pub fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
-        self.add_key(id, turns, &crate::store::new_id())
+        self.add_key(id, turns, &crate::store::new_id(), &|| true)
             .map_err(|error| error.message)
     }
 
-    pub(crate) fn add_key(&self, id: &str, turns: &[Turn], key: &str) -> Result<(), AddError> {
+    pub(crate) fn add_key(
+        &self,
+        id: &str,
+        turns: &[Turn],
+        key: &str,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), AddError> {
         checked(id).map_err(|message| AddError {
             status: None,
             message,
             accepted: vec![],
             failed: vec![],
         })?;
-        let mut accepted: Vec<String> = vec![];
-        for (index, batch) in turns.chunks(MAX_TURNS_PER_ADD).enumerate() {
-            let response = self.post_raw(
-                &format!("/conversations/{id}/turns"),
-                &format!("{key}-{index}"),
-                serde_json::json!({ "turns": crate::sparkle::import_body("", batch)["turns"] }),
-            );
-            let error = match response {
-                Ok(response) if (200..300).contains(&response.status()) => None,
-                Ok(response) => Some(AddError {
-                    status: Some(response.status()),
-                    message: format!("Sparkle answered {}.", response.status()),
-                    accepted: vec![],
-                    failed: vec![],
-                }),
-                Err(error) => Some(error),
-            };
-            if let Some(mut error) = error {
-                error.accepted = accepted;
-                error.failed = batch.iter().map(|t| t.id.clone()).collect();
-                return Err(error);
+        Self::collect_adds(
+            turns
+                .chunks(MAX_TURNS_PER_ADD)
+                .enumerate()
+                .map(|(index, batch)| self.add_batch(id, batch, &format!("{key}-{index}"), active)),
+        )
+        .map(|_| ())
+    }
+
+    fn collect_adds(
+        results: impl Iterator<Item = Result<Vec<String>, AddError>>,
+    ) -> Result<Vec<String>, AddError> {
+        let mut accepted = vec![];
+        let mut rejected: Option<AddError> = None;
+        for result in results {
+            match result {
+                Ok(ids) => accepted.extend(ids),
+                Err(mut error) => {
+                    accepted.append(&mut error.accepted);
+                    if !matches!(error.status, Some(400 | 413 | 422)) {
+                        error.accepted = accepted;
+                        return Err(error);
+                    }
+                    if let Some(rejected) = &mut rejected {
+                        rejected.failed.append(&mut error.failed);
+                    } else {
+                        rejected = Some(error);
+                    }
+                }
             }
-            accepted.extend(batch.iter().map(|t| t.id.clone()));
         }
-        Ok(())
+        if let Some(mut error) = rejected {
+            error.accepted = accepted;
+            Err(error)
+        } else {
+            Ok(accepted)
+        }
+    }
+
+    fn add_batch(
+        &self,
+        id: &str,
+        batch: &[Turn],
+        key: &str,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>, AddError> {
+        if !active() {
+            return Err(AddError {
+                status: None,
+                message: "Memory delivery was interrupted.".into(),
+                accepted: vec![],
+                failed: vec![],
+            });
+        }
+        let response = self.post_raw(
+            &format!("/conversations/{id}/turns"),
+            key,
+            serde_json::json!({ "turns": crate::sparkle::import_body("", batch)["turns"] }),
+        );
+        let mut error = match response {
+            Ok(response) if (200..300).contains(&response.status()) => {
+                return Ok(batch.iter().map(|t| t.id.clone()).collect())
+            }
+            Ok(response) => AddError {
+                status: Some(response.status()),
+                message: format!("Sparkle answered {}.", response.status()),
+                accepted: vec![],
+                failed: vec![],
+            },
+            Err(error) => error,
+        };
+        if matches!(error.status, Some(400 | 413 | 422)) && batch.len() > 1 {
+            let (left, right) = batch.split_at(batch.len() / 2);
+            return Self::collect_adds(
+                [left, right].into_iter().enumerate().map(|(index, part)| {
+                    self.add_batch(id, part, &format!("{key}-{index}"), active)
+                }),
+            );
+        }
+        error.failed = batch.iter().map(|t| t.id.clone()).collect();
+        Err(error)
     }
 
     pub(crate) fn final_ids(
@@ -1337,15 +1399,18 @@ mod tests {
         let history = History(std::cell::Cell::new(0));
         crate::store::write_json(
             &dir.join("memory/p.json"),
-            &serde_json::json!({"turn_ids":["sent-gone"],"moments":[]}),
+            &serde_json::json!({"turn_ids":["sent-gone"],"moments":[{
+                "id":"kept","kind":"decision","title":null,"text":"Saved decision",
+                "speaker":{"key":"ana","name":"Ana"},"at":1000,"turn_ids":["sent-gone"]
+            }]}),
         )
         .unwrap();
-        assert!(chat_read(&history, &live, &dir, &[chat_event("unknown", "Unknown")]).is_err());
-        assert!(
-            chat_read(&history, &live, &dir, &[chat_event("unknown", "Unknown")])
-                .unwrap()
-                .is_empty()
-        );
+        let earlier = [chat_event("unknown", "Unknown")];
+        let notice = chat_read(&history, &live, &dir, &earlier).unwrap_err();
+        assert!(notice.contains("earlier chat lines were skipped"));
+        let kept = chat_read(&history, &live, &dir, &earlier).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "kept");
         std::fs::write(dir.join("memory/p.live.json"), "broken state").unwrap();
         assert!(chat_read(&history, &live, &dir, &[]).is_err());
         assert_eq!(history.0.get(), 0);
@@ -1487,13 +1552,125 @@ mod tests {
             let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
                 .unwrap()
                 .unwrap();
-            assert_eq!(state["held"]["sent-bad"], status);
+            assert_eq!(state["held"]["sent-bad"]["status"], status);
             assert!(!state["sent"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!("sent-bad")));
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_bad_turn_does_not_hold_valid_neighbors_and_retries_on_a_new_conversation() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = ended.clone();
+        let fixed = Arc::new(AtomicBool::new(false));
+        let accepts = fixed.clone();
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let created = opens.clone();
+        let (live, log) = fake(move |request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                let n = created.fetch_add(1, Ordering::Relaxed) + 1;
+                (
+                    201,
+                    JSON,
+                    format!(
+                        r#"{{"conversation":{{"id":"cnv_{n}","started_at":"2026-12-13T06:00:00Z"}}}}"#
+                    ),
+                )
+            } else if request.line.starts_with("GET /conversations/cnv_1/stream ")
+                && end.load(Ordering::Relaxed)
+            {
+                (200, SSE, "id: ended\ndata: {\"id\":\"ended\",\"type\":\"conversation.ended\",\"data\":{\"reason\":\"idle\"}}\n\n".into())
+            } else if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else if request.body.contains("sent-bad") && !accepts.load(Ordering::Relaxed) {
+                (422, JSON, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        chat_read(&history, &live, &dir, &[]).unwrap();
+        let events = [
+            chat_event("bad", "Rejected"),
+            chat_event("good", "Valid neighbor"),
+        ];
+        assert!(chat_read(&history, &live, &dir, &events)
+            .unwrap_err()
+            .contains("rejected 1 chat turn"));
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        assert!(state["sent"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("sent-good")));
+        assert_eq!(state["held"].as_object().unwrap().len(), 1);
+        // Loading the checkpoint again does not retry a held turn in the same conversation.
+        chat_read(&history, &live, &dir, &events).unwrap();
+        fixed.store(true, Ordering::Relaxed);
+        ended.store(true, Ordering::Relaxed);
+        chat_read(&history, &live, &dir, &events).unwrap();
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        assert!(state["held"].as_object().unwrap().is_empty());
+        assert!(state["sent"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("sent-bad")));
+        let requests = log.lock().unwrap();
+        let adds: Vec<_> = requests
+            .iter()
+            .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+            .collect();
+        assert_eq!(
+            adds.len(),
+            4,
+            "original batch, two halves, then only the held turn"
+        );
+        assert!(adds[3].line.contains("cnv_2"));
+        assert!(!adds[3].body.contains("sent-good"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_rejected_chunk_keeps_the_acknowledged_prefix() {
+        let (live, _) = fake(|request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                (
+                    201,
+                    JSON,
+                    r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                        .into(),
+                )
+            } else if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else if request.body.contains("sent-bad") {
+                (422, JSON, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        chat_read(&history, &live, &dir, &[]).unwrap();
+        let mut events: Vec<_> = (0..500)
+            .map(|i| chat_event(&format!("good-{i}"), "Valid"))
+            .collect();
+        events.push(chat_event("bad", "Rejected"));
+        assert!(chat_read(&history, &live, &dir, &events)
+            .unwrap_err()
+            .contains("rejected 1 chat turn"));
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["sent"].as_array().unwrap().len(), 500);
+        assert_eq!(state["held"].as_object().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
