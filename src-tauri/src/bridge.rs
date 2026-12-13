@@ -12,11 +12,12 @@ use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,6 +45,8 @@ pub enum BridgeError {
     /// Output didn't look like what the tool documents.
     Parse(String),
     Invalid(String),
+    /// Recovery stopped before a ticket could be dispatched.
+    NotDelivered(String),
     Store(String),
 }
 
@@ -56,6 +59,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Timeout(d) => write!(f, "timed out: {d}"),
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
+            BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
         }
     }
@@ -182,6 +186,8 @@ pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
     (&project.kitchen, "sous")
 }
 
+type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
+
 pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
@@ -198,7 +204,7 @@ pub struct KitchenBridge {
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
     canvas_lock: Mutex<()>,
-    recovery_lock: Mutex<()>,
+    recovery_locks: Mutex<RecoveryLocks>,
 }
 
 impl KitchenBridge {
@@ -242,7 +248,7 @@ impl KitchenBridge {
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
-            recovery_lock: Mutex::new(()),
+            recovery_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -756,20 +762,37 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        let _recovery = (project.kitchen.host != LOCAL)
-            .then(|| self.recovery_lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let recovered = if author.role != Role::Guest {
-            match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
-                Ok(recovered) => recovered,
-                Err(error) => {
-                    crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.")?;
-                    return Err(error);
-                }
-            }
-        } else {
-            false
-        };
         let k = self.kitchen_of(project)?;
+        let target_lock = (k.host != LOCAL).then(|| {
+            self.recovery_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry((k.host.clone(), k.name.clone(), agent.into()))
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        });
+        let recovered = {
+            let _guard = target_lock
+                .as_ref()
+                .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
+            if author.role != Role::Guest {
+                match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
+                    Ok(recovered) => recovered,
+                    Err(error) => {
+                        if author.role != Role::Agent
+                            && crate::remote_recovery::running(self).is_ok()
+                        {
+                            if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
+                                crate::report::record(&format!("remote recovery activity could not be saved: {note_error}"));
+                            }
+                        }
+                        return Err(BridgeError::NotDelivered(error.to_string()));
+                    }
+                }
+            } else {
+                false
+            }
+        };
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -782,7 +805,8 @@ impl KitchenBridge {
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
         if project.kitchen.host != LOCAL {
-            crate::remote_recovery::running(self)?;
+            crate::remote_recovery::running(self)
+                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         }
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         if recovered {

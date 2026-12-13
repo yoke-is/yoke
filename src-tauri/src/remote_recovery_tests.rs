@@ -53,12 +53,9 @@ fn remote_message_declines_permission_before_delivery_and_persists_activity() {
         .any(|a| a.contains("--expect=No, and tell Claude")));
     let reopened = Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap();
     let text = serde_json::to_string(&reopened).unwrap();
-    assert!(text.contains("Declined the permission request"));
+    assert!(text.contains("permission prompt cleared after Escape"));
     assert!(text.contains("Message queued"));
     assert!(!text.contains("touch protected.txt"));
-    if let Ok(path) = std::env::var("YOKE_RECOVERY_EVIDENCE") {
-        fs::write(path, serde_json::to_vec(&reopened).unwrap()).unwrap();
-    }
 }
 
 #[test]
@@ -216,4 +213,122 @@ fn a_stop_arriving_during_ssh_prevents_the_key_and_ticket() {
         .calls()
         .iter()
         .all(|c| c[0] != "press" && c[0] != "ticket"));
+}
+
+#[test]
+fn stop_does_not_create_attention_rows() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    fs::create_dir_all(rig.bridge.store().dir()).unwrap();
+    fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
+    assert!(t.load(&p.id).unwrap().is_empty());
+}
+
+#[test]
+fn repeated_recovery_failure_does_not_duplicate_attention() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    fs::write(
+        rig.dir.path().join("peek.json"),
+        json!({"agent":"sous","state":"blocked","lines":["Permission required"]}).to_string(),
+    )
+    .unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    for _ in 0..2 {
+        assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
+    }
+    assert_eq!(t.load(&p.id).unwrap().len(), 1);
+}
+
+#[test]
+fn one_slow_remote_agent_does_not_hold_up_another() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    let tool = rig.dir.path().join("kitchen");
+    let original = fs::read_to_string(&tool).unwrap();
+    let marker = rig.dir.path().join("slow-started");
+    let path = crate::quote::sh_quote(marker.to_str().unwrap());
+    fs::write(
+        tool,
+        original.replace(
+            "  peek) [ -e",
+            &format!("  peek) case \"$*\" in *slow*) touch {path}; sleep 3 ;; esac\n    [ -e"),
+        ),
+    )
+    .unwrap();
+    // one-shot: join two bounded fake deliveries before the test returns.
+    std::thread::scope(|scope| {
+        // one-shot: each fake delivery finishes after a bounded SSH call.
+        let slow = scope.spawn(|| {
+            rig.bridge
+                .send_ticket_with(&p, "slow", "hello", None, &Author::default())
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !marker.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(marker.exists());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bridge = &rig.bridge;
+        let project = &p;
+        // one-shot: send one fake ticket, then return its result.
+        let fast = scope.spawn(move || {
+            tx.send(bridge.send_ticket_with(project, "fast", "hello", None, &Author::default()))
+                .unwrap();
+        });
+        let timely = rx.recv_timeout(std::time::Duration::from_secs(2));
+        slow.join().unwrap().unwrap();
+        fast.join().unwrap();
+        assert!(
+            timely.is_ok_and(|r| r.is_ok()),
+            "another remote agent's ticket was held up"
+        );
+    });
+}
+
+#[test]
+fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
+    let rig = Rig::new();
+    let source = rig.project("box", "ad", "/");
+    let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+    let target = rig.project("box", "ap", "/");
+    rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+    fs::write(
+        rig.dir.path().join("peek.json"),
+        json!({"agent":"sous","state":"blocked","lines":["Permission required"]}).to_string(),
+    )
+    .unwrap();
+    let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+    fs::create_dir_all(&outbox).unwrap();
+    let payload = "<!-- yoke:agent-chat -->\n{\"from\":\"AD\",\"text\":\"@AP continue\"}";
+    fs::write(outbox.join("request.md"), payload).unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
+    let text = serde_json::to_string(&first).unwrap();
+    assert!(text.contains("was not delivered"));
+    assert!(!text.contains("could not confirm delivery"));
+    assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
+    fs::write(outbox.join("request.md"), payload).unwrap();
+    assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events, first);
+    assert!(rig
+        .calls()
+        .iter()
+        .all(|c| c[0] != "press" && c[0] != "ticket"));
+}
+
+#[test]
+fn guest_message_never_declines_a_remote_prompt() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    waiting(&rig);
+    let author = Author::guest("guest", "Guest");
+    Threads::new(rig.bridge.store().dir())
+        .send_with(&rig.bridge, &p.id, &p, "hello", None, &author)
+        .unwrap();
+    assert!(rig
+        .calls()
+        .iter()
+        .all(|c| c[0] != "press" && c[0] != "peek"));
 }

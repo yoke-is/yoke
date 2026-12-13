@@ -135,7 +135,13 @@ impl Threads {
             } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
-            if !self.dispatch_confirmed(id) {
+            if self.dispatch_not_delivered(id) {
+                self.not_delivered_note(
+                    &source.id,
+                    id,
+                    crate::remote_recovery::running(bridge).is_ok(),
+                )?;
+            } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
                 self.agent_note(
@@ -225,7 +231,16 @@ impl Threads {
             self,
         ) {
             eprintln!("yoke: agent request {id}: {error}");
-            self.uncertain_note(&source.id, &id)?;
+            if matches!(error, BridgeError::NotDelivered(_)) {
+                crate::store::write_json(&self.dispatch_path(&id), &false)?;
+                self.not_delivered_note(
+                    &source.id,
+                    &id,
+                    crate::remote_recovery::running(bridge).is_ok(),
+                )?;
+            } else {
+                self.uncertain_note(&source.id, &id)?;
+            }
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
         }
@@ -249,6 +264,42 @@ impl Threads {
 
     fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
+    }
+
+    fn dispatch_not_delivered(&self, id: &str) -> bool {
+        fs::read(self.dispatch_path(id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+            == Some(false)
+    }
+
+    fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(thread)?;
+        let id = format!("not-delivered-{request}");
+        if events
+            .iter()
+            .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id))
+        {
+            return Ok(());
+        }
+        let Some(to) = events.iter().find_map(|event| match event {
+            Event::AgentChat {
+                id,
+                from,
+                reply_to: None,
+                ..
+            } if id == request => Some(from.clone()),
+            _ => None,
+        }) else {
+            return Err(invalid("missing agent request"));
+        };
+        self.append(thread, &[Event::AgentChat {
+            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into() }, to,
+            text: format!("{}Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None,
+        }])?;
+        Ok(())
     }
 
     fn dispatch_confirmed(&self, id: &str) -> bool {
@@ -589,8 +640,8 @@ mod tests {
             first.events.first(),
             Some(Event::AgentChat { .. })
         ));
-        assert!(first.events.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery") && text.contains("will not resend automatically"))));
-        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, reply_to: Some(_), .. } if text.contains("needs-answer"))));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
         request(&rig, &source, "ask.md", "AD", "@AP hello");
