@@ -26,9 +26,8 @@ function show(view: View): boolean {
 function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
-  const box = document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea");
-  box?.focus();
-  return !!box;
+  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  return true;
 }
 
 function host(mode: Mode): boolean {
@@ -125,12 +124,15 @@ function closePanel(e: KeyboardEvent): boolean {
 /** One keyboard map for the window and the native menus; see shortcuts.json. */
 export function installShortcuts(): () => void {
   let disposed = false;
+  let held: string | null = null;
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     const s = shortcutFor(e);
     if (!s || s.id === "close-panel") return;
-    if (e.repeat && !REPEATABLE.has(s.id)) return void e.preventDefault();
-    if (!run(s.id, "key")) return;
+    // A held key acts once; its repeats are swallowed only if that first press acted.
+    if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
+    held = run(s.id, "key") ? s.id : null;
+    if (!held) return;
     e.preventDefault();
     e.stopPropagation();
   };
