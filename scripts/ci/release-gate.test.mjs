@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange } from "./release-gate.mjs";
+import { readFileSync } from "node:fs";
+import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange, readRelease } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -17,6 +18,11 @@ describe("docsRelease", () => {
     expect(docsRelease(`<p class="lede">Yoke is a Mac app. These docs cover the current release, v0.1.8. Rooms arrive in v0.1.9.</p>`)).toBe("0.1.8");
     expect(docsRelease("<p>These docs cover the\n  current release, v0.2.10.</p>")).toBe("0.2.10");
     expect(docsRelease("<p>Docs for Yoke.</p>")).toBe(null);
+    expect(docsRelease("These docs cover the current release, v0.2.0-beta.1.")).toBe("0.2.0-beta.1");
+  });
+  it("compares it with the version the release builds", () => {
+    expect(readRelease()).toBe(JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version);
+    expect(readRelease()).toMatch(/^\d+\.\d+\.\d+/);
   });
 });
 
@@ -88,6 +94,8 @@ describe("evaluate", () => {
     expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none\n\nNothing for the docs, the Features page or the changelog to catch up with\./);
     expect(r.report).not.toMatch(/NOT CHECKED|WARNING ONLY/);
     expect(evaluate({ since: "v0.1.6", commits: [chore], waivers: parseWaivers(["docs=typo"]) }).report).toMatch(/unused waiver docs/);
+    // A release of chores doesn't read the docs page, so its version line isn't checked.
+    expect(evaluate({ since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.3", commits: [chore] }).blocked).toBe(false);
   });
 });
 

@@ -14,7 +14,9 @@
 //              once the page exists on yoke-site's main
 //   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
 // and the docs page's "These docs cover the current release, vX.Y.Z" must name the release being
-// cut (key docs-release): docs can change all release long and still name an old one.
+// cut (key docs-release): docs can change all release long and still name an old one. Like the
+// others, it is checked only when there is a user-visible commit, so a release of chores never
+// depends on the site answering.
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
 // user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
@@ -45,7 +47,12 @@ export function checkChangelogPage(html) {
 
 // The release the docs page says it covers, or null when it no longer says.
 export function docsRelease(html) {
-  return /current\s+release,\s+v(\d+\.\d+\.\d+)/.exec(html)?.[1] ?? null;
+  return /current\s+release,\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)/.exec(html)?.[1] ?? null;
+}
+
+// The version release-local.sh builds and tags.
+export function readRelease() {
+  return JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version;
 }
 
 // Commits in RANGE (oldest last), with the files each touched.
@@ -130,8 +137,12 @@ function siteCommits(since, paths) {
   return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
 }
 
+// A file on yoke-site's main, or null when it isn't there.
 function siteFile(path) {
-  return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=main`]);
+  try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=main`]); } catch (err) {
+    if (/HTTP 404/.test(String(err.stderr))) return null;
+    throw new Error(`could not read ${path} on ${SITE_REPO}: ${String(err.stderr || err.message).trim()}`);
+  }
 }
 
 function featuresOnSite() {
@@ -177,9 +188,9 @@ async function main(argv) {
   const featuresExists = featuresOnSite();
   const result = evaluate({
     since, commits, waivers, featuresExists,
-    // What release-local.sh builds and tags: the bundle's version.
-    release: JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version,
-    docsRelease: docsRelease(siteFile(DOCS_PAGE)),
+    release: readRelease(),
+    // A docs page that moved names no release: a gap, not a crash.
+    docsRelease: docsRelease(siteFile(DOCS_PAGE) ?? ""),
     docsCommits: siteCommits(sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
     changelogHtml,
