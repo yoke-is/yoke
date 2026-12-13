@@ -47,6 +47,7 @@ function paint() {
 }
 canvas.onpointerdown = e => {
   if (e.button !== 0 || active) return;
+  app.querySelector('.vp-status')!.textContent = 'Draft · stays here until attached';
   active = []; strokes.push(active); canvas.setPointerCapture(e.pointerId);
   addPoint(e);
 };
@@ -56,14 +57,14 @@ function addPoint(e: PointerEvent) {
   active.push([(e.clientX-r.left)*canvas.width/r.width, (e.clientY-r.top)*canvas.height/r.height]); paint();
 }
 canvas.onpointermove = addPoint;
-canvas.onpointerup = canvas.onpointercancel = () => { active = null; };
-app.querySelector<HTMLElement>('[data-undo]')!.onclick = () => { strokes.pop(); paint(); };
-app.querySelector<HTMLElement>('[data-clear]')!.onclick = () => { strokes = []; paint(); };
+canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = () => { active = null; };
+app.querySelector<HTMLElement>('[data-undo]')!.onclick = () => { active = null; strokes.pop(); paint(); };
+app.querySelector<HTMLElement>('[data-clear]')!.onclick = () => { active = null; strokes = []; paint(); };
 app.querySelector<HTMLElement>('[data-share]')!.onclick = () => {
   const status = app.querySelector<HTMLElement>('.vp-status')!;
   if (!strokes.length) { status.textContent = 'Draw a stroke before attaching.'; return; }
   const url = canvas.toDataURL();
-  const note = app.querySelector<HTMLInputElement>('input')!.value || 'Sketch feedback';
+  const note = app.querySelector<HTMLInputElement>('input[aria-label="Sketch note"]')!.value || 'Sketch feedback';
   const message = document.createElement('article');
   const caption = document.createElement('p'); caption.textContent = `You · ${note}`;
   const img = document.createElement('img'); img.src = url; img.alt = note; img.className = 'vp-attached';
@@ -74,8 +75,9 @@ app.querySelector<HTMLElement>('[data-share]')!.onclick = () => {
   thumb.onclick = () => { viewer.replaceChildren(img.cloneNode()); app.querySelector('[data-title]')!.textContent = note; dialog.showModal(); };
   app.querySelector('.vp-media')!.append(thumb);
   app.querySelector('[data-count]')!.textContent = String(app.querySelectorAll('.vp-media button').length);
-  strokes = []; paint(); app.querySelector<HTMLInputElement>('input')!.value = '';
+  active = null; strokes = []; paint(); app.querySelector<HTMLInputElement>('input[aria-label="Sketch note"]')!.value = '';
   status.textContent = 'Attached to conversation and task · local demo only';
 };
 
 paint();
+app.querySelector('[data-count]')!.textContent = String(app.querySelectorAll('.vp-media button').length);
