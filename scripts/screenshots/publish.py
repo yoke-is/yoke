@@ -50,11 +50,20 @@ def publish(repo, images, remote="origin"):
             # A slower run must not replace images from a newer merge. Unrelated histories fail closed.
             if previous["source"] == data["source"]:
                 return "already published"
+            if not re.fullmatch(r"[a-f0-9]{40}", previous["source"]):
+                raise ValueError("Published manifest has an invalid app source")
+            known = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", previous["source"]],
+                                   capture_output=True, timeout=60)
+            if known.returncode:
+                git(repo, "fetch", remote, "main")
             newer = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
                                     data["source"], previous["source"]], timeout=60)
             if newer.returncode == 0:
                 return "superseded by a newer app commit"
-            git(repo, "merge-base", "--is-ancestor", previous["source"], data["source"])
+            ancestor = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
+                                       previous["source"], data["source"]], capture_output=True, timeout=60)
+            if ancestor.returncode:
+                raise ValueError("Published and captured app sources have unrelated or unavailable history; refusing replacement")
         with tempfile.TemporaryDirectory(prefix="yoke-images-") as tmp:
             tree = Path(tmp) / "publish"
             local = "snapshot-" + uuid.uuid4().hex

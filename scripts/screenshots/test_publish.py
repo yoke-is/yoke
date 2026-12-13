@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("publish", Path(__file__).with_name("publish.py"))
 publisher = importlib.util.module_from_spec(spec)
@@ -30,8 +31,8 @@ class PublishTest(unittest.TestCase):
         self.first = self.commit("first")
         self.write_images(self.first)
 
-    def git(self, *args):
-        return publisher.git(self.repo, *args)
+    def git(self, *args, **kwargs):
+        return publisher.git(self.repo, *args, **kwargs)
 
     def commit(self, words):
         (self.repo / "app.txt").write_text(words)
@@ -91,6 +92,46 @@ class PublishTest(unittest.TestCase):
     def test_dirty_source_cannot_be_published(self):
         (self.repo / "uncommitted.txt").write_text("local edits")
         with self.assertRaisesRegex(ValueError, "clean app checkout"):
+            publisher.publish(self.repo, self.images)
+
+    def test_confirmed_concurrent_push_retries_from_the_new_remote_tip(self):
+        publisher.publish(self.repo, self.images)
+        old = self.published()
+        concurrent = self.git("commit-tree", self.git("rev-parse", old + "^{tree}"), "-p", old, input="Concurrent publisher\n")
+        self.git("push", "origin", concurrent + ":refs/heads/race-fixture")
+        source = self.commit("second")
+        self.write_images(source)
+        real_git = publisher.git
+        moved = False
+
+        def racing_git(repo, *args, **kwargs):
+            nonlocal moved
+            if args[0] == "push" and not moved:
+                moved = True
+                real_git(self.remote, "update-ref", "refs/heads/app-screenshots", concurrent, old)
+            return real_git(repo, *args, **kwargs)
+
+        with patch.object(publisher, "git", side_effect=racing_git):
+            self.assertEqual(publisher.publish(self.repo, self.images), "published")
+        self.assertTrue(moved)
+        self.assertEqual(self.git("rev-parse", self.published() + "^"), concurrent)
+
+    def test_duplicate_names_and_symlinks_refused(self):
+        self.write_images(self.first, ("chat.png", "chat.png"))
+        with self.assertRaisesRegex(ValueError, "unique flat"):
+            publisher.manifest(self.images)
+        self.write_images(self.first, ("chat.png",))
+        (self.images / "chat.png").unlink()
+        (self.images / "chat.png").symlink_to(self.repo / "app.txt")
+        with self.assertRaisesRegex(ValueError, "regular generated"):
+            publisher.manifest(self.images)
+
+    def test_unrelated_app_history_fails_with_an_explanation(self):
+        publisher.publish(self.repo, self.images)
+        self.git("checkout", "--orphan", "unrelated")
+        other = self.commit("other")
+        self.write_images(other)
+        with self.assertRaisesRegex(ValueError, "unrelated or unavailable history"):
             publisher.publish(self.repo, self.images)
 
     def test_existing_unowned_branch_refused(self):

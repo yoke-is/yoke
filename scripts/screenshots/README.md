@@ -3,7 +3,9 @@
 `App screenshots` runs on **every push to main**, including merge-queue merges.
 It starts the browser dev mock, captures Chat, Board and Memory, then renders every
 `DEMO_IDS` scene through the app's own `demo()` function in reduced-motion mode.
-No desktop app, personal project data or credentials are used by the capture.
+No desktop app or personal project data is used by the capture. Dependency install
+and Chrome run in a read-only job with checkout credentials unpersisted. PRs
+that touch the UI or capture tooling also run capture, without publishing.
 The current app CSP is applied. Content assertions and dimensions fail the run
 instead of publishing an empty view. The mock's displayed version comes from
 package.json. The reserved, empty Memory map remains exactly as the app renders it.
@@ -12,10 +14,10 @@ Each run uploads `app-images-APP_SHA` (90-day retention), including a manifest
 with the source commit, dirty-checkout flag, version, image dimensions and alt text. After a successful
 capture the workflow publishes to **app-screenshots**, a generated-assets branch
 whose root contains PNGs, manifest.json and an ownership marker. It never writes to
-main, creates a release, changes branch protection or opens a bot PR. Only this
-trusted main-push job receives `contents: write`; no new secret or cross-repo token
+main, creates a release, changes branch protection or opens a bot PR. Only the separate publisher job on main receives `contents: write`; it runs
+Python and git without npm, browsers or dependency lifecycle scripts; no new secret or cross-repo token
 is needed. Publishing uses normal fast-forward pushes. Concurrent captures all
-run; an older result never replaces a newer source. A failed capture/publish leaves
+run (workflow-level concurrency could discard intermediate pending merges); an older result never replaces a newer source. A failed capture/publish leaves
 the last successful images in place and a red workflow. Re-run the failed workflow
 or run it manually to recover.
 
