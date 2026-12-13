@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const call = vi.fn();
 const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map() } };
 vi.mock("../app", () => app);
+const runInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
+vi.mock("./terminalDrawer", () => ({ runInTerminal }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -37,6 +39,32 @@ describe("live view", () => {
     document.body.replaceChildren(el);
     return { lv, el, screen: el.querySelector<HTMLElement>(".screen")! };
   }
+
+  it("leaves kitchen's tmux status line off the bottom of the screen", async () => {
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_peek" ? { state: "busy", lines: ["⏺ Done.", "❯ ", "  yoke/app | eng | 424d9c61", ""] } : { tickets: {}, last_reports: {} }));
+    const { lv, screen } = await open();
+    await vi.waitFor(() => expect(screen.textContent).toBe("⏺ Done.\n❯ "));
+    lv.closeLive();
+  });
+
+  it("pops out to the agent's own terminal: kitchen attach goes in the person's terminal drawer", async () => {
+    runInTerminal.mockClear();
+    const { lv, el } = await open();
+    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    expect(runInTerminal).toHaveBeenCalledWith(p, "kitchen attach --kitchen yoke -- app");
+    runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
+    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".live-error")!.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
+    lv.closeLive();
+  });
+
+  it("offers a guest no pop-out: a guest's window has no terminal", async () => {
+    (app.state as { role?: string }).role = "guest";
+    const { lv, el } = await open();
+    expect(el.querySelector(".live-popout")).toBeNull();
+    delete (app.state as { role?: string }).role;
+    lv.closeLive();
+  });
 
   it("shows the agent's mark in its state's colour, as its row does", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "idle", active: null, backend: "claude", blocked: "login" }] });

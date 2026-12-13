@@ -4,7 +4,7 @@
 // renders so the scroll position and a half-typed line survive them.
 
 import { call, refreshProject, render, state } from "../app";
-import { X } from "lucide";
+import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
@@ -13,6 +13,9 @@ import { h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { withoutStatusLine } from "../previewLogic";
+import { attachCommand } from "../terminalLogic";
+import { runInTerminal } from "./terminalDrawer";
 
 export const PEEK_MS = 2000;
 const BRIEF_MS = 15000;
@@ -76,7 +79,7 @@ export function openLive(p: Project, cook: string) {
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, popOut(p, cook, who, error), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
       control,
@@ -171,7 +174,7 @@ async function peek() {
   try {
     const s = await call<Screen>("agent_peek", { id: l.project.id, cook: l.cook, full: true });
     if (live !== l) return;
-    const text = trimBlankTail(s.lines).join("\n");
+    const text = withoutStatusLine(s.lines).join("\n");
     if (l.screen.textContent !== text) l.screen.textContent = text;
     restoreScroll(l);
     if (l.lastState !== null && l.lastState !== s.state) {
@@ -190,10 +193,19 @@ async function peek() {
   }
 }
 
-function trimBlankTail(lines: string[]): string[] {
-  let n = lines.length;
-  while (n > 0 && !lines[n - 1].trim()) n--;
-  return lines.slice(0, n);
+/**
+ * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
+ * for it at the prompt, and the person presses Return. A guest has no drawer; a name that
+ * isn't plain text gets no button.
+ */
+function popOut(p: Project, cook: string, who: string, error: HTMLElement): HTMLElement | string {
+  const command = state.role === "guest" ? null : attachCommand(p, cook);
+  if (!command) return "";
+  return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
+    void runInTerminal(p, command).then((r) => {
+      if (!r.ok) error.textContent = `Couldn't open the terminal: ${r.why}`;
+    });
+  }, "live-close live-popout");
 }
 
 /**

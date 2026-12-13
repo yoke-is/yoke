@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle } from "./terminalLogic";
+import { afterClose, attachCommand, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle } from "./terminalLogic";
 
 const here: Project = { id: "A", name: "Yoke", folder: "/Users/me/yoke", kitchen: { host: "local", name: "yoke" } };
 const there: Project = { id: "B", name: "Site", folder: "/Users/me/site", kitchen: { host: "imac", name: "site" } };
@@ -118,5 +118,25 @@ describe("Run in terminal", () => {
 
   it("says so when there is nothing to paste", () => {
     expect(pasteFor("  \n", true).ok).toBe(false);
+  });
+});
+
+describe("opening an agent's own terminal", () => {
+  it("attaches to the cook in its project's kitchen, over ssh for another Mac", () => {
+    expect(attachCommand(here, "app")).toBe("kitchen attach --kitchen yoke -- app");
+    expect(attachCommand(there, "eng-2")).toBe("ssh -t imac kitchen attach --kitchen site -- eng-2");
+    expect(attachCommand({ ...there, kitchen: { host: "me@imac.local", name: "site" } }, "sous")).toBe("ssh -t me@imac.local kitchen attach --kitchen site -- sous");
+  });
+
+  it("leaves the kitchen out while Yoke is still finding it", () => {
+    expect(attachCommand({ ...here, kitchen: { host: "local", name: "" } }, "app")).toBe("kitchen attach -- app");
+  });
+
+  it("offers nothing when a name could carry shell syntax into the command", () => {
+    for (const bad of ["$(rm -rf ~)", "`id`", "a;b", "a|b", "a&b", "a b", "'a'", '"a"', "a\\b", "-x", ""]) {
+      expect(attachCommand(here, bad)).toBeNull();
+      expect(attachCommand({ ...here, kitchen: { host: "local", name: bad || "-" } }, "app")).toBeNull();
+      expect(attachCommand({ ...there, kitchen: { host: bad || "-", name: "site" } }, "app")).toBeNull();
+    }
   });
 });
