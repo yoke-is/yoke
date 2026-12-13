@@ -1,6 +1,7 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { rememberRemote } from "./remoteStatus";
 import { invoke } from "@tauri-apps/api/core";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
@@ -121,8 +122,12 @@ const refreshSeq = new Map<string, number>();
 /** Store a status read begun now unless a refresh started since has the newer one. */
 export function statusWriter(id: string) {
   const seq = refreshSeq.get(id) ?? 0;
-  return (st: KitchenStatus) => {
-    if ((refreshSeq.get(id) ?? 0) === seq) state.status.set(id, st);
+  return (st: KitchenStatus | UiError) => {
+    if ((refreshSeq.get(id) ?? 0) === seq) {
+      state.status.set(id, st);
+      const p = state.projects.find((p) => p.id === id);
+      if (p && "agents" in st) rememberRemote(p);
+    }
   };
 }
 
@@ -137,6 +142,8 @@ export async function refreshProject(id: string) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  const p = state.projects.find((p) => p.id === id);
+  if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
   // Discovery may have filled in a remote project's kitchen and folder.
   try {
