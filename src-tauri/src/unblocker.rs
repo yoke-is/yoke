@@ -327,18 +327,18 @@ impl Controller {
             loops: Mutex::new(Vec::new()),
         })
     }
-}
-impl Controller {
+
     /// Whether an ordinary outbox poll may forward this project's Plow handoffs. While an
-    /// automatic review there is in flight or still awaiting replies, only an active
-    /// unblocker (not stopped or superseded, host mode, AI Enabled) may send them; until
-    /// then they stay queued.
+    /// automatic review there is in flight or may still reply, only a running unblocker
+    /// (not halted or stopped, host mode, AI Enabled) may send them; until then they stay
+    /// queued.
     pub fn may_hand_off(&self, project: &str) -> bool {
         let live = &self.live;
         let port = LivePort {
             live,
             generation: live.generation.load(Ordering::SeqCst),
         };
+        let now = crate::chat::now_ms();
         port.active()
             || !live
                 .state
@@ -346,7 +346,7 @@ impl Controller {
                 .unwrap_or_else(|e| e.into_inner())
                 .projects
                 .get(project)
-                .is_some_and(|r| r.pending.is_some() || !r.retired.is_empty())
+                .is_some_and(|r| r.pending.is_some() || r.retired.iter().any(|t| now < t.expires))
     }
 }
 impl stop::Halt for Controller {
@@ -947,7 +947,7 @@ mod roundtrip_tests {
     }
 
     #[test]
-    fn a_superseded_review_holds_its_projects_plow_handoffs() {
+    fn halting_the_unblocker_holds_plow_handoffs_of_a_project_under_review() {
         let (_rig, controller) = host_controller();
         reviewing(&controller, "concierge");
         assert!(controller.may_hand_off("concierge"));
@@ -975,6 +975,18 @@ mod roundtrip_tests {
         assert!(!controller.may_hand_off("concierge"));
         assert!(controller.may_hand_off("other"));
         controller.live.bridge.set_ai_enabled(true).unwrap();
+        assert!(controller.may_hand_off("concierge"));
+        controller.live.bridge.set_ai_enabled(false).unwrap();
+        controller
+            .live
+            .state
+            .lock()
+            .unwrap()
+            .projects
+            .get_mut("concierge")
+            .unwrap()
+            .retired[0]
+            .expires = 0;
         assert!(controller.may_hand_off("concierge"));
         stop::Halt::halt(&controller);
     }
