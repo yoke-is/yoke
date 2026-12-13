@@ -3,6 +3,7 @@
 import { call } from "../app";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
+import { messageImage } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
@@ -14,6 +15,7 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction): HTMLElement[] {
   const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
   return parseMarkdown(text).map((b) => {
+    if (b.kind === "image") return messageImage(b.src, b.alt);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
