@@ -708,6 +708,7 @@ mockIPC(async (cmd, args) => {
     case "whats_new":
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
+      // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
     case "whats_new_seen":
       localStorage.setItem("yoke-mock-seen", String(a.version));

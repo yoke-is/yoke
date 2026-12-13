@@ -2,7 +2,7 @@
 // and beside each bullet that names one, its demo: a small looping thumbnail that a click
 // enlarges, over the dialog, with the bullet's words under it.
 
-import { notesParts, sectionKey } from "../whatsNewLogic";
+import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
@@ -11,20 +11,36 @@ import { demo, sectionBanner } from "./whatsNewDemos";
 export function releaseNotes(notes: string): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
     const body = markdown(part.body);
-    const items = body.flatMap((b) => [...b.querySelectorAll("li")]);
-    items.forEach((li, i) => {
-      const id = part.demos[i];
-      const shown = id ? demo(id) : null;
-      if (!shown) return;
-      const words = h("span", { class: "demo-words" }, ...li.childNodes);
-      li.replaceChildren(thumb(shown, words), words);
-      li.classList.add("has-demo");
-      li.parentElement?.classList.add("with-demos");
-    });
+    for (const block of body) for (const [id, li] of takeMarks(block)) withDemo(li, id);
     if (part.section === null) return body;
     const key = sectionKey(part.section);
     return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
   });
+}
+
+/** Takes every demo mark out of the rendered text; each one inside a bullet names its demo. */
+function takeMarks(root: HTMLElement): [string, HTMLLIElement][] {
+  const found: [string, HTMLLIElement][] = [];
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walk.nextNode()) texts.push(walk.currentNode as Text);
+  for (const t of texts) {
+    const ids = [...(t.data.matchAll(DEMO_MARK) ?? [])].map((m) => m[1]);
+    if (!ids.length) continue;
+    t.data = t.data.replace(DEMO_MARK, "").replace(/\s+$/, "");
+    const li = t.parentElement?.closest("li");
+    if (li) found.push([ids[ids.length - 1], li]);
+  }
+  return found;
+}
+
+function withDemo(li: HTMLLIElement, id: string) {
+  const scene = demo(id);
+  if (!scene) return;
+  const words = h("div", { class: "demo-words" }, ...li.childNodes);
+  li.replaceChildren(thumb(scene, words), words);
+  li.classList.add("has-demo");
+  li.parentElement?.classList.add("with-demos");
 }
 
 function thumb(scene: HTMLElement, words: HTMLElement): HTMLElement {

@@ -173,7 +173,7 @@ const SCENES: Record<string, () => HTMLElement> = {
             "div",
             { class: "unblock needs-you" },
             h("h3", {}, "Needs you"),
-            h("p", { class: "how" }, "Check the mock data in dev/memoryFixture.ts, then approve it."),
+            h("p", { class: "how" }, "Look over the sample data the agent made, then approve it."),
             h("div", { class: "unblock-actions" }, h("span", { class: "approve demo-approve" }, "Approve"), h("span", {}, "Open the file")),
           ),
           h("p", { class: "demo-approved" }, "Approved. The agent picks it up from here."),

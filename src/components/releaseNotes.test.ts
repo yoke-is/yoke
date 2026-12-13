@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
-import { notesParts } from "../whatsNewLogic";
+import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { DEMO_IDS, demo } from "./whatsNewDemos";
 
@@ -79,6 +79,14 @@ describe("What's new with demos", () => {
     expect(el.querySelector(".demo-zoom")).toBeNull();
   });
 
+  it("a demo goes with the bullet its comment ends, whatever comes before it", () => {
+    const el = shown("### S\n- - -\n```\n- not a bullet\n```\n1986. A year.\n- **Rows:** one line. <!-- demo:agent-row -->");
+    const withDemo = el.querySelector(".has-demo");
+    expect(withDemo?.querySelector(".demo-words")?.textContent).toBe("Rows: one line.");
+    expect(el.querySelectorAll(".demo-open").length).toBe(1);
+    expect(el.textContent).not.toMatch(/[\uE000\uE001]/);
+  });
+
   it("an id that only an Object has (constructor) is no demo", () => {
     expect(demo("constructor")).toBeNull();
     expect(demo("to-string")).toBeNull();
@@ -93,7 +101,7 @@ describe("What's new with demos", () => {
 
   it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
-    const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => p.demos.filter((d): d is string => d !== null));
+    const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
     expect(named.length).toBe(13);
     for (const id of named) expect(DEMO_IDS).toContain(id);
     expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
