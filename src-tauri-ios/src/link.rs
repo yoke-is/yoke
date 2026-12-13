@@ -228,6 +228,11 @@ impl Reader {
         if w.device.as_deref() != Some("host") {
             return None;
         }
+        let seq = if w.kind == "presence" {
+            None
+        } else {
+            Some(w.seq.filter(|s| *s > self.last_seq)?)
+        };
         if matches!(
             crate::seal::check_version(w.body.as_deref()?),
             Err(crate::seal::SealError::Version)
@@ -235,9 +240,6 @@ impl Reader {
             return Some(Incoming::Incompatible);
         }
         if w.kind == "presence" {
-            if w.device.as_deref() != Some("host") {
-                return None;
-            }
             let (_, plain) = self
                 .key
                 .open(Sender::Host, "presence", &self.room, w.body.as_deref()?)
@@ -250,11 +252,8 @@ impl Reader {
             }
             return Some(Incoming::Present(beat["n"].as_u64()?));
         }
-        let seq = w.seq.filter(|s| *s > self.last_seq)?;
-        if w.device.as_deref() != Some("host") {
-            return None;
-        }
-        // A frame that doesn't open is skipped for good: it never will.
+        let seq = seq?;
+        // Only an authenticated payload advances this connection's history.
         let (_, plain) = self
             .key
             .open(Sender::Host, &w.kind, &self.room, w.body.as_deref()?)
@@ -1010,6 +1009,22 @@ mod tests {
         }))
         .unwrap();
         let _ = ws.flush();
+    }
+
+    #[test]
+    fn consumed_legacy_history_cannot_reopen_the_version_warning() {
+        let mut reader = Reader {
+            room: "r".into(),
+            key: RoomKey::random(),
+            last_seq: 0,
+        };
+        let body = reader.key.seal(Sender::Host, "event", "r", "e10", b"{}");
+        let current =
+            serde_json::json!({"type":"event", "seq":10, "device":"host", "body":body}).to_string();
+        assert!(matches!(reader.on_text(&current), Some(Incoming::Frame(_))));
+        let old = serde_json::json!({"type":"event", "seq":9, "device":"host", "body":format!("e9.{}", "AA".repeat(40))}).to_string();
+        assert!(reader.on_text(&old).is_none());
+        assert_eq!(reader.last_seq, 10);
     }
 
     #[test]
