@@ -146,12 +146,13 @@ function addAgentForm(p: Project): HTMLElement {
   advanced.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
   const tiles: HTMLButtonElement[] = [];
-  const choose = (t: AgentType, tile: HTMLButtonElement) => {
+  let addClaudeAccount = () => {};
+  const choose = (t: AgentType, tile: HTMLButtonElement, signin = false) => {
     // Again on the chosen tile: keep what's typed in its form.
-    if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
+    if (!signin && t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
-      hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
+      hireBox.replaceChildren(hireForm(p, t.label, t.action.backend, signin));
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
       // A chat started here is added to the list under Advanced: draw that list again.
@@ -170,6 +171,7 @@ function addAgentForm(p: Project): HTMLElement {
       () => choose(t, b),
       `type-tile ${t.action.kind}`,
     );
+    if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => choose(t, b, true);
     if (t.action.kind === "soon") b.disabled = true;
     else tiles.push(b);
     return h("li", {}, b);
@@ -179,13 +181,14 @@ function addAgentForm(p: Project): HTMLElement {
     { class: "add-agent" },
     h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...AGENT_TYPES.map(tile)),
+    p.kitchen.host === "local" ? button("Add a Claude account", () => addClaudeAccount(), "btn") : null,
     hireBox,
     advanced,
   );
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
-function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement {
+function hireForm(p: Project, label: string, backend: HireBackend, signin = false): HTMLElement {
   const st = state.status.get(p.id);
   const taken = new Set(st && typeof st === "object" && "agents" in st ? st.agents.map((a) => a.name) : []);
   const name = h("input", { name: "cook", value: nextCookName(backend, taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
@@ -235,6 +238,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     out,
   );
   if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
+  if (signin && account) queueMicrotask(account.start);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -280,7 +284,7 @@ let signinOwner: object | null = null;
 /** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
  * to add one. Nothing is chosen for the person: the picker starts on the account with the most
  * headroom, and Add confirms it. */
-function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => { id: string; text: string } } {
+function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
   const select = h("select", { name: "account", "aria-label": "Account" });
   const panel = h("div", { class: "signin", role: "status" });
   const nowSec = () => Math.floor(Date.now() / 1000);
@@ -448,6 +452,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
   const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
   return {
     el,
+    start: begin,
     chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
   };
 }
