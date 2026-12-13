@@ -420,6 +420,11 @@ pub fn read(
         }) => conv,
         None if turns.is_empty() => return Ok(Vec::new()),
         None => {
+            // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
+            if !still_on() {
+                forget(dir, project);
+                return Err("Memory was turned off for this project.".into());
+            }
             let conv = api.import(title, &turns)?;
             keep(&Cache {
                 turn_ids: ids.clone(),
@@ -966,6 +971,36 @@ mod tests {
         api.done.set(true);
         assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
         assert_eq!(*api.imports.borrow(), 1, "no second import");
+    }
+
+    #[test]
+    fn a_read_waiting_for_the_project_sends_nothing_once_the_project_is_turned_off() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let on = Arc::new(AtomicBool::new(true));
+        // Another read of the project holds its slot, so this one waits in line.
+        let busy = Reading::take("p-queued");
+        let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
+        let queued = std::thread::spawn(move || {
+            let api = fake();
+            let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            let still_on = || flag.load(Ordering::SeqCst);
+            let r = read(&api, &d, "p-queued", "Search", &events, "", WAIT, &still_on);
+            let imports = *api.imports.borrow();
+            (r.is_err(), imports)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        // Turned off while it waits; then the slot frees up.
+        on.store(false, Ordering::SeqCst);
+        drop(busy);
+        let (failed, imports) = queued.join().unwrap();
+        assert_eq!(
+            imports, 0,
+            "nothing may go to Sparkle after the project is turned off"
+        );
+        assert!(failed);
+        assert!(!dir.path().join("memory/p-queued.json").exists());
     }
 
     #[test]
