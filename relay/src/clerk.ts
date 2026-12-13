@@ -126,26 +126,17 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   return person;
 }
 
-
-/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(env: ClerkEnv, user: string): Promise<Person | null> {
+/** A room's single-use invitation authorizes a member role, never an admin role. */
+export async function enrollMember(env: ClerkEnv, org: string, user: string): Promise<Person | null> {
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
-  let res: Response;
+  let response: Response;
   try {
-    res = await fetch(new URL(`/v1/users/${user}`, env.CLERK_API_URL ?? "https://api.clerk.com"), {
-      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000),
+    response = await fetch(new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com"), {
+      method: "POST", headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ user_id: user, role: "org:member" }), signal: AbortSignal.timeout(5_000),
     });
   } catch { throw new ClerkUnavailable("unreachable"); }
-  if (res.status === 404) return null;
-  if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
-  const data = await res.json<{
-    id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
-    banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[];
-  }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
-  if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
-  if (data.banned || data.locked) return null;
-  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
-  const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email };
+  if (response.status === 404 || response.status === 422) return null;
+  if (!response.ok && response.status !== 409) throw new ClerkUnavailable(`status ${response.status}`);
+  return membership(env, org, user);
 }

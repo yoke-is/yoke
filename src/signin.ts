@@ -23,7 +23,7 @@ export interface Person {
 /** Undefined until the first read; null when signed out. */
 let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
-let pending: { what: string; then: () => void } | null = null;
+let pending: { what: string; then: () => void; requireOrganization: boolean } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
@@ -60,10 +60,10 @@ function checkAvailable() {
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
  *  Before the saved session is read, it waits for that rather than asking. */
-export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return void loading.then(() => signedIn(what, then));
-  if (person) return then();
-  pending = { what, then };
+export function signedIn(what: string, then: () => void, requireOrganization = false) {
+  if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
+  if (person && (!requireOrganization || person.org)) return then();
+  pending = { what, then, requireOrganization };
   error = null;
   render();
   checkAvailable();
@@ -76,6 +76,10 @@ async function signIn() {
   render();
   try {
     person = await call<Person>("auth_sign_in");
+    if (pending?.requireOrganization && !person.org) {
+      error = "Project access is not ready yet. Try again in a moment.";
+      return;
+    }
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;

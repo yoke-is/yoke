@@ -272,9 +272,9 @@ async function signInFrom(as = ANA, id = "p5") {
 }
 
 
-it("offers only the project-specific sign-in action and welcomes a person without an organization", async () => {
+it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
   await loadRoom(null, "first-person");
-  backend(null, { ...ANA, name: "DROdio", org: null, org_name: null });
+  backend(null, { ...ANA, name: "DROdio", org: "org_first", org_name: "Yoke project" });
   await loadPerson();
   click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
   const step = signInOverlay()!;
@@ -287,4 +287,32 @@ it("offers only the project-specific sign-in action and welcomes a person withou
   expect(identity.textContent).toContain("Welcome, DROdio");
   expect(identity.querySelector(".person-chip")!.textContent).toContain("DROdio");
   expect(identity.textContent).not.toMatch(/team|owner/i);
+});
+
+it("a saved org-less session continues authorization before room creation", async () => {
+  const p = { ...project, id: "old-personal-session" };
+  await loadRoom(null, p.id);
+  let completed = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
+    if (cmd === "auth_sign_in") { completed = true; return { ...ANA, org: "org_first", org_name: "Yoke project" }; }
+    if (cmd === "room_view") return null;
+    if (cmd === "room_create") { expect(completed).toBe(true); return { online: true, hold: false, members: [], held: [] }; }
+    return true;
+  });
+  await loadPerson(); app.call.mockClear();
+  click(roomFacts(p), "Invite someone to this project");
+  expect(calls()).not.toContain("room_create");
+  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner/i);
+  await signInFromStep("Sign in to share the Site project");
+  expect(calls()).toContain("room_create");
+});
+it("does not create a room if completed authorization still has no organization grant", async () => {
+  const p = { ...project, id: "missing-org-grant" };
+  await loadRoom(null, p.id, { ...ANA, org: null, org_name: null });
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign in"); await settle();
+  expect(calls()).not.toContain("room_create");
+  expect(signInOverlay()!.textContent).toContain("Project access is not ready yet");
+  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner/i);
 });

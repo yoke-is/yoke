@@ -133,7 +133,7 @@ export async function prepareInvite(p: Project) {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
     creating.add(p.id);
     void run(p, () => call<RoomView>("room_create", { id: p.id })).finally(() => creating.delete(p.id));
-  });
+  }, true);
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,

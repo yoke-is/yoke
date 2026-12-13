@@ -231,7 +231,8 @@ impl Rooms {
         }
         let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
-        let (id, org) = relay::create_project(&base, &relay::clerk_token())?;
+        let org = signed_in_org()?;
+        let id = relay::create(&base, &relay::clerk_token(), &org)?;
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
@@ -365,6 +366,21 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
+/// The organization the signed-in person picked at sign-in: a room belongs to one.
+fn signed_in_org() -> Result<String, String> {
+    org_of(crate::auth::person().map_err(|e| e.to_string())?)
+}
+
+/// Room creation requires the organization granted during OAuth consent.
+fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
+    match p {
+        None => Err("Sign in first to share this project.".into()),
+        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
+            "Project access is not ready yet. Continue sign-in to finish preparing it.".into()
+        }),
+    }
+}
+
 impl crate::stop::Halt for Rooms {
     /// Each room's connection ends within a tick; rooms, keys and members are kept, and guests
     /// see the host away.
@@ -393,6 +409,30 @@ mod tests {
     use super::*;
     use crate::store::{KitchenRef, Project};
     use std::net::TcpListener;
+
+    fn person(org: Option<&str>) -> crate::auth::Person {
+        crate::auth::Person {
+            user_id: "user_1".into(),
+            name: "Ada".into(),
+            email: "ada@example.com".into(),
+            org: org.map(String::from),
+            org_name: None,
+        }
+    }
+
+    #[test]
+    fn sharing_requires_organization_grant_without_an_ask_owner_dead_end() {
+        assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
+        for org in [None, Some("")] {
+            let error = org_of(Some(person(org))).unwrap_err();
+            assert!(error.contains("Continue sign-in"), "{error}");
+            assert!(
+                !error.contains("team") && !error.contains("owner"),
+                "{error}"
+            );
+        }
+        assert!(org_of(None).unwrap_err().contains("Sign in first"));
+    }
 
     fn project(id: &str) -> Project {
         Project {
