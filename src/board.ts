@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { markdownTable } from "./components/markdownTable";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -1316,6 +1317,7 @@ class Board {
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills();
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
