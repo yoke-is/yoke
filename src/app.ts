@@ -1,8 +1,8 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
-import { rememberRemote } from "./remoteStatus";
 import { invoke } from "@tauri-apps/api/core";
+import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { noteLatest } from "./components/team";

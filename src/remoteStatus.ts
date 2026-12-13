@@ -27,16 +27,19 @@ export function lastSeenRemote(p: Project): number | undefined {
   return seen.get(keyOf(p));
 }
 
-export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): { label: string; action: string } | null {
+export interface RemoteProblem { label: string; action: string; connected?: boolean }
+
+export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): RemoteProblem | null {
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
   if ("kind" in st) {
+    if (/permission denied|authentication|host key/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${p.name}.` };
     if (isUnreachable(st)) {
-      if (/permission denied|authentication|host key/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${p.name}.` };
+      if (/connection refused|could not resolve|name or service|nodename/i.test(st.message)) return { label: "Connection unavailable", action: `Check the connection to ${p.name}.` };
       return { label: "Offline · Mac unreachable", action: `Check that ${p.name} is awake and online.` };
     }
     if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${p.name}.` };
     return { label: "Status unavailable", action: `Check Yoke on ${p.name}.` };
   }
-  if (!st.agents.length) return { label: "No agents in swarm", action: `Check the swarm on ${p.name}.` };
+  if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${p.name}.` };
   return null;
 }

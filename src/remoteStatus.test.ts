@@ -36,8 +36,20 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
 it("distinguishes unavailable status and access errors without guessing a sleeping Mac or dead swarm", async () => {
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kind: "unreachable", message: "Permission denied (publickey)" })?.label).toBe("Connection needs attention");
+  expect(remoteProblem(p, { kind: "failed", message: "kitchen: permission denied" })?.label).toBe("Connection needs attention");
+  expect(remoteProblem(p, { kind: "unreachable", message: "Connection refused" })?.action).toBe("Check the connection to Pool House iMac.");
   expect(remoteProblem(p, { kind: "parse", message: "unexpected JSON" })?.label).toBe("Status unavailable");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [] })?.label).toBe("No agents in swarm");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
   expect(remoteProblem(p, "loading")).toBeNull();
+});
+
+it("shows the year for older sightings without a repeated live announcement", async () => {
+  const { rememberRemote } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const year = new Date().getFullYear() - 1;
+  rememberRemote(p, new Date(year, 0, 2, 12).getTime());
+  const note = remoteProblemNote(p, { label: "Mac unreachable", action: "Check the Mac." });
+  expect(note.querySelector("time")?.textContent).toContain(String(year));
+  expect(note.getAttribute("role")).not.toBe("status");
 });

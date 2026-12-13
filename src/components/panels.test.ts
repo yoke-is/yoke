@@ -502,6 +502,22 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".remote-group .remote-problem")).toBeNull();
   });
 
+  it("keeps a reachable empty swarm separate from a disconnected Mac and preserves the normal list", async () => {
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [] });
+    const { agentsPanel } = await import("./agentsPanel");
+    const row = agentsPanel(p as never).querySelector(".remote-group .agent")!;
+    expect(row.classList.contains("disconnected")).toBe(false);
+    expect(row.textContent).toContain("No agents in swarm");
+    const own = agentsPanel(ph as never);
+    expect(own.querySelector(".remote-problem.connected")).not.toBeNull();
+    expect(own.querySelector("ul.agents")).not.toBeNull();
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "eng", role: "eng", state: "busy", active: "t" }] });
+    const noChief = agentsPanel(p as never).querySelector(".remote-group .agent")!;
+    expect(noChief.classList.contains("checking")).toBe(false);
+    expect(noChief.textContent).toContain("No Concierge in swarm");
+    expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
+  });
+
   it("lists another Mac's Plow agent under Remote in the agents panel, not in Projects", async () => {
     const { sidebar } = await import("./sidebar");
     expect([...sidebar().querySelectorAll(".proj .name")].map((n) => n.textContent)).toEqual(["Yoke", "Site"]);
