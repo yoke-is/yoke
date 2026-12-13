@@ -27,8 +27,8 @@
 .agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
-/* The agent's task, as on the board: its id and status dot; a click opens the card. */
-.agent .task-pill { display: inline-flex; align-items: center; gap: 5px; font: 500 11px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; cursor: pointer; }
+/* The complete task pill gets its own line so badges never squeeze the agent name. */
+.agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
 .agent .task-pill:hover { background: var(--side-sel); }
 /* The agent's working line, live off its terminal: light gray and monospace. */
 .agent .preview { display: block; grid-column: 2 / 4; min-width: 0; margin-top: 2px; font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--faint); }

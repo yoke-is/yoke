@@ -105,7 +105,7 @@ trait Remote {
     }
 }
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
 }
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     target.validate()?;
@@ -2155,6 +2155,32 @@ esac
             .contains("couldn't be read"));
         assert!(clear_cleanup(&rig.bridge, &target()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    #[test]
+    fn worker_scripts_keep_custom_tool_directories_from_the_bridge_login_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("custom tools");
+        std::fs::create_dir(&bin).unwrap();
+        let tool = bin.join("worker-login-proof");
+        std::fs::write(&tool, "#!/bin/sh\nprintf inherited-worker-path\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), "worker-login-proof")])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "inherited-worker-path"
+        );
     }
     #[test]
     fn installer_skips_working_tools_and_cleans_only_its_own_failed_download() {

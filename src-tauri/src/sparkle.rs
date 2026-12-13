@@ -1,7 +1,7 @@
 //! The Memory view's source: a project's chat, sent to Sparkle's classifier (sparkle.ai)
 //! only for projects the person opted in from Settings, read back as decisions, memories
-//! and actions. The API key lives in the Keychain; results are kept in plain files under
-//! `memory/` so the view opens without another call until the chat changes.
+//! and actions. Funded credentials live only in RAM; results are kept in plain files under
+//! `memory/` so completed reads open without another call; unfinished streams can be caught up.
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
@@ -196,8 +196,6 @@ pub struct ViewSpeaker {
 pub enum MemoryState {
     /// The project isn't opted in: nothing is sent.
     Off,
-    /// Opted in, but no API key is saved.
-    NoKey,
     Error {
         message: String,
     },
@@ -207,6 +205,7 @@ pub enum MemoryState {
         missing: Vec<String>,
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
+        notice: Option<String>,
     },
 }
 
@@ -220,6 +219,8 @@ struct Cache {
     #[serde(default, skip_serializing)]
     pending: Option<String>,
     moments: Vec<Moment>,
+    #[serde(default)]
+    chat_metered: bool,
     /// The conversation new lines go to, while Sparkle keeps it open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
@@ -429,6 +430,13 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
 
 /// Sparkle's API, as the Memory view uses it.
 pub trait Api {
+    fn uses_chat_metering(&self) -> bool {
+        false
+    }
+    /// Whole new turns the funded allowance can accept.
+    fn limit(&self, turns: &[Turn]) -> usize {
+        turns.len()
+    }
     /// Open a live conversation for `title`; its id.
     fn open(&self, title: &str) -> Result<String, String>;
     /// Add `turns` to conversation `id`.
@@ -497,6 +505,10 @@ pub fn read(
     let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    if api.uses_chat_metering() && !cache.chat_metered {
+        cache.open = None;
+        cache.chat_metered = true;
+    }
     if cache.pending.take().is_some() {
         cache.turn_ids.clear();
     }
@@ -527,11 +539,16 @@ pub fn read(
         }
     }
     let sent: HashSet<String> = cache.turn_ids.iter().cloned().collect();
-    let new: Vec<Turn> = turns
+    let mut new: Vec<Turn> = turns
         .iter()
         .filter(|t| !sent.contains(&t.id))
         .cloned()
         .collect();
+    let allowed = api.limit(&new);
+    if !new.is_empty() && allowed == 0 {
+        return Err("This chat line needs more credits before Memory can read it.".into());
+    }
+    new.truncate(allowed);
     // Only lines still in the chat's window are remembered: one that scrolled out never returns.
     cache.turn_ids = turns
         .iter()
@@ -543,6 +560,7 @@ pub fn read(
         .open
         .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
     {
+        changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
@@ -641,6 +659,51 @@ pub fn read(
     })
 }
 
+/// Conservative content seconds needed by this read. No work means the completed cache can
+/// open without credentials; a still-open written conversation needs only a small catch-up lease.
+pub fn needed_seconds(dir: &Path, project: &str, events: &[Event], host: &str) -> Option<u64> {
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    let sent: HashSet<&str> = if cache.pending.is_some() {
+        HashSet::new()
+    } else {
+        cache.turn_ids.iter().map(String::as_str).collect()
+    };
+    let (turns, _) = turns(events, host);
+    let seconds: u64 = turns
+        .iter()
+        .filter(|t| !sent.contains(t.id.as_str()))
+        .map(|t| (t.text.chars().count() as u64).div_ceil(10).max(1))
+        .sum();
+    if seconds > 0 {
+        return Some(seconds.min(2000));
+    }
+    // Current readers collect final moments even from an idle written stream before retiring it.
+    (cache.chat_metered && cache.open.is_some()).then_some(1)
+}
+
+pub fn cached(dir: &Path, project: &str) -> MemoryState {
+    let cache = read_json::<Cache>(&dir.join("memory").join(format!("{project}.json")))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    MemoryState::Ready {
+        moments: cache.moments,
+        missing: Vec::new(),
+        reading: false,
+        notice: None,
+    }
+}
+
+/// A global pause preserves the project's cached moments and upload checkpoints.
+pub fn paused(dir: &Path, project: &str, message: &str) -> MemoryState {
+    let mut state = cached(dir, project);
+    if let MemoryState::Ready { notice, .. } = &mut state {
+        *notice = Some(message.into());
+    }
+    state
+}
+
 /// Forget a project's kept moments (when it is opted out).
 pub fn forget(dir: &Path, project: &str) {
     let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.json")));
@@ -693,7 +756,7 @@ pub fn set_key(key: &str) -> Result<(), String> {
         .map_err(|e| format!("Keychain write failed ({})", e.code()))
 }
 
-/// Sparkle over HTTPS with the saved key.
+/// Sparkle over HTTPS with the caller-provided credential.
 pub struct Http {
     key: String,
     agent: ureq::Agent,
@@ -728,7 +791,15 @@ impl Http {
 
     /// Every custom moment the key's organization defines, in any status.
     pub fn custom_moments(&self) -> Result<Vec<CustomMoment>, String> {
+        self.custom_moments_if(&|| Ok(()))
+    }
+
+    pub fn custom_moments_if(
+        &self,
+        check: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Vec<CustomMoment>, String> {
         custom_pages(|cursor| {
+            check()?;
             let mut query = vec![("limit", "100")];
             if let Some(c) = cursor {
                 query.push(("cursor", c));
@@ -746,7 +817,7 @@ pub(crate) fn why(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(404 | 410, _) => GONE.into(),
         ureq::Error::Status(401 | 403, _) => {
-            "Sparkle refused the API key. Check it in Settings.".into()
+            "Sparkle refused this Memory allowance. Check your credits and try again.".into()
         }
         ureq::Error::Status(429, _) => {
             "Sparkle is busy for this key. Try again in a minute.".into()
@@ -777,6 +848,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
 }
 
 impl Api for Http {
+    fn uses_chat_metering(&self) -> bool {
+        true
+    }
     fn open(&self, title: &str) -> Result<String, String> {
         Ok(self.live.open(&crate::secrets::redact(title))?.id)
     }
@@ -921,6 +995,87 @@ mod tests {
             .iter()
             .all(|t| t.is_final && t.channel == "remote" && t.end > t.start));
         assert_eq!(times["sent-m2"].at, 4_000);
+    }
+
+    #[test]
+    fn completed_cache_needs_no_credential_and_new_content_sizes_its_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(needed_seconds(dir.path(), "p1", &[], "You"), None);
+        let events = vec![sent("m1", 1000, "Ten letters", Author::default(), None)];
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), Some(2));
+        go(&fake(), dir.path(), &events).unwrap();
+        // The pre-chat-metering cache is preserved locally until new input opens a written chat.
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), None);
+        assert!(matches!(
+            cached(dir.path(), "p1"),
+            MemoryState::Ready { notice: None, .. }
+        ));
+    }
+
+    #[test]
+    fn an_idle_written_stream_still_gets_a_small_final_catch_up_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = vec![sent("m1", 1000, "Hello", Author::default(), None)];
+        go(&fake(), dir.path(), &events).unwrap();
+        let mut cache = kept(dir.path());
+        cache["chat_metered"] = serde_json::json!(true);
+        cache["open"]["added_at"] =
+            serde_json::json!(crate::chat::now_ms().saturating_sub(IDLE_MS + 1));
+        write_json(&dir.path().join("memory/p1.json"), &cache).unwrap();
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), Some(1));
+        for failed in [false, true] {
+            write_json(&dir.path().join("memory/p1.json"), &cache).unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            api.follow_fails.set(failed.then_some("stream unavailable"));
+            go(&api, dir.path(), &events).unwrap();
+            assert_eq!(api.followed.borrow().len(), 1);
+            assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), None);
+            assert!(kept(dir.path())["open"].is_null());
+        }
+    }
+
+    #[test]
+    fn funded_batches_checkpoint_only_accepted_turns_and_a_pause_preserves_cache() {
+        struct Limited(Fake);
+        impl Api for Limited {
+            fn limit(&self, turns: &[Turn]) -> usize {
+                turns.len().min(1)
+            }
+            fn open(&self, title: &str) -> Result<String, String> {
+                self.0.open(title)
+            }
+            fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+                self.0.add(id, turns)
+            }
+            fn follow(
+                &self,
+                id: &str,
+                after: Option<&str>,
+                wait: Duration,
+            ) -> Result<Followed, String> {
+                self.0.follow(id, after, wait)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let api = Limited(fake());
+        let events = vec![
+            sent("m1", 1000, "First", Author::default(), None),
+            sent("m2", 2000, "Second", Author::default(), None),
+        ];
+        read(&api, dir.path(), "p1", "Chat", &events, "You", WAIT, ON).unwrap();
+        assert_eq!(kept(dir.path())["turn_ids"], serde_json::json!(["sent-m1"]));
+        let before = kept(dir.path());
+        assert!(matches!(
+            paused(dir.path(), "p1", "AI Enabled is off."),
+            MemoryState::Ready {
+                notice: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(kept(dir.path()), before);
+        read(&api, dir.path(), "p1", "Chat", &events, "You", WAIT, ON).unwrap();
+        assert_eq!(api.0.sent_ids(), [["sent-m1"], ["sent-m2"]]);
     }
 
     #[test]

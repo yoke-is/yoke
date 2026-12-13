@@ -25,7 +25,10 @@ check "--update-url announces a test build" "1 yes yes" "$(rl --update-url http:
 check "--notes without a value is a usage error" "2 yes" "$(rl --notes) $(said usage:)"
 check "--waive without a value is a usage error" "2 yes" "$(rl --waive) $(said usage:)"
 check "--waive KEY=REASON runs on to the identity check" "1 yes" "$(rl --waive 'docs=nothing to document') $(said "$stopped")"
-check "--notes naming an empty or missing file fails" "1 yes" "$(rl --notes "$tmp/none.md") $(said 'no release notes in')"
+for file in "$tmp/none.md" "$tmp/empty.md"; do
+  [ "$file" != "$tmp/empty.md" ] || : > "$file"
+  check "--notes rejects $file before notarization setup" "1 yes no" "$(rl --notes "$file") $(said 'no release notes in') $(said 'notarizing')"
+done
 check "a release without --notes warns" yes "$(rl >/dev/null; said 'no --notes FILE')"
 echo "- notes" > "$tmp/notes.md"
 check "--notes FILE runs on to the identity check" "1 no yes" "$(rl --notes "$tmp/notes.md") $(said 'no --notes FILE') $(said "$stopped")"
@@ -112,7 +115,9 @@ steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*-
 leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
   grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*' "$tmp/build-env"; }
 P=--keychain-profile
-gate="node scripts/ci/release-gate.mjs --log release-gate.log"
+copy="node scripts/changelog/release-copy.mjs notes.md"
+gate="$copy
+node scripts/ci/release-gate.mjs --log release-gate.log"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
 staged="$gate
