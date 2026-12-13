@@ -44,9 +44,14 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   /** What the section shows; a read that leaves it as last drawn redraws nothing. */
   const shown = () => JSON.stringify([devices, listError, status, !!pairing, pairingNow]);
   let drawn = "";
+  // One read at a time; one asked for meanwhile runs once the current one ends.
   let loading = false;
-  const load = async () => {
-    if (loading) return;
+  let again = false;
+  const load = async (): Promise<void> => {
+    if (loading) {
+      again = true;
+      return;
+    }
     loading = true;
     const before = new Set(devices.map((d) => d.id));
     try {
@@ -62,6 +67,10 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
       status = `Paired: ${added.map((d) => d.name).join(", ")}.`;
     }
     if (shown() !== drawn) draw();
+    if (again) {
+      again = false;
+      await load();
+    }
   };
   const pair = async () => {
     pairingNow = true;
@@ -91,6 +100,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     } catch (e) {
       status = message(e);
     }
+    draw();
     await load();
   };
 
