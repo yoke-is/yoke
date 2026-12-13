@@ -186,3 +186,9 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
     expect(note).not.toContain("only decisions and actions");
   });
 });
+
+it("links hyphen memory aliases only for known saved keys and leaves lookalikes alone", () => {
+ const known=(key:string)=>key==="release-rule";
+ expect(splitMemoryKeys("mem-release-rule.",known)).toEqual([{text:"mem:release-rule",key:"release-rule"},{text:"."}]);
+ for(const text of ["mem-leak", "item-mem-x", "mem-"]) expect(splitMemoryKeys(text,known)).toEqual([{text}]);
+});
