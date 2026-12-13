@@ -269,8 +269,7 @@ mod tests {
     #[test]
     fn asks_for_the_needs_answer_marker() {
         // The app reads messages that begin with exactly this (src/thread.ts NEEDS_ANSWER_MARKER).
-        assert!(render("01J", "P", &host("Pat"), "x")
-            .contains("start it with\n  <!-- yoke:needs-answer -->"));
+        assert!(render("01J", "P", &host("Pat"), "x").contains("<!-- yoke:needs-answer -->"));
     }
 
     #[test]

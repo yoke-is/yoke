@@ -355,6 +355,7 @@ describe("messages that wait on the person's answer", () => {
     expect(needsAnswer(ask)).toBe(true);
     expect(stripMarkers(ask)).toBe("Which account should I bill?");
     expect(stripMarkers(`${ROOM_MARKER}\n${ask}`)).toBe("Which account should I bill?");
+    expect(needsAnswer(`${ROOM_MARKER}\n${ask}`)).toBe(true);
     expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(false);
   });
 
@@ -366,6 +367,13 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask, false), reply("m", 3, "Done.")], HOST)).toBe(0);
     // Writing in the thread again answers what came before.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("n", 3)], HOST)).toBe(0);
+    // Thread order decides, whatever the clocks say.
+    expect(waitingOnYou([sent("m", 9), reply("m", 2, ask)], HOST)).toBe(1);
+    expect(waitingOnYou([reply("m", 9, ask), sent("n", 2)], HOST)).toBe(0);
+    // Asking a bot counts as writing; a guest asking one doesn't.
+    const meBot = (author?: Author): ChatEvent => ({ type: "bot", id: "x", at: 4, alias: "grok", role: "me", from: "me", text: "@grok hm", author });
+    expect(waitingOnYou([reply("m", 2, ask), meBot()], HOST)).toBe(0);
+    expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
   });
