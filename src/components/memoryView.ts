@@ -25,6 +25,8 @@ interface Loaded {
   memory: MemoryState | "loading";
   beads: Bead[];
   saved: SavedMemory[] | UiError | "loading";
+  /** A save landed but the list couldn't be read again; the list shown is from before it. */
+  stale?: string;
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
@@ -33,14 +35,11 @@ let picked: string | null = null;
 let editing: string | null = null;
 let focusKey: string | null = null;
 let saveError: string | null = null;
-/** A saved memory whose list couldn't be read again after the save; the old list stays. */
-let reloadError: string | null = null;
 /** What's typed in the open editor, kept across redraws (chat polls redraw the window). */
 let draft: { key: string; text: string; priority: number | null } | null = null;
 
 function edit(key: string | null) {
   editing = key;
-  reloadError = null;
   draft = null;
   saveError = null;
 }
@@ -88,15 +87,18 @@ async function save(p: Project, key: string, text: string, priority: number | nu
     render();
     return;
   }
-  // Only the editor that was saved closes; another may have been opened meanwhile.
-  if (editing === key) edit(null);
-  reloadError = null;
+  // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
+  if (shown === p.id && editing === key) edit(null);
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
-    if (got) got.saved = saved;
+    if (got) {
+      got.saved = saved;
+      delete got.stale;
+    }
   } catch (e) {
-    reloadError = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
+    const got = loaded.get(p.id);
+    if (got) got.stale = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
   }
   render();
 }
@@ -135,7 +137,7 @@ export function memoryView(p: Project): HTMLElement {
     graphed.length
       ? graph(graphed, got.beads)
       : h("p", { class: "mem-note" }, m === "loading" ? "Reading the chat…" : saved.length ? "No saved memory names a task yet." : "Nothing decided, remembered or assigned yet."),
-    h("div", { class: "mem-lists" }, savedList(p, got.saved, saved), timeline(found)),
+    h("div", { class: "mem-lists" }, savedList(p, got, saved), timeline(found)),
   );
   return h("main", { class: "memory" }, head(), sparkleNote(p, m), body);
 }
@@ -151,13 +153,14 @@ function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
-function savedList(p: Project, raw: Loaded["saved"], items: Item[]): HTMLElement {
+function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
+  const raw = got.saved;
   const list = h("ol", { class: "mem-saved", "aria-label": "Saved memories" }, h("li", { class: "mem-day" }, "Saved"));
   if (raw === "loading") list.append(h("li", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
   else if (filter !== "all") list.append(h("li", { class: "mem-empty" }, "Saved memories show under All."));
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, "None yet."));
-  if (reloadError) list.append(h("li", { class: "mem-empty" }, reloadError));
+  if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;

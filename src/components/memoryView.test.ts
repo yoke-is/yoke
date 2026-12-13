@@ -5,6 +5,7 @@ import type { Project } from "../logic";
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
 let listFails = false;
+let holdSave: Promise<void> | null = null;
 let saved = [{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "never-idle", text: "No agent is idle", priority: null }];
 const setMode = vi.fn();
 vi.mock("../app", () => ({
@@ -16,6 +17,7 @@ vi.mock("../app", () => ({
       return saved;
     }
     if (cmd === "memory_save") {
+      if (holdSave) await holdSave;
       saved = saved.map((m) => (m.key === a?.key ? { key: m.key, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
     }
@@ -155,6 +157,28 @@ describe("the Memory view", () => {
       expect(after.textContent).toContain("Saved, but couldn't reload the list: bd is busy");
     } finally {
       listFails = false;
+    }
+  });
+
+  it("a save that lands late leaves the editor the person has moved on to open", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    let land = () => {};
+    holdSave = new Promise((r) => (land = r));
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      focusMemory("never-idle");
+      const next = memoryView(p);
+      const text = next.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!;
+      text.value = "Half typed";
+      text.dispatchEvent(new Event("input"));
+      land();
+      await flush();
+      const after = memoryView(p);
+      expect(after.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!.value).toBe("Half typed");
+    } finally {
+      holdSave = null;
     }
   });
 });
