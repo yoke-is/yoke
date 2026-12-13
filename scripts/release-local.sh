@@ -152,7 +152,7 @@ app="${apps[0]}" dmg="${dmgs[0]}"
 echo "==> Checking the signature…"
 scripts/verify-bundle.sh --team "$team" "$app" "$dmg"
 
-echo "==> Notarizing with the $notary_desc…"
+echo "==> Notarizing with the ${notary_desc}…"
 if ! err="$(notary history 2>&1 >/dev/null)"; then
   cat >&2 <<EOF
 
