@@ -1615,12 +1615,12 @@ async fn memory_save(
 
 /// Local per-kind counts across the projects currently opted in.
 #[tauri::command]
-async fn memory_noise(b: State<'_, Bridge>) -> R<Vec<moment_noise::Rate>> {
+async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
     blocking(&b, |b| {
-        Ok(
-            sparkle::noise(b.store().dir(), &b.config().sparkle_projects)
-                .map_err(BridgeError::Invalid)?,
-        )
+        Ok(sparkle::noise(
+            b.store().dir(),
+            &b.config().sparkle_projects,
+        ))
     })
     .await
 }

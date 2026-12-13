@@ -17,3 +17,10 @@ switching it off in Sparkle. Yoke never changes enabled defaults or a person's
 choices from these counts. Counts describe retained local history, not all
 historical activity in a Sparkle organization. Turning Memory off for a project
 deletes its cache, including this history and feedback.
+
+Local counts read the latest atomic checkpoint without waiting for a Sparkle
+stream. If a stream is writing a project, dismissal returns a busy message and
+can be retried. If history cannot be read, Settings names the affected projects,
+explicitly excludes their counts and explains how to reset local history by
+turning Memory off and on. Readable projects remain visible. No corrupt file is
+silently overwritten.
