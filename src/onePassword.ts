@@ -94,6 +94,8 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   /** Leave the vault step: the next visit lists the vaults afresh. */
   function leaveVaults() {
     vaults = null;
+    // So the next visit starts from the saved account, not this visit's pick.
+    accountSelect.replaceChildren();
     picked = null;
     changing = false;
   }
