@@ -64,13 +64,15 @@ mv -f "$t" "$2"
 [ -z "${3:-}" ] || rm -f "$3""#;
 
 /// Puts the uploaded picture `$1` at `$2` only while scene `$3` is the one it shows
-/// (SHA-256 `$4`), checked just before the rename: a write that outlived its call
-/// (an ssh timeout) can't put a picture beside a newer scene. Exits 4 when it isn't.
+/// (SHA-256 `$4`), checked just before the rename, so a write that outlived its call
+/// (an ssh timeout) leaves at most that instant for a newer scene to land. Exits 4
+/// when it isn't the scene shown.
 const SAVE_PICTURE: &str = r#"set -e
 trap 'rm -f "$1" "$t"' EXIT
 t="$2.tmp.$$"
 cat "$1" > "$t"
 h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
+[ -n "$h" ] || { echo "can't hash the scene: this Mac has neither shasum nor sha256sum" >&2; exit 5; }
 [ "$h" = "$4" ] || exit 4
 mv -f "$t" "$2""#;
 
@@ -553,6 +555,22 @@ esac
             save_picture(&rig.bridge, &p, "b-1", FIRST, Some(PNG), &scene_sha(SCENE)).unwrap();
             let pic = fs::read(format!("{folder}/.yoke/canvas/b-1/{FIRST}.png"));
             assert_eq!(pic.unwrap(), PNG, "{host}");
+            let two: &[u8] = b"\x89PNG\r\n\x1a\ntwo";
+            save_picture(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                Some(two),
+                &scene_sha("other"),
+            )
+            .unwrap();
+            let pic = fs::read(format!("{folder}/.yoke/canvas/b-1/{FIRST}.png"));
+            assert_eq!(
+                pic.unwrap(),
+                PNG,
+                "a picture of another scene is skipped: {host}"
+            );
         }
     }
 
