@@ -56,3 +56,20 @@ describe("code and commands", () => {
     expect(a.querySelector("button")).toBeNull();
   });
 });
+
+describe("codeRuns", () => {
+  it("leaves text without code alone, and a lone backtick as text", async () => {
+    const { codeRuns } = await import("./codeSnippet");
+    expect(codeRuns("plain words\nsecond line")).toEqual(["plain words\nsecond line"]);
+    expect(codeRuns("it's a ` tick")).toEqual(["it's a ` tick"]);
+    const [before, chip, after] = codeRuns("run `a` now");
+    expect([before, (chip as HTMLElement).querySelector("code")!.textContent, after]).toEqual(["run ", "a", " now"]);
+  });
+
+  it("draws a fenced block (CRLF too) as a code block holding just its lines; an unclosed fence stays text", async () => {
+    const { codeRuns } = await import("./codeSnippet");
+    const [lead, block, tail] = codeRuns("Then:\r\n```sh\r\nnpm test\r\nnpm run build\r\n```\r\ndone");
+    expect([lead, (block as HTMLElement).querySelector("pre")!.textContent, tail]).toEqual(["Then:", "npm test\nnpm run build", "done"]);
+    expect(codeRuns("```sh\nnever closed")).toEqual(["```sh\nnever closed"]);
+  });
+});
