@@ -123,11 +123,23 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
  *  in that message already said it. An action isn't one: the reply can add work. */
 const ECHOED: Category[] = ["memory", "decision"];
 
-/** `items` without an agent's memory or decision whose message has the person's own of that kind. */
+/** The words of 4 letters or more in `text`, lower-cased: "mem:staging-resets-sunday" has three. */
+const wordsOf = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
+
+/** `items` without an agent's memory or decision that repeats the person's own of that kind from the
+ *  same message: two or more words in common. One that says something else is the agent's to show. */
 function withoutEchoes(items: Item[]): Item[] {
   const key = (it: Item) => `${it.category}\u0000${it.message}`;
-  const said = new Set(items.filter((it) => it.message && !it.via && ECHOED.includes(it.category)).map(key));
-  return items.filter((it) => !(it.message && it.via && ECHOED.includes(it.category) && said.has(key(it))));
+  const said = new Map<string, Set<string>[]>();
+  for (const it of items) {
+    if (!it.message || it.via || !ECHOED.includes(it.category)) continue;
+    said.set(key(it), [...(said.get(key(it)) ?? []), wordsOf(it.text)]);
+  }
+  const echoes = (it: Item) => {
+    const words = wordsOf(it.text);
+    return (said.get(key(it)) ?? []).some((own) => [...words].filter((w) => own.has(w)).length >= 2);
+  };
+  return items.filter((it) => !(it.message && it.via && ECHOED.includes(it.category) && echoes(it)));
 }
 
 export interface Topic {

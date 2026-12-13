@@ -74,17 +74,20 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
       concierge("6", "request.do", "Migration plan Thursday; schema review tomorrow", 22),
       // A memory the agent puts in words for a message with no memory of the person's own stays.
       concierge("7", "memory", "Lena prefers short replies", 30, "m2"),
+      // So does a different memory the agent notes in the same message as the person's.
+      concierge("8", "memory", "Also noting: Dev reviews schemas on Mondays", 23),
     ];
     const all = memoryItems(ms, new Set(), "all");
     expect(all.map((i) => [i.id, i.category, creditLine(i)])).toEqual([
       ["7", "memory", "Lena Ortiz via Concierge"],
+      ["8", "memory", "Lena Ortiz via Concierge"],
       ["6", "action", "Lena Ortiz via Concierge"],
       ["5", "action", "Lena Ortiz"],
       ["3", "decision", "Lena Ortiz"],
       ["1", "memory", "Lena Ortiz"],
     ]);
     // Counts match under every filter: the echo is gone from People too.
-    expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "6", "5", "3", "1"]);
+    expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "8", "6", "5", "3", "1"]);
   });
 
   it("links an item back to the line it came from in the chat, or to nothing once the thread has lost it", () => {
