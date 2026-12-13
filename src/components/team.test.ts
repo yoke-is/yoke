@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const action = {
   id: "A1",
@@ -11,8 +11,9 @@ const action = {
   after: { host: "local", name: "d" },
   undone: false,
 };
+const backend = async (cmd: string) => (cmd === "last_project_action" ? action : cmd === "team_offer" ? false : null);
 const app = {
-  call: vi.fn(async (cmd: string) => (cmd === "last_project_action" ? action : cmd === "team_offer" ? false : null)),
+  call: vi.fn(backend),
   render: vi.fn(),
   loadProjects: vi.fn(async () => undefined),
   state: { role: "host", projects: [] as unknown[] },
@@ -22,6 +23,9 @@ vi.mock("../app", () => app);
 const yoke = { id: "y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const d = { id: "d", name: "DROdio", folder: "/d", kitchen: { host: "local", name: "d" } };
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+// Each test uses its own project id, since the line keeps per-project state for the session.
+afterEach(() => app.call.mockImplementation(backend));
 
 describe("the own-team line", () => {
   it("shows Undo for an action on disk with nothing in memory, as after a restart, until Done dismisses it for good", async () => {
