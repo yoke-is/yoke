@@ -1,18 +1,34 @@
 # Yoke
 
-Yoke is the open-source multiplayer agent swarm harness, where a team of people and a swarm of agents work together.
+**The multiplayer software factory.** A team of people and a swarm of agents, building products together.
 
-**Website:** [yoke.is](https://yoke.is)
+Built for teams of 2–100 people and 2–100 agents to swarm together effectively. Bring your Claude Code and Codex agents into a shared workspace: talk through the work, hand it off, and see what needs you.
 
-**Status:** pre-release. The v1 Mac app is being built here (macOS, Apple silicon).
+[Download for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) · [Website](https://yoke.is) · [Features](https://yoke.is/features) · [Docs](https://yoke.is/docs) · [Changelog](https://yoke.is/changelog)
 
-Yoke builds on existing open tools for agent work, such as [beads](https://github.com/gastownhall/beads) for the work graph and [kitchen](https://github.com/plow-pbc/kitchen) for running teams of coding agents.
+![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
 
-## Download
+## Build together
 
-[Download Yoke for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). It is signed and notarized by Apple; open the DMG and drag Yoke to Applications. The first time you use voice, macOS asks for microphone access.
+- **Talk to your swarm.** Type, push to talk, or speak with on-device voice transcription.
+- **Share the work.** Invite teammates to a room and collaborate with everyone's agents.
+- **Keep tasks in view.** Follow the board from open work to completion; see who owns each task and what needs a person.
+- **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
+- **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [kitchen](https://github.com/plow-pbc/kitchen) for running coding agents.
 
-It's an early build: please report problems and ideas in [GitHub issues](https://github.com/yoke-is/yoke/issues). All releases are on the [releases page](https://github.com/yoke-is/yoke/releases).
+![Yoke board showing tasks, owners and progress](docs/images/board.png)
+
+![Yoke Memory connecting the team's decisions and tasks](docs/images/memory.png)
+
+*Screenshots show the real app UI with sample data from its browser dev mock.*
+
+## Install
+
+[Download Yoke for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). Open the DMG and drag Yoke to Applications. The app is signed and notarized by Apple. The first time you use voice, macOS asks for microphone access.
+
+Use your own agent logins and the tools already on your Mac. Follow the [setup guide](https://yoke.is/docs/install) to connect your first project and agents.
+
+Yoke is early and moving quickly. [Report a problem or suggest an improvement](https://github.com/yoke-is/yoke/issues). See all builds on the [releases page](https://github.com/yoke-is/yoke/releases).
 
 ## Build and run (macOS)
 
