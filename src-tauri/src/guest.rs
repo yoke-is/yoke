@@ -198,6 +198,9 @@ pub struct Pending {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    /// A Send to agents of this canvas, which the host snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<crate::room::CanvasRef>,
     pub at: u64,
     /// The host's last word on it; none yet means not acked.
     #[serde(default)]
@@ -411,6 +414,15 @@ impl GuestRoom {
 
     /// Put a message in the outbox; the socket sends it when it can.
     pub fn queue(&mut self, text: &str, context: Option<&str>) -> Result<(), String> {
+        self.queue_for(text, context, None)
+    }
+
+    fn queue_for(
+        &mut self,
+        text: &str,
+        context: Option<&str>,
+        canvas: Option<crate::room::CanvasRef>,
+    ) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("Say something first.".into());
         }
@@ -421,6 +433,7 @@ impl GuestRoom {
             id: new_id(),
             text: text.into(),
             context: context.map(str::to_string),
+            canvas,
             at: now_ms(),
             ack: None,
         });
@@ -462,6 +475,9 @@ impl GuestRoom {
         let mut body = serde_json::json!({"text": p.text});
         if let Some(c) = &p.context {
             body["context"] = c.clone().into();
+        }
+        if let Some(c) = &p.canvas {
+            body["canvas"] = serde_json::json!({"bead": c.bead, "canvas": c.canvas});
         }
         let sealed = self
             .key
@@ -691,6 +707,23 @@ impl GuestRoom {
     fn take_canvas_out(&mut self) -> Vec<Frame> {
         let mut out = std::mem::take(&mut self.canvas_out);
         out.extend(self.cursor_out.take());
+        out
+    }
+
+    /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
+    /// Taken together, so a Send to agents queued after an edit never overtakes it.
+    fn outgoing(&mut self, sent: &HashSet<String>) -> Vec<(Option<String>, Frame)> {
+        let mut out: Vec<(Option<String>, Frame)> = self
+            .take_canvas_out()
+            .into_iter()
+            .map(|f| (None, f))
+            .collect();
+        out.extend(
+            self.unacked()
+                .into_iter()
+                .filter(|(id, _)| !sent.contains(id))
+                .map(|(id, f)| (Some(id), f)),
+        );
         out
     }
 
@@ -937,10 +970,8 @@ fn session(
             changed();
         }
         if greeted {
-            for (id, f) in lock().unacked() {
-                if sent.contains(&id) {
-                    continue;
-                }
+            let out = lock().outgoing(&sent);
+            for (id, f) in out {
                 if ws
                     .send(Message::text(
                         serde_json::to_string(&f).expect("serializable"),
@@ -949,16 +980,8 @@ fn session(
                 {
                     return greeted;
                 }
-                sent.insert(id);
-            }
-            for f in lock().take_canvas_out() {
-                if ws
-                    .send(Message::text(
-                        serde_json::to_string(&f).expect("serializable"),
-                    ))
-                    .is_err()
-                {
-                    return greeted;
+                if let Some(id) = id {
+                    sent.insert(id);
                 }
             }
         }
@@ -1152,10 +1175,27 @@ impl Guest {
 
     pub fn send(&self, id: &str, text: &str, context: Option<&str>) -> Result<(), String> {
         self.with(id, |r| r.queue(text, context))??;
+        self.wake();
+        Ok(())
+    }
+
+    /// Ask the host to send `bead`'s canvas `canvas` to agents: it goes like a message, through
+    /// Admit and Hold, and the host's window takes the snapshot.
+    pub fn ask_canvas(&self, id: &str, bead: &str, canvas: &str) -> Result<(), String> {
+        let text = format!("Send the canvas on {bead} to agents");
+        let c = crate::room::CanvasRef {
+            bead: bead.into(),
+            canvas: canvas.into(),
+        };
+        self.with(id, |r| r.queue_for(&text, None, Some(c)))??;
+        self.wake();
+        Ok(())
+    }
+
+    fn wake(&self) {
         if let Some(n) = self.notify.lock().unwrap().clone() {
             n();
         }
-        Ok(())
     }
 }
 
@@ -1542,6 +1582,56 @@ mod tests {
         );
         g.hello(true, None);
         assert!(g.take_canvas().resync);
+    }
+
+    #[test]
+    fn canvas_edits_go_out_ahead_of_a_send_queued_after_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        g.hello(true, None);
+        g.queue_canvas(&[crate::canvas_room::tests::part("b-1", "AAEC")])
+            .unwrap();
+        g.queue("Send the canvas on b-1 to agents", None).unwrap();
+        let kinds: Vec<String> = g
+            .outgoing(&HashSet::new())
+            .into_iter()
+            .map(|(_, f)| f.kind)
+            .collect();
+        assert_eq!(kinds, ["yjs", "send"]);
+        let id = g.unacked()[0].0.clone();
+        assert!(g.outgoing(&HashSet::from([id])).is_empty(), "nothing twice");
+    }
+
+    #[test]
+    fn a_guests_send_to_agents_reaches_the_host_as_a_canvas_request() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
+        h.tick(&sous, true);
+        g.queue_for(
+            "Send the canvas on b-1 to agents",
+            None,
+            Some(crate::room::CanvasRef {
+                bead: "b-1".into(),
+                canvas: "c1".into(),
+            }),
+        )
+        .unwrap();
+        let mut seq = 0;
+        let out = relayed(
+            g.unacked().into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut seq,
+        );
+        assert!(h.on_frame(out[0].clone(), &sous, &sam()).is_empty());
+        let asks = h.take_canvas().asks;
+        assert_eq!(
+            (asks[0].bead.as_str(), asks[0].canvas.as_str()),
+            ("b-1", "c1")
+        );
+        assert!(sous.sent.borrow().is_empty());
     }
 
     #[test]

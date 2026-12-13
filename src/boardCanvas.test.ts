@@ -55,6 +55,7 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
   if (cmd === "room_view") return hosting ? { online: true, hold: false, members: [], held: [] } : null;
   if (cmd === "room_canvas_send") return null;
   if (cmd === "guest_canvas_send") return hostAnswers?.(a.parts as Part[]);
+  if (cmd === "guest_canvas_ask") return null;
   if (cmd === "beads_list") return beads;
   if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: comments[a.bead as string] ?? [] };
   const key = `${a.bead}/${a.canvas}`;
@@ -655,7 +656,6 @@ describe("a card's canvases in a room", () => {
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the room. The host's Mac keeps the file.");
     expect(addButton(el).hidden).toBe(true);
-    expect(sendButton(el).hidden).toBe(true);
     const drawn: unknown[] = [];
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
     await vi.waitFor(() => expect(drawn).toEqual([box]));
@@ -666,5 +666,42 @@ describe("a card's canvases in a room", () => {
     expect(cmds).not.toContain("canvas_load");
     expect(cmds).not.toContain("canvas_save");
     expect(call).toHaveBeenCalledWith("guest_canvas_send", { parts: [expect.objectContaining({ doc: "t-1/c2", op: "sync1" })] });
+  });
+
+  it("on a guest's Mac, Send to agents asks the host, which snapshots its own copy", async () => {
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const { guestTake } = await import("./canvas/live");
+    const toGuest: Part[] = [];
+    const host = new CanvasRoom(
+      { send: async (parts) => void toGuest.push(...parts) },
+      "host",
+      async () => JSON.stringify({ type: "excalidraw", elements: [box], files: {} }),
+      undefined,
+      undefined,
+      true,
+      async (b) => (b === "t-1" ? ["c1"] : []),
+    );
+    hostAnswers = async (parts) => {
+      await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
+      await new Promise((r) => setTimeout(r, 0));
+      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+    };
+    const el = await openCard("t-1", true);
+    await vi.waitFor(() => expect(el.querySelector('.canvas-thumb[data-canvas="c1"]')).not.toBeNull());
+    el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c1"]')!.click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(sendButton(el).hidden).toBe(false);
+    // Drawn just before Send: it reaches the host ahead of the ask, not a batch later.
+    const late = { ...box, id: "late", version: 1 };
+    editor.mounts[0].link!.edit([late], {});
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the host to send it to agents"));
+    expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
+    const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
+    expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
+    expect(order.lastIndexOf("update")).toBeLessThan(order.indexOf("guest_canvas_ask"));
+    expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
+    const cmds = call.mock.calls.map((c) => c[0]);
+    expect(cmds).not.toContain("canvas_send");
   });
 });

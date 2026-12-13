@@ -32,6 +32,8 @@ export interface LivePanel {
   saves: boolean;
   /** `f` hears what went wrong sharing it; returns a function that stops it. */
   problems(f: (message: string) => void): () => void;
+  /** Hand this Mac's unsent edits to the room now. */
+  flush(): Promise<void>;
   close(): void;
 }
 
@@ -57,6 +59,8 @@ export interface CanvasOptions {
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
    *  Concierge, answering whether it was told. Without it there is no Send button. */
   onSent?: (dir: string, picture: boolean) => Promise<boolean>;
+  /** On a guest's Mac: ask the host to send this canvas to agents, from its own live copy. */
+  askHost?: () => Promise<void>;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
   live?: LivePanel | null;
 }
@@ -240,12 +244,13 @@ export class CanvasPanel {
 
   /** Send to agents is offered on an added canvas this Mac keeps, once there's someone to tell. */
   private sends(): boolean {
-    return this.attached && !!this.opts.onSent && !(this.live && !this.live.saves);
+    const guest = !!this.live && !this.live.saves;
+    return this.attached && (guest ? !!this.opts.askHost : !!this.opts.onSent);
   }
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
   private sendToAgents(): Promise<void> {
-    if (this.sending || this.closing || !this.opts.onSent) return this.sending ?? Promise.resolve();
+    if (this.sending || this.closing || !this.sends()) return this.sending ?? Promise.resolve();
     this.sending = this.sendNow().finally(() => {
       this.sending = null;
       this.send.disabled = false;
@@ -254,9 +259,10 @@ export class CanvasPanel {
   }
 
   private async sendNow() {
-    const onSent = this.opts.onSent!;
     this.sendFailed = false;
     this.send.disabled = true;
+    if (this.opts.askHost && this.live && !this.live.saves) return this.ask(this.opts.askHost);
+    const onSent = this.opts.onSent!;
     this.status.textContent = "Sending to agents…";
     this.status.classList.remove("error");
     try {
@@ -274,6 +280,22 @@ export class CanvasPanel {
       this.status.classList.toggle("error", !told);
     } catch (e) {
       this.sendFailed = true;
+      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.classList.add("error");
+    }
+  }
+
+  /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
+   *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
+  private async ask(askHost: () => Promise<void>) {
+    this.status.textContent = "Asking the host to send it to agents…";
+    this.status.classList.remove("error");
+    try {
+      // The host snapshots its own copy: what was drawn here goes first, so it's in it.
+      await this.live?.flush();
+      await askHost();
+      this.status.textContent = "Asked the host to send it to agents. Your message in the chat shows how it went.";
+    } catch (e) {
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");
     }

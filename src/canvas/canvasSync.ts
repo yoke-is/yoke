@@ -216,6 +216,8 @@ interface Entry {
   ready: Promise<SharedCanvas>;
   pending: Uint8Array[];
   timer?: ReturnType<typeof setTimeout>;
+  /** The last batch handed to the room, until the room took it. */
+  sending?: Promise<void>;
   /** Open in a canvas tab on this Mac, which saves it itself. */
   shown: number;
   saver?: SaveQueue;
@@ -355,24 +357,43 @@ export class CanvasRoom {
     e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
   }
 
-  private flush(doc: string, e: Entry) {
+  /** Send `doc`'s waiting changes now, without the batch delay; settles once the room took them,
+   *  and any batch already on its way. Throws while a guest can't reach the host. */
+  async flushNow(doc: string): Promise<void> {
+    const e = this.docs.get(doc);
+    if (!e) return;
+    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the host is away, so your latest drawing hasn't reached them yet");
+    clearTimeout(e.timer);
+    const before = e.sending;
+    await this.flush(doc, e);
+    await before;
+  }
+
+  private flush(doc: string, e: Entry): Promise<void> | undefined {
     e.timer = undefined;
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);
     e.pending = [];
-    this.post(doc, "update", update);
+    // `post` reports a failed send itself, so this only ever settles: kept while in flight.
+    const sent = this.post(doc, "update", update);
+    e.sending = sent;
+    void sent?.finally(() => {
+      if (e.sending === sent) e.sending = undefined;
+    });
+    return sent;
   }
 
   /** Send a message; an update over MAX_BYTES goes as several smaller updates,
-   *  all in one send so they leave in order. */
-  private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG) {
-    if (data.length > SHARED_MAX) return this.problem(tooBig);
+   *  all in one send so they leave in order. Settles when the room took it, or not. */
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG): Promise<void> | undefined {
+    const refuse = (m: string) => void this.problem(m);
+    if (data.length > SHARED_MAX) return refuse(tooBig);
     const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
-    if (!updates) return this.problem(itemTooBig);
+    if (!updates) return refuse(itemTooBig);
     const messages = updates.map((u) => split(doc, op, u));
-    if (messages.some((m) => !m)) return this.problem(itemTooBig);
+    if (messages.some((m) => !m)) return refuse(itemTooBig);
     const parts = messages.flatMap((m) => m!);
-    this.wire.send(parts).catch((err: unknown) => {
+    return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
       if (!/no room|haven't joined/i.test(message)) this.problem(`The room didn't take a canvas change: ${message}`);
