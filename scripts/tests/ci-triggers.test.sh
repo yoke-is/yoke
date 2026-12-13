@@ -39,8 +39,10 @@ check push absent
 
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
 # never run. Every test file must have its own `bash <file>` line (present, not proven to run).
+# Read once, not piped into grep -q: under pipefail, grep exiting at its match can fail the writer.
+ci_lines=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' .github/workflows/ci.yml)
 for t in scripts/tests/*.test.sh; do
-  if sed 's/^[[:space:]]*//; s/[[:space:]]*$//' .github/workflows/ci.yml | grep -qxF "bash $t"; then
+  if grep -qxF "bash $t" <<<"$ci_lines"; then
     echo "ok   $t runs in CI"
   else
     echo "FAIL $t is not run by .github/workflows/ci.yml"
