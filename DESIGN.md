@@ -1,6 +1,6 @@
 # Product design principles
 
-These principles apply to every Yoke user. They are product choices, not one person's saved preferences. Read them before designing or changing the app, site, UI copy or agent interactions.
+These principles apply to every Yoke user. They are product choices, not one person's saved preferences. Read them before designing or changing the app, site, UI copy or agent interactions. They define required design; they do not claim that every current screen already complies.
 
 ## Protect human attention
 
@@ -37,7 +37,7 @@ Everything on screen must be true. Do not claim a capability the code does not h
 
 ## Small corners, clear type
 
-Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular.
+Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular. The existing `src/radius.test.ts` guard rejects capsule shapes; it does not yet enforce the full 4–6px standard.
 
 Use ink `#15140F`, light surfaces and amber `#FFB200` as the accent. Amber is for marks and fills, never text. Text meets WCAG 4.5:1; see `src/contrast.test.ts`. Do not use emoji as interface decoration. Keep labels, focus and controls readable at compact widths.
 
