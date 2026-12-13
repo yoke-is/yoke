@@ -26,6 +26,7 @@ export function sampleTargets(released = false): TargetAdapter[] {
   ];
 }
 const pill = (text:string) => h("span",{class:"deploy-pill"},text);
+const taskLabel = (id:string) => `task-${id.replace(/^srch-/, "")}`;
 const title = (r:PullRequest) => HOOLI_BEADS.find(b=>b.id===r.task)?.title ?? r.task;
 const label = (tone:Tone) => ({moving:"Moving",waiting:"Waiting",person:"Needs a person"})[tone];
 function tracks(): SVGSVGElement {
@@ -45,11 +46,14 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
   const data=rows.map(r=>({...r}));
   const main=h("main",{class:"deploy-mock","aria-label":"Deploy subway prototype"});
   let selected:number|null=null;
+  let selectedOrigin:"map"|"table"="map";
+  const open=(r:PullRequest,origin:"map"|"table")=>{selected=r.pr;selectedOrigin=origin;draw();main.querySelector<HTMLElement>(".deploy-panel h3")?.focus();};
   let released=false;
   const draw=()=>{
     const adapters=sampleTargets(released);
     const merged=data.find(r=>r.pr===124);
-    const pending=!!merged && adapters.some(a=>a.isCommitLive(merged.commit)===false);
+    const unconfirmed=data.filter(r=>r.station==="Merged" && !adapters.every(a=>a.isCommitLive(r.commit)===true));
+    const appPending=!!merged && merged.station==="Merged" && adapters[0].isCommitLive(merged.commit)===false;
     const map=h("div",{class:"deploy-map","aria-label":"PR delivery map"},tracks());
     for (const [i,name] of STATIONS.entries()) {
       const count=data.filter(r=>r.station===name).length;
@@ -65,27 +69,50 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
       map.append(h("div",{class:"deploy-target",style:`top:${(120+i*140)/5.3}%`,"data-target":a.id},h("strong",{},a.label),h("span",{},a.summary),h("small",{},`${merged?`PR #${merged.pr}`:"Commit"}: ${answer===true?"live":answer===false?"waiting for release":"unknown"}`)));
     });
     for (const r of data) {
-      const tip=h("span",{class:"deploy-hover",id:`deploy-tip-${r.pr}`,role:"tooltip"},h("strong",{},title(r)),h("span",{class:"deploy-pills"},pill(`PR #${r.pr}`),pill(`task-${r.task}`),pill(r.agent)),h("span",{},`${label(r.tone)} · ${r.detail}`));
-      const dot=button([h("span",{class:"deploy-dot-core","aria-hidden":"true"}),h("span",{class:"deploy-dot-number"},String(r.pr))],()=>{selected=r.pr;draw();main.querySelector<HTMLElement>(".deploy-panel h3")?.focus();},`deploy-dot ${r.tone}`);
+      const tip=h("span",{class:"deploy-hover",id:`deploy-tip-${r.pr}`,role:"tooltip"},h("strong",{},title(r)),h("span",{class:"deploy-pills"},pill(`PR #${r.pr}`),pill(taskLabel(r.task)),pill(r.agent)),h("span",{},`${label(r.tone)} · ${r.detail}`));
+      const dot=button([h("span",{class:"deploy-dot-core","aria-hidden":"true"}),h("span",{class:"deploy-dot-number"},String(r.pr))],()=>open(r,"map"),`deploy-dot ${r.tone}`);
       dot.setAttribute("aria-label",`PR #${r.pr} · ${r.station} · ${label(r.tone)}`);dot.setAttribute("aria-describedby",tip.id);dot.setAttribute("aria-expanded",String(selected===r.pr));dot.setAttribute("data-pr",String(r.pr));
       map.append(h("div",{class:`deploy-pr${selected===r.pr?" selected":""}${r.y<180?" tip-below":""}${r.x<200?" near-start":""}`,style:`left:${r.x/11}%;top:${r.y/5.3}%`},dot,tip));
     }
-    const panel=selected===null?null:details(data.find(r=>r.pr===selected)! ,adapters,()=>{const old=selected;selected=null;draw();main.querySelector<HTMLButtonElement>(`[data-pr="${old}"]`)?.focus();});
-    const release=button("Release app",()=>{released=true;if(merged){merged.station="Live";merged.tone="moving";merged.x=850;merged.y=120;merged.detail="Sample app release published · all three targets confirm this commit";}draw();main.querySelector<HTMLButtonElement>('[data-pr="124"]')?.focus();},"deploy-release");
+    const panel=selected===null?null:details(data.find(r=>r.pr===selected)! ,adapters,()=>{const old=selected;selected=null;draw();main.querySelector<HTMLButtonElement>(selectedOrigin==="table"?`[data-detail-pr="${old}"]`:`[data-pr="${old}"]`)?.focus();});
+    const release=button("Release",()=>{released=true;if(merged){merged.station="Live";merged.tone="moving";merged.x=850;merged.y=120;merged.detail="Sample app release published · all three targets confirm this commit";}draw();main.querySelector<HTMLButtonElement>('[data-pr="124"]')?.focus();},"deploy-release");
+    release.disabled=!appPending;
+    if(!appPending)release.title="Target status is unknown; this simulation only releases the documented app commit.";
     const advance=button("Advance sample",()=>{const r=data.find(r=>r.pr===126);if(r){r.station="Merged";r.x=700;r.y=320;r.tone="waiting";r.detail="Merged in this simulation · target status unknown";}draw();main.querySelector<HTMLButtonElement>(".deploy-advance")?.focus();},"deploy-advance");
     main.replaceChildren(
       h("div",{class:"deploy-heading"},h("div",{},h("span",{class:"deploy-eyebrow"},"HOOLI / SEARCH"),h("h2",{},"The route to live"),h("p",{},"Every dot is a pull request. Follow the queues, then check each destination.")),pill("Prototype · sample data")),
       h("div",{class:"deploy-legend"},...["moving","waiting","person"].map(t=>h("span",{},h("i",{class:t,"aria-hidden":"true"}),label(t as Tone))),h("span",{class:"deploy-hint"},"Hover for context · click for details"),advance),
-      h("section",{class:"deploy-banner","aria-live":"polite"},h("div",{},h("strong",{},pending?"PR #124 is merged, but not live everywhere":released?"Sample app release published":"Inspect each target before calling a commit live"),h("p",{},pending?"Website and relay are live. The app is waiting for its release.":released?"The app target now confirms the commit. User updates are still 0 / 920.":"No real deployment is performed in this preview.")),pending?release:null),
+      h("section",{class:"deploy-banner","aria-live":"polite"},h("div",{},h("strong",{},`${unconfirmed.length} merged but not live`),h("p",{},appPending?`Website and relay are live for PR #124. Its app is waiting for release.${unconfirmed.length>1?" Additional merged commits need target verification.":""}`:released?"The sample app release is published. Updated users: 0 / 920. Unknown target answers remain unconfirmed.":"No real deployment is performed in this preview.")),unconfirmed.length?release:null),
       h("div",{class:`deploy-workspace${panel?" has-panel":""}`},h("div",{class:"deploy-map-scroll"},map),panel),
+      detailTable(data,adapters,r=>open(r,"table")),
       h("p",{class:"deploy-footnote"},"Example targets: app release, yoke.is and relay. Adapters answer “is this commit live?” independently. Green means moving, not necessarily live. All answers and user counts are fictional."),
     );
   };
   draw();return main;
 }
+function detailTable(rows:PullRequest[],adapters:TargetAdapter[],open:(r:PullRequest)=>void):HTMLElement {
+  return h("section",{class:"deploy-table-section","aria-label":"Pull request details"},
+    h("h3",{},"Pull request details"),h("p",{},"The same PRs, with review, checks and target evidence. Select a PR to open its panel."),
+    h("div",{class:"deploy-table-scroll"},h("table",{class:"deploy-table"},
+      h("thead",{},h("tr",{},...["Pull request","Task / agent","Station","Knightwatch","Checks / queue","Live targets"].map(word=>h("th",{scope:"col"},word)))),
+      h("tbody",{},...rows.map(r=>{
+        const pr=button(`PR #${r.pr}`,()=>open(r),"deploy-pill deploy-table-pr");
+        pr.setAttribute("data-detail-pr",String(r.pr));pr.setAttribute("aria-label",`Open PR #${r.pr} details`);
+        const checks=r.station==="Opened"||r.station==="Reviewed"?"Not started":r.pr===126&&r.station==="Checks"?"Running · 6/8":"Passed · 8/8";
+        const queue=r.pr===125?"Queue #2":r.station==="Merged"||r.station==="Live"?"Queue complete":"Not queued";
+        return h("tr",{"data-detail-row":String(r.pr)},
+          h("td",{},pr,h("strong",{},title(r))),
+          h("td",{},h("div",{class:"deploy-pills"},pill(taskLabel(r.task)),pill(r.agent))),
+          h("td",{},r.station),h("td",{},r.verdict),h("td",{},checks,h("small",{},queue)),
+          h("td",{},...adapters.map(a=>{const live=a.isCommitLive(r.commit);return h("span",{},`${a.label}: ${live===true?"Live":live===false?"Not yet":"Unknown"}`);})),
+        );
+      })),
+    )),
+  );
+}
 function details(r:PullRequest,adapters:TargetAdapter[],close:()=>void):HTMLElement {
   const exit=button("Close",close,"deploy-close");
-  return h("aside",{class:"deploy-panel","aria-label":`PR #${r.pr} details`},h("div",{class:"deploy-panel-top"},pill(`PR #${r.pr}`),exit),h("h3",{tabindex:"-1"},title(r)),h("div",{class:"deploy-pills"},pill(`task-${r.task}`),pill(r.agent)),h("p",{class:`deploy-panel-state ${r.tone}`},label(r.tone)),h("p",{},r.detail),h("dl",{},h("dt",{},"Station"),h("dd",{},r.station),h("dt",{},"Knightwatch"),h("dd",{},r.verdict),h("dt",{},"Commit"),h("dd",{},r.commit)),h("h4",{},"Is this commit live?"),...adapters.map(a=>{const yes=a.isCommitLive(r.commit);return h("div",{class:"deploy-answer","data-answer":a.id},h("strong",{},a.label),h("span",{},yes===true?"Live":yes===false?"Not yet":"Unknown"));}),h("p",{class:"deploy-panel-note"},"Sample adapter answers. Unknown is never treated as live."));
+  return h("aside",{class:"deploy-panel","aria-label":`PR #${r.pr} details`},h("div",{class:"deploy-panel-top"},pill(`PR #${r.pr}`),exit),h("h3",{tabindex:"-1"},title(r)),h("div",{class:"deploy-pills"},pill(taskLabel(r.task)),pill(r.agent)),h("p",{class:`deploy-panel-state ${r.tone}`},label(r.tone)),h("p",{},r.detail),h("dl",{},h("dt",{},"Station"),h("dd",{},r.station),h("dt",{},"Knightwatch"),h("dd",{},r.verdict),h("dt",{},"Commit"),h("dd",{},r.commit)),h("h4",{},"Is this commit live?"),...adapters.map(a=>{const yes=a.isCommitLive(r.commit);return h("div",{class:"deploy-answer","data-answer":a.id},h("strong",{},a.label),h("span",{},yes===true?"Live":yes===false?"Not yet":"Unknown"));}),h("p",{class:"deploy-panel-note"},"Sample adapter answers. Unknown is never treated as live."));
 }
 export function mountDeployMock(){
   const modes=h("div",{class:"modes view-toggle","aria-label":"View"});
