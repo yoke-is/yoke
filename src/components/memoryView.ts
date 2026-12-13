@@ -99,6 +99,7 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
+export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0;
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
