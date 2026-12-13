@@ -4,19 +4,49 @@ import { call, render } from "./app";
 import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { UiError } from "./logic";
-import { isStopKey, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import type { KitchenRef } from "./logic";
+import { canResume, canRetry, isStopKey, kitchenLine, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped } from "./stopSignal";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
  *  failed stop or resume, kept until the next one or Dismiss; `readError` lasts only until a
  *  read works. */
-export const stop = { state: null as StopState | null, error: "", readError: "" };
+export const stop = {
+  state: null as StopState | null,
+  error: "",
+  readError: "",
+  /** After an unreadable saved stop: the project kitchens suspended now, and the ones ticked to
+   *  reopen. Null until read. */
+  suspended: null as KitchenRef[] | null,
+  ticked: new Set<string>(),
+  /** The `not_reopened` list the person dismissed. */
+  dismissedReopen: "",
+};
+
+const kitchenKey = (k: KitchenRef) => `${k.host}\u0000${k.name}`;
+
+/** After an unreadable saved stop, read which project kitchens are suspended now, once. */
+async function loadSuspended() {
+  if (stop.suspended) return;
+  stop.suspended = [];
+  try {
+    stop.suspended = await call<KitchenRef[]>("stop_suspended_kitchens");
+  } catch (e) {
+    stop.error = `Couldn't read which kitchens are suspended: ${(e as UiError).message}`;
+  }
+  render();
+}
 
 /** Take the core's answer; tell the window's own pieces when everything has just stopped. */
 function take(next: StopState) {
   const was = stop.state?.stopped ?? false;
   stop.state = next;
   if (next.stopped && !was) stopped();
+  if (next.stopped && next.by === "unreadable") void loadSuspended();
+  if (!next.stopped) {
+    stop.suspended = null;
+    stop.ticked.clear();
+  }
 }
 
 /** Read the stop's state again: a failed stop's or resume's message stays on the bar. */
@@ -60,8 +90,9 @@ export async function stopAll(by: "key" | "button") {
 
 async function resumeAll() {
   stop.error = "";
+  const reopen = (stop.suspended ?? []).filter((k) => stop.ticked.has(kitchenKey(k)));
   try {
-    take(await call<StopState>("resume_all"));
+    take(await call<StopState>("resume_all", { reopen }));
     stop.error = "";
   } catch (e) {
     stop.error = (e as UiError).message;
@@ -75,13 +106,25 @@ export function stopBar(): HTMLElement | null {
   const s = stop.state;
   const errors = [stop.error, stop.readError].filter(Boolean);
   if (!s?.stopped) {
+    const failed = s?.not_reopened ?? [];
+    if (failed.length && JSON.stringify(failed) !== stop.dismissedReopen) errors.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
     if (!errors.length) return null;
     const dismiss = button("Dismiss", () => {
       stop.error = stop.readError = "";
+      stop.dismissedReopen = JSON.stringify(failed);
       render();
     }, "stop-resume");
     return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
   }
+  const resume = button("Resume", () => void resumeAll(), "stop-resume");
+  if (!canResume(s)) {
+    resume.setAttribute("disabled", "");
+    resume.setAttribute("title", "Waiting for every kitchen to answer");
+  }
+  const kitchens = (s.kitchens ?? []).map((k) =>
+    h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),
+  );
+  const picks = s.by === "unreadable" ? suspendedPicks() : null;
   return h(
     "div",
     { class: "stop-bar", role: "alert" },
@@ -90,7 +133,29 @@ export function stopBar(): HTMLElement | null {
     h("span", { class: "stop-line" }, stopLine(s)),
     ...errors.map((e) => h("span", { class: "stop-error" }, e)),
     h("span", { class: "spacer" }),
-    button("Resume", () => void resumeAll(), "stop-resume"),
+    resume,
+    kitchens.length ? h("ul", { class: "stop-kitchens" }, ...kitchens) : null,
+    picks,
+  );
+}
+
+/** After an unreadable saved stop: tick the suspended project kitchens Resume should reopen. */
+function suspendedPicks(): HTMLElement | null {
+  const list = stop.suspended;
+  if (!list?.length) return null;
+  return h(
+    "div",
+    { class: "stop-picks" },
+    h("span", {}, "Reopen on Resume:"),
+    ...list.map((k) => {
+      const box = h("input", { type: "checkbox" }) as HTMLInputElement;
+      box.checked = stop.ticked.has(kitchenKey(k));
+      box.addEventListener("change", () => {
+        if (box.checked) stop.ticked.add(kitchenKey(k));
+        else stop.ticked.delete(kitchenKey(k));
+      });
+      return h("label", {}, box, k.host === "local" ? k.name : `${k.name} on ${k.host}`);
+    }),
   );
 }
 

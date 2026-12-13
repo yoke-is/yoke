@@ -411,13 +411,13 @@ mod tests {
     fn the_global_stop_stops_and_resumes_the_gate_and_a_launch_stopped_starts_stopped() {
         static G: Gate = Gate::new();
         let d = tempfile::tempdir().unwrap();
-        let before = crate::stop::Stop::load(d.path());
+        let before = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
         before.stop("key");
         // Relaunched while stopped: the gate starts shut.
         let s = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
         follow(&s, &G);
         assert!(G.is_stopped());
-        s.resume().unwrap();
+        s.resume(&[]).unwrap();
         assert!(!G.is_stopped());
         s.stop("button");
         assert!(G.is_stopped());
