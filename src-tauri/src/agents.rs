@@ -244,7 +244,7 @@ const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
-printf '%s\n' "$p"
+printf 'runtime=%s\n' "$p"
 [ -n "$3" ] && exit 0
 case "$1" in
   codex) s=$("$p" login status 2>&1 </dev/null) ;;
@@ -356,8 +356,8 @@ fn hire_in(
     let out = b.run_script(&k.host, &script)?;
     if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
         // Host setup's sign-in runs the same claude the check found, wherever it is installed.
-        if let Some(found) = out.stdout.lines().last() {
-            crate::setup::remember_claude(Path::new(found.trim()));
+        if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
+            crate::setup::remember_claude(Path::new(found));
         }
     }
     if let Some(p) = check_problem(out.code, backend, folder, &place, project.is_local()) {
@@ -1595,7 +1595,8 @@ mod tests {
             .unwrap();
         assert_eq!(out.status.code(), Some(SIGNED_OUT));
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(stdout.lines().last(), Some(claude.to_str().unwrap()));
+        let runtime = stdout.lines().find_map(|l| l.strip_prefix("runtime="));
+        assert_eq!(runtime, Some(claude.to_str().unwrap()));
     }
 
     #[test]

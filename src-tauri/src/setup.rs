@@ -41,25 +41,28 @@ static FOUND_CLAUDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(N
 
 /// Keep `path` for the sign-in step when it is an absolute path to a file named `claude`.
 pub fn remember_claude(path: &Path) {
-    if path.is_absolute() && path.file_name() == Some("claude".as_ref()) && path.is_file() {
-        *FOUND_CLAUDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+    if let Some(p) = claude_path(path) {
+        *FOUND_CLAUDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
     }
 }
 
-fn claude() -> Option<PathBuf> {
-    claude_in(&bin_dir(), TOOL_DIRS)
+fn claude_path(path: &Path) -> Option<PathBuf> {
+    (path.is_absolute() && path.file_name() == Some("claude".as_ref()) && path.is_file())
+        .then(|| path.to_path_buf())
 }
 
-fn claude_in(bin: &Path, dirs: &[&str]) -> Option<PathBuf> {
+fn claude() -> Option<PathBuf> {
+    let kept = FOUND_CLAUDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    claude_in(&bin_dir(), TOOL_DIRS, kept)
+}
+
+fn claude_in(bin: &Path, dirs: &[&str], kept: Option<PathBuf>) -> Option<PathBuf> {
     found(bin.join("claude"))
         .or_else(|| dirs.iter().find_map(|d| found(Path::new(d).join("claude"))))
-        .or_else(|| {
-            let kept = FOUND_CLAUDE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            kept.and_then(found)
-        })
+        .or_else(|| kept.and_then(found))
 }
 
 fn tmux() -> Option<PathBuf> {
@@ -625,22 +628,22 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         let empty = d.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        assert_eq!(claude_in(&empty, &[]), None);
+        assert_eq!(claude_in(&empty, &[], None), None);
         // Only a file named claude, given as an absolute path, is kept.
         let other = elsewhere.join("node");
         std::fs::write(&other, "").unwrap();
-        remember_claude(&other);
-        remember_claude(Path::new("npm-global/bin/claude"));
-        assert_eq!(claude_in(&empty, &[]), None);
+        assert_eq!(claude_path(&other), None);
+        assert_eq!(claude_path(Path::new("npm-global/bin/claude")), None);
         let claude = elsewhere.join("claude");
         std::fs::write(&claude, "").unwrap();
-        remember_claude(&claude);
-        assert_eq!(claude_in(&empty, &[]), Some(claude.clone()));
+        let kept = claude_path(&claude);
+        assert_eq!(kept, Some(claude.clone()));
+        assert_eq!(claude_in(&empty, &[], kept.clone()), Some(claude.clone()));
         // An install in Yoke's own folder still comes first.
         let own = d.path().join("own");
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("claude"), "").unwrap();
-        assert_eq!(claude_in(&own, &[]), Some(own.join("claude")));
+        assert_eq!(claude_in(&own, &[], kept), Some(own.join("claude")));
     }
 
     use super::*;
