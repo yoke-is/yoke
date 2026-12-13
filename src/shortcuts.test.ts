@@ -77,6 +77,27 @@ it("steps through projects while ⌘] is held, but opens a panel once while ⌘N
   expect(app.setMode).not.toHaveBeenCalled();
 });
 
+it("swallows a held key's repeats only when its first press acted", () => {
+  dispose = installShortcuts();
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(true);
+  app.state.role = "guest";
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+});
+
+it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
+  dispose = installShortcuts();
+  const d = document.createElement("dialog");
+  d.setAttribute("open", "");
+  document.body.append(d);
+  press("Digit2", { metaKey: true });
+  expect(app.select).not.toHaveBeenCalled();
+  press("Slash", { metaKey: true });
+  expect(shortcutSheet()).not.toBeNull();
+  press("Slash", { metaKey: true });
+});
+
 it("counts two quick presses of the same key as two", () => {
   dispose = installShortcuts();
   press("BracketRight", { metaKey: true });

@@ -57,7 +57,9 @@ export function shortcutFor(e: Key): Shortcut | undefined {
   if (e.ctrlKey || e.altKey) return undefined;
   return SHORTCUTS.find((s) => {
     const c = parse(s.accel);
-    const same = c.letter ? e.key.toLowerCase() === c.letter : c.code === e.code;
+    // A layout that types no Latin letter (Cyrillic, Greek) falls back to the key's position, as macOS menus do.
+    const latin = /^[a-z]$/i.test(e.key ?? "");
+    const same = c.letter && latin ? e.key.toLowerCase() === c.letter : c.code === e.code;
     return same && c.meta === e.metaKey && c.shift === e.shiftKey;
   });
 }

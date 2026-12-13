@@ -42,6 +42,8 @@ describe("shortcutFor", () => {
     // Dvorak: the key in QWERTY's I position types C.
     expect(shortcutFor(key("KeyI", { metaKey: true, shiftKey: true }, "C"))?.id).toBe("chat");
     expect(shortcutFor(key("KeyC", { metaKey: true, shiftKey: true }, "J"))).toBeUndefined();
+    // Russian: KeyC types "с"; with no Latin letter typed, the key's position decides.
+    expect(shortcutFor(key("KeyC", { metaKey: true, shiftKey: true }, "С"))?.id).toBe("chat");
   });
 
   it.each([
