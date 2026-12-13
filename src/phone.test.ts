@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { phoneSection, SHOW_MS, WATCH_MS } from "./phone";
 
 const flush = async () => {
@@ -37,7 +37,10 @@ function mount(call: unknown, now = () => Date.now()) {
 }
 const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
 
+// Fake timers throughout, so no section's watch outlives its test.
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
+  vi.clearAllTimers();
   vi.useRealTimers();
   document.body.replaceChildren();
 });
@@ -66,7 +69,6 @@ describe("Your phone", () => {
   });
 
   it("hides the code and says so once the phone pairs", async () => {
-    vi.useFakeTimers();
     const { call, state } = fake([]);
     const el = mount(call);
     await flush();
@@ -80,7 +82,6 @@ describe("Your phone", () => {
   });
 
   it("hides an unused code after a few minutes, and on Hide code", async () => {
-    vi.useFakeTimers();
     let t = 0;
     const { call } = fake([]);
     const el = mount(call, () => t);
@@ -93,6 +94,20 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Hide code")!.click();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+  });
+
+  it("leaves the code and its buttons alone while nothing changes, and hides it once Settings closes", async () => {
+    const { call } = fake([]);
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    const img = el.querySelector("img.phone-qr");
+    await vi.advanceTimersByTimeAsync(WATCH_MS * 3);
+    expect(el.querySelector("img.phone-qr")).toBe(img);
+    el.remove();
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
     expect(el.querySelector("img.phone-qr")).toBeNull();
   });
 
@@ -110,7 +125,6 @@ describe("Your phone", () => {
   });
 
   it("drops a list error once the list reads again", async () => {
-    vi.useFakeTimers();
     const { call, state } = fake([]);
     state.failList = true;
     const el = mount(call);
