@@ -680,7 +680,8 @@ pub fn act(
                 &target.host,
                 &script(&target, include_str!("worker/supervisor-stop.sh")),
                 Duration::from_secs(40),
-                &|| false,
+                // The global Stop still wins; a sign-in it interrupts ends at its watchdog's limit.
+                &|| stop.is_stopped(),
             )
             .is_ok_and(|out| out.success());
         let detail = if signin_stopped {
