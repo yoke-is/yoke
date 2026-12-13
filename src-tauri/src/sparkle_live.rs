@@ -169,6 +169,10 @@ impl Live {
             }
             let frame = match frames.next() {
                 Some(Ok(f)) => f,
+                // Reconnecting wouldn't help with a line Sparkle would send the same way again.
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return Err("Sparkle sent an event stream Yoke can't read.".into())
+                }
                 Some(Err(_)) | None => return Ok(Stopped::Dropped { last }),
             };
             let Some(frame) = frame else { continue };
@@ -181,7 +185,7 @@ impl Live {
             }
             match body.kind.as_str() {
                 "moment.detected" => {
-                    // One that can't be read isn't marked seen, so a later replay can still bring it.
+                    // One that can't be read is skipped, unmarked: only a replay from before it brings it again.
                     let Ok(m) = serde_json::from_value::<RawMoment>(body.data) else {
                         continue;
                     };
@@ -664,6 +668,23 @@ mod tests {
         assert!(
             !seen.contains("evt_3"),
             "an unreadable moment can come again"
+        );
+    }
+
+    #[test]
+    fn a_line_too_long_to_read_is_an_error_not_a_drop() {
+        let stream = format!("data: {}\n\n", "x".repeat(MAX_LINE));
+        let (live, _) = fake(move |_| (200, SSE, stream.clone()));
+        let r = live.follow(
+            "cnv_1",
+            None,
+            &mut HashSet::new(),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert_eq!(
+            r,
+            Err("Sparkle sent an event stream Yoke can't read.".into())
         );
     }
 
