@@ -36,6 +36,8 @@ export interface CanvasPeer {
 export interface CanvasPresence {
   /** This window's pointer moved, or its selection changed. */
   move(x: number, y: number, sel: readonly string[]): void;
+  /** The pointer left the canvas, or the window went to the background: the others take it down until it moves again. */
+  away(): void;
   /** `f` hears who else is on the canvas, now and each time that changes; returns a function that stops it. */
   onPeers(f: (peers: CanvasPeer[]) => void): () => void;
 }

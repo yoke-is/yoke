@@ -65,6 +65,15 @@ export const adapter: CanvasAdapter = {
       ) as unknown as Collaborators;
       api.updateScene({ collaborators, captureUpdate: CaptureUpdateAction.NEVER });
     };
+    // Out of the canvas, or in another app: not shown where it last was.
+    const away = () => {
+      pointer = null;
+      presence?.away();
+    };
+    if (presence) {
+      host.addEventListener("pointerleave", away);
+      window.addEventListener("blur", away);
+    }
     const stopPeers = presence?.onPeers((p) => {
       peers = p;
       drawPeers();
@@ -127,6 +136,8 @@ export const adapter: CanvasAdapter = {
       destroy: () => {
         stopRemote?.();
         stopPeers?.();
+        host.removeEventListener("pointerleave", away);
+        window.removeEventListener("blur", away);
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);
         root.unmount();

@@ -171,6 +171,11 @@ describe("a guest's live canvas tab", () => {
     toGuest.push({ from: "host", name: "Host", cursor: hostOut[0] });
     await live.guestTake(guestCall);
     expect(onGuest.at(-1)!.map((p) => [p.name, p.x])).toEqual([["Host", 7]]);
+    // The host's pointer leaves the canvas: it goes from the guest's screen, and comes back when it moves.
+    hostTab.link.presence!.away();
+    await vi.waitFor(() => expect(hostOut.at(-1)).toMatchObject({ doc: null }));
+    hostTab.link.presence!.move(7, 9, []);
+    await vi.waitFor(() => expect(hostOut.at(-1)).toMatchObject({ doc: "yoke-1/c1", y: 9 }));
 
     // The guest closes its tab: its cursor leaves every canvas, and the host takes it down.
     guestTab.close();
