@@ -39,3 +39,25 @@ it("keeps typed definitions and permits retry after a rejected save", async () =
  expect(input.value).toBe("");
  expect(el.querySelector<HTMLButtonElement>('button.save-risk-levels')!.disabled).toBe(false);
 });
+
+
+it("ships Medium and persists a Very high merge threshold on reload", async () => {
+ let threshold: string | undefined;
+ const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+  if (cmd === "get_settings") return { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "", risk_levels: { low: "Low", medium: "Medium", high: "High", very_high: "Very high", ...(threshold ? { ask_before_merging_at: threshold } : {}) } };
+  if (cmd === "set_risk_levels") threshold=(args!.definitions as {ask_before_merging_at:string}).ask_before_merging_at;
+  if (cmd === "accounts_list") return [];
+  return null;
+ });
+ const el=settingsView(call as never, () => {});document.body.append(el);
+ await vi.waitFor(() => expect(el.querySelector('select[aria-label="Ask before merging at"]')).not.toBeNull());
+ const select=el.querySelector<HTMLSelectElement>('select[aria-label="Ask before merging at"]')!;
+ expect(select.value).toBe("medium");
+ expect([...select.options].map(o=>o.textContent)).toEqual(["Low","Medium","High","Very high"]);
+ select.value="very-high";select.dispatchEvent(new Event("change"));
+ el.querySelector<HTMLButtonElement>('.save-risk-levels')!.click();
+ await vi.waitFor(()=>expect(threshold).toBe("very-high"));
+ closeSettings();el.remove();
+ const fresh=settingsView(call as never,()=>{});document.body.append(fresh);
+ await vi.waitFor(()=>expect(fresh.querySelector<HTMLSelectElement>('select[aria-label="Ask before merging at"]')?.value).toBe("very-high"));
+});
