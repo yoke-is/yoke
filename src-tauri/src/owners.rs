@@ -69,6 +69,8 @@ pub struct Past {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnerView {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     /// True when the name is this Mac's account, not a Yoke sign-in.
     pub this_mac: bool,
 }
@@ -77,6 +79,7 @@ impl From<&Owner> for OwnerView {
     fn from(o: &Owner) -> Self {
         OwnerView {
             name: o.who.name.clone(),
+            user_id: o.who.user_id.clone(),
             this_mac: o.who.user_id.is_none(),
         }
     }
@@ -282,12 +285,22 @@ mod tests {
     }
 
     #[test]
+    fn the_window_keeps_the_owner_identity_when_display_names_match() {
+        let (_d, s) = store();
+        let mut st = status(&["eng1"]);
+        stamp(&s, "p", &mut st, || Some(signed_in("DROdio"))).unwrap();
+        let view = serde_json::to_value(&st.agents[0].owner).unwrap();
+        assert_eq!(view["user_id"], "user_DROdio");
+    }
+
+    #[test]
     fn first_seen_cooks_get_the_person_and_keep_them_across_a_reload() {
         let (_d, s) = store();
         let mut st = status(&["sous", "eng1"]);
         stamp(&s, "p", &mut st, || Some(signed_in("DROdio"))).unwrap();
         let view = Some(OwnerView {
             name: "DROdio".into(),
+            user_id: Some("user_DROdio".into()),
             this_mac: false,
         });
         assert_eq!(owners(&st), vec![view.clone(), view.clone()]);
@@ -327,6 +340,7 @@ mod tests {
             owners(&st),
             vec![Some(OwnerView {
                 name: "Dan Rodio".into(),
+                user_id: None,
                 this_mac: true
             })]
         );

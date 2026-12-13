@@ -2,7 +2,7 @@
 // node; links open in the default browser through the backend, never in this window.
 import { call } from "../app";
 import { h, type Child } from "../dom";
-import { parseMarkdown, type Inline } from "../markdown";
+import { parseInline, parseMarkdown, type Inline } from "../markdown";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
@@ -19,6 +19,11 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
   });
+}
+
+/** Safe inline formatting for a status line, without wrapping it in another paragraph. */
+export function markdownInline(text: string): HTMLSpanElement {
+  return h("span", {}, ...parseInline(text).flatMap((x) => inline(x, (t) => [t])));
 }
 
 function inline(x: Inline, decorate: Decorate, inLink = false): Child[] {
