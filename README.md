@@ -113,8 +113,10 @@ cleanup. No process is stopped by this tool.
 A linked worktree must map to a closed task and an exactly matching merged PR, be clean,
 and have no active/queued ticket match or process cwd/open file beneath it. The main checkout,
 locked worktrees and `.build-cache` are excluded. Legacy names without an issue match are skipped;
-a maintainer who has verified retirement can supply `--retired-worktree <name-or-path>` for
-that exact legacy checkout. This never overrides a known active claim or the other guards.
+after verifying the task from its history, supply `--retired-worktree <name-or-path>=<issue-id>`
+for that exact legacy checkout. The bound task must exist and remain closed at every recheck.
+A bare path is refused, and the binding never overrides an active path-derived claim or any
+other guard.
 
 Only `src-tauri/target` and `node_modules` can be removed. Rust output becomes disposable with
 its retired task; dependencies additionally require two days without changes to the checkout
