@@ -586,9 +586,11 @@ pub fn read(
     ) {
         Ok(got) => got,
         Err(e) => {
-            // A conversation Sparkle no longer has takes no more lines: the next ones open another.
+            // A conversation Sparkle no longer has takes no more lines: the next ones open
+            // another, with the lines just sent to it.
             if e == GONE {
                 cache.open = None;
+                cache.turn_ids.retain(|id| !new.iter().any(|t| &t.id == id));
                 keep(&cache)?;
             }
             // Catching up is extra: what was kept still serves. Lines just sent wait for the next read.
@@ -610,7 +612,15 @@ pub fn read(
     for m in place(got.moments, &origins) {
         match cache.moments.iter_mut().find(|k| k.id == m.id) {
             // One whose lines have scrolled out keeps the credit and time it was placed with.
-            Some(k) if m.message.is_none() && k.message.is_some() => {}
+            Some(k) if m.message.is_none() && k.message.is_some() => {
+                let (human, message, at) = (k.human.take(), k.message.take(), k.at);
+                *k = Moment {
+                    human,
+                    message,
+                    at,
+                    ..m
+                };
+            }
             Some(k) => *k = m,
             None => cache.moments.push(m),
         }
@@ -949,6 +959,8 @@ mod tests {
         /// Following the stream fails with this.
         follow_fails: std::cell::Cell<Option<&'static str>>,
         turn: &'static str,
+        /// What the moment says.
+        says: &'static str,
     }
     fn defined(name: &str, status: &str) -> CustomMoment {
         CustomMoment {
@@ -1042,6 +1054,7 @@ mod tests {
             refuses: std::cell::Cell::new(false),
             follow_fails: std::cell::Cell::new(None),
             turn: "sent-m1",
+            says: "Ship it at 5%",
         }
     }
     impl Fake {
@@ -1083,7 +1096,7 @@ mod tests {
                     id: "mom_1".into(),
                     kind: "decision".into(),
                     title: Some("Marcus Webb · Ship at 5%".into()),
-                    text: "Ship it at 5%".into(),
+                    text: self.says.into(),
                     speaker: Speaker {
                         key: "person:Marcus Webb".into(),
                         name: Some("Marcus Webb".into()),
@@ -1183,6 +1196,30 @@ mod tests {
     }
 
     #[test]
+    fn lines_sent_to_a_conversation_sparkle_then_lost_go_again_and_other_failures_keep_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        events.push(sent("m2", 9, "And the docs", Author::default(), None));
+        api.follow_fails.set(Some("Couldn't reach Sparkle (Io)."));
+        assert!(go(&api, dir.path(), &events).is_err());
+        assert!(kept(dir.path()).get("open").is_some());
+        events.push(sent("m3", 12, "And the notes", Author::default(), None));
+        api.follow_fails.set(Some(GONE));
+        assert!(go(&api, dir.path(), &events).is_err());
+        api.follow_fails.set(None);
+        go(&api, dir.path(), &events).unwrap();
+        let added = api.added.borrow();
+        assert_eq!(added[3].0, "cnv_2");
+        assert_eq!(api_ids(&added[3].1), ["sent-m3"]);
+    }
+
+    fn api_ids(turns: &[Turn]) -> Vec<&str> {
+        turns.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
     fn a_moment_sent_again_after_its_lines_scrolled_out_keeps_its_credit() {
         let dir = tempfile::tempdir().unwrap();
         let mut api = fake();
@@ -1195,12 +1232,14 @@ mod tests {
         )];
         go(&api, dir.path(), &events).unwrap();
         api.turn = "a-line-that-scrolled-out";
+        api.says = "Ship it at 10%";
         let later = vec![sent("m2", 9_000, "And the docs", Author::default(), None)];
         let m = go(&api, dir.path(), &later).unwrap().moments;
         assert_eq!(
             (m[0].human.as_deref(), m[0].message.as_deref(), m[0].at),
             (Some("Lena Ortiz"), Some("m1"), 1_000)
         );
+        assert_eq!(m[0].text, "Ship it at 10%", "Sparkle's revision is taken");
     }
 
     #[test]
