@@ -7,7 +7,8 @@ import { icon } from "./icons";
 export function messagePill(key: string, show: (key: string) => void): HTMLButtonElement {
   const id = key.split("#")[0];
   const pill = button([icon(MessageSquare, 12), `msg-${id.slice(-7)}`], () => show(key), "chip msg-pill");
-  pill.title = `Show Yoke message ${key} in chat`;
+  const reply = key.split("#")[1];
+  pill.title = `Show Yoke message ${id}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`} in chat`;
   pill.setAttribute("aria-label", pill.title);
   return pill;
 }

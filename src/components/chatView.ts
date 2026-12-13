@@ -21,9 +21,10 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
-import { icon, iconButton, MemoryIcon } from "./icons";
+import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
+import { memoryPill } from "./memoryReference";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
@@ -237,7 +238,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return messageReferences(text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)));
+  return splitMemoryKeys(text).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
@@ -247,7 +248,8 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
     text,
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
-      splitMemoryKeys(t).flatMap((m) =>
+      // Plain confirmation phrases only; Markdown code remains literal.
+      splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       ),
     runAction(p),
@@ -258,16 +260,15 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
  *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
  *  (nor the project's memories), so theirs is only a label. */
 export function memoryChip(key: string, project: string): HTMLElement {
-  const parts = [icon(MemoryIcon, 13), key];
-  if (state.role === "guest") return h("span", { class: "chip mem-pill", title: `Memory mem:${key}` }, ...parts);
-  const pill = button(parts, () => {
+  if (state.role === "guest") return memoryPill(key);
+  const pill = memoryPill(key, () => {
     focusMemory(key);
     setView("memory");
-  }, "chip mem-pill");
+  });
   const m = savedMemory(project, key);
   const trail = m && savedTrail(m);
-  pill.title = m ? `mem:${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem:${key}. Open in Memory.`;
-  return withContext(pill, controlContext(`Open memory mem:${key} in the Memory view`));
+  pill.title = m ? `mem-${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem-${key}. Open in Memory.`;
+  return withContext(pill, controlContext(`Open memory mem-${key} in the Memory view`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

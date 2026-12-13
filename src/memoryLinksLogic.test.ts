@@ -13,10 +13,10 @@ const events: ChatEvent[] = [
   { type: "reply", id: "m1", at: 1200, file: "one.md", seq: null, is_final: true, text: "Noted" },
   { type: "sent", id: "m2", at: 2000, text: "Keep that limit", to: "p", label: "AD" },
 ];
-const item = () => savedItems([{ key: "limit", text: "Keep the limit", priority: null, said: { by: "Pat", at: 1000, message: "m1" } }], new Set())[0];
+const item = () => savedItems([{ key: "limit", text: "Keep the demo-2 limit", priority: null, said: { by: "Pat", at: 1000, message: "m1" } }], new Set(["demo-2"]))[0];
 
 describe("memory provenance", () => {
-  it("finds task context in its source and includes the ancestor epic, once", () => {
+  it("uses the memory's named task and includes the ancestor epic, once", () => {
     expect(memoryLinks(item(), beads, turns(events), events)).toEqual({ beads: ["demo-2", "demo-1"], chats: ["m1"] });
   });
   it("retains every recorded Sparkle line, including exact replies and multiple chats", () => {
@@ -26,6 +26,9 @@ describe("memory provenance", () => {
   it("never invents chat links or task ids when their source is gone", () => {
     const missing = { ...item(), message: "gone", beads: ["demo-missing"] };
     expect(memoryLinks(missing, beads, turns(events), events)).toEqual({ beads: [], chats: [] });
+  });
+  it("does not turn unrelated tasks in source prose into memory provenance", () => {
+    expect(memoryLinks({ ...item(), beads: [] }, beads, turns(events), events).beads).toEqual([]);
   });
   it("terminates cyclic parent data and does not repeat pills", () => {
     const cyclic = [{ ...beads[0], parent: "demo-2" }, beads[1]];
