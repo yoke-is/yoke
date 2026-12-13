@@ -96,7 +96,9 @@ holds them) and receives nothing else; on admit it gets a second `hello` with
 `{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"not_admitted"|"held_full"}`;
 a held member may have at most 20 `send` frames waiting.
 
-The backlog keeps the last 500 frames or 24 hours, whichever is smaller.
+The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
+`yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
+can't push a guest's `send` out before the host replays it.
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
