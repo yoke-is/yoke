@@ -29,7 +29,7 @@ pub const UNPROVEN: &[&str] = &["Schedules may still run"];
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
-/// (later) the phone.
+/// the paired phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stopped {
     /// Milliseconds since the epoch.
@@ -970,6 +970,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_canvas_take",
     "room_canvas_send",
     "room_canvas_refuse",
+    "canvas_export",
     "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",

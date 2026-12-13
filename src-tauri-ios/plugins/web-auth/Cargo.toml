@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-yoke-web-auth"
+version = "0.1.0"
+description = "Yoke for iPhone: sign-in pages in ASWebAuthenticationSession"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "tauri-plugin-yoke-web-auth"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
