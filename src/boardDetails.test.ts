@@ -192,7 +192,7 @@ describe("the host's card panel and moves", () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
     // One rule gives both pills their shape; the size's own rule only outlines it.
-    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: 3px/);
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: var\(--radius-chip\)/);
     expect(css).toMatch(/\.board-view \.size-pill \{[^}]*background: transparent; border: 1px solid var\(--ink, #15140F\)/);
   });
 
