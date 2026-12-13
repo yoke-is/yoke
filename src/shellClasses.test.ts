@@ -8,13 +8,16 @@ import { join } from "node:path";
 
 const src = __dirname;
 
-/** Classes that a top-level rule in styles.css places in the shell grid. */
+/** Classes that a rule in styles.css, where the shell's layout lives, places in the shell grid. */
 function shellClasses(): string[] {
   const css = readFileSync(join(src, "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const found = new Set<string>();
   for (const rule of css.split("}")) {
-    const [selectors, body] = rule.split("{");
-    if (body === undefined || selectors.includes("@") || !/grid-(column|row|area)\s*:/.test(body)) continue;
+    // "@media (…) { .x { …" splits into three parts: the rule is the last two.
+    const parts = rule.split("{");
+    if (parts.length < 2) continue;
+    const [selectors, body] = parts.slice(-2);
+    if (selectors.includes("@") || !/grid-(column|row|area)\s*:/.test(body)) continue;
     for (const s of selectors.split(",")) {
       const m = /^\s*\.([a-zA-Z][\w-]*)\s*$/.exec(s);
       if (m) found.add(m[1]);
@@ -31,7 +34,8 @@ function sources(dir: string): string[] {
   });
 }
 
-/** Every file that puts class `name` on an element it builds. */
+/** Every file that puts class `name` on an element it builds, as a literal class attribute (the
+ *  way components build elements here; classList calls and computed names aren't read). */
 function usersOf(name: string, files: string[]): string[] {
   const attr = /class(?:Name)?\s*[:=]\s*[`"']([^`"']*)/g;
   return files.filter((f) =>
