@@ -11,6 +11,7 @@ import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
+import { menuItem, rowMenu } from "./rowMenu";
 
 /** Remote agents other than `here`, under a Remote heading; null when there are none. */
 export function remoteGroup(here: Project): HTMLElement | null {
@@ -32,22 +33,31 @@ function remoteRow(r: Project): HTMLElement {
   const host = state.role !== "guest";
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
+  // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
+  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)) : null;
+  const asking = !!forget?.classList.contains("ask-del");
+  // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
+  const more =
+    host && !renaming
+      ? rowMenu(
+          `remote:${r.id}`,
+          r.name,
+          [
+            withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id })), controlContext(`Rename ${r.name}`)),
+            withContext(menuItem("Show as a project", () => void setRemoteAgent(r, false)), controlContext(`List ${r.name} under Projects again`)),
+            forget && !asking ? withContext(menuItem("Forget", () => forget.click()), controlContext(`Remove ${r.name}`)) : null,
+          ],
+        )
+      : null;
   return h(
     "li",
     { class: `agent ${sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : "idle mark-gray"}` },
     mark,
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    more ? h("span", { class: "acts" }, more.button) : null,
+    more?.menu,
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
-    host && !renaming
-      ? h(
-          "span",
-          { class: "hover-acts" },
-          withContext(button("Rename", () => setMode({ kind: "rename", id: r.id }), "link"), controlContext(`Rename ${r.name}`)),
-          toProject(r),
-          // The sidebar doesn't list it, so forgetting it is here.
-          trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)),
-        )
-      : null,
+    asking ? forget : null,
   );
 }
 

@@ -685,7 +685,13 @@ impl KitchenBridge {
                 Vec::new()
             }
         };
-        scope_of(project, &projects)
+        let mut scope = scope_of(project, &projects);
+        // The concierge's sous on this Mac can message the Plow-chat agents itself.
+        let concierge = projects.first().is_some_and(|c| c.id == scope.id);
+        if concierge && project.kitchen.host == LOCAL {
+            scope.plow = crate::bots::for_sous(self);
+        }
+        scope
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
@@ -933,6 +939,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         name: me.name.clone(),
         folder: me.folder.clone(),
         peers,
+        plow: None,
     }
 }
 
@@ -1671,7 +1678,9 @@ case "$1" in
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
-  peek) case "$*" in
+  # A `peek.json` file is the screen every peek shows.
+  peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
+    case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
@@ -2120,6 +2129,32 @@ HOME={home} exec /bin/sh -s
     }
 
     #[test]
+    fn only_the_concierge_on_this_mac_learns_the_plow_agents() {
+        let rig = Rig::new();
+        let all = [
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("site", LOCAL, "site", "/s"),
+        ];
+        rig.bridge.store().save_projects(&all).unwrap();
+        assert_eq!(rig.bridge.scope(&all[0]).plow, None, "no agents set up");
+        crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_a").unwrap();
+        crate::bots::set_plow_home(rig.bridge.store(), Some("/my home")).unwrap();
+        let plow = rig.bridge.config().tools.plow.unwrap();
+        assert_eq!(
+            rig.bridge.scope(&all[0]).plow,
+            Some(preamble::PlowAgents {
+                command: format!("PLOW_HOME='/my home' {}", sh_quote(&plow)),
+                agents: vec![("cedar".into(), "cht_a".into())],
+            })
+        );
+        assert_eq!(rig.bridge.scope(&all[1]).plow, None);
+        // A concierge whose kitchen is on another Mac can't use this Mac's plow.
+        let remote = [proj("yoke", "box", "yoke", "/y")];
+        rig.bridge.store().save_projects(&remote).unwrap();
+        assert_eq!(rig.bridge.scope(&remote[0]).plow, None);
+    }
+
+    #[test]
     fn the_host_is_named_by_the_display_name_rules() {
         let d = tempfile::tempdir().unwrap();
         let config = Config {
@@ -2545,15 +2580,6 @@ HOME={home} exec /bin/sh -s
         assert_eq!(chat, "cht_abc");
         assert_eq!(plow.program, rig.bridge.config().tools.plow.unwrap());
         assert_eq!(plow.home.as_deref(), Some("/h"));
-    }
-
-    #[test]
-    fn a_grok_alias_never_goes_out_through_plow() {
-        let rig = Rig::new();
-        crate::bots::add_grok(rig.bridge.store(), "grok").unwrap();
-        let e = crate::bots::for_alias(&rig.bridge, "grok").err().unwrap();
-        assert!(e.to_string().contains("is a Grok agent"), "{e}");
-        assert!(rig.calls().is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine } from "./memoryLogic";
+import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine, missingNote } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -140,5 +140,19 @@ describe("saved memories (bd remember)", () => {
     expect(savedItems(saved, new Set(), "agents")).toEqual([]);
     const found = memoryItems([moment("1", "memory", "x", "person:Lena Ortiz", "Lena Ortiz")], new Set(), "all");
     expect(found[0].origin).toBe("found");
+  });
+});
+
+describe("a moment kind Sparkle's organization doesn't define", () => {
+  it("says nothing when every kind is defined", () => {
+    expect(missingNote(undefined)).toBeNull();
+    expect(missingNote([])).toBeNull();
+  });
+
+  it("says memories can't be found, why, and who can fix it", () => {
+    const note = missingNote(["memory"]);
+    expect(note).toContain("Sparkle can't find memories");
+    expect(note).toContain('no live custom moment named "memory"');
+    expect(note).toContain("Whoever manages your Sparkle organization can add one");
   });
 });

@@ -1,0 +1,43 @@
+// A card at the end of the thread for each agent stopped at a numbered choice
+// on its screen: what it asks, what about, and one button per option.
+
+import { answerPrompt, prompts } from "../agentPrompts";
+import { agentName } from "../agentLogic";
+import { agents } from "../agents";
+import { state } from "../app";
+import { button, h } from "../dom";
+import type { Project } from "../logic";
+import type { AgentPrompt } from "../promptLogic";
+
+export function promptCards(p: Project): HTMLElement[] {
+  if (state.role === "guest") return [];
+  const list = prompts.open.get(p.id) ?? [];
+  const note = prompts.note.get(p.id);
+  const cards = list.map((ask) => card(p, ask));
+  return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
+}
+
+function card(p: Project, ask: AgentPrompt): HTMLElement {
+  const st = state.status.get(p.id);
+  const role = st && typeof st === "object" && "agents" in st ? (st.agents.find((a) => a.name === ask.agent)?.role ?? "") : "";
+  const who = agentName(p, { name: ask.agent, role }, agents.aliases[p.id]);
+  const sending = prompts.sending.has(ask.id);
+  // The lines above the question say what it is about (the command, the file).
+  const about = (ask.subject ?? "").split("\n").filter((l) => l.trim() && l.trim() !== ask.question.trim());
+  return h(
+    "section",
+    { class: "agent-prompt", "aria-label": `${who} is waiting on you`, "data-ask": ask.id },
+    h("h3", {}, `${who} is waiting on you`),
+    about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
+    h("p", { class: "question" }, ask.question),
+    h(
+      "div",
+      { class: "options" },
+      ...(ask.options ?? []).map((label, i) => {
+        const b = button(`${i + 1}. ${label}`, () => void answerPrompt(p, ask, i + 1), "btn");
+        b.disabled = sending;
+        return b;
+      }),
+    ),
+  );
+}
