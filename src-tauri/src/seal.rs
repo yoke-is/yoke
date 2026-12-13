@@ -1,8 +1,11 @@
 //! Sealed frame bodies: what the room relay carries and stores is ciphertext.
-//! A body is `<message id>.<base64url(nonce ‖ ciphertext)>`, sealed with
-//! XChaCha20-Poly1305 under the room key. The frame type, the room id and the
-//! message id are associated data, so the relay can't retype, move or relabel a
-//! frame; the message id stays readable so a receiver can dedupe and ack by it.
+//! A body is `<message id>.v2.<base64url(nonce ‖ ciphertext)>`, sealed with
+//! XChaCha20-Poly1305 under the room key. The sender role, frame type, room id
+//! and message id are associated data, so the relay can't reflect, retype, move
+//! or relabel a frame. The expected sender is chosen locally, never from relay
+//! metadata; the message id stays readable for dedupe and ack. Roleless v1 bodies
+//! are refused: both endpoints must support v2. Room members share the key, so
+//! this does not authenticate one key-holding member against another.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -25,8 +28,9 @@ pub fn unreadable(file: &str, e: serde_json::Error) -> std::io::Error {
 
 #[derive(Debug, PartialEq)]
 pub enum SealError {
-    /// Wrong room key, or a body changed, moved or retyped on the way.
+    /// Wrong room key or sender role, or a body changed, moved or retyped on the way.
     Open,
+    Version,
     Malformed,
 }
 
@@ -36,9 +40,19 @@ impl std::fmt::Display for SealError {
             SealError::Open => {
                 "this message can't be opened with the room key (wrong key, or changed on the way)"
             }
+            SealError::Version => UPDATE_REQUIRED,
             SealError::Malformed => "this message isn't a sealed room message",
         })
     }
+}
+
+/// The author authenticated by the seal, chosen by the sending endpoint and
+/// expected locally by the receiver. Never inferred from relay metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    Host,
+    Guest,
+    Remote,
 }
 
 #[derive(Clone)]
@@ -60,11 +74,11 @@ impl RoomKey {
         B64.decode(s).ok()?.try_into().ok().map(RoomKey)
     }
 
-    pub fn seal(&self, kind: &str, room: &str, id: &str, plain: &[u8]) -> String {
+    pub fn seal(&self, sender: Sender, kind: &str, room: &str, id: &str, plain: &[u8]) -> String {
         assert!(valid_id(id), "message ids are [A-Za-z0-9_-]+");
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).expect("the system random source failed");
-        let aad = aad(kind, room, id);
+        let aad = aad(sender, kind, room, id);
         let ct = XChaCha20Poly1305::new(&self.0.into())
             .encrypt(
                 XNonce::from_slice(&nonce),
@@ -74,17 +88,24 @@ impl RoomKey {
                 },
             )
             .expect("sealing can't fail for in-memory input");
-        format!("{id}.{}", B64.encode([&nonce[..], &ct].concat()))
+        format!("{id}.v2.{}", B64.encode([&nonce[..], &ct].concat()))
     }
 
-    /// The message id and plaintext of a body sealed for `kind` in `room`.
-    pub fn open(&self, kind: &str, room: &str, body: &str) -> Result<(String, Vec<u8>), SealError> {
-        let (id, rest) = body.split_once('.').ok_or(SealError::Malformed)?;
+    /// The message id and plaintext sealed by the locally expected `sender`,
+    /// for `kind` in `room`. Relay-provided sender labels are not trusted.
+    pub fn open(
+        &self,
+        sender: Sender,
+        kind: &str,
+        room: &str,
+        body: &str,
+    ) -> Result<(String, Vec<u8>), SealError> {
+        let (id, rest) = versioned_body(body)?;
         let raw = B64.decode(rest).map_err(|_| SealError::Malformed)?;
         if !valid_id(id) || raw.len() < 24 {
             return Err(SealError::Malformed);
         }
-        let aad = aad(kind, room, id);
+        let aad = aad(sender, kind, room, id);
         let plain = XChaCha20Poly1305::new(&self.0.into())
             .decrypt(
                 XNonce::from_slice(&raw[..24]),
@@ -98,6 +119,24 @@ impl RoomKey {
     }
 }
 
+/// The version marker is only a compatibility hint, never proof of authenticity.
+/// A matching marker still has to pass role-bound AEAD authentication.
+pub fn check_version(body: &str) -> Result<(), SealError> {
+    versioned_body(body).map(|_| ())
+}
+
+pub const UPDATE_REQUIRED: &str =
+    "Update Yoke on every device in this room to use matching message versions.";
+
+fn versioned_body(body: &str) -> Result<(&str, &str), SealError> {
+    let (id, rest) = body.split_once('.').ok_or(SealError::Malformed)?;
+    if !valid_id(id) {
+        return Err(SealError::Malformed);
+    }
+    let rest = rest.strip_prefix("v2.").ok_or(SealError::Version)?;
+    Ok((id, rest))
+}
+
 /// Message ids may be at most 64 characters of `[A-Za-z0-9_-]`.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -107,8 +146,13 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn aad(kind: &str, room: &str, id: &str) -> Vec<u8> {
-    format!("yoke-room-v1\0{kind}\0{room}\0{id}").into_bytes()
+fn aad(sender: Sender, kind: &str, room: &str, id: &str) -> Vec<u8> {
+    let sender = match sender {
+        Sender::Host => "host",
+        Sender::Guest => "guest",
+        Sender::Remote => "remote",
+    };
+    format!("yoke-room-v2\0{sender}\0{kind}\0{room}\0{id}").into_bytes()
 }
 
 #[cfg(test)]
@@ -116,23 +160,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seal_version_is_explicit_on_the_wire() {
+        let key = RoomKey::random();
+        assert!(key
+            .seal(Sender::Host, "event", "r", "e1", b"{}")
+            .starts_with("e1.v2."));
+    }
+
+    #[test]
+    fn every_frame_kind_authenticates_the_expected_sender() {
+        let key = RoomKey::random();
+        for kind in [
+            "send",
+            "ack",
+            "event",
+            "beads",
+            "agents",
+            "yjs",
+            "presence",
+            "control",
+            "ask",
+            "notify",
+            "future-kind",
+        ] {
+            for sender in [Sender::Host, Sender::Guest, Sender::Remote] {
+                let body = key.seal(sender, kind, "r", "id1", b"same valid payload");
+                assert!(key.open(sender, kind, "r", &body).is_ok());
+                for other in [Sender::Host, Sender::Guest, Sender::Remote] {
+                    if other != sender {
+                        assert_eq!(
+                            key.open(other, kind, "r", &body),
+                            Err(SealError::Open),
+                            "{kind}: {sender:?} reflected as {other:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_roleless_frames_are_not_accepted() {
+        let key = RoomKey::random();
+        let nonce = [0u8; 24];
+        let legacy_aad = b"yoke-room-v1\0presence\0r\0id1";
+        let ct = XChaCha20Poly1305::new(&key.0.into())
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: b"{}",
+                    aad: legacy_aad,
+                },
+            )
+            .unwrap();
+        let body = format!("id1.{}", B64.encode([&nonce[..], &ct].concat()));
+        for sender in [Sender::Host, Sender::Guest, Sender::Remote] {
+            assert_eq!(
+                key.open(sender, "presence", "r", &body),
+                Err(SealError::Version)
+            );
+        }
+    }
+
+    #[test]
     fn round_trip_and_the_body_holds_no_plaintext() {
         let k = RoomKey::random();
-        let body = k.seal("send", "r1", "m1", b"make the button blue");
+        let body = k.seal(Sender::Guest, "send", "r1", "m1", b"make the button blue");
         assert!(body.starts_with("m1.") && !body.contains("blue"));
         assert_eq!(
-            k.open("send", "r1", &body).unwrap(),
+            k.open(Sender::Guest, "send", "r1", &body).unwrap(),
             ("m1".to_string(), b"make the button blue".to_vec())
         );
         assert_ne!(
             body,
-            k.seal("send", "r1", "m1", b"make the button blue"),
+            k.seal(Sender::Guest, "send", "r1", "m1", b"make the button blue"),
             "fresh nonce each time"
         );
         assert_eq!(
             RoomKey::decode(&k.encode())
                 .unwrap()
-                .open("send", "r1", &body)
+                .open(Sender::Guest, "send", "r1", &body)
                 .unwrap()
                 .0,
             "m1"
@@ -142,28 +249,28 @@ mod tests {
     #[test]
     fn a_wrong_key_or_a_moved_frame_fails_closed() {
         let k = RoomKey::random();
-        let body = k.seal("send", "r1", "m1", b"hi");
+        let body = k.seal(Sender::Guest, "send", "r1", "m1", b"hi");
         assert_eq!(
-            RoomKey::random().open("send", "r1", &body),
+            RoomKey::random().open(Sender::Guest, "send", "r1", &body),
             Err(SealError::Open)
         );
         assert_eq!(
-            k.open("event", "r1", &body),
+            k.open(Sender::Guest, "event", "r1", &body),
             Err(SealError::Open),
             "retyped"
         );
         assert_eq!(
-            k.open("send", "r2", &body),
+            k.open(Sender::Guest, "send", "r2", &body),
             Err(SealError::Open),
             "other room"
         );
         assert_eq!(
-            k.open("send", "r1", &body.replacen("m1.", "m2.", 1)),
+            k.open(Sender::Guest, "send", "r1", &body.replacen("m1.", "m2.", 1)),
             Err(SealError::Open),
             "relabelled"
         );
         assert_eq!(
-            k.open("send", "r1", "plain text"),
+            k.open(Sender::Guest, "send", "r1", "plain text"),
             Err(SealError::Malformed)
         );
         assert!(RoomKey::decode("short").is_none());

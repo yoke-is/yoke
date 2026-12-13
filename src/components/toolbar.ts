@@ -5,11 +5,11 @@ import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon } from "./icons";
+import { icon, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
-import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
+import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -31,7 +31,7 @@ export function toolbar(): HTMLElement {
         ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
         : v === "board"
           ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
-          : [Brain, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
+          : [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
     // Each tab names itself: an icon alone left Memory easy to miss.
     const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
     tab.setAttribute("aria-label", label);

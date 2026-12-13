@@ -10,6 +10,37 @@ const beads = [{ id: "demo-1", title: "Make the button blue", description: "Bran
 
 afterEach(() => stopBoard());
 
+describe("an epic's detail header", () => {
+  it("uses the epic mark and epic alias instead of a status dot", async () => {
+    const epic = { ...beads[0], id: "yoke-kuok", issue_type: "epic" };
+    const call = vi.fn(async () => [epic]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    await openBead(epic.id);
+    const pill = el.querySelector<HTMLElement>(".drawer-head .chip")!;
+    expect(pill.textContent).toBe("epic-kuok");
+    expect(pill.querySelector("svg.epic-mark")).not.toBeNull();
+    expect(pill.hasAttribute("data-epic-pill")).toBe(true);
+    expect(pill.title).toContain("yoke-kuok · Epic");
+  });
+});
+
+describe("an epic header before its board list arrives", () => {
+  it("keeps the loading view until child tasks are known, then renders the epic mark", async () => {
+    const epic = { ...beads[0], id: "yoke-e", issue_type: "epic" };
+    const child = { ...beads[0], id: "yoke-e.1", parent: epic.id, labels: ["blocked"] };
+    let give!: (value: unknown) => void;
+    const list = new Promise((resolve) => { give = resolve; });
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? list : { bead: epic, comments: [] });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await openBead(epic.id);
+    expect(el.textContent).toContain("Loading tasks…");
+    expect(el.querySelector(".drawer-head .chip")).toBeNull();
+    give([epic, child]);
+    await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toContain("blocked"));
+  });
+});
+
 describe("a guest's board", () => {
   it("draws the host's snapshot and opens a card from it, asking the host for nothing more", async () => {
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? beads : Promise.reject({ kind: "host_only", message: "no" })));
@@ -1171,5 +1202,25 @@ describe("whose agent has a card", () => {
     const el = await draw();
     expect(el.querySelector('[data-bead-id="demo-3"] .s')?.textContent).toContain("DROdio");
     expect(el.querySelector(".worker")).toBeNull();
+  });
+});
+
+describe("message references in task text", () => {
+  it("opens the cited message from descriptions and comments with a chat pill", async () => {
+    const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
+    const bead = { ...beads[0], description: `See Yoke msg ${id}.` };
+    const show = vi.fn();
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "AD", text: `Yoke msg ${id}`, created_at: null }] });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show });
+    await openBead(bead.id);
+    const pills = [...el.querySelectorAll<HTMLButtonElement>(".drawer .msg-pill")];
+    expect(pills).toHaveLength(2);
+    for (const pill of pills) {
+      expect(pill.textContent).toBe("msg-BT3DPGM");
+      expect(pill.querySelector("svg")).not.toBeNull();
+      pill.click();
+    }
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenCalledWith(id);
   });
 });

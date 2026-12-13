@@ -961,7 +961,12 @@ mod tests {
                 .expect("a presence frame");
             let (_, plain) = crate::seal::RoomKey::decode(&h.room.key)
                 .unwrap()
-                .open("presence", "r1", p.body.as_deref().unwrap())
+                .open(
+                    crate::seal::Sender::Host,
+                    "presence",
+                    "r1",
+                    p.body.as_deref().unwrap(),
+                )
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),

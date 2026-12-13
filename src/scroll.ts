@@ -2,7 +2,7 @@
 // embedded editors) are restored by element identity when their DOM is retained.
 const BOXES = [
   "main", ".projects", ".panel", ".epics", ".lane-cards", ".drawer", ".rank-menu",
-  ".mem-graph", ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
+  ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
   ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
   "pre", "textarea", "input",
 ];

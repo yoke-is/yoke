@@ -16,6 +16,7 @@ export type Link =
   /** Paired, but no one is signed in on the phone. */
   | { kind: "signed_out"; mac: string }
   | { kind: "connecting"; mac: string }
+  | { kind: "incompatible"; mac: string }
   /** In the Mac's control room, and the Mac is there. */
   | { kind: "connected"; mac: string }
   /** In the control room, but the Mac isn't: Yoke is closed there, or it's asleep or offline. */
@@ -62,6 +63,8 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
         title: "Signed in as someone else",
         body: `${link.mac} was paired by a different person from the one signed in on this phone. Sign in as the Mac's owner.`,
       };
+    case "incompatible":
+      return { title: "Update Yoke on both devices", body: `This room uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
     case "connecting":
       return { title: `Connecting to ${link.mac}…`, body: "This takes a moment." };
     case "offline":
@@ -104,6 +107,8 @@ export function linkLine(link: Link): string {
       return `Unpaired by ${link.mac}`;
     case "removed":
       return `Can't reach ${link.mac}`;
+    case "incompatible":
+      return `Update Yoke to connect to ${link.mac}`;
     case "connecting":
       return `Connecting to ${link.mac}`;
     case "connected":

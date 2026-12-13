@@ -44,6 +44,18 @@ describe("bead pills in a reply", () => {
     expect(openBead).toHaveBeenCalledWith("yoke-1v8");
   });
 
+  it("uses the selected Remix glyph for saved-memory pills", async () => {
+    const { memoryChip } = await import("./chatView");
+    app.state.role = "guest";
+    try {
+      const pill = memoryChip("deploys-no-approval", "p");
+      expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+      expect(pill.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
+    } finally {
+      app.state.role = "host";
+    }
+  });
+
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
@@ -72,5 +84,29 @@ describe("bead pills in a reply", () => {
     } finally {
       app.state.role = "host";
     }
+  });
+});
+
+describe("message references in chat", () => {
+  it("uses a chat icon and short label and jumps to the exact message", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id, at: 1, text: "Original ask", to: "p", label: "Concierge" },
+      { type: "sent", id: "reply", at: 2, text: `See Yoke msg ${id}.`, to: "p", label: "Concierge" },
+    ] as never);
+    const view = chatView(p as never);
+    const pill = view.querySelector<HTMLButtonElement>(".msg-pill")!;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toBe("msg-BT3DPGM");
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(pill.querySelector(".dot")).toBeNull();
+    pill.click();
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    const again = chatView(p as never);
+    await Promise.resolve();
+    expect(again.querySelector(`[data-msg="${id}"]`)?.classList.contains("shown")).toBe(true);
   });
 });

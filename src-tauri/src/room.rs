@@ -10,7 +10,7 @@
 
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
-use crate::seal::{valid_id, RoomKey};
+use crate::seal::{valid_id, RoomKey, Sender};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -337,6 +337,7 @@ impl HostRoom {
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
         let body = self.key.seal(
+            Sender::Host,
             kind,
             &self.room.room,
             id,
@@ -430,7 +431,7 @@ impl HostRoom {
         if self.room.revoked.iter().any(|r| r == member) {
             return Vec::new();
         }
-        let (id, plain) = match self.key.open("send", &self.room.room, body) {
+        let (id, plain) = match self.key.open(Sender::Guest, "send", &self.room.room, body) {
             Ok(x) => x,
             Err(e) => {
                 eprintln!("yoke: a message from room member {member:?} couldn't be opened: {e}");
@@ -540,7 +541,7 @@ impl HostRoom {
         {
             return;
         }
-        let part = match crate::canvas_room::open(&self.key, &self.room.room, body) {
+        let part = match crate::canvas_room::open(&self.key, Sender::Guest, &self.room.room, body) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("yoke: a canvas change from room member {member:?} was refused: {e}");
@@ -589,7 +590,10 @@ impl HostRoom {
         if early && (!was_on || body.len() > LEFT_MAX) {
             return Vec::new();
         }
-        let cursor = match self.key.open("presence", &self.room.room, body) {
+        let cursor = match self
+            .key
+            .open(Sender::Guest, "presence", &self.room.room, body)
+        {
             Ok((id, plain)) if id == crate::canvas_room::CURSOR_ID => {
                 match serde_json::from_slice::<Cursor>(&plain) {
                     Ok(c) if c.check().is_ok() => c,
@@ -621,6 +625,7 @@ impl HostRoom {
         }
         vec![crate::canvas_room::seal_cursor(
             &self.key,
+            Sender::Host,
             &self.room.room,
             &seen,
         )]
@@ -738,6 +743,7 @@ impl HostRoom {
         c.check()?;
         Ok(crate::canvas_room::seal_cursor(
             &self.key,
+            Sender::Host,
             &self.room.room,
             &Seen {
                 from: HOST.into(),
@@ -752,7 +758,7 @@ impl HostRoom {
         if self.closed {
             return Err("this project has no room".into());
         }
-        crate::canvas_room::seal(&self.key, &self.room.room, p)
+        crate::canvas_room::seal(&self.key, Sender::Host, &self.room.room, p)
     }
 
     pub fn set_canvas_notify(&mut self, n: CanvasNotify) {
@@ -1291,7 +1297,7 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
 /// A guest's message body, as the guest app seals it (and tests forge it).
 pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value) -> String {
     assert!(valid_id(id));
-    key.seal("send", room, id, body.to_string().as_bytes())
+    key.seal(Sender::Guest, "send", room, id, body.to_string().as_bytes())
 }
 
 #[cfg(test)]
@@ -1387,6 +1393,19 @@ pub(crate) mod tests {
         fn drop_invite(&self, id: &str) -> Result<(), String> {
             self.revoke(id)
         }
+    }
+
+    #[test]
+    fn reflected_host_canvas_is_not_a_guest_update() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        let part = crate::canvas_room::tests::part("b-1", "AAEC");
+        let mut reflected = h.canvas_frame(&part).unwrap();
+        reflected.from = Some("m1".into());
+        reflected.seq = Some(1);
+        h.on_frame(reflected, &sous, &sam());
+        assert!(h.take_canvas().parts.is_empty());
     }
 
     #[test]
@@ -1605,7 +1624,10 @@ pub(crate) mod tests {
             .iter()
             .filter(|f| f.kind == "ack")
             .map(|f| {
-                let (_, plain) = h.key.open("ack", "r1", f.body.as_deref().unwrap()).unwrap();
+                let (_, plain) = h
+                    .key
+                    .open(Sender::Host, "ack", "r1", f.body.as_deref().unwrap())
+                    .unwrap();
                 serde_json::from_value(
                     serde_json::from_slice::<serde_json::Value>(&plain).unwrap()["ack"].clone(),
                 )
@@ -1857,7 +1879,7 @@ pub(crate) mod tests {
         assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
         let (_, plain) = h
             .key
-            .open("beads", "r1", f.body.as_deref().unwrap())
+            .open(Sender::Host, "beads", "r1", f.body.as_deref().unwrap())
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         let kept = v["beads"].as_array().unwrap();
@@ -1886,7 +1908,7 @@ pub(crate) mod tests {
         assert!(out[0].body.as_ref().unwrap().len() <= 256 * 1024);
         let (_, plain) = h
             .key
-            .open("event", "r1", out[0].body.as_deref().unwrap())
+            .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
             .unwrap();
         assert!(
             matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]"))
@@ -1938,7 +1960,7 @@ pub(crate) mod tests {
                 assert!(f.body.as_ref().unwrap().len() <= 256 * 1024);
                 let (_, plain) = h
                     .key
-                    .open("event", "r1", f.body.as_deref().unwrap())
+                    .open(Sender::Host, "event", "r1", f.body.as_deref().unwrap())
                     .unwrap();
                 match serde_json::from_slice(&plain).unwrap() {
                     Event::Sent { text, context, .. } => (text, context, plain.len()),
@@ -2098,7 +2120,7 @@ pub(crate) mod tests {
             .all(|f| !f.body.as_deref().unwrap().contains("secret")));
         let (_, plain) = h
             .key
-            .open("event", "r1", out[0].body.as_deref().unwrap())
+            .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
             .unwrap();
         assert!(
             matches!(serde_json::from_slice::<Event>(&plain).unwrap(), Event::Sent { text, .. } if text == "secret plan")
