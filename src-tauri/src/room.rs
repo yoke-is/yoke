@@ -280,7 +280,8 @@ impl HostRoom {
         match std::fs::read_to_string(path(app_dir, project)) {
             Ok(s) => Ok(Some(HostRoom::open(
                 app_dir,
-                serde_json::from_str(&s).map_err(io::Error::other)?,
+                serde_json::from_str(&s)
+                    .map_err(|e| crate::seal::unreadable("the saved room", e))?,
             )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -1374,6 +1375,20 @@ pub(crate) mod tests {
         fn drop_invite(&self, id: &str) -> Result<(), String> {
             self.revoke(id)
         }
+    }
+
+    #[test]
+    fn a_saved_room_that_wont_parse_never_echoes_its_values() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = "s3cr3t-room-key-BBBB";
+        std::fs::create_dir_all(path(d.path(), "P").parent().unwrap()).unwrap();
+        std::fs::write(
+            path(d.path(), "P"),
+            format!(r#"{{"project":"P","key":"{secret}","last_seq":"{secret}"}}"#),
+        )
+        .unwrap();
+        let e = HostRoom::load(d.path(), "P").err().expect("unreadable");
+        assert!(!format!("{e} {e:?}").contains(secret), "leaked in: {e:?}");
     }
 
     #[test]

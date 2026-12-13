@@ -9,6 +9,20 @@ use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
+/// A file holding a room key that didn't parse. serde's messages quote the values they
+/// reject, which could be the key, so only where the file went wrong is kept.
+pub fn unreadable(file: &str, e: serde_json::Error) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!(
+            "{file} isn't valid ({:?} error at line {}, column {})",
+            e.classify(),
+            e.line(),
+            e.column()
+        ),
+    )
+}
+
 #[derive(Debug, PartialEq)]
 pub enum SealError {
     /// Wrong room key, or a body changed, moved or retyped on the way.
