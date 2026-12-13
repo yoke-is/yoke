@@ -35,6 +35,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - One agent per worktree. One file, one owner: don't edit a file claimed by another active issue; add a bd dependency instead.
 - Review in a fresh context, preferably from a different vendor (Codex or Gemini reviewing Claude's diff, or the reverse). Fix High findings, then land. Don't loop on Lows. Where roborev runs, triage every finding: fix it, or close it with a written reason.
 - Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).
+- Merge without asking for Low, Medium and High risk tasks after checks and reviews pass. Rate an unrated task first using the current Settings → Risk levels definitions and one `risk:low|medium|high|very-high` label. For Very high risk, add `needs-you`, post `Unblock: approve merging …` on the bead with the change and consequences, and wait for the host's approval before queueing or merging. The Board's Approve button records `Approved. Go ahead.`; remove `needs-you` after approval. A guest cannot approve on the host's behalf.
 - Land through the merge queue: `gh pr merge N --squash --auto --match-head-commit SHA`, using the PR number gh printed when you created it and the head SHA you tested. The queue tests your PR on top of main and the PRs ahead of it, and merges it only when the one required check, `ci-gate`, passes there, so two PRs that pass alone can't break main together. If the queue drops your PR, read the failed run, fix it on your branch, and queue it again. Never skip the queue (`--admin`).
 
 ## Before you ask a person (Yoke's ladder applies to you too)
@@ -43,10 +44,10 @@ A task is not done until you have run the checks for what you touched and pasted
 3. If the choice is reversible and in scope, take the safe default, list it under "Decisions I made" in your report, and keep going.
 4. Only then ask: two lines of context, your recommendation, and numbered options so the answer is one key.
 
-Irreversible steps always ask: pushing to main, force-pushing, deleting data or branches, running migrations, deploying the relay or the site, publishing a release, sending anything off this machine, spending money, changing the license.
+For PR merges, the risk rule above determines when to ask. Other irreversible actions still ask: direct pushes to main, force-pushing, deleting data or branches, running migrations, deploying the relay or the site, publishing a release, sending anything off this machine other than authorized PR work, spending money, changing the license. Opening and pushing a PR for authorized work needs no separate approval.
 
 ## Product invariants (the five promises are code, not copy)
-- Irreversible steps always ask.
+- Very high risk merges and other irreversible actions ask; Low, Medium and High risk PR merges follow the rule above.
 - Every question to a person arrives with context, a recommendation, and a one-key answer.
 - Anything done on a person's behalf is logged and undoable. A new action ships with its log entry and its undo in the same PR.
 - One key stops everything: every agent, schedule and connection. Anything long-running must honor the global stop.
