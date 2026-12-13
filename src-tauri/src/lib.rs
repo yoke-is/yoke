@@ -6,9 +6,12 @@ pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
+pub mod canvas;
+pub mod capture;
 pub mod chat;
 pub mod devserver;
 pub mod exec;
+pub mod grok;
 pub mod guest;
 pub mod links;
 pub mod preamble;
@@ -21,6 +24,7 @@ pub mod rooms;
 pub mod seal;
 pub mod setup;
 pub mod store;
+pub mod team;
 pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -42,6 +46,11 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // Attaching reads the host's files and screen.
+    "chat_attach",
+    "screenshot_access",
+    "screenshot_take",
+    "screenshot_open_settings",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -55,9 +64,15 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "list_kitchens",
     "bd_init",
+    "team_offer",
+    "give_own_team",
+    "last_project_action",
+    "undo_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "canvas_load",
+    "canvas_save",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -67,6 +82,10 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "bot_send",
     "bot_poll",
+    "grok_status",
+    "grok_save_key",
+    "grok_add",
+    "grok_ask",
     "set_agent_alias",
     "agent_peek",
     "agent_brief",
@@ -140,6 +159,9 @@ const GUEST_SAFE: &[&str] = &[
     "voice_stop",
     "voice_open_settings",
     "voice_log",
+    "voice_voiceprint",
+    "voice_enroll",
+    "voice_forget",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -480,6 +502,29 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
     .await
 }
 
+/// Whether project `id` shares its kitchen, so "give this project its own team" is offered.
+#[tauri::command]
+async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(team::offer(b, &id)?)).await
+}
+
+/// Move project `id` to its own kitchen; the logged action, for Undo.
+#[tauri::command]
+async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
+}
+
+/// The latest action on project `id` that can still be undone.
+#[tauri::command]
+async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+#[tauri::command]
+async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
+}
+
 /// Start the sous in `folder` and add it as a project.
 #[tauri::command]
 async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
@@ -687,6 +732,40 @@ async fn bead_write(
     .await
 }
 
+/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+#[tauri::command]
+async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+#[tauri::command]
+async fn canvas_save(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    scene: String,
+    empty: bool,
+    linked: bool,
+) -> R<canvas::Saved> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(canvas::save(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &scene,
+            empty,
+            linked,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -737,6 +816,26 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::set_alias(b.store(), &alias, &chat)?)).await
+}
+
+#[tauri::command]
+async fn grok_status(b: State<'_, Bridge>) -> R<grok::KeyStatus> {
+    blocking(&b, |_| Ok(grok::status(tauri::is_dev())?)).await
+}
+
+#[tauri::command]
+async fn grok_save_key(b: State<'_, Bridge>, key: String) -> R<grok::KeyStatus> {
+    blocking(&b, move |_| Ok(grok::save_key(tauri::is_dev(), &key)?)).await
+}
+
+#[tauri::command]
+async fn grok_add(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::add_grok(b.store(), &alias)?)).await
+}
+
+#[tauri::command]
+async fn grok_ask(b: State<'_, Bridge>, messages: Vec<grok::Message>) -> R<grok::Answer> {
+    blocking(&b, move |_| Ok(grok::ask(tauri::is_dev(), &messages)?)).await
 }
 
 #[tauri::command]
@@ -1016,6 +1115,56 @@ async fn agent_hire(
     .await
 }
 
+/// Make a file the person picked readable by `id`'s agents; returns where they can read it.
+#[tauri::command]
+async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+    blocking(&b, move |b| {
+        Ok(capture::attach(
+            b,
+            &b.store().get_project(&id)?,
+            std::path::Path::new(&path),
+        )?)
+    })
+    .await
+}
+
+/// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
+#[tauri::command]
+fn screenshot_access() -> &'static str {
+    capture::screen_access()
+}
+
+/// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
+/// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
+#[tauri::command]
+async fn screenshot_take() -> R<Option<String>> {
+    let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })??;
+    match shot {
+        capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
+        capture::Shot::Cancelled => Ok(None),
+        capture::Shot::Blank => Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn screenshot_open_settings() -> R<()> {
+    tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
 #[tauri::command]
 async fn agent_paste_image(
@@ -1159,6 +1308,10 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
+            team_offer,
+            give_own_team,
+            last_project_action,
+            undo_project_action,
             chat_history,
             chat_send,
             chat_poll,
@@ -1169,11 +1322,17 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            canvas_load,
+            canvas_save,
             open_url,
             get_settings,
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            grok_status,
+            grok_save_key,
+            grok_add,
+            grok_ask,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -1223,6 +1382,10 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            chat_attach,
+            screenshot_access,
+            screenshot_take,
+            screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
     builder

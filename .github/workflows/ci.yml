@@ -2,6 +2,9 @@ name: CI
 
 on:
   pull_request:
+  # The merge queue tests each PR on top of main and the PRs queued ahead of it, so two PRs that pass
+  # alone can't break main together.
+  merge_group:
   push:
     branches: [main]
 
@@ -10,12 +13,57 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  # A newer push supersedes a PR's run; every commit on main keeps its own result.
+  # A newer push supersedes a PR's run; every commit on main or in the merge queue keeps its own result.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # macOS runners are scarce and most PRs touch only the UI, so a PR runs the macOS legs only when
+  # it changes something they check. Main and the merge queue always run them.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.classify.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Classifier tests
+        run: bash scripts/tests/needs-macos.test.sh
+      - id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            printf '%s\n' "$files"
+            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
+          else
+            macos=true
+          fi
+          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: UI build (typecheck + bundle)
+        run: npm run build
+      - name: UI tests
+        run: npm test
+
   build-and-test:
     name: build-and-test (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     strategy:
@@ -32,7 +80,7 @@ jobs:
             features: "--features voice,dev-tools"
     steps:
       - uses: actions/checkout@v4
-      # The UI is the same in both legs; it is built and tested once.
+      # The release-script tests run the Tauri CLI from node_modules.
       - uses: actions/setup-node@v4
         if: matrix.ui
         with:
@@ -47,12 +95,6 @@ jobs:
           key: ${{ matrix.name }}
       - run: npm ci
         if: matrix.ui
-      - name: UI build (typecheck + bundle)
-        if: matrix.ui
-        run: npm run build
-      - name: UI tests
-        if: matrix.ui
-        run: npm test
       - name: Release script tests
         if: matrix.ui
         run: |
@@ -94,3 +136,26 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
+
+  # The one required check. It passes when every leg that should run passed, including a PR whose
+  # macOS legs were skipped because it changed nothing they check.
+  ci-gate:
+    if: always()
+    needs: [changes, web, build-and-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          WEB: ${{ needs.web.result }}
+          MACOS: ${{ needs.build-and-test.result }}
+          WANT_MACOS: ${{ needs.changes.outputs.macos }}
+        run: |
+          echo "changes=$CHANGES web=$WEB macos=$MACOS (wanted: $WANT_MACOS)"
+          [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
+          [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
+          if [ "$WANT_MACOS" = true ]; then
+            [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
+          else
+            [ "$MACOS" = skipped ] || { echo "the macOS legs should have been skipped"; exit 1; }
+          fi
