@@ -154,8 +154,20 @@ describe("resizable panes", () => {
       expect(widths()).toEqual(["160px", "240px"]);
       // Widening the sidebar in a small window shows on screen, takes from the panel, and saves what is shown.
       paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
-      expect(widths()).toEqual(["180px", "220px"]);
-      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 180, panel: 264 });
+      expect(widths()).toEqual(["176px", "224px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 176, panel: 264 });
+      // Narrowing a pane shown below its usual minimum never widens it.
+      loadPanes();
+      expect(widths()).toEqual(["160px", "240px"]);
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      // Dragging past what fits saves the width on screen, not the overshoot.
+      const panel = paneHandle("panel");
+      panel.dispatchEvent(new PointerEvent("pointerdown", { clientX: 500, cancelable: true }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: 400 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: 400 }));
+      expect(widths()).toEqual(["160px", "240px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).panel).toBe(240);
     } finally {
       showPanel(true);
       resize(1024);

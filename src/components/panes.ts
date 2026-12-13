@@ -63,6 +63,7 @@ export function loadPanes() {
     // A damaged entry: the defaults.
   }
   for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p]);
+  lead = "panel";
   fit();
   if (!listening) window.addEventListener("resize", fit);
   listening = true;
@@ -70,9 +71,12 @@ export function loadPanes() {
 
 /** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
 function setWidth(pane: Pane, px: number) {
-  widths[pane] = clampWidth(pane, px);
+  const [lo, hi] = LIMITS[pane];
+  // A pane a small window already shows below its usual minimum never grows when made smaller.
+  widths[pane] = Math.round(Math.min(hi, Math.max(Math.min(lo, shown[pane]), px)));
   lead = pane;
   fit();
+  widths[pane] = shown[pane];
 }
 
 const save = () => localStorage.setItem(key(), JSON.stringify(widths));
