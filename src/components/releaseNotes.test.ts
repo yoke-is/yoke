@@ -87,6 +87,12 @@ describe("What's new with demos", () => {
     expect(el.textContent).not.toMatch(/[\uE000\uE001]/);
   });
 
+  it("a bullet with two demo comments gets one thumbnail, its last", () => {
+    const el = shown("### S\n- **A** <!-- demo:agent-row --> and **B** <!-- demo:rename -->");
+    expect(el.querySelectorAll(".demo-open").length).toBe(1);
+    expect(el.querySelector(".demo-frame .demo-rename")).not.toBeNull();
+  });
+
   it("an id that only an Object has (constructor) is no demo", () => {
     expect(demo("constructor")).toBeNull();
     expect(demo("to-string")).toBeNull();
