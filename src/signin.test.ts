@@ -72,7 +72,7 @@ describe("sign-in", () => {
     await loadRoom(null);
     click(roomFacts(project), "Invite someone to this project");
     expect(calls()).not.toContain("room_create");
-    await signInFromStep("Sign in to create a room");
+    await signInFromStep("Sign in to share the Site project");
     expect(calls()).toContain("room_create");
   });
 
@@ -82,7 +82,7 @@ describe("sign-in", () => {
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
     click(roomFacts({ ...project, id: "p2" }), "Copy invite link");
     expect(calls()).not.toContain("room_invite");
-    await signInFromStep("Sign in to invite people");
+    await signInFromStep("Sign in to share the Site project");
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
   });
 
@@ -94,7 +94,7 @@ describe("sign-in", () => {
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
-    if (signInOverlay()) await signInFromStep("Sign in to invite people");
+    if (signInOverlay()) await signInFromStep("Sign in to share the Site project");
     await settle();
     expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1" });
     expect(copy).toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe("sign-in", () => {
     await settle();
     click(roomFacts({ ...project, id: "p6" }), "Invite someone to this project");
     const step = signInOverlay()!;
-    expect(step.querySelector("h2")!.textContent).toBe("Sign in to create a room");
+    expect(step.querySelector("h2")!.textContent).toBe("Sign in to share the Site project");
     expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
     expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
     expect(step.textContent).not.toMatch(/YOKE_|clerk|\.json|\//i);
@@ -234,9 +234,9 @@ describe("sign-in", () => {
   it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
     await signInFrom();
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana LeeHooli hackathon");
-    click(chip, "Ana LeeHooli hackathon");
-    click(personChip()!, "Manage team");
+    expect(chip.textContent).toBe("Welcome, AnaAna LeeSigned in");
+    click(chip, "Ana LeeSigned in");
+    click(personChip()!, "Manage project access");
     expect(calls()).toContain("auth_manage_team");
     click(personChip()!, "Sign out");
     await settle();
@@ -251,10 +251,10 @@ describe("sign-in", () => {
   it("never shows the org's id when Clerk gave no name", async () => {
     await signInFrom({ ...ANA, org_name: null }, "p6");
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana Lee");
-    click(chip, "Ana Lee");
+    expect(chip.querySelector(".person-chip")!.textContent).toBe("Ana LeeSigned in");
+    click(chip, "Ana LeeSigned in");
     expect(personChip()!.textContent).not.toContain("org_9");
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage team");
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage project access");
   });
 });
 
@@ -268,5 +268,23 @@ async function loadRoom(room: unknown, id = "p1", as = ANA) {
 async function signInFrom(as = ANA, id = "p5") {
   await loadRoom(null, id, as);
   click(roomFacts({ ...project, id }), "Invite someone to this project");
-  await signInFromStep("Sign in to create a room");
+  await signInFromStep("Sign in to share the Site project");
 }
+
+
+it("offers only the project-specific sign-in action and welcomes a person without an organization", async () => {
+  await loadRoom(null, "first-person");
+  backend(null, { ...ANA, name: "DROdio", org: null, org_name: null });
+  await loadPerson();
+  click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Sign in to share the Site project");
+  expect(step.querySelector(".help")).toBeNull();
+  expect(step.textContent).not.toMatch(/team|owner/i);
+  click(step, "Sign in"); await settle();
+  expect(calls()).toContain("room_create");
+  const identity = personChip()!;
+  expect(identity.textContent).toContain("Welcome, DROdio");
+  expect(identity.querySelector(".person-chip")!.textContent).toContain("DROdio");
+  expect(identity.textContent).not.toMatch(/team|owner/i);
+});
