@@ -487,6 +487,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         keyControl,
       ),
       onePassword,
+      h("section", {},
+        h("h2", {}, "What leaves the Mac"),
+        h("p", { class: "help" }, "Plow: messages and project work sent to a configured alias go through this Mac's Plow agent line to that chat's participants, including other people or agents. The Concierge may send work on its own. Yoke logs every Concierge handoff and its delivery outcome in the project thread. Delivery can be unknown; Yoke never automatically resends. Delivered messages cannot be recalled. Yoke never reads Plow's credential."),
+      ),
       h(
         "section",
         {},
