@@ -1,22 +1,67 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { shellView } from "./shell";
+import { shellView, type ShellActions, type ShellState } from "./shell";
+
+function state(over: Partial<ShellState> = {}): ShellState {
+  return { tab: "settings", link: { kind: "unpaired" }, version: null, scanning: false, pairError: null, ...over };
+}
+
+function actions(): ShellActions {
+  return { go: vi.fn(), scan: vi.fn(), cancelScan: vi.fn(), unpair: vi.fn() };
+}
+
+function tap(el: HTMLElement, label: string) {
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click();
+}
 
 describe("the phone shell's frame", () => {
   it("marks the current tab, titles the page after it, and switches tabs on a tap", () => {
-    const go = vi.fn();
-    const el = shellView({ tab: "waiting", link: { kind: "connected", mac: "imac" }, version: null }, go);
+    const act = actions();
+    const el = shellView(state({ tab: "waiting", link: { kind: "connected", mac: "imac" } }), act);
     expect(el.querySelector("h1")!.textContent).toBe("Waiting");
     expect(el.querySelector(".link")!.textContent).toBe("Connected to imac");
     const current = el.querySelectorAll('[aria-current="page"]');
     expect([...current].map((b) => b.textContent)).toEqual(["Waiting"]);
-    [...el.querySelectorAll<HTMLButtonElement>(".tab")].find((b) => b.textContent === "Settings")!.click();
-    expect(go).toHaveBeenCalledWith("settings");
+    tap(el, "Settings");
+    expect(act.go).toHaveBeenCalledWith("settings");
   });
 
   it("shows the version in Settings once the app has read it", () => {
-    const el = shellView({ tab: "settings", link: { kind: "unpaired" }, version: "0.1.0" }, () => {});
+    const el = shellView(state({ version: "0.1.0" }), actions());
     expect(el.querySelector(".version")!.textContent).toBe("Yoke 0.1.0");
     expect(el.querySelector(".empty")).toBeNull();
+  });
+});
+
+describe("pairing in Settings", () => {
+  it("offers a scan while unpaired, with where to find the code", () => {
+    const act = actions();
+    const el = shellView(state(), act);
+    expect(el.querySelector(".hint")!.textContent).toContain("Pair iPhone");
+    tap(el, "Scan the code");
+    expect(act.scan).toHaveBeenCalled();
+    expect(el.textContent).not.toContain("Unpair");
+  });
+
+  it("says it is paired and offers Unpair", () => {
+    const act = actions();
+    const el = shellView(state({ link: { kind: "paired" } }), act);
+    expect(el.querySelector(".settings")!.textContent).toContain("Paired with your Mac");
+    tap(el, "Unpair");
+    expect(act.unpair).toHaveBeenCalled();
+    expect(el.textContent).not.toContain("Scan the code");
+  });
+
+  it("shows why a pairing didn't happen", () => {
+    const el = shellView(state({ pairError: "That isn't a Yoke pairing code." }), actions());
+    expect(el.querySelector('[role="alert"]')!.textContent).toBe("That isn't a Yoke pairing code.");
+  });
+
+  it("while scanning shows only a hint and Cancel over the camera", () => {
+    const act = actions();
+    const el = shellView(state({ scanning: true }), act);
+    expect(el.querySelector(".tabs")).toBeNull();
+    tap(el, "Cancel");
+    expect(act.cancelScan).toHaveBeenCalled();
   });
 });

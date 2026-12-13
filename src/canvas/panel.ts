@@ -6,6 +6,7 @@ import "./canvas.css";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
+import { blobToBase64 } from "../base64";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -291,7 +292,7 @@ export class CanvasPanel {
     if (this.exporting) return;
     this.exporting = true;
     try {
-      const what = ext === "png" ? { png: await base64(await editor.toPng()) } : { scene: editor.toScene() };
+      const what = ext === "png" ? { png: await blobToBase64(await editor.toPng()) } : { scene: editor.toScene() };
       const path = await this.call<string | null>("canvas_export", { name: `${this.bead}-${this.canvas}.${ext}`, ...what });
       if (!path) return;
       this.status.textContent = `Exported to ${path}`;
@@ -410,7 +411,7 @@ export async function picture(lib: CanvasAdapter, scene: string): Promise<string
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
   try {
-    const drawn = lib.preview(scene, PICTURE_PX).then(base64);
+    const drawn = lib.preview(scene, PICTURE_PX).then(blobToBase64);
     return await Promise.race([drawn, late]);
   } catch {
     return null;
@@ -423,11 +424,4 @@ export async function picture(lib: CanvasAdapter, scene: string): Promise<string
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function base64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
 }

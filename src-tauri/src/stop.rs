@@ -15,7 +15,8 @@ pub const FILE: &str = "stopped.json";
 /// always keep running; the rest leave this list as each one learns to halt on the stop.
 pub const STILL_RUNNING: &[&str] = &["Agents and their schedules", "Terminals"];
 
-/// What saved the stop: the window's key or button, or (later) the menu or the phone.
+/// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
+/// (later) the phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stopped {
     /// Milliseconds since the epoch.
@@ -35,6 +36,8 @@ pub struct StopState {
     pub running: Vec<String>,
     /// False when the stop couldn't be saved, so a relaunch won't stay stopped.
     pub saved: bool,
+    /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
+    pub global_key: bool,
 }
 
 type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
@@ -47,7 +50,14 @@ pub struct Stop {
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
     turning: Mutex<()>,
+    global_key: AtomicBool,
 }
+
+/// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
+pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
+
+/// The app menu's Stop item.
+pub const MENU_ID: &str = "stop-everything";
 
 impl Stop {
     /// The state `dir` holds. An unreadable `stopped.json` is kept as `stopped.json.unreadable`
@@ -81,6 +91,7 @@ impl Stop {
             flag: AtomicBool::new(saved.is_some()),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
+            global_key: AtomicBool::new(false),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
         }
@@ -98,7 +109,13 @@ impl Stop {
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
             saved: !self.unsaved.load(Ordering::SeqCst),
+            global_key: self.global_key.load(Ordering::SeqCst),
         }
+    }
+
+    /// Record whether macOS took ⌃⌥⌘., for Settings.
+    pub fn set_global_key(&self, works: bool) {
+        self.global_key.store(works, Ordering::SeqCst);
     }
 
     /// `f(true)` on each stop, `f(false)` on each resume.
@@ -449,6 +466,41 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_global_key_parses_as_control_option_command_period() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let key: Shortcut = GLOBAL_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Shortcut::new(
+                Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER),
+                Code::Period
+            )
+        );
+    }
+
+    #[test]
+    fn the_menu_reads_the_global_key_as_the_same_key() {
+        use muda::accelerator::{Accelerator, Code, Modifiers};
+        let key: Accelerator = GLOBAL_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Accelerator::new(
+                Modifiers::CONTROL | Modifiers::ALT | Modifiers::META,
+                Code::Period
+            )
+        );
+    }
+
+    #[test]
+    fn the_state_says_whether_the_global_key_works() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Stop::load(d.path());
+        assert!(!s.state().global_key, "not until macOS takes it");
+        s.set_global_key(true);
+        assert!(s.state().global_key);
+    }
+
     #[test]
     fn a_governed_piece_halts_on_the_stop_and_settles_before_it_resumes() {
         use std::sync::Arc;
