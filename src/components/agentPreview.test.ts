@@ -217,7 +217,7 @@ describe("an agent row's live preview", () => {
     await panel();
     const row = preview("app").closest<HTMLElement>(".agent")!;
     expect(row.querySelector(".live-btn")).toBeNull();
-    expect(row.querySelectorAll(".acts button")).toHaveLength(0);
+    expect(row.querySelectorAll(".acts button:not(.more-btn)")).toHaveLength(0);
     const peek = preview("app").closest<HTMLButtonElement>("button.peek")!;
     expect(peek.getAttribute("aria-label")).toBe("Live view of app: working");
     expect(peek.hidden).toBe(false);

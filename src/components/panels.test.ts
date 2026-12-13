@@ -72,11 +72,14 @@ describe("agents panel", () => {
       chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
       chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
+      chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
       const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
+      // The narrow name row: no priority chiclet, the priority in the tooltip.
       expect(pill.textContent).toBe("yoke-131");
+      expect(pill.querySelector(".prio")).toBeNull();
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · open on the board");
+      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
       click(pill);
@@ -88,6 +91,7 @@ describe("agents panel", () => {
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
       expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
+      chat.beadPriority.delete("p");
     } finally {
       vi.doUnmock("../board");
     }
