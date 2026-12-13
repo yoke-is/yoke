@@ -87,12 +87,25 @@ fn unpair(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<(),
     Ok(())
 }
 
-/// Stop everything on the paired Mac, as its own Stop does: queued until the
-/// Mac acks it (the `control-ack` event with this id). Only the Mac can resume.
+/// Stop everything on the paired Mac, as its own Stop does. Returns the command's
+/// id: the `control-command` event and `command_state` say where it is until the
+/// Mac acks it. Only the Mac can resume.
 #[tauri::command]
 fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<String, String> {
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     Ok(w.0.command(&t.room, serde_json::json!({"op": "stop"})))
+}
+
+/// Where one of this phone's commands is, for a page that may have missed its events.
+#[tauri::command]
+fn command_state(id: String, w: tauri::State<'_, Wire>) -> Option<link::CommandState> {
+    w.0.command_state(&id)
+}
+
+/// Take back a command that hasn't left the phone; false once the relay has it.
+#[tauri::command]
+fn withdraw_command(id: String, w: tauri::State<'_, Wire>) -> bool {
+    w.0.withdraw(&id)
 }
 
 /// Where the link stands, before its first `link` event reaches the page.
@@ -263,7 +276,10 @@ pub fn run() {
                         // listens is gone for this run: whatever shows them must ask the
                         // core for what it missed rather than rely on this event alone.
                         link::Update::Frame(f) => handle.emit("control-frame", f),
-                        link::Update::Ack(a) => handle.emit("control-ack", a),
+                        link::Update::Command { id, state } => handle.emit(
+                            "control-command",
+                            serde_json::json!({"id": id, "state": state}),
+                        ),
                     };
                 })
             });
@@ -277,7 +293,9 @@ pub fn run() {
             sign_out,
             link_state,
             link_wake,
-            stop_mac
+            stop_mac,
+            command_state,
+            withdraw_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");

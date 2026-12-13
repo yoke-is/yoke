@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { afterAck, stopView, type Stop } from "./stopLogic";
+import { afterLink, afterState, stopView, type Stop } from "./stopLogic";
 import type { Link } from "./shellLogic";
 
 const connected: Link = { kind: "connected", mac: "imac" };
-const sent: Stop = { kind: "sent", id: "c1" };
+const queued: Stop = { kind: "sent", id: "c1", out: false };
+const out: Stop = { kind: "sent", id: "c1", out: true };
+const acked = (status: string) => ({ state: "acked" as const, ack: { status } });
 
 describe("the phone's Stop", () => {
   it("is offered only when paired and signed in as the Mac's owner", () => {
@@ -25,30 +27,45 @@ describe("the phone's Stop", () => {
     const v = stopView({ kind: "confirm" }, connected)!;
     expect(v.line).toBe("Stop every agent, schedule and connection on imac? Only the Mac can start them again.");
     expect(v.actions.map((a) => a.does)).toEqual(["send", "cancel"]);
+    expect(stopView({ kind: "sending" }, connected)!.actions).toEqual([]);
   });
 
-  it("says queued, not sent, while the phone can't reach the Mac", () => {
-    expect(stopView(sent, connected)!.line).toBe("Stop sent to imac. Waiting for it to answer.");
-    expect(stopView(sent, { kind: "offline", mac: "imac" })!.line).toBe(
-      "Stop is queued. It goes to imac once this phone reaches it.",
-    );
-    expect(stopView(sent, connected)!.actions).toEqual([]);
+  it("can be taken back only while it is still on the phone", () => {
+    const q = stopView(queued, { kind: "offline", mac: "imac" })!;
+    expect(q.line).toBe("Stop is queued. It goes to imac once this phone reaches it.");
+    expect(q.actions).toEqual([{ label: "Don't send", does: "withdraw" }]);
+    const o = stopView(out, connected)!;
+    expect(o.line).toBe("Stop sent. imac stops as soon as it reads it.");
+    expect(o.actions).toEqual([]);
+    expect(afterState(queued, "c1", { state: "sent" })).toEqual(out);
   });
 
   it("says stopped only once the Mac acks this stop", () => {
-    expect(afterAck(sent, { id: "other", ack: { status: "done" } })).toBe(sent);
-    expect(afterAck({ kind: "idle" }, { id: "c1", ack: { status: "done" } })).toEqual({ kind: "idle" });
-    expect(afterAck(sent, { id: "c1", ack: { status: "done" } })).toEqual({ kind: "stopped" });
-    expect(afterAck(sent, { id: "c1", ack: { status: "already_handled" } })).toEqual({ kind: "stopped" });
+    expect(afterState(out, "other", acked("done"))).toBe(out);
+    expect(afterState({ kind: "idle" }, "c1", acked("done"))).toEqual({ kind: "idle" });
+    expect(afterState(out, "c1", acked("done"))).toEqual({ kind: "stopped" });
+    expect(afterState(out, "c1", acked("already_handled"))).toEqual({ kind: "stopped" });
     expect(stopView({ kind: "stopped" }, connected)!.line).toBe("imac stopped everything. Start it again on the Mac.");
   });
 
+  it("goes back to Stop when the core no longer knows the command", () => {
+    expect(afterState(queued, "c1", null)).toEqual({ kind: "idle" });
+  });
+
   it("says plainly when the Mac didn't stop, without its raw error", () => {
-    const r = afterAck(sent, { id: "c1", ack: { status: "refused", error: "not a command this Mac takes: x" } });
+    const r = afterState(out, "c1", { state: "acked", ack: { status: "refused", error: "not a command: x" } });
     expect(r).toEqual({ kind: "not_stopped" });
     const v = stopView(r, connected)!;
     expect(v.line).toBe("imac didn't stop. Try again, or stop it on the Mac.");
     expect(v.danger).toBe(true);
-    expect(afterAck(sent, { id: "c1", ack: { status: "failed", error: "x" } })).toEqual({ kind: "not_stopped" });
+    expect(afterState(out, "c1", acked("failed"))).toEqual({ kind: "not_stopped" });
+  });
+
+  it("drops an old outcome once the phone can't stop that Mac, but keeps one on its way", () => {
+    const unpaired: Link = { kind: "unpaired" };
+    expect(afterLink({ kind: "stopped" }, unpaired)).toEqual({ kind: "idle" });
+    expect(afterLink({ kind: "confirm" }, unpaired)).toEqual({ kind: "idle" });
+    expect(afterLink({ kind: "stopped" }, connected)).toEqual({ kind: "stopped" });
+    expect(afterLink(out, { kind: "signed_out", mac: "imac" })).toBe(out);
   });
 });

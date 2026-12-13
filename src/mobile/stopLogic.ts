@@ -1,4 +1,4 @@
-// The phone's Stop: ask first, send, then say only what the Mac answered.
+// The phone's Stop: ask first, send, then say only what the app core and the Mac report.
 
 import type { Link } from "./shellLogic";
 
@@ -6,45 +6,63 @@ export type Stop =
   | { kind: "idle" }
   /** Asked: one more tap sends it. */
   | { kind: "confirm" }
-  /** Queued in the app core; nothing from the Mac yet. */
-  | { kind: "sent"; id: string }
+  /** Handed to the app core; its id isn't back yet. */
+  | { kind: "sending" }
+  /** Queued (`out: false`, still on the phone) or with the relay (`out: true`). */
+  | { kind: "sent"; id: string; out: boolean }
   | { kind: "stopped" }
   | { kind: "not_stopped" }
   /** The app couldn't queue it. */
   | { kind: "error"; message: string };
 
-/** The Mac's answer to a command, as its `control-ack` event carries it. */
-export interface Acked {
-  id: string;
-  ack: { status: "done" | "already_handled" | "refused" | "failed"; error?: string };
-}
+/** Where the core says a command is (`command_state`, and the `control-command` event). */
+export type CommandState =
+  | { state: "queued" }
+  | { state: "sent" }
+  | { state: "acked"; ack: { status: string; error?: string } };
+
+export type StopAction = "ask" | "send" | "cancel" | "withdraw";
 
 /** Where a stop can be sent from: paired with the Mac and signed in as its owner. */
 export function canStop(link: Link): link is Extract<Link, { mac: string }> {
   return link.kind === "connected" || link.kind === "connecting" || link.kind === "offline";
 }
 
-/** The Mac answered: only an ack for the stop that was sent counts. */
-export function afterAck(stop: Stop, a: Acked): Stop {
-  if (stop.kind !== "sent" || a.id !== stop.id) return stop;
+/**
+ * The core reported on command `id` (`null`: it no longer knows it, withdrawn or dropped
+ * with its pairing). Only the stop on its way counts.
+ */
+export function afterState(stop: Stop, id: string, c: CommandState | null): Stop {
+  if (stop.kind !== "sent" || id !== stop.id) return stop;
+  if (!c) return { kind: "idle" };
+  if (c.state === "queued") return { ...stop, out: false };
+  if (c.state === "sent") return { ...stop, out: true };
   // Already handled: the Mac stopped on an earlier copy of this same command.
-  const ok = a.ack.status === "done" || a.ack.status === "already_handled";
+  const ok = c.ack.status === "done" || c.ack.status === "already_handled";
   return { kind: ok ? "stopped" : "not_stopped" };
+}
+
+/** The link changed: an outcome about a Mac the phone can't stop now is old news. */
+export function afterLink(stop: Stop, link: Link): Stop {
+  if (canStop(link) || stop.kind === "sent" || stop.kind === "sending") return stop;
+  return { kind: "idle" };
 }
 
 export interface StopView {
   line: string | null;
-  /** The buttons, in order: `ask` opens the question, `send` stops, `cancel` closes it. */
-  actions: { label: string; does: "ask" | "send" | "cancel" }[];
+  /** The buttons, in order. `ask` is the header's Stop; the rest sit under the line. */
+  actions: { label: string; does: StopAction }[];
   danger: boolean;
 }
+
+const again = [{ label: "Stop", does: "ask" as const }];
 
 export function stopView(stop: Stop, link: Link): StopView | null {
   if (!canStop(link)) return null;
   const mac = link.mac;
   switch (stop.kind) {
     case "idle":
-      return { line: null, actions: [{ label: "Stop", does: "ask" }], danger: false };
+      return { line: null, actions: again, danger: false };
     case "confirm":
       return {
         line: `Stop every agent, schedule and connection on ${mac}? Only the Mac can start them again.`,
@@ -54,28 +72,21 @@ export function stopView(stop: Stop, link: Link): StopView | null {
         ],
         danger: false,
       };
+    case "sending":
+      return { line: "Sending the stop…", actions: [], danger: false };
     case "sent":
-      return {
-        line:
-          link.kind === "connected"
-            ? `Stop sent to ${mac}. Waiting for it to answer.`
-            : `Stop is queued. It goes to ${mac} once this phone reaches it.`,
-        actions: [],
-        danger: false,
-      };
+      return stop.out
+        ? { line: `Stop sent. ${mac} stops as soon as it reads it.`, actions: [], danger: false }
+        : {
+            line: `Stop is queued. It goes to ${mac} once this phone reaches it.`,
+            actions: [{ label: "Don't send", does: "withdraw" }],
+            danger: false,
+          };
     case "stopped":
-      return {
-        line: `${mac} stopped everything. Start it again on the Mac.`,
-        actions: [{ label: "Stop", does: "ask" }],
-        danger: false,
-      };
+      return { line: `${mac} stopped everything. Start it again on the Mac.`, actions: again, danger: false };
     case "not_stopped":
-      return {
-        line: `${mac} didn't stop. Try again, or stop it on the Mac.`,
-        actions: [{ label: "Stop", does: "ask" }],
-        danger: true,
-      };
+      return { line: `${mac} didn't stop. Try again, or stop it on the Mac.`, actions: again, danger: true };
     case "error":
-      return { line: stop.message, actions: [{ label: "Stop", does: "ask" }], danger: true };
+      return { line: stop.message, actions: again, danger: true };
   }
 }
