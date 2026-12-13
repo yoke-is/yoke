@@ -264,6 +264,7 @@ pub fn run(
                 t
             }
             Ok(None) => {
+                last_mac = String::from("your Mac");
                 show(View::Unpaired);
                 link.park(None);
                 continue;
@@ -714,14 +715,16 @@ mod tests {
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let l = Arc::clone(&link);
         std::thread::spawn(move || {
+            // Locked, paired, locked, unpaired, locked, ...
             let target = || match reads.fetch_add(1, Ordering::Relaxed) {
-                0 => Err("The Keychain couldn't be read.".to_string()),
-                _ => Ok(Some(Target {
+                1 => Ok(Some(Target {
                     relay: url.clone(),
                     room: ROOM.into(),
                     key: RoomKey::random().encode(),
                     mac: Some("imac".into()),
                 })),
+                3 => Ok(None),
+                _ => Err("The Keychain couldn't be read.".to_string()),
             };
             run(&l, &target, &tokens, &|u| {
                 if let Update::View(v) = u {
@@ -747,6 +750,20 @@ mod tests {
             );
         }
         assert!(!later.contains(&View::Unpaired));
+        // Locked again: the page keeps the Mac's name it already showed.
+        link.wake();
+        let offline = View::Offline { mac: mac() };
+        assert_eq!(views.recv_timeout(Duration::from_secs(5)).unwrap(), offline);
+        // Unpaired, then locked: no Mac's name survives the unpairing.
+        assert_eq!(
+            views.recv_timeout(Duration::from_secs(5)).unwrap(),
+            View::Unpaired
+        );
+        link.wake();
+        let unnamed = View::Offline {
+            mac: "your Mac".into(),
+        };
+        assert_eq!(views.recv_timeout(Duration::from_secs(5)).unwrap(), unnamed);
         link.stop();
     }
 
