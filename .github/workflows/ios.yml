@@ -1,0 +1,84 @@
+name: iOS
+
+# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
+# there and keep a screenshot. Signing and TestFlight upload come later, with the team's keys.
+on:
+  pull_request:
+    paths:
+      - "src-tauri-ios/**"
+      - "src/mobile/**"
+      - "src/dom.ts"
+      - "mobile.html"
+      - "vite.mobile.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      # Two Tauri apps live in this repo: point the CLI (and the Xcode build's call back into it) at the phone's.
+      TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
+      TAURI_FRONTEND_PATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-apple-ios-sim, aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri-ios
+      - run: npm ci
+      - name: Rust format and clippy
+        working-directory: src-tauri-ios
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Phone page
+        run: npm run build:mobile
+      - name: Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          npx tauri ios init --ci --skip-targets-install
+      - name: Build for the simulator, unsigned
+        run: |
+          project=$(ls -d src-tauri-ios/gen/apple/*.xcodeproj | head -1)
+          scheme=$(xcodebuild -list -json -project "$project" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(j.project.schemes.find((s)=>s.endsWith("_iOS")))')
+          echo "project=$project scheme=$scheme"
+          xcodebuild -project "$project" -scheme "$scheme" -configuration debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO -derivedDataPath build/ios build
+      - name: Launch on a simulator and take a screenshot
+        run: |
+          app=$(find build/ios/Build/Products -name '*.app' -path '*iphonesimulator*' | head -1)
+          echo "app=$app"
+          udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl launch "$udid" is.yoke.ios
+          sleep 20
+          mkdir -p evidence/ios
+          xcrun simctl io "$udid" screenshot evidence/ios/simulator-shell.png
+          # Still running 20 s after launch: it didn't crash on start.
+          xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: evidence/ios/
+          if-no-files-found: ignore
