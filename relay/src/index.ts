@@ -77,7 +77,7 @@ export default {
 
     // The app shows room controls only when this names a protocol it speaks.
     if (pathname === "/api/health") {
-      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL, memory_provisioning: !!env.SPARKLE_PARTNER_KEY && !!env.CLERK_SECRET_KEY }) : json({ error: "method_not_allowed" }, 405);
     }
 
     if (pathname === "/api/rooms") {

@@ -2,7 +2,9 @@
 use crate::store::{new_id, read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Serialize, Deserialize)]
@@ -48,6 +50,9 @@ impl Vault for Keychain {
     }
 }
 pub trait Relay {
+    fn provisioning(&self) -> bool {
+        true
+    }
     fn mint(&self, device: &str) -> Result<Credential>;
     fn remove(&self, key: &str) -> Result<()>;
     fn delete_account(&self) -> Result<()>;
@@ -78,6 +83,33 @@ fn unavailable(_: ureq::Error) -> String {
     "Memory setup couldn't reach Yoke's service. Try again when it is available.".into()
 }
 impl Relay for Http {
+    fn provisioning(&self) -> bool {
+        // An older relay or missing partner setup is normal. Probe once per relay per launch,
+        // including failures, so reading Settings or Memory cannot create a retry loop.
+        static CAPABILITIES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+        let mut cached = CAPABILITIES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(enabled) = cached.get(&self.base) {
+            return *enabled;
+        }
+        let enabled = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(3))
+            .redirects(0)
+            .build()
+            .get(&format!("{}/api/health", self.base))
+            .call()
+            .ok()
+            .and_then(|r| r.into_json::<serde_json::Value>().ok())
+            .is_some_and(|v| {
+                v["service"] == "yoke-relay"
+                    && v["protocol"] == 2
+                    && v["memory_provisioning"] == true
+            });
+        cached.insert(self.base.clone(), enabled);
+        enabled
+    }
     fn mint(&self, device: &str) -> Result<Credential> {
         let r = self
             .request("POST", "/api/memory/keys")
@@ -182,8 +214,22 @@ impl<'a> Account<'a> {
         }
         self.vault.get(self.user)
     }
+    pub fn managed(&self) -> Result<bool> {
+        let p = self.prefs()?;
+        // Existing managed accounts never switch to another key or cache just because
+        // the provisioning service is temporarily unavailable.
+        Ok(p.enabled_at.is_some()
+            || p.removing
+            || p.mint_pending
+            || !p.key_ids.is_empty()
+            || self.vault.get(self.user)?.is_some()
+            || self.relay.provisioning())
+    }
     /// The caller serializes this with sign-in/out and other account operations.
     pub fn ensure(&self) -> Result<()> {
+        if !self.managed()? {
+            return Ok(());
+        }
         let mut p = self.prefs()?;
         if p.removing {
             return Err("Finish removing this device before setting up Memory again.".into());
@@ -342,9 +388,13 @@ mod tests {
         devices: RefCell<Vec<String>>,
         removed: RefCell<Vec<String>>,
         purges: RefCell<usize>,
+        disabled: RefCell<bool>,
         fail: RefCell<bool>,
     }
     impl Relay for FakeRelay {
+        fn provisioning(&self) -> bool {
+            !*self.disabled.borrow()
+        }
         fn mint(&self, d: &str) -> Result<Credential> {
             self.devices.borrow_mut().push(d.into());
             if *self.fail.borrow() {
@@ -370,6 +420,122 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn unconfigured_relay_keeps_legacy_mode_without_errors_or_retry_loops() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        struct HealthServer {
+            base: String,
+            seen: Arc<Mutex<Vec<String>>>,
+            halt: Arc<AtomicBool>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for HealthServer {
+            fn drop(&mut self) {
+                self.halt.store(true, Ordering::SeqCst);
+                if let Some(t) = self.thread.take() {
+                    let _ = t.join();
+                }
+            }
+        }
+        for health in [
+            r#"{"service":"yoke-relay","protocol":2}"#,
+            r#"{"service":"yoke-relay","protocol":2,"memory_provisioning":false}"#,
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let halt = Arc::new(AtomicBool::new(false));
+            let record = seen.clone();
+            let stop = halt.clone();
+            let thread = std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                    let (mut socket, _) = match listener.accept() {
+                        Ok(s) => s,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                    };
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .unwrap();
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    let mut first = String::new();
+                    reader.read_line(&mut first).unwrap();
+                    record.lock().unwrap().push(first.clone());
+                    loop {
+                        let mut h = String::new();
+                        if reader.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let (status, body) = if first.starts_with("GET /api/health ") {
+                        ("200 OK", health)
+                    } else {
+                        (
+                            "503 Service Unavailable",
+                            r#"{"error":"memory_not_configured"}"#,
+                        )
+                    };
+                    write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                }
+            });
+            let server = HealthServer {
+                base,
+                seen,
+                halt,
+                thread: Some(thread),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let vault = FakeVault::default();
+            let relay = Http::new(server.base.clone(), "fake_session".into());
+            for _ in 0..20 {
+                let account = Account::new(dir.path(), "user_a", &vault, &relay).unwrap();
+                assert!(
+                    account.ensure().is_ok(),
+                    "an unconfigured relay must not surface a provisioning error"
+                );
+                assert!(!account.managed().unwrap());
+                assert!(!account.enabled("p").unwrap());
+                assert!(account.key().unwrap().is_none());
+            }
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(
+                seen.len(),
+                1,
+                "capability is probed once, never on every render/read"
+            );
+            assert!(seen[0].starts_with("GET /api/health "));
+            assert!(!dir
+                .path()
+                .join("memory-accounts/user_a/settings.json")
+                .exists());
+        }
+    }
+
+    #[test]
+    fn a_lost_first_mint_stays_managed_when_capability_becomes_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = FakeVault::default();
+        let relay = FakeRelay::default();
+        *relay.fail.borrow_mut() = true;
+        let account = Account::new(dir.path(), "user_a", &vault, &relay).unwrap();
+        account.ensure().unwrap_err();
+        drop(account);
+        *relay.disabled.borrow_mut() = true;
+        let account = Account::new(dir.path(), "user_a", &vault, &relay).unwrap();
+        assert!(
+            account.managed().unwrap(),
+            "a pending mint must retain its recovery state"
+        );
+    }
+
     #[test]
     fn removal_recovers_key_ids_after_keychain_write_failure() {
         let d = tempfile::tempdir().unwrap();

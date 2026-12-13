@@ -391,7 +391,9 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Signed-in Memory is set up automatically for your projects; untick a project here to stop sending its chat. Sparkle keeps what it's sent, in your Sparkle account."),
+        h("p", { class: "help" }, d?.sparkle?.managed
+          ? "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Signed-in Memory is set up automatically for your projects; untick a project here to stop sending its chat. Sparkle keeps what it's sent, in your Sparkle account."
+          : "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
         ...sendBoxes,
         keyControl,
       ),
