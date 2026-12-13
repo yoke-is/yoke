@@ -453,7 +453,8 @@ export function commentTicket(b: Bead, actor: string, text: string): string {
 }
 
 /** A display alias only; commands, references and stored data keep the canonical bead id. */
-export function beadLabel(id: string, epic = false): string {
+export function beadLabel(id: string, epic?: boolean): string {
+  if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
 }

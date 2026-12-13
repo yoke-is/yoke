@@ -26,7 +26,7 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 async function load() {
   const { chat } = await import("../chat");
   chat.beadIds.set("p", new Set(["yoke-msd7", "yoke-msd7.1"]));
-  chat.beadMarks.set("p", new Map([["yoke-msd7", { epic: true, color: "black", words: "Epic" }]]));
+  chat.beadMarks.set("p", new Map([["yoke-msd7", { epic: true, color: "black", words: "Epic" }], ["yoke-msd7.1", { epic: false, color: "gray", words: "Task" }]]));
   const { composer } = await import("./composer");
   app.render.mockImplementation(() => document.body.replaceChildren(composer(p as never)));
   app.render();
@@ -74,6 +74,31 @@ describe("task mentions in the composer", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7.1" }));
+  });
+
+  it("distinguishes colliding display aliases with canonical ids in the picker", async () => {
+    const { type } = await load();
+    const { chat } = await import("../chat");
+    chat.beadIds.get("p")!.add("other-msd7.1");
+    chat.beadMarks.get("p")!.set("other-msd7.1", { epic: false, color: "gray", words: "Task" });
+    type("@task-msd7.1");
+    const options = [...document.querySelectorAll('.mentions [role="option"]')];
+    expect(options).toHaveLength(2);
+    expect(options[0].textContent).toContain("yoke-msd7.1");
+    expect(options[1].textContent).toContain("other-msd7.1");
+  });
+
+  it("keeps an unknown kind canonical and never calls a known epic a task", async () => {
+    const { type } = await load();
+    const { chat } = await import("../chat");
+    chat.beadMarks.get("p")!.delete("yoke-msd7.1");
+    type("@task-msd7");
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    const { beadChip } = await import("./beadChip");
+    expect(beadChip("yoke-msd7.1", "p").lastChild!.textContent).toBe("yoke-msd7.1");
+    expect(beadChip("yoke-msd7.1", "p").title).toContain("yoke-msd7.1");
+    type("@task-");
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
   });
 
   it("doesn't list the whole graph on a bare @; guests can reference shared tasks without agent choices", async () => {
