@@ -303,18 +303,21 @@ const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {
   for (const l of b.labels) {
-    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
-    if (code && SIZES[code]) return { code, meaning: SIZES[code] };
+    const code = sizeCode(l);
+    if (code) return { code, meaning: SIZES[code] };
   }
   return null;
 }
 
+/** "M" for a known `size:m` label; null for any other label. */
+function sizeCode(label: string): string | null {
+  const code = /^size:(\w+)$/i.exec(label)?.[1].toUpperCase();
+  return code && SIZES[code] ? code : null;
+}
+
 /** A bead's labels as the panel lists them: the size labels the Size row shows left out. */
 export function plainLabels(b: Bead): string[] {
-  return b.labels.filter((l) => {
-    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
-    return !(code && SIZES[code]);
-  });
+  return b.labels.filter((l) => sizeCode(l) === null);
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */

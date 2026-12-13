@@ -523,7 +523,7 @@ class Board {
       this.labelFilter = null;
       this.render();
     });
-    return h("div", { class: "board-filter", role: "status" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
+    return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
@@ -906,8 +906,8 @@ class Board {
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
-      const size = sizeOf(known);
-      const labels = plainLabels(known);
+      const size = sizeOf(b);
+      const labels = plainLabels(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
         h(
