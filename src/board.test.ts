@@ -377,6 +377,26 @@ describe("a priority change racing bd and the poll", () => {
   });
 });
 
+describe("unblock dependency button labels", () => {
+  it.each(["task", "epic"])("shows the %s alias and opens its canonical bead id", async (kind) => {
+    const blocker = { ...beads[0], id: "demo-2", issue_type: kind };
+    const task = { ...beads[0], dependencies: [{ depends_on_id: blocker.id, type: "blocks" }] };
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return [task, blocker];
+      if (cmd === "bead_show") return { bead: args!.bead === blocker.id ? blocker : task, comments: [] };
+      throw new Error(cmd);
+    });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+    await openBead(task.id);
+    const open = el.querySelector<HTMLButtonElement>(".unblock-actions button")!;
+    expect(open.textContent).toBe(`Open ${kind}-2`);
+    open.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-2" }));
+    await vi.waitFor(() => expect(el.querySelector(".drawer-head .chip")?.textContent).toBe(`${kind}-2`));
+  });
+});
+
 describe("the host's card panel and moves", () => {
   const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
   const task = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
@@ -519,7 +539,7 @@ describe("the host's card panel and moves", () => {
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
     expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 first");
-    const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open yoke-5si.7")!;
+    const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("task-5si.7"));
   });
