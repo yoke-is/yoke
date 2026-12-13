@@ -281,3 +281,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 .board-view .card { user-select: none; }
 .board-view .card > button.t { display: block; width: 100%; padding: 0; text-align: left; cursor: pointer; }
+
+.mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.mention-media .message-media { margin: 0; }
+.mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
