@@ -273,7 +273,7 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
-.bead-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #cfccc4; }
+.bead-pill .dot { width: 7px; height: 7px; border-radius: 2px; background: #cfccc4; }
 .mem-pill { display: inline-flex; align-items: center; gap: 4px; }
 /* The memory icon is green, the one mark of a saved memory; its key stays ink. */
 .mem-pill .icon { color: #1f8a3b; }
