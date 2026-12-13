@@ -617,6 +617,21 @@ describe("memory detail panel", () => {
     expect(panel.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Cap srch-44 at 4x");
   });
 
+  it("resolves a displayed short id back to its original saved key", async () => {
+    const { splitMemoryKeys } = await import("../memoryLogic");
+    const { memoryChip } = await import("./chatView");
+    const el = await drawn();
+    const label = el.querySelector<HTMLElement>('.saved[data-id="mem:crawl-cap"] .mem-pill')!.textContent!;
+    const { savedMemory } = await import("./memoryView");
+    const key = splitMemoryKeys(`Remember ${label}.`, (key) => !!savedMemory(p.id, key)).find((run) => run.key)!.key!;
+    const inChat = memoryChip(key, p.id);
+    expect(inChat.textContent).toBe(label);
+    inChat.click();
+    expect(memoryView(p).querySelector('.memory-panel [data-id="mem:crawl-cap"]')).not.toBeNull();
+    focusMemory(key);
+    expect(memoryView(p).querySelector('.memory-panel [data-id="mem:crawl-cap"]')).not.toBeNull();
+  });
+
   it("Escape closes the panel while keeping its draft for reopening", async () => {
     focusMemory("never-idle");
     const el = await drawn();

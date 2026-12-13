@@ -61,7 +61,8 @@ const draftKey = (project: string, key: string) => JSON.stringify([project, key]
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;
-/** Keep live fields attached across polling redraws, refreshing untouched values after a read. */
+/** One Memory view is mounted per window. Keep its live fields across polling redraws;
+ *  drafts and pending submissions take precedence over reads until Save or Cancel. */
 let activeEditor: { id: string; session: number; text: string; priority: number | null; el: HTMLElement } | null = null;
 
 function edit(key: string | null) {
@@ -210,7 +211,7 @@ function destination(p: Project, node: Thought): HTMLElement {
   return itemPill(p, node.item!, () => {
     if (!chooseThought(p.id, node.id)) return;
     if (!passes(node.item!.source, filter)) filter = "all";
-    edit(node.item!.key ?? `found:${node.item!.id}`); focusKey = node.item!.key ?? null;
+    edit(node.item!.key ?? (node.item!.category === "memory" ? `found:${node.item!.id}` : null)); focusKey = node.item!.key ?? null;
     setView("memory");
     if (node.item!.key) revealFocus();
     else revealThought(node.id, true);
@@ -265,8 +266,8 @@ export function memoryView(p: Project): HTMLElement {
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
   if (requestedKey) {
-    const own = allSaved.find((it) => it.key === requestedKey || memoryId({ project: p.id, source: "saved", storageId: it.key! }) === requestedKey);
-    const remote = found.find((it) => it.id === requestedKey || memoryId({ project: p.id, source: "sparkle", storageId: it.id }) === requestedKey);
+    const own = allSaved.find((it) => it.key === requestedKey || [requestedKey, `mem-${requestedKey}`].includes(memoryId({ project: p.id, source: "saved", storageId: it.key! })));
+    const remote = found.find((it) => it.id === requestedKey || [requestedKey, `mem-${requestedKey}`].includes(memoryId({ project: p.id, source: "sparkle", storageId: it.id })));
     const savedId = `item:mem:${own?.key ?? requestedKey}`, foundId = `item:${remote?.id ?? requestedKey}`;
     const target = own ? savedId : remote ? foundId : null;
     if (target) {
@@ -427,7 +428,7 @@ export const PILL_MS = 30_000;
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key || memoryId({ project, source: "saved", storageId: m.key }) === key);
+  const hit = got?.list.find((m) => m.key === key || [key, `mem-${key}`].includes(memoryId({ project, source: "saved", storageId: m.key })));
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   call<SavedMemory[]>("memories_list", { id: project })

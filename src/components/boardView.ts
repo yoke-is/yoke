@@ -44,7 +44,7 @@ export function boardView(p: Project): HTMLElement {
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
     memoryDetail: (key) => {
       const m = state.role === "guest" ? undefined : savedMemory(p.id, key);
-      return { project: p.id, text: m?.text, trail: m && savedTrail(m) };
+      return { project: p.id, storageKey: m?.key, text: m?.text, trail: m && savedTrail(m) };
     },
   }, () => workers(p), () => taskStartReason(state.status.get(p.id))));
 }
