@@ -88,21 +88,21 @@ export function listProblem(list: ChatList | { state: "error"; message: string }
 /** The runtimes Add agent can start a cook on, as kitchen's `--backend` names them. */
 export type HireBackend = "claude" | "codex";
 
-/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, or one not offered yet. */
+/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, Grok through xAI's API, or one not offered yet. */
 export interface AgentType {
   key: string;
   label: string;
   /** Initials drawn in a circle, the same as the agent's mark once added: no product logos. */
   glyph: string;
   blurb: string;
-  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "soon" };
+  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "grok" } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
   { key: "claude", label: "Claude", glyph: KINDS.claude.mono, blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
   { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
   { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
-  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "With your xAI API key", action: { kind: "grok" } },
   { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 

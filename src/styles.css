@@ -167,6 +167,10 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
+.dialog .key-link { display: flex; align-items: center; gap: 6px; }
+.dialog .key-link .code-chip code { font-size: 12px; }
+.dialog .key-link .btn { flex: none; white-space: nowrap; }
+.dialog .key-link .help { margin: 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
@@ -307,6 +311,7 @@ button.link { text-decoration: underline; font-weight: 500; }
 .form-view { padding: 28px 0; }
 .add-form { display: flex; flex-direction: column; gap: 12px; width: min(520px, 100% - 64px); margin-inline: auto; }
 .add-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: 7px; background: var(--white); color: var(--ink); }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .row input { flex: 1; }
@@ -367,3 +372,6 @@ button.link { text-decoration: underline; font-weight: 500; }
 .term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
 .term-host { height: 100%; }
 .term-host[hidden] { display: none; }
+/* A command block's copy and Run in terminal buttons, one above the other */
+.code-actions { display: flex; flex-direction: column; gap: 2px; }
+.term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

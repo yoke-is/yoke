@@ -1,14 +1,15 @@
 // The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a new Claude or
-// Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
-// outside or the close button closes them.
+// Codex cook in the project's kitchen, Grok through xAI's API, or a bot in one of this Mac's Plow
+// chats). Escape, a click outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, state } from "../app";
 import { keepAgent } from "../agents";
-import { loadBots } from "../chat";
+import { chat as chatState, loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
+import { CONSOLE_URL, GROK_NAME, GROK_TARGET, type GrokKey } from "../grok";
 import { closeX } from "./closeX";
 import { codeChip, withCode } from "./codeSnippet";
 import { startChatForm } from "./startChat";
@@ -72,11 +73,13 @@ function addAgentForm(p: Project): HTMLElement {
   const tiles: HTMLButtonElement[] = [];
   const choose = (t: AgentType, tile: HTMLButtonElement) => {
     // Again on the chosen tile: keep what's typed in its form.
-    if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
+    if ((t.action.kind === "hire" || t.action.kind === "grok") && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
       hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
       hireBox.querySelector("input")?.focus();
+    } else if (t.action.kind === "grok") {
+      hireBox.replaceChildren(grokForm());
     } else if (t.action.kind === "plow") {
       // A chat started here is added to the list under Advanced: draw that list again.
       const fresh = () => advanced.querySelector(".bots")?.replaceWith(botsForm());
@@ -341,6 +344,94 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
   };
 }
 
+/**
+ * Grok through xAI's API: with a key in the Keychain or 1Password, a name for it; without one,
+ * where to make a key and where to keep it.
+ */
+function grokForm(): HTMLElement {
+  const box = h("div", { class: "hire grok-setup", role: "group", "aria-label": "Grok" });
+  const out = h("div", { class: "hire-status", role: "status" });
+  const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  const errorOf = (e: unknown) => (e as UiError).message ?? String(e);
+
+  const named = (source: string) => {
+    const taken = Object.keys(chatState.bots.aliases);
+    const name = h("input", { name: "grok-alias", value: deriveAlias("grok", taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+    const add = h("button", { type: "submit", class: "btn primary amber" }, "Add");
+    const form = h(
+      "form",
+      { class: "hire", "aria-label": "New Grok agent" },
+      h("p", { class: "help" }, `Grok answers in this chat when you type @ and its name. It sees the thread's recent messages. Yoke uses the xAI API key from ${source === "1password" ? "1Password" : "this Mac's Keychain"}.`),
+      h("label", {}, h("span", {}, "Name"), name),
+      h("div", { class: "actions" }, add),
+      out,
+    );
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (add.disabled) return;
+      const alias = name.value.trim().replace(/^@/, "").toLowerCase();
+      if (!/^[a-z0-9_-]{1,32}$/.test(alias)) return say("A name is letters, digits, - or _, with no spaces.");
+      add.disabled = true;
+      try {
+        await call("grok_add", { alias });
+        await loadBots();
+        name.value = deriveAlias("grok", Object.keys(chatState.bots.aliases));
+        say(`Added @${alias}. Type @${alias} and your question in the chat.`);
+      } catch (err) {
+        say(errorOf(err));
+      } finally {
+        add.disabled = false;
+      }
+    });
+    box.replaceChildren(form);
+    queueMicrotask(() => name.isConnected && name.focus());
+  };
+
+  const needKey = (k: Extract<GrokKey, { state: "missing" }>) => {
+    const key = h("input", { type: "password", name: "xai-key", placeholder: "xai-…", "aria-label": "xAI API key", autocomplete: "off", spellcheck: "false" });
+    const save = h("button", { type: "submit", class: "btn primary amber" }, "Save key");
+    const link = k.console || CONSOLE_URL;
+    const form = h(
+      "form",
+      { class: "hire", "aria-label": "Save an xAI API key" },
+      h("p", { class: "help" }, "Grok needs an xAI API key. Create one in the xAI console (sign in, then API Keys), and paste it here. Yoke keeps it in this Mac's Keychain and never shows it again."),
+      h("div", { class: "key-link" }, codeChip(link), button("Open", () => void call("open_url", { url: link }).catch((e) => say(errorOf(e))), "btn")),
+      h("label", {}, h("span", {}, "xAI API key"), h("span", { class: "row" }, key, save)),
+      h("div", { class: "key-link" }, h("p", { class: "help" }, "Or keep it in 1Password: an item named ", h("b", {}, k.vault_item), " in a vault named Yoke, then click Check again."), button("Check again", () => void check(), "btn")),
+      out,
+    );
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (save.disabled || !key.value.trim()) return;
+      save.disabled = true;
+      try {
+        const r = await call<GrokKey>("grok_save_key", { key: key.value });
+        key.value = "";
+        if (r.state === "ready") named(r.source);
+      } catch (err) {
+        say(errorOf(err));
+      } finally {
+        save.disabled = false;
+      }
+    });
+    box.replaceChildren(form);
+    queueMicrotask(() => key.isConnected && key.focus());
+  };
+
+  const check = async () => {
+    box.replaceChildren(h("p", { class: "muted" }, "Looking for your xAI API key…"));
+    try {
+      const k = await call<GrokKey>("grok_status");
+      if (k.state === "ready") named(k.source);
+      else needKey(k);
+    } catch (err) {
+      box.replaceChildren(h("p", { class: "notice" }, `Yoke couldn't check for an xAI API key (${errorOf(err)}). `, button("Try again", () => void check(), "btn")));
+    }
+  };
+  void check();
+  return box;
+}
+
 type Bots = { aliases: Record<string, string>; plow_home: string | null };
 type Listed = ChatList | { state: "error"; message: string } | null;
 
@@ -366,7 +457,7 @@ function botsForm(): HTMLElement {
     if (renaming !== alias) label.title = "Rename";
     const c = chatOf(uid);
     const reach = c?.kind === "people" ? h("span", { class: "reaches" }, `Reaches ${andList(c.people)}`) : "";
-    return h("li", {}, label, h("span", { class: "chat-name" }, c?.name ?? "", reach), button("Remove", () => void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`), "danger"));
+    return h("li", {}, label, h("span", { class: "chat-name" }, uid === GROK_TARGET ? `${GROK_NAME} (xAI API)` : (c?.name ?? ""), reach), button("Remove", () => void save(() => call("remove_bot_alias", { alias }), `Removed @${alias}.`), "danger"));
   };
   const renameField = (alias: string) => {
     const input = h("input", { class: "rename", value: alias, "aria-label": `New name for @${alias}`, autocomplete: "off", spellcheck: "false" });
