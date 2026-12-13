@@ -1078,6 +1078,29 @@ class Board {
     this.reread();
   }
 
+  private readonly starting = new Set<string>();
+
+  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  private assigneeRow(b: Bead): Node | string {
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
+    const waiting = b.status === "in_progress";
+    const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : "";
+    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
+    start.disabled = !!why || this.starting.has(b.id);
+    start.addEventListener("click", async () => {
+      if (this.starting.has(b.id)) return;
+      this.starting.add(b.id);
+      start.disabled = true;
+      try {
+        await this.move(b, "in_progress");
+      } finally {
+        this.starting.delete(b.id);
+        this.render();
+      }
+    });
+    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+  }
+
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
@@ -1106,7 +1129,7 @@ class Board {
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, b.assignee || "nobody yet"),
+          h("dd", {}, this.assigneeRow(known)),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
