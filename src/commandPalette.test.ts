@@ -73,3 +73,11 @@ it("selects the top-ranked match on every query change, while preserving selecti
   expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain("Repair");
   key("Enter"); expect(app.select).toHaveBeenCalledWith("remote");
 });
+it("includes conditional settings only when the same reads used by Settings make them available", async () => {
+  app.call.mockImplementation(async (cmd: string) => cmd === "get_settings" ? { bots: { aliases: { grok: {} } } } : cmd === "voice_status" ? { available: true } : cmd === "voice_voiceprint" ? null : []);
+  openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Your voice"));
+  expect(document.body.textContent).toContain("Try a bot");
+  search("voiceprint"); key("Enter"); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Your voice");
+  app.call.mockRejectedValue(new Error("unavailable")); openCommandPalette(); await Promise.resolve(); await Promise.resolve();
+  expect(document.body.textContent).not.toContain("Your voice"); expect(document.body.textContent).not.toContain("Try a bot");
+});
