@@ -56,6 +56,7 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
+import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -70,6 +71,7 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  memory?: (key: string) => void;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -957,7 +959,7 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => taskTextRuns(plain, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
@@ -970,7 +972,7 @@ class Board {
         else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    }));
+    })));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {

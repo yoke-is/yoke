@@ -11,6 +11,7 @@ import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Categor
 import { threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon, MemoryIcon, type Icon } from "./icons";
+import { memoryPill } from "./memoryReference";
 import { showInChat } from "./chatView";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
@@ -139,7 +140,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
 
 function revealFocus() {
   if (!focusKey) return;
-  const row = document.querySelector(`.mem-saved [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  const row = document.querySelector(`.memory [data-id="${CSS.escape(picked ?? `mem:${focusKey}`)}"]`);
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -163,6 +164,10 @@ export function memoryView(p: Project): HTMLElement {
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
+  if (focusKey && found.some((it) => it.id === focusKey)) {
+    if (editing === focusKey) edit(null);
+    picked = focusKey;
+  }
   const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
   const body = h(
     "div",
@@ -207,14 +212,14 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
-  if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory !== "loading" && got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;
 }
 
 function savedRow(it: Item): HTMLElement {
   const edit_ = button(
-    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text), h("span", { class: "mem-id" }, `mem:${it.key}`)],
+    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text)],
     () => {
       edit(it.key!);
       focusKey = it.key!;
@@ -225,7 +230,7 @@ function savedRow(it: Item): HTMLElement {
     "mem-open",
   );
   edit_.title = "Edit this memory";
-  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, credit(it, true));
+  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, memoryPill(it.key!, () => { edit(it.key!); focusKey = it.key!; picked = it.id; render(); revealFocus(); }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -239,7 +244,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, h("span", { class: "mem-id" }, `mem:${it.key}`), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!), credit(it, true)),
     text,
     h(
       "div",
@@ -338,6 +343,7 @@ function timeline(items: Item[]): HTMLElement {
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         h("p", { class: "mem-text" }, it.text),
+        memoryPill(it.id, () => { focusMemory(it.id); render(); revealFocus(); }),
         ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
         credit(it, true),
       ),

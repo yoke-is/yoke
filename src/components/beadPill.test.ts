@@ -56,6 +56,22 @@ describe("bead pills in a reply", () => {
     }
   });
 
+  it("says Memory saved only for a confirmed saved memory", async () => {
+    const { resetMemory } = await import("./memoryView");
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    resetMemory();
+    app.call.mockResolvedValue([{ key: "confirmed", text: "Saved", priority: null, said: null }] as never);
+    chat.threads.set("p", [{ type: "sent", id: "saved", at: 1, text: "remember", to: "p", label: "Concierge" }, { type: "reply", id: "saved", at: 2, file: "saved.md", seq: null, is_final: true, text: "mem:confirmed and mem:missing" }] as never);
+    chatView(p as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const view = chatView(p as never);
+    expect(view.textContent).toContain("Memory saved mem-confirmed");
+    expect(view.textContent).not.toContain("Memory saved mem-missing");
+    resetMemory();
+    app.call.mockResolvedValue(null);
+  });
+
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
@@ -66,11 +82,12 @@ describe("bead pills in a reply", () => {
     ] as never);
     const el = chatView(p as never);
     const pill = el.querySelector<HTMLButtonElement>("button.mem-pill")!;
-    expect(pill.textContent).toBe("deploys-no-approval");
+    expect(pill.textContent).toBe("mem-deploys-no-approval");
     // A key that is a bead id stays a memory pill; the same id on its own is still a bead pill.
-    expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["deploys-no-approval", "yoke-1v8"]);
+    expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["mem-deploys-no-approval", "mem-yoke-1v8"]);
     expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("task-1v8");
     expect(pill.querySelector("svg")).not.toBeNull();
+
     expect(el.textContent).toContain("deploys-no-approval.");
     pill.click();
     expect(app.setView).toHaveBeenCalledWith("memory");
@@ -80,7 +97,7 @@ describe("bead pills in a reply", () => {
     try {
       const guest = memoryChip("deploys-no-approval", "p");
       expect(guest.tagName).toBe("SPAN");
-      expect(guest.textContent).toBe("deploys-no-approval");
+      expect(guest.textContent).toBe("mem-deploys-no-approval");
     } finally {
       app.state.role = "host";
     }
