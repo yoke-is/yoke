@@ -1,5 +1,6 @@
-// The composer's Attach file and Screenshot icons, and the strip above the box that lists what
-// is attached to the next message. Each project keeps its own, like its draft.
+// The composer's Attach file and Screenshot icons, what is attached to the next message (inside
+// the message box, images as thumbnails), and the notes above the box about attaching. Each
+// project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { call, render, state } from "../app";
@@ -17,7 +18,7 @@ interface Note {
 }
 const notes = new Map<string, Note>();
 const DENIED =
-  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke.";
+  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke. If Yoke isn't in the list, click + and choose Yoke in Applications.";
 /** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
 export const EXPLAINED_KEY = "yoke.screenshot.explained";
 
@@ -81,7 +82,17 @@ export async function screenshot(p: Project) {
     render();
     return;
   }
-  await capture(p);
+  if (access === "not_granted") await askThenCapture(p);
+  else await capture(p);
+}
+
+/** Ask macOS for Screen Recording, which puts Yoke in System Settings' list; capture only with it. */
+async function askThenCapture(p: Project) {
+  const access = await call<string>("screenshot_request_access").catch(() => "not_granted");
+  if (access !== "not_granted") return capture(p);
+  // Without the permission the capture is only the desktop picture: don't take it.
+  notes.set(p.id, { kind: "denied", text: DENIED });
+  render();
 }
 
 async function capture(p: Project) {
@@ -112,22 +123,26 @@ export function syncAttachIcons(icons: HTMLElement[]) {
   for (const b of icons) b.hidden = state.role === "guest";
 }
 
-/** What's attached to `p`'s next message, and any note about it; null when there's nothing. */
-export function attachmentStrip(p: Project): HTMLElement | null {
+/** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image,
+ *  a named chip for anything else. Null when nothing is. */
+export function attachmentChips(p: Project): HTMLElement | null {
   const list = attached(p.id);
+  if (!list.length) return null;
+  const chips = list.map((f) => {
+    const remove = iconButton(X, `Remove ${f.name}`, () => {
+      files.set(p.id, attached(p.id).filter((x) => x !== f));
+      render();
+    }, "attach-x");
+    if (f.thumb) return h("span", { class: "attach-chip attach-image", title: f.path }, h("img", { class: "attach-thumb", src: f.thumb, alt: f.name }), remove);
+    return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
+  });
+  return h("div", { class: "attach-strip" }, ...chips);
+}
+
+/** Why attaching failed, or the Screen Recording card, for above the message box; null when there's none. */
+export function attachmentNote(p: Project): HTMLElement | null {
   const note = notes.get(p.id);
-  if (!list.length && !note) return null;
-  const chips = list.map((f) =>
-    h(
-      "span",
-      { class: "attach-chip", title: f.path },
-      h("span", { class: "attach-name" }, f.name),
-      iconButton(X, `Remove ${f.name}`, () => {
-        files.set(p.id, attached(p.id).filter((x) => x !== f));
-        render();
-      }, "attach-x"),
-    ),
-  );
+  if (!note) return null;
   let noteEl: HTMLElement | null = null;
   if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
   if (note?.kind === "denied") {
@@ -146,7 +161,7 @@ export function attachmentStrip(p: Project): HTMLElement | null {
   if (note?.kind === "permission") {
     const go = () => {
       localStorage.setItem(EXPLAINED_KEY, "1");
-      void capture(p);
+      void askThenCapture(p);
     };
     noteEl = h(
       "div",
@@ -161,7 +176,7 @@ export function attachmentStrip(p: Project): HTMLElement | null {
       ),
     );
   }
-  return h("div", { class: "attach-strip" }, ...chips, noteEl);
+  return noteEl;
 }
 
 /** Test hook: forget everything attached. */

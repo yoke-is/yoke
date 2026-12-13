@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -13,6 +13,8 @@ export interface Person {
   role: string;
   name: string;
   email: string;
+  /** The org's own name, when Clerk gave it. */
+  org_name?: string;
 }
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
@@ -38,17 +40,62 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
   if (typeof token !== "string" || !token || !env.CLERK_ISSUER || !env.CLERK_AUDIENCE) return null;
   try {
     const k = await key(env);
+    // The OAuth app is named in client_id (RFC 9068) or azp; each one present must be this app.
+    // aud appears only when the client asks for a resource. The app asks for none, so Clerk may
+    // fill in its own issuer; with iss and the app pinned above, that is still a token for this app.
     const { payload } = await jwtVerify(token, k as CryptoKey, {
       issuer: env.CLERK_ISSUER,
-      audience: env.CLERK_AUDIENCE,
       typ: "at+jwt",
       algorithms: ["RS256"],
       requiredClaims: ["sub", "exp"],
     });
-    return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : null;
-  } catch {
-    return null;
+    if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
+    if (payload.client_id !== undefined && payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
+    if (payload.azp !== undefined && payload.azp !== env.CLERK_AUDIENCE) return refused(token, "azp isn't this app");
+    if (payload.aud !== undefined) {
+      const auds = [payload.aud].flat();
+      const issuer = env.CLERK_ISSUER.replace(/\/+$/, "");
+      const matched = auds.includes(env.CLERK_AUDIENCE)
+        ? "this app"
+        : auds.some((a) => typeof a === "string" && a.replace(/\/+$/, "") === issuer)
+          ? "the issuer"
+          : null;
+      if (!matched) return refused(token, "aud doesn't name this app");
+      console.info(`relay: sign-in token accepted; aud matched ${matched}`);
+    }
+    return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : refused(token, "sub isn't a user");
+  } catch (e) {
+    return refused(token, reason(e));
   }
+}
+
+/** Why jose refused a token, in words with no claim values. */
+function reason(e: unknown): string {
+  if (e instanceof errors.JWTExpired) return "expired";
+  if (e instanceof errors.JWTClaimValidationFailed) {
+    return `"${e.claim}" ${e.reason}`;
+  }
+  if (e instanceof errors.JWSSignatureVerificationFailed) return "bad signature";
+  if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid) return "couldn't read Clerk's keys, not the token's fault";
+  // Anything else may be the key fetch, the relay's settings or the token: name it, don't guess.
+  return e instanceof errors.JOSEError ? e.code : e instanceof Error ? e.name : "unexpected error";
+}
+
+/**
+ * Logs why a token was refused and which claims it carried: names only, since a value could identify
+ * someone. The token may be forged, so only plain names are shown, at most 20 of them.
+ */
+function refused(token: string, why: string): null {
+  let names = "unreadable";
+  try {
+    const all = Object.keys(decodeJwt(token)).sort();
+    const plain = all.filter((n) => /^[A-Za-z0-9_.:-]{1,40}$/.test(n)).slice(0, 20);
+    names = plain.join(",") + (all.length > plain.length ? ` (+${all.length - plain.length} others)` : "");
+  } catch {
+    // Not a JWT at all.
+  }
+  console.warn(`relay: sign-in token refused (${why}); its claims: ${names}`);
+  return null;
 }
 
 /** The user's role, name and email in the org, from Clerk's Backend API; null if not a member. */
@@ -65,7 +112,7 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (res.status === 404) return null;
   if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
   const body = await res
-    .json<{ data?: { role: string; public_user_data?: Record<string, string | null> }[] }>()
+    .json<{ data?: { role: string; organization?: { name?: unknown }; public_user_data?: Record<string, string | null> }[] }>()
     .catch(() => {
       throw new ClerkUnavailable("unreadable answer");
     });
@@ -73,5 +120,8 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  return { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
+  if (org_name) person.org_name = org_name;
+  return person;
 }

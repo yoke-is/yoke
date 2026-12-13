@@ -84,7 +84,7 @@ export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
 export interface Kind {
   key: KindKey;
   label: string;
-  /** Two letters drawn in place of a product logo, as on Add agent's tiles. */
+  /** Two letters for Add agent's tiles. */
   mono: string;
 }
 

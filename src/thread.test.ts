@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -297,6 +297,11 @@ describe("notFiled", () => {
       expect(check(answered(text, "Sure.")), text).toBe(false);
     }
     expect(check(answered(ask, `${ROOM_MARKER}\nNot for me.`))).toBe(false);
+  });
+  it("skips drag to ask's opening question, which asks for no work", () => {
+    const events = answered(OPENING_QUESTION, "That's the Board's filter bar.");
+    (events[0] as { context?: string }).context = "[yoke-context]\n- board: filter bar";
+    expect(check(events)).toBe(false);
   });
   it("flags a short ask that opens with an approval word", () => {
     for (const text of ["Please add dark mode to settings", "Go fix the board layout bug", "Sure, add an export button too", "Great, now rename the tab to Board", "Perfect. Also make the header sticky", "Yes, but don't touch the sidebar"]) {

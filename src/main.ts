@@ -1,6 +1,6 @@
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
-import { becomeGuest, watchGuest, welcome } from "./guest";
+import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { addForm } from "./components/addForm";
@@ -41,6 +41,14 @@ function render() {
     root.replaceChildren(h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
+  // Building a view can move the focused element (the composer is one element, re-parented
+  // each time), which blurs it, so focus is read before anything is built.
+  keepingFocus(draw);
+  noteSeen(chat.threads.keys());
+  composerShown();
+}
+
+function draw() {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
@@ -77,13 +85,9 @@ function render() {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
-  const focused = document.activeElement;
   root.replaceChildren(
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
-  if (focused instanceof HTMLElement && focused.isConnected && focused !== document.activeElement) focused.focus();
-  noteSeen(chat.threads.keys());
-  composerShown();
 }
 
 logUiErrors();
@@ -118,6 +122,7 @@ async function boot() {
   });
   if (state.role === "fresh") render();
   else start();
+  void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates();
