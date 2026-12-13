@@ -146,6 +146,9 @@ pub struct StopState {
     /// Kitchens the last Resume couldn't reopen, with why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_reopened: Vec<String>,
+    /// Kitchens Yoke stopped and left suspended because no project uses them any more.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_suspended: Vec<String>,
     /// False when the stop couldn't be saved, so a relaunch won't stay stopped.
     pub saved: bool,
     /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
@@ -218,7 +221,7 @@ pub struct Stop {
     /// problem while a reopen is under way, the reason once one failed.
     reopening: Mutex<Vec<KitchenStop>>,
     /// Kitchens dropped from that list because no project uses them, named on the bar until
-    /// the next stop or Retry.
+    /// the next stop.
     dropped: Mutex<Vec<String>>,
     watchers: Mutex<Vec<Watcher>>,
 }
@@ -327,8 +330,8 @@ impl Stop {
                 .reopening()
                 .iter()
                 .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
-                .chain(self.dropped.lock().unwrap().iter().cloned())
                 .collect(),
+            left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
         }
@@ -747,10 +750,10 @@ impl Stop {
                     "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
                     e.name, e.host
                 );
-                self.dropped.lock().unwrap().push(format!(
-                    "{} on {}: no project uses it now, so Yoke won't reopen it ({why})",
-                    e.name, e.host
-                ));
+                self.dropped
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} on {}", e.name, e.host));
                 self.reopened(e, Ok(()));
             } else {
                 self.reopened(e, Err(why));
@@ -826,7 +829,6 @@ impl Stop {
         if self.is_stopped() {
             return Err("Resume first: Resume reopens these kitchens too.".into());
         }
-        self.dropped.lock().unwrap().clear();
         let retry: Vec<KitchenStop> = {
             let mut list = self.reopening();
             let failed: Vec<KitchenStop> = list
@@ -2224,11 +2226,15 @@ mod tests {
         until("the retry ran", || {
             !gone.calls().is_empty() && s.kitchen_turn_free()
         });
-        assert_eq!(s.state().not_reopened.len(), 1);
-        assert!(s.state().not_reopened[0]
-            .starts_with("yoke on local: no project uses it now, so Yoke won't reopen it"));
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(s.state().left_suspended, ["yoke on local"]);
         assert!(!d.path().join(REOPEN_FILE).exists());
         assert!(Stop::load(d.path()).state().not_reopened.is_empty());
+        s.stop("key");
+        assert!(
+            s.state().left_suspended.is_empty(),
+            "a new stop starts over"
+        );
     }
 
     #[test]

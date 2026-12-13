@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { afterResume, canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
 describe("the stop bar", () => {
+  it("reports a Resume's failed reopens and the kitchens it left suspended, apart", () => {
+    const base = { stopped: false, saved: true, global_key: true, running: ["Terminals"] };
+    expect(afterResume(base)).toEqual([]);
+    expect(afterResume({ ...base, not_reopened: ["api on studio: timed out"], left_suspended: ["a on local", "b on local"] })).toEqual([
+      "Resumed, but couldn't reopen: api on studio: timed out",
+      "No project uses a on local, b on local any more, so they stay suspended.",
+    ]);
+  });
+
   it("says everything is stopped only when nothing but terminals still runs", () => {
     expect(stopTitle({ stopped: true, saved: true, global_key: true, running: ["Terminals"] })).toBe("Everything is stopped");
     expect(stopTitle({ stopped: true, saved: true, global_key: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
