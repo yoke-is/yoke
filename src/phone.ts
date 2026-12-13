@@ -55,7 +55,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     loading = true;
     const before = new Set(devices.map((d) => d.id));
     try {
-      devices = await call<Device[]>("phone_devices");
+      const list = await call<Device[] | null>("phone_devices");
+      devices = Array.isArray(list) ? list : [];
       listError = "";
     } catch (e) {
       listError = `Can't list your phones: ${message(e)}`;
