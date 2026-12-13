@@ -55,7 +55,8 @@ export async function memory(request: Request, env: Env, path: string): Promise<
       if (typeof key.raw_key !== "string" || !/^spk_(test|live)_[A-Za-z0-9_-]+$/.test(key.raw_key) || !identifier(key.api_key?.id)) {
         return json({ error: "memory_unavailable" }, 502);
       }
-      // The raw key exists only in this response. Sparkle handles idempotent retries.
+      // A retry behind the same verified session and member/device idempotency key
+      // intentionally recovers the same raw key if the first response was lost.
       return json({ raw_key: key.raw_key, key_id: key.api_key.id }, 201);
     }
     const suffix = path === "/member" ? "" : single ? `/keys/${single[1]}` : "/keys";
