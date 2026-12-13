@@ -62,7 +62,8 @@ export function loadPanes() {
   } catch {
     // A damaged entry: the defaults.
   }
-  for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p]);
+  // A width saved in a small window may be below the usual minimum, down to PANE_FLOOR.
+  for (const p of ["side", "panel"] as Pane[]) widths[p] = Math.round(Math.min(LIMITS[p][1], Math.max(PANE_FLOOR, Number(saved[p]) || DEFAULTS[p])));
   lead = "panel";
   fit();
   if (!listening) window.addEventListener("resize", fit);
@@ -72,8 +73,11 @@ export function loadPanes() {
 /** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
 function setWidth(pane: Pane, px: number) {
   const [lo, hi] = LIMITS[pane];
-  // A pane a small window already shows below its usual minimum never grows when made smaller.
-  widths[pane] = Math.round(Math.min(hi, Math.max(Math.min(lo, shown[pane]), px)));
+  // A pane a small window already shows below its usual minimum can go down to PANE_FLOOR, so making it smaller never widens it.
+  const want = Math.round(Math.min(hi, Math.max(shown[pane] < lo ? PANE_FLOOR : lo, px)));
+  // Nothing would change on screen: keep the saved width.
+  if (want === shown[pane]) return;
+  widths[pane] = want;
   lead = pane;
   fit();
   widths[pane] = shown[pane];
