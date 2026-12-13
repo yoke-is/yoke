@@ -16,33 +16,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # macOS runners are scarce and most PRs touch only the UI, so a PR runs the macOS legs only when
-  # it changes something they check. The merge queue always runs them.
+  # Reserve scarce macOS runners for the exact commits the merge queue will land.
+  # PRs get Linux feedback first; both Rust feature sets still gate every merge group.
+  # Even CI/script changes defer macOS feedback until the queue to avoid duplicate builds.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
         run: |
-          bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
       - id: classify
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
-            printf '%s\n' "$files"
-            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
-          else
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             macos=true
+          else
+            macos=false
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
 
@@ -159,7 +151,7 @@ jobs:
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
   # The one required check. It passes when every leg that should run passed, including a PR whose
-  # macOS legs were skipped because it changed nothing they check.
+  # macOS legs were deferred to the merge queue.
   ci-gate:
     if: always()
     needs: [changes, web, relay, build-and-test]
