@@ -16,6 +16,7 @@ function files(dir: string): string[] {
     return entry.isDirectory() ? (entry.name === "upstream" ? [] : files(path)) : [path];
   });
 }
+// Static guard for explicit borders and inset stripes; visual review also covers gradients and pseudo-elements.
 function problems(body: string, divider = false): string[] {
   const bad: string[] = [];
   for (const [, property, value] of body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
@@ -23,6 +24,10 @@ function problems(body: string, divider = false): string[] {
       const invisible = /^(?:0(?:px)?|none|transparent)(?:\s|$)/.test(value);
       const structural = divider && property === "border-left" && /^1px solid var\(--(?:b-)?rule\)$/.test(value.trim());
       if (!invisible && !structural) bad.push(`${property}: ${value}`);
+    }
+    if (property === "border-width") {
+      const widths = value.trim().split(/\s+/).map(parseFloat);
+      if (widths.length === 4 && widths[3] > widths[1]) bad.push(`left-heavy border-width: ${value}`);
     }
     if (property === "box-shadow") {
       // Ignore colour functions before reading offsets; a symmetric ring is not a stripe.
@@ -37,7 +42,7 @@ function problems(body: string, divider = false): string[] {
 }
 describe("no decorative left-edge accents", () => {
   it("rejects left borders and directional inset shadows, while allowing flat fills and symmetric rings", () => {
-    for (const css of ["border-left: 3px solid var(--amber);", "border-inline-start: 2px solid red;", "border-left-color: orange;", "box-shadow: inset 3px 0 var(--amber);", "box-shadow: inset 3px 0 0 var(--amber);"]) {
+    for (const css of ["border-left: 3px solid var(--amber);", "border-width: 0 0 0 3px;", "border-inline-start: 2px solid red;", "border-left-color: orange;", "box-shadow: inset 3px 0 var(--amber);", "box-shadow: inset 3px 0 0 var(--amber);"]) {
       expect(problems(css), css).not.toEqual([]);
     }
     expect(problems("background: var(--side); box-shadow: inset 0 0 0 1px var(--rule);")).toEqual([]);
@@ -46,16 +51,20 @@ describe("no decorative left-edge accents", () => {
   });
   it("has no left accent borders or inset stripes in application styles", () => {
     const bad: string[] = [];
+    const usedDividers = new Set<string>();
     for (const file of files(SRC).filter((f) => f.endsWith(".css"))) {
       const name = relative(SRC, file);
-      const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
       for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
         const selector = match[1].trim();
-        const line = css.slice(0, match.index).split("\n").length;
+        const key = `${name}:${selector}`;
+        if (DIVIDERS.has(key)) usedDividers.add(key);
+        const line = css.slice(0, match.index! + match[1].search(/\S/)).split("\n").length;
         for (const problem of problems(match[2], DIVIDERS.has(`${name}:${selector}`))) bad.push(`${name}:${line} ${selector}: ${problem}`);
       }
     }
     expect(bad).toEqual([]);
+    expect([...DIVIDERS].filter((key) => !usedDividers.has(key))).toEqual([]);
   });
   it("keeps left borders and directional shadows out of inline application styles", () => {
     const bad: string[] = [];
