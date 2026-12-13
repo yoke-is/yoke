@@ -124,4 +124,9 @@ it("leaves synchronous owner-managed speech follow in control", () => {
     text.scrollTop = 900;
   });
   expect(text.scrollTop).toBe(900);
+  keepingScroll(root, () => {
+    field.dataset.scrollManaged = "false";
+    text.scrollTop = 0;
+  });
+  expect(text.scrollTop).toBe(900);
 });
