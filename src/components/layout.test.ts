@@ -128,6 +128,36 @@ describe("resizable panes", () => {
     expect(root.getPropertyValue("--side-w")).toBe("284px");
   });
 
+  it("narrows both panes in a small window so the chat keeps room to read, and restores them when it grows", async () => {
+    const { clampWidth, loadPanes, paneHandle } = await import("./panes");
+    const resize = (w: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+      window.dispatchEvent(new Event("resize"));
+    };
+    const root = document.documentElement.style;
+    const widths = () => [root.getPropertyValue("--side-w"), root.getPropertyValue("--panel-w")];
+    try {
+      resize(760);
+      loadPanes();
+      const [side, panel] = widths().map((w) => parseInt(w));
+      expect(760 - side - panel).toBeGreaterThanOrEqual(360);
+      expect(side).toBe(160);
+      expect(panel).toBeGreaterThanOrEqual(160);
+      resize(720);
+      expect(720 - widths().reduce((n, w) => n + parseInt(w), 0)).toBeGreaterThanOrEqual(360);
+      resize(1400);
+      expect(widths()).toEqual(["232px", "264px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main") ?? "{}")).toEqual({});
+      // Resizing in a small window steps from the width on screen, and saves what the person chose.
+      resize(760);
+      const before = parseInt(root.getPropertyValue("--side-w"));
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(clampWidth("side", before + 16));
+    } finally {
+      resize(1024);
+    }
+  });
+
   it("ends a drag on pointercancel or when the window loses focus, and ignores other buttons", async () => {
     const { loadPanes, paneHandle } = await import("./panes");
     loadPanes();
