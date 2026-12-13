@@ -743,7 +743,7 @@ impl Stop {
     fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], held: Vec<Option<String>>) {
         // A kitchen no project uses any more isn't kept to reopen: nothing would ever clear it.
         let used = k.targets().ok();
-        let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.is(t)));
+        let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.names(t)));
         let fail = |e: &KitchenStop, why: String| {
             if unused(e) {
                 eprintln!(
@@ -2235,6 +2235,36 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+    }
+
+    #[test]
+    fn a_kitchen_a_project_now_names_by_id_is_kept_to_reopen() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        let mut by_id = Fake::with(
+            &[("local", "k1")],
+            &[("local", vec![info("k1", "yoke", false)])],
+        );
+        by_id.refuse_reopen = Mutex::new(vec!["yoke".into()]);
+        let by_id = Arc::new(by_id);
+        let s = stop_with(d.path(), &by_id);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !by_id.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().left_suspended.is_empty());
+        assert!(s.state().not_reopened[0].starts_with("yoke on local: "));
     }
 
     #[test]
