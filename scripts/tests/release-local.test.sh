@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Test scripts/release-local.sh's flags. With no signing identity set, every run stops at
-# the identity check, before the keychain, the notary profile or a build is touched; each
-# case checks it stopped there.
+# Test scripts/release-local.sh. The flag and settings cases run with no signing identity set,
+# so each stops at the identity check, before the keychain, the notary profile or a build is
+# touched, and checks it stopped there. The later cases run a copy past the build, against
+# stand-ins, through notarizing and stapling.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -62,6 +63,70 @@ check "a whole Apple ID trio replaces the profile" "1 yes no" \
   "$(notary APPLE_ID=a@b.c APPLE_PASSWORD=pw APPLE_TEAM_ID=T) $(said 'Apple ID credentials') $(said 'keychain profile')"
 check "a key path that isn't a file stops the release" "1 yes no" \
   "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/none.p8") $(said 'not a file') $(said "$stopped")"
+
+# A whole run past the build: a copy of release-local.sh and notary.sh in a scratch repo, with
+# stand-ins for the build, the bundle checks and every tool that signs or reaches Apple. The
+# fake xcrun accepts each upload (or rejects it, with FAKE_NOTARY=Invalid) and logs every call.
+# It runs under /bin/bash, macOS's bash 3.2, as a release on a stock Mac does.
+repo="$tmp/repo" log="$tmp/calls"
+mkdir -p "$repo/scripts" "$tmp/fake"
+cp scripts/release-local.sh scripts/notary.sh "$repo/scripts/"
+stub() { # file body: an executable that logs its name and arguments, then runs body
+  printf '#!/bin/bash\necho "%s $*" >> "%s"\n%s\n' "$(basename "$1")" "$log" "$2" > "$1"
+  chmod +x "$1"
+}
+for s in build-tmux.sh verify-bundle.sh updater-artifacts.sh; do stub "$repo/scripts/$s" ''; done
+stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCDE12345)\""'
+for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
+stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
+# Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
+# The environment it saw is kept, to check no notary credential reached it.
+stub "$tmp/fake/npx" 'env > "'"$tmp"'/build-env"
+b=src-tauri/target/release/bundle
+mkdir -p "$b/macos/Yoke.app" "$b/dmg"; : > "$b/dmg/Yoke_1.0_aarch64.dmg"; : > "$b/dmg/icon.icns"
+cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
+# Tauri's create-dmg script: makes the DMG named next to last, from the app named last.
+printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
+chmod +x "$tmp/bundle_dmg.sh"
+stub "$tmp/fake/xcrun" 'case "$1 $2" in
+  "notarytool submit") echo "{\"id\":\"1\",\"status\":\"${FAKE_NOTARY:-Accepted}\"}" ;;
+esac'
+release() { # VAR=…: run the copy with those settings; prints its exit code
+  : > "$log"
+  env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
+    -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY \
+    PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
+    TAURI_SIGNING_PRIVATE_KEY_PATH="$tmp/notes.md" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=pw \
+    YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@" \
+    /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" >"$tmp/out" 2>"$tmp/err"
+  echo $?
+}
+# The calls that notarize and staple, in order, with the bundle paths shortened.
+apple() { grep -E '^xcrun (notarytool submit|stapler)|^verify-bundle.sh .*--notarized' "$log" \
+  | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g"; }
+P=--keychain-profile
+staged="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary
+xcrun stapler staple macos/Yoke.app
+xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary
+xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
+verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized"
+check "a release notarizes and staples the app, then the DMG, with the keychain profile" "0
+$staged" "$(release)
+$(apple)"
+check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
+K="--key $tmp/AuthKey.p8 --key-id ABC --issuer iss"
+check "an App Store Connect key notarizes both, and the build never sees it" "0
+${staged//$P yoke-notary/$K}
+no" "$(release APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8")
+$(apple)
+$(grep -q '^APPLE_API' "$tmp/build-env" && echo yes || echo no)"
+check "Apple rejecting the app stops the release before anything is stapled" "1 yes" \
+  "$(release FAKE_NOTARY=Invalid) $(said 'Apple did not accept')"
+check "and nothing was stapled" "" "$(grep stapler "$log")"
+stub "$tmp/fake/xcrun" '[ "$2" = history ] && exit 1; exit 0'
+check "a notary profile that's rejected stops it before any upload" "1 yes" "$(release) $(said 'NOT NOTARIZED')"
+check "and nothing went to Apple" "" "$(grep 'notarytool submit' "$log")"
 
 # macOS's bash 3.2 reads a UTF-8 byte straight after $name as part of the name, so
 # "$x…" fails under set -u. Brace such names: "${x}…".
