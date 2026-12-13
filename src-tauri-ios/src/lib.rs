@@ -113,13 +113,18 @@ async fn sign_in(
         app.web_auth().authenticate(&url, auth::SCHEME)
     })
     .await
-    .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?
-    .map_err(|e| match e {
-        WebAuthError::Cancelled => AuthError::Cancelled.to_string(),
-        WebAuthError::Failed(why) => AuthError::Failed(why).to_string(),
-    })?;
-    let person = with(&session, |a| a.finish(&attempt, &redirect)).map_err(|e| e.to_string())?;
-    Ok(Account::SignedIn { person })
+    .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?;
+    let finished = match redirect {
+        Ok(r) => with(&session, |a| a.finish(&attempt, &r)),
+        Err(WebAuthError::Cancelled) => Err(AuthError::Cancelled),
+        Err(WebAuthError::Failed(why)) => Err(AuthError::Failed(why)),
+    };
+    match finished {
+        Ok(person) => Ok(Account::SignedIn { person }),
+        // The person closed the sheet: no error to show, just how things stand.
+        Err(AuthError::Cancelled) => Ok(account(with(&session, Auth::person))),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]

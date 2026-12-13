@@ -3,11 +3,21 @@ import { describe, expect, it, vi } from "vitest";
 import { shellView, type ShellActions, type ShellState } from "./shell";
 
 function state(over: Partial<ShellState> = {}): ShellState {
-  return { tab: "settings", link: { kind: "unpaired" }, version: null, scanning: false, pairError: null, ...over };
+  return {
+    tab: "settings",
+    link: { kind: "unpaired" },
+    version: null,
+    scanning: false,
+    pairError: null,
+    account: null,
+    signingIn: false,
+    accountError: null,
+    ...over,
+  };
 }
 
 function actions(): ShellActions {
-  return { go: vi.fn(), scan: vi.fn(), cancelScan: vi.fn(), unpair: vi.fn() };
+  return { go: vi.fn(), scan: vi.fn(), cancelScan: vi.fn(), unpair: vi.fn(), signIn: vi.fn(), signOut: vi.fn() };
 }
 
 function tap(el: HTMLElement, label: string) {
@@ -30,6 +40,40 @@ describe("the phone shell's frame", () => {
     const el = shellView(state({ version: "0.1.0" }), actions());
     expect(el.querySelector(".version")!.textContent).toBe("Yoke 0.1.0");
     expect(el.querySelector(".empty")).toBeNull();
+  });
+});
+
+describe("signing in from Settings", () => {
+  it("offers Sign in while signed out", () => {
+    const act = actions();
+    const el = shellView(state({ account: { kind: "signed_out" } }), act);
+    expect(el.querySelector(".account")!.textContent).toBe("Sign in with the same Yoke account as your Mac.");
+    tap(el, "Sign in");
+    expect(act.signIn).toHaveBeenCalled();
+  });
+
+  it("can't be pressed twice while the sheet is up", () => {
+    const el = shellView(state({ account: { kind: "signed_out" }, signingIn: true }), actions());
+    const b = [...el.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === "Signing in…")!;
+    expect(b.disabled).toBe(true);
+  });
+
+  it("names who is signed in, offers Sign out, and shows why the last try failed", () => {
+    const act = actions();
+    const el = shellView(
+      state({
+        account: { kind: "signed_in", person: { sub: "u1", name: "Jane Doe", email: "jane@example.com" } },
+        accountError: "The Keychain couldn't be read (-25308).",
+      }),
+      act,
+    );
+    expect([...el.querySelectorAll(".account")].map((p) => p.textContent)).toEqual([
+      "Signed in as Jane Doe",
+      "jane@example.com",
+    ]);
+    expect(el.querySelector('[role="alert"]')!.textContent).toBe("The Keychain couldn't be read (-25308).");
+    tap(el, "Sign out");
+    expect(act.signOut).toHaveBeenCalled();
   });
 });
 
