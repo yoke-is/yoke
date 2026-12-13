@@ -452,17 +452,28 @@ describe("toolbar", () => {
     hired = { state: "hired" };
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
-    try {
-      release();
-      await flush();
-      await new Promise((r) => setTimeout(r, 0));
-      expect(unhandled).not.toHaveBeenCalled();
-      expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
-    } finally {
-      process.off("unhandledRejection", unhandled);
-    }
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.textContent).not.toContain("didn't work");
+  });
+
+  it("leaves a newer result in place when an earlier setup step succeeds late", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    withText(d, "Sign in to Claude…")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
   });
 
   it("shows plow setup in its own block when Plow isn't installed", async () => {

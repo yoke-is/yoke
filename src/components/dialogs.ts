@@ -187,7 +187,8 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
-  // Host setup's own step, run from here: the person types no command.
+  // Host setup's own step, run from here: the person types no command. Once a newer result has
+  // replaced its row, the step's outcome is old news and changes nothing.
   const fixButton = (step: SetupFix) => {
     const t = setupFixText(step);
     const why = h("p", { class: "notice" });
@@ -196,16 +197,18 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
       b.textContent = t.busy;
       try {
         await call("setup_install", { step });
-        say(t.done);
+        if (row.isConnected) say(t.done);
       } catch (e) {
+        if (!row.isConnected) return;
         // The button stays, so the person can try the step again.
         why.textContent = `${t.label} didn't work: ${(e as UiError).message}`;
         b.disabled = false;
         b.textContent = t.label;
-        if (!why.isConnected) b.parentElement!.before(why);
+        if (!why.isConnected) row.before(why);
       }
     }, "btn");
-    return h("div", { class: "actions" }, b);
+    const row = h("div", { class: "actions" }, b);
+    return row;
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
   const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
