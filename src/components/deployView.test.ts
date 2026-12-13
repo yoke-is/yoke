@@ -48,10 +48,12 @@ it("loads each project independently and refreshes without reusing another proje
  expect(call).toHaveBeenCalledTimes(3);
 });
 
-it("does not trigger a nested render while constructing the first Deploy view", () => {
+it("does not trigger a nested render while constructing the first Deploy view", async () => {
  vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
  deployView({...project,id:"first-load-render"});
  expect(render).not.toHaveBeenCalled();
+ await vi.waitFor(()=>expect(call).toHaveBeenCalledWith("deploy_inspect",{id:"first-load-render"}));
+ expect(render).toHaveBeenCalled();
 });
 it("allows another documentation request after a refresh still finds no deployment note", async () => {
  const p = {...project,id:"retry-documentation"};
@@ -65,4 +67,26 @@ it("allows another documentation request after a refresh still finds no deployme
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("Ask Concierge to document deployment"));
  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
  expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+it("does not overlap a documentation request with an inspection", async () => {
+ const p = {...project,id:"serial-documentation"};
+ const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+ vi.mocked(call).mockResolvedValue(empty);
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+ let finishRead!: (v: typeof empty) => void;
+ vi.mocked(call).mockReturnValueOnce(new Promise(r=>{finishRead=r;}));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.click();
+ const duringRead = deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!;
+ expect(duringRead.disabled).toBe(true);
+ duringRead.click(); expect(sendMessage).not.toHaveBeenCalled();
+ finishRead(empty);
+ await vi.waitFor(()=>expect(deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.disabled).toBe(false));
+ let finishSend!: (v:boolean)=>void;
+ vi.mocked(sendMessage).mockReturnValueOnce(new Promise(r=>{finishSend=r;}));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ expect(deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.disabled).toBe(true);
+ finishSend(true);
+ await vi.waitFor(()=>expect(deployView(p).textContent).toContain("View request in Chat"));
+ expect(sendMessage).toHaveBeenCalledTimes(1);
 });
