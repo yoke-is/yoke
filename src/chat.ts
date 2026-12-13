@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
+import { beadMark, citedMessages, columnOf, lightCounts, needsYou, sizeOf, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -38,6 +38,8 @@ export const chat = {
   beadNeedsYou: new Map<string, Set<string>>(),
   /** Each project's bead priorities, for its pills' chiclets. */
   beadPriority: new Map<string, Map<string, number | null>>(),
+  /** Each project’s known sizes, for the same badge everywhere. */
+  beadSize: new Map<string, Map<string, string | null>>(),
   /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
   beadMarks: new Map<string, Map<string, BeadMark>>(),
   inProgress: new Map<string, number>(),
@@ -96,7 +98,7 @@ export async function loadBeadIds(projectId: string) {
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
-    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority]) had = m.delete(projectId) || had;
+    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSize]) had = m.delete(projectId) || had;
     if (had) render();
   } finally {
     loadingBeads.delete(projectId);
@@ -120,6 +122,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
+  const sizes = new Map(beads.map((b) => [b.id, sizeOf(b)?.code ?? null]));
+  const oldSizes = chat.beadSize.get(projectId);
   const marks = new Map(beads.map((b) => [b.id, beadMark(b, beads, byId)]));
   const oldMarks = chat.beadMarks.get(projectId);
   const same =
@@ -134,6 +138,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     [...needs].every((id) => oldNeeds.has(id)) &&
     oldPriority?.size === priority.size &&
     [...priority].every(([id, p]) => oldPriority.get(id) === p) &&
+    oldSizes?.size === sizes.size &&
+    [...sizes].every(([id, size]) => oldSizes.get(id) === size) &&
     oldMarks?.size === marks.size &&
     [...marks].every(([id, m]) => JSON.stringify(oldMarks.get(id)) === JSON.stringify(m));
   chat.beadIds.set(projectId, new Set(byId.keys()));
@@ -142,6 +148,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.beadClaims.set(projectId, claims);
   chat.beadNeedsYou.set(projectId, needs);
   chat.beadPriority.set(projectId, priority);
+  chat.beadSize.set(projectId, sizes);
   chat.beadMarks.set(projectId, marks);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);

@@ -967,7 +967,7 @@ class Board {
       if (run.kind === "code") return codeChip(run.text);
       const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
       const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), ...(mark ? [chiclet(byId.get(run.text)!.priority, sizeOf(byId.get(run.text)!)?.code)] : []), label);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -982,7 +982,6 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
-    const size = sizeOf(b);
     const needs = needsYou(b);
     const el = h(
       "article",
@@ -1000,11 +999,9 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
-        this.pill(b),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, this.pill(b), beadLabel(b.id, isEpic(b))),
         this.riskPill(b),
         ...this.assignee(b),
-        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1019,7 +1016,7 @@ class Board {
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
   private pill(b: Bead): HTMLElement {
-    const pill = chiclet(b.priority);
+    const pill = chiclet(b.priority, sizeOf(b)?.code);
     const name = priorityLabel(b.priority);
     const title = name ?? "No priority";
     const label = name ? `Priority ${name}` : "Priority: none";
@@ -1224,11 +1221,11 @@ class Board {
     const known = byId.get(data.bead.id) ?? data.bead;
     if (isEpic(known)) {
       const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
+      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), chiclet(known.priority, sizeOf(known)?.code), beadLabel(id, true));
     }
     const column = columnOf(known, byId);
     const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
+    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, chiclet(known.priority, sizeOf(known)?.code), beadLabel(id, isEpic(known)));
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1335,7 +1332,7 @@ class Board {
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
             const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
+            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), chiclet(byId.get(r.text)!.priority, sizeOf(byId.get(r.text)!)?.code), beadLabel(r.text, mark.epic));
           });
         case "code":
           return [h("code", {}, x.text)];

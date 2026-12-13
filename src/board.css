@@ -74,13 +74,13 @@
 
 .board-view .chip, .board-view .drawer .chip {
   display: inline-flex; align-items: center; gap: 5px;
-  font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
+  font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 4px 7px 4px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
 }
 .board-view .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--b-faint)); }
 
 /* An epic has its layered mark instead of the task status dot. */
-.board-view .chip[data-epic-pill]::before { content: none; }
+.board-view .chip[data-epic-pill]::before, .board-view .chip.bead-pill::before { content: none; }
 
 .board-view .board-state { margin: 48px auto; max-width: 480px; text-align: center; color: var(--b-muted); }
 .board-view .board-state strong { color: var(--ink); font-size: 15px; }
@@ -131,7 +131,7 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
-.board-view .drawer .mentions-list .bead-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font: 500 11.5px/1.5 ui-monospace, "SF Mono", monospace; vertical-align: 1px; }
+.board-view .drawer .mentions-list .bead-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font: 500 11.5px/1.5 ui-monospace, "SF Mono", monospace; vertical-align: 1px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }

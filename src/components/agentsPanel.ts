@@ -134,8 +134,7 @@ function row(p: Project, a: AgentState): HTMLElement {
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
 function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  // The name row is narrow: the pill's dot and id, its priority in the tooltip.
-  const pill = beadChip(bead, project, { priority: false });
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
