@@ -12,6 +12,9 @@ pub struct Paired {
     pub room: String,
     pub key: String,
     pub relay: String,
+    /// The Mac's name, when its code carried one (older Macs' didn't).
+    #[serde(default)]
+    pub mac: Option<String>,
 }
 
 /// Never prints the key.
@@ -20,6 +23,7 @@ impl std::fmt::Debug for Paired {
         f.debug_struct("Paired")
             .field("room", &self.room)
             .field("relay", &self.relay)
+            .field("mac", &self.mac)
             .finish_non_exhaustive()
     }
 }
@@ -28,6 +32,29 @@ impl std::fmt::Debug for Paired {
 const RELAYS: [&str; 2] = ["https://yoke.is", "https://relay-staging.yoke.is"];
 
 const PREFIX: &str = "yoke://pair/";
+/// The longest Mac name kept, in characters.
+const NAME_MAX: usize = 64;
+
+/// The Mac's name from its percent-encoded form: UTF-8, no control
+/// characters, at most `NAME_MAX` characters. Anything else is no name.
+fn mac_name(v: &str) -> Option<String> {
+    let (b, mut bytes) = (v.as_bytes(), Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    let name = String::from_utf8(bytes).ok()?;
+    let name = name.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control) && name.chars().count() <= NAME_MAX)
+        .then(|| name.to_string())
+}
 
 /// Room ids as the relay makes them: `[A-Za-z0-9_-]`, at most 64.
 fn valid_id(id: &str) -> bool {
@@ -54,11 +81,12 @@ pub fn parse(link: &str) -> Result<Paired, String> {
     if !valid_id(room) {
         return Err(not_ours());
     }
-    let (mut key, mut relay) = (None, None);
+    let (mut key, mut relay, mut mac) = (None, None, None);
     for part in fragment.split('&') {
         match part.split_once('=') {
             Some(("k", v)) => key = Some(v),
             Some(("r", v)) => relay = Some(v),
+            Some(("n", v)) => mac = mac_name(v),
             _ => {}
         }
     }
@@ -74,6 +102,7 @@ pub fn parse(link: &str) -> Result<Paired, String> {
         room: room.into(),
         key: key.into(),
         relay: relay.into(),
+        mac,
     })
 }
 
@@ -95,6 +124,7 @@ mod tests {
                 room: "01JROOM".into(),
                 key: KEY.into(),
                 relay: "https://relay-staging.yoke.is".into(),
+                mac: None,
             }
         );
         assert_eq!(
@@ -106,6 +136,23 @@ mod tests {
         assert!(
             !format!("{p:?}").contains(KEY),
             "Debug never prints the key"
+        );
+    }
+
+    #[test]
+    fn the_macs_name_is_read_as_the_mac_wrote_it() {
+        let link = |n: &str| format!("yoke://pair/r1#k={KEY}&r=https://yoke.is&n={n}");
+        // As the Mac's pair_link encodes "Dan\u{2019}s MacBook & Co #2=~".
+        let p = parse(&link("Dan%E2%80%99s%20MacBook%20%26%20Co%20%232%3D~")).unwrap();
+        assert_eq!(p.mac.as_deref(), Some("Dan\u{2019}s MacBook & Co #2=~"));
+        assert!(format!("{p:?}").contains("MacBook"));
+        let long = "a".repeat(NAME_MAX + 1);
+        for bad in ["", "%20", "%E2%80", "%ZZ", "%4", "a%0Ab", &long] {
+            assert_eq!(parse(&link(bad)).unwrap().mac, None, "{bad:?}");
+        }
+        assert_eq!(
+            parse(&link(&long[1..])).unwrap().mac.map(|m| m.len()),
+            Some(NAME_MAX)
         );
     }
 

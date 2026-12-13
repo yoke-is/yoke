@@ -3,16 +3,22 @@
 
 export type Permission = "granted" | "denied" | "prompt" | "prompt-with-rationale";
 
+/** What the app's core says about a pairing: never the key. */
+export interface PairedView {
+  relay: string;
+  mac: string | null;
+}
+
 export interface PairDeps {
   checkPermissions(): Promise<Permission>;
   requestPermissions(): Promise<Permission>;
   /** The scanned code's text; rejects with "cancelled" when the scan is cancelled. */
   scan(): Promise<string>;
   /** The core's `pair`: rejects with a sentence to show when the code is wrong. */
-  pair(link: string): Promise<unknown>;
+  pair(link: string): Promise<PairedView>;
 }
 
-export type PairResult = { kind: "paired" } | { kind: "cancelled" } | { kind: "error"; message: string };
+export type PairResult = { kind: "paired"; mac: string | null } | { kind: "cancelled" } | { kind: "error"; message: string };
 
 const NO_CAMERA = "Allow Yoke to use the camera, in the iPhone's Settings, to scan the code.";
 
@@ -36,8 +42,8 @@ export async function scanAndPair(d: PairDeps): Promise<PairResult> {
     return scanError(e);
   }
   try {
-    await d.pair(link);
-    return { kind: "paired" };
+    const p = await d.pair(link);
+    return { kind: "paired", mac: p.mac };
   } catch (e) {
     return { kind: "error", message: typeof e === "string" ? e : "The code couldn't be saved. Try again." };
   }
