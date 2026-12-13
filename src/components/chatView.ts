@@ -198,7 +198,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
-  if (!help && mine && ids && notFiled(t, ids, filed)) {
+  if (!help && mine && ids && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
@@ -267,7 +267,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitMemoryKeys(text).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
+  return splitMemoryKeys(text, (key) => state.role !== "guest" && !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and

@@ -35,10 +35,22 @@ const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never Plow/iMessage. Plow is
   for conversations with humans. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a .md.tmp file then rename it to .md.
-  Its contents are this marker on the first line, then one JSON object:
-  <!-- yoke:agent-chat -->
-  {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP your request\"}
+  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
+  Replace YOUR_ROSTER_NAME with your roster name and the JSON text with your
+  request (keep valid JSON). Run this command:
+```sh
+(
+  set -eu
+  outbox=\"$HOME/.yoke/outbox/{{project}}\"
+  mkdir -p \"$outbox\"
+  request=$(mktemp \"$outbox/agent.tmp.XXXXXXXX\")
+  cat > \"$request\" <<'YOKE_AGENT_JSON'
+<!-- yoke:agent-chat -->
+{\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP your request\"}
+YOKE_AGENT_JSON
+  mv -f \"$request\" \"$request.md\"
+)
+```
   Use your actual roster name (the Concierge's displayed name, or a local
   cook's kitchen name). The text must start with @recipient and a request.
   @AP names a configured project's Concierge; @project-name uses its name
@@ -404,11 +416,26 @@ mod tests {
     #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
-        assert!(t.contains("Name every bead you filed or touched by its id in your reply"));
-        assert!(t.contains("Yoke msg 01JTEST"));
+        let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(prose.contains("In every message a person reads"));
+        for kind in [
+            "epic-xxxx",
+            "task-xxxx",
+            "task-760w.1",
+            "msg-<full message id>",
+            "mem-<key>",
+        ] {
+            assert!(prose.contains(kind));
+        }
+        assert!(prose.contains("Never write raw yoke-xxxx"));
+        let instructions = include_str!("../../AGENTS.md");
+        assert!(instructions.contains("In every message a person reads"));
+        assert!(instructions.contains("task-760w.1"));
+        assert!(instructions.contains("never raw `yoke-xxxx`"));
+        assert!(t.contains("msg-01JTEST"));
         assert!(t.contains("bd create -d"));
         assert!(t.contains("bd comment"));
-        assert!(!t.contains("Yoke msg {{id}}"));
+        assert!(!t.contains("msg-{{id}}"));
     }
 
     #[test]
