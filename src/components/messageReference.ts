@@ -15,7 +15,7 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
 
 /** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
-  const refs = /\bYoke msg ([0-7][0-9A-HJKMNP-TV-Z]{25})\b/g;
+  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {
@@ -35,7 +35,7 @@ export function decorateMessageReferences(root: HTMLElement, show: (id: string) 
   const nodes: Text[] = [];
   while (walk.nextNode()) {
     const node = walk.currentNode as Text;
-    if (node.data.includes("Yoke msg ") && !node.parentElement?.closest("button, a, code, pre")) nodes.push(node);
+    if ((node.data.includes("Yoke msg ") || node.data.includes("msg-")) && !node.parentElement?.closest("button, a, code, pre")) nodes.push(node);
   }
   for (const node of nodes) node.replaceWith(...messageReferences(node.data, show));
 }

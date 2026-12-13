@@ -60,7 +60,7 @@ export function sidebar(): HTMLElement {
     personChip(),
     state.role === "guest"
       ? null
-      : withContext(button([icon(ChefHat), "Kitchens"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Kitchens: every project's Concierge and agents")),
+      : withContext(button([icon(ChefHat), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
     state.role === "guest"
       ? null
       : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),
