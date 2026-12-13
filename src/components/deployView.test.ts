@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 import { discoveryView, deployView } from "./deployView";
-import { call, setView } from "../app";
+import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import type { Project } from "../logic";
 const project = { id: "search", name: "Search" } as Project;
@@ -46,4 +46,23 @@ it("loads each project independently and refreshes without reusing another proje
  const view = deployView({...project,id:"one"});
  view.querySelector<HTMLButtonElement>(".deploy-refresh")!.click();
  expect(call).toHaveBeenCalledTimes(3);
+});
+
+it("does not trigger a nested render while constructing the first Deploy view", () => {
+ vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
+ deployView({...project,id:"first-load-render"});
+ expect(render).not.toHaveBeenCalled();
+});
+it("allows another documentation request after a refresh still finds no deployment note", async () => {
+ const p = {...project,id:"retry-documentation"};
+ vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
+ vi.mocked(sendMessage).mockResolvedValue(true);
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ await vi.waitFor(()=>expect(deployView(p).textContent).toContain("View request in Chat"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.click();
+ await vi.waitFor(()=>expect(deployView(p).textContent).toContain("Ask Concierge to document deployment"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ expect(sendMessage).toHaveBeenCalledTimes(2);
 });
