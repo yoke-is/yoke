@@ -90,7 +90,9 @@ const setEnvBacked = (key: string, on: boolean) => localStorage.setItem(ENV_KEY,
 const envRows = (id: string) => [
   { path: ".env", state: envBacked()[`${id}/.env`] ? "backed_up" : "never_backed_up", ignored: true, updated_at: null },
   { path: ".env.local", state: envBacked()[`${id}/.env.local`] ? "backed_up" : "changed", ignored: true, updated_at: "2026-12-12T18:00:00Z" },
-  { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
+  envBacked()[`${id}/api/.env`]
+    ? { path: "api/.env", state: "backed_up", ignored: true, updated_at: "2026-12-10T09:00:00Z" }
+    : { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
   { path: "web/.env", state: "tracked_by_git", ignored: false, updated_at: null },
 ];
 const updateChecks: string[] = [];
@@ -198,6 +200,7 @@ const status: KitchenStatus = {
 };
 /** Each project's room, once Invite people opens one. */
 const rooms = new Map<string, unknown>();
+let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -615,6 +618,17 @@ mockIPC(async (cmd, args) => {
     }
     case "room_invite":
       return "https://yoke.is/join#mock-invite";
+    // Your phone: a stand-in QR code (a real one is drawn by the Rust side), and one paired phone.
+    case "phone_pair":
+      return {
+        link: "yoke://pair/mock#k=mock",
+        svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
+      };
+    case "phone_devices":
+      return phones;
+    case "phone_unpair":
+      phones = phones.filter((d) => d.id !== a.device);
+      return null;
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
@@ -653,6 +667,18 @@ mockIPC(async (cmd, args) => {
         setEnvBacked(`${a.id}/${path}`, true);
         return { path, outcome: first ? { kind: "created", item: "MOCKITEM0001", version: 2 } : { kind: "updated" } };
       });
+    case "env_restore":
+      await new Promise((r) => setTimeout(r, 400));
+      return (a.paths as unknown as string[]).map((path) => {
+        setEnvBacked(`${a.id}/${path}`, true);
+        const fresh = path === "api/.env";
+        return { path, outcome: { kind: "restored", sha256: "mock", replaced: !fresh, excluded: fresh ? [`/${path}`, `/${path}.yoke-replaced`] : [] } };
+      });
+    case "env_undo_restore":
+      setEnvBacked(`${a.id}/${a.path}`, false);
+      return null;
+    case "env_delete_replaced":
+      return null;
     case "env_undo_backup":
       setEnvBacked(`${a.id}/${a.path}`, false);
       return null;

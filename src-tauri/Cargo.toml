@@ -69,6 +69,8 @@ tauri-plugin-updater = "2"
 ureq = { version = "2", features = ["json"] }
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
+# Pairing a phone: the control room's link as a QR code.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
 getrandom = "0.2"
 # Host setup: checking kitchen's signed and bd's checksummed releases.

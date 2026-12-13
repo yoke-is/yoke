@@ -1,7 +1,9 @@
 // Settings > 1Password, once a vault is chosen: each project's .env files, their backup state,
-// and Back up. A first backup can be undone (archived in 1Password) after a confirm naming it.
+// Back up and Restore. A first backup can be undone (archived in 1Password) after a confirm
+// naming it; a restore can be undone while the file still holds what was restored; restoring
+// over a file here, and deleting the copy a restore kept, ask first.
 import { state } from "./app";
-import { canBackUp, outcomeText, rowText, type BackedUp, type EnvList } from "./envBackupsLogic";
+import { canBackUp, canRestore, outcomeText, restoreReplaces, restoreText, rowText, type BackedUp, type EnvList, type Restored } from "./envBackupsLogic";
 import type { Project } from "./logic";
 import type { Call } from "./settings";
 
@@ -22,19 +24,30 @@ function msg(e: unknown): string {
   return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
-interface Undoable {
-  path: string;
-  item: string;
-  version: number;
+/** What a note's button does. */
+type Action =
+  | { kind: "undo_backup"; path: string; item: string; version: number }
+  | { kind: "undo_restore"; path: string; sha256: string; replaced: boolean; excluded: string[] }
+  | { kind: "delete_replaced"; path: string };
+
+/** What the confirm under a project is asking. */
+type Asking =
+  | { kind: "undo_backup"; action: Extract<Action, { kind: "undo_backup" }> }
+  | { kind: "restore_over"; path: string }
+  | { kind: "delete_replaced"; action: Extract<Action, { kind: "delete_replaced" }> };
+
+interface Note {
+  text: string;
+  action: Action | null;
 }
 
 interface ProjectState {
   list: EnvList | null;
   error: string;
   busy: string;
-  /** Newest first, kept for the session so an earlier backup's Undo isn't lost. */
-  notes: { text: string; undo: Undoable | null }[];
-  asking: Undoable | null;
+  /** Newest first, kept for the session so an earlier action's Undo isn't lost. */
+  notes: Note[];
+  asking: Asking | null;
 }
 
 export function envBackupsSection(call: Call): HTMLElement {
@@ -50,6 +63,7 @@ export function envBackupsSection(call: Call): HTMLElement {
     const s = of(p.id);
     s.busy = busy;
     s.error = "";
+    s.asking = null;
     draw();
     try {
       await act();
@@ -61,6 +75,17 @@ export function envBackupsSection(call: Call): HTMLElement {
     }
   }
 
+  const refresh = async (p: Project) => {
+    const s = of(p.id);
+    s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+  };
+
+  /** Add notes, and spend `used` (tried once, whatever came of it). */
+  const note = (p: Project, added: Note[], used: Action | null = null) => {
+    const s = of(p.id);
+    s.notes = [...added, ...s.notes.map((n) => (used && n.action === used ? { ...n, action: null } : n))];
+  };
+
   const check = (p: Project) =>
     work(p, "Checking…", async () => {
       of(p.id).list = await call<EnvList>("env_list", { id: p.id });
@@ -68,85 +93,140 @@ export function envBackupsSection(call: Call): HTMLElement {
 
   const backUp = (p: Project, path: string) =>
     work(p, `Backing up ${path}…`, async () => {
-      const s = of(p.id);
       try {
         const done = await call<BackedUp[]>("env_backup", { id: p.id, paths: [path] });
-        const added = done.map((b) => ({ text: outcomeText(b), undo: b.outcome.kind === "created" ? { path: b.path, item: b.outcome.item, version: b.outcome.version } : null }));
-        s.notes = [...added, ...s.notes];
+        note(
+          p,
+          done.map((b) => ({ text: outcomeText(b), action: b.outcome.kind === "created" ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null })),
+        );
       } finally {
-        s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+        await refresh(p);
       }
     });
 
-  const undo = (p: Project, u: Undoable) =>
-    work(p, `Removing the backup of ${u.path}…`, async () => {
-      const s = of(p.id);
-      s.asking = null;
-      let text: string;
+  const restore = (p: Project, path: string, overwrite: boolean) =>
+    work(p, `Restoring ${path}…`, async () => {
       try {
-        await call("env_undo_backup", { id: p.id, path: u.path, item: u.item, version: u.version });
-        text = `Archived the backup of ${u.path} in 1Password.`;
-      } catch (e) {
-        text = `Kept the backup of ${u.path}: ${msg(e)}`;
+        const done = await call<Restored[]>("env_restore", { id: p.id, paths: [path], overwrite });
+        for (const r of done) {
+          // A file showed up here since the list was read: ask before replacing it.
+          if (r.outcome.kind === "differs") {
+            note(p, [{ text: restoreText(r), action: null }]);
+            of(p.id).asking = { kind: "restore_over", path: r.path };
+            continue;
+          }
+          const o = r.outcome;
+          note(p, [{ text: restoreText(r), action: o.kind === "restored" ? { kind: "undo_restore", path: r.path, sha256: o.sha256, replaced: o.replaced, excluded: o.excluded } : null }]);
+        }
+      } finally {
+        await refresh(p);
       }
-      // Tried once: whatever came of it, that Undo is spent.
-      s.notes = [{ text, undo: null }, ...s.notes.map((n) => (n.undo === u ? { ...n, undo: null } : n))];
-      s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+    });
+
+  const run = (p: Project, a: Action) =>
+    work(p, a.kind === "undo_backup" ? `Removing the backup of ${a.path}…` : a.kind === "undo_restore" ? `Undoing the restore of ${a.path}…` : `Deleting ${a.path}.yoke-replaced…`, async () => {
+      if (a.kind === "undo_backup") {
+        try {
+          await call("env_undo_backup", { id: p.id, path: a.path, item: a.item, version: a.version });
+          note(p, [{ text: `Archived the backup of ${a.path} in 1Password.`, action: null }], a);
+        } catch (e) {
+          note(p, [{ text: `Kept the backup of ${a.path}: ${msg(e)}`, action: null }], a);
+        }
+      } else if (a.kind === "undo_restore") {
+        try {
+          await call("env_undo_restore", { id: p.id, path: a.path, sha256: a.sha256, replaced: a.replaced, excluded: a.excluded });
+          note(p, [{ text: a.replaced ? `Put the earlier ${a.path} back.` : `Removed the restored ${a.path}.`, action: null }], a);
+        } catch (e) {
+          // Edited since: both files stay, and the kept copy can be deleted so later restores aren't blocked.
+          note(p, [{ text: `Left ${a.path} as it is: ${msg(e)}`, action: a.replaced ? { kind: "delete_replaced", path: a.path } : null }], a);
+        }
+      } else {
+        try {
+          await call("env_delete_replaced", { id: p.id, path: a.path });
+          note(p, [{ text: `Deleted ${a.path}.yoke-replaced.`, action: null }], a);
+        } catch (e) {
+          note(p, [{ text: `Kept ${a.path}.yoke-replaced: ${msg(e)}`, action: null }], a);
+        }
+      }
+      await refresh(p);
     });
 
   function projectView(p: Project): HTMLElement {
-    const undoButton = (u: Undoable) => {
-      const b = btn("Undo", () => {
-        of(p.id).asking = u;
-        draw();
-      });
-      b.setAttribute("aria-label", `Undo the backup of ${u.path}`);
-      return b;
-    };
     if (p.kitchen.host !== "local") {
       return h("div", { class: "env-project" }, h("h4", {}, p.name), h("p", { class: "help" }, "Back up from the Mac that runs this project."));
     }
     const s = of(p.id);
+    const ask = (a: Asking) => {
+      s.asking = a;
+      draw();
+    };
+    const actionButton = (a: Action) => {
+      const b =
+        a.kind === "undo_backup"
+          ? btn("Undo", () => ask({ kind: "undo_backup", action: a }))
+          : a.kind === "undo_restore"
+            ? btn("Undo", () => void run(p, a))
+            : btn("Delete the replaced copy", () => ask({ kind: "delete_replaced", action: a }));
+      b.setAttribute("aria-label", a.kind === "undo_backup" ? `Undo the backup of ${a.path}` : a.kind === "undo_restore" ? `Undo the restore of ${a.path}` : `Delete ${a.path}.yoke-replaced`);
+      b.disabled = !!s.busy;
+      return b;
+    };
     const checkBtn = btn(s.list ? "Check again" : "Check .env files", () => void check(p));
     checkBtn.disabled = !!s.busy;
+    const rowButton = (label: string, aria: string, onClick: () => void) => {
+      const b = btn(label, onClick);
+      b.disabled = !!s.busy;
+      b.setAttribute("aria-label", aria);
+      return b;
+    };
     const rows = s.list
       ? s.list.rows.length
         ? h(
             "ul",
             { class: "env-rows" },
             ...s.list.rows.map((r) => {
-              const up = canBackUp(r) ? btn("Back up", () => void backUp(p, r.path)) : null;
-              if (up) {
-                up.disabled = !!s.busy;
-                up.setAttribute("aria-label", `Back up ${r.path}`);
-              }
-              return h("li", { "data-path": r.path }, h("code", {}, r.path), " ", h("span", { class: "env-state" }, rowText(r, s.list!.git)), up ? " " : null, up);
+              const up = canBackUp(r) ? rowButton("Back up", `Back up ${r.path}`, () => void backUp(p, r.path)) : null;
+              const down = canRestore(r) ? rowButton("Restore", `Restore ${r.path}`, () => (restoreReplaces(r) ? ask({ kind: "restore_over", path: r.path }) : void restore(p, r.path, false))) : null;
+              return h("li", { "data-path": r.path }, h("code", {}, r.path), " ", h("span", { class: "env-state" }, rowText(r, s.list!.git)), up ? " " : null, up, down ? " " : null, down);
             }),
           )
         : h("p", { class: "help" }, "No .env files here, and none backed up.")
       : null;
-    const notes = s.notes.map((n) =>
-      h(
-        "p",
-        { class: "notice" },
-        n.text,
-        n.undo ? " " : null,
-        n.undo ? undoButton(n.undo) : null,
-      ),
-    );
-    const asking = s.asking
-      ? h(
-          "div",
-          { class: "notice", role: "group", "aria-label": `Remove the backup of ${s.asking.path}` },
-          h("p", {}, `Archive the backup of ${s.asking.path} in 1Password? Yoke does it only if no one has changed that item since.`),
-          btn(`Archive the backup of ${s.asking.path}`, () => void undo(p, s.asking!), "danger"),
-          " ",
-          btn("Cancel", () => {
-            s.asking = null;
-            draw();
-          }),
-        )
-      : null;
+    const notes = s.notes.map((n) => h("p", { class: "notice" }, n.text, n.action ? " " : null, n.action ? actionButton(n.action) : null));
+    const cancel = btn("Cancel", () => {
+      s.asking = null;
+      draw();
+    });
+    const a = s.asking;
+    const asking = !a
+      ? null
+      : a.kind === "undo_backup"
+        ? h(
+            "div",
+            { class: "notice", role: "group", "aria-label": `Remove the backup of ${a.action.path}` },
+            h("p", {}, `Archive the backup of ${a.action.path} in 1Password? Yoke does it only if no one has changed that item since.`),
+            btn(`Archive the backup of ${a.action.path}`, () => void run(p, a.action), "danger"),
+            " ",
+            cancel,
+          )
+        : a.kind === "restore_over"
+          ? h(
+              "div",
+              { class: "notice", role: "group", "aria-label": `Restore ${a.path} over the file here` },
+              h("p", {}, `Restore ${a.path} from 1Password over the file here? The file here is kept as ${a.path}.yoke-replaced, and Undo puts it back.`),
+              btn(`Restore over ${a.path}`, () => void restore(p, a.path, true), "danger"),
+              " ",
+              cancel,
+            )
+          : h(
+              "div",
+              { class: "notice", role: "group", "aria-label": `Delete ${a.action.path}.yoke-replaced` },
+              h("p", {}, `Delete ${a.action.path}.yoke-replaced? It's the file an earlier restore replaced, and deleting it can't be undone.`),
+              // The note's own action, so the note's button is spent once this runs.
+              btn(`Delete ${a.action.path}.yoke-replaced`, () => void run(p, a.action), "danger"),
+              " ",
+              cancel,
+            );
     return h(
       "div",
       { class: "env-project" },
@@ -154,8 +234,8 @@ export function envBackupsSection(call: Call): HTMLElement {
       h("div", { class: "row" }, checkBtn, s.busy ? h("span", { class: "help", "aria-live": "polite" }, ` ${s.busy} Approve the request in 1Password, if it asks.`) : null),
       s.error ? h("p", { class: "notice" }, s.error) : null,
       rows,
-      ...notes,
       asking,
+      ...notes,
     );
   }
 
