@@ -35,7 +35,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   const byId = new Map(beads.map((b) => [b.id, b]));
   for (const b of beads) {
     const id = `bead:${b.id}`;
-    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", status: b.labels?.includes("blocked") ? "blocked" : b.status, bead: b.id });
+    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", status: b.status === "closed" ? "closed" : b.labels?.includes("blocked") ? "blocked" : b.status, bead: b.id });
     if (b.parent && byId.has(b.parent)) edges.push({ from: `bead:${b.parent}`, to: id, kind: "context" });
   }
   for (const item of items) {
@@ -59,7 +59,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   }
   for (const node of [...nodes.values()]) {
     const item = node.item;
-    const group = node.bead ? (byId.get(node.bead)?.status === "closed" ? "knowledge" : "work")
+    const group = node.bead ? (node.status === "closed" ? "knowledge" : "work")
       : item?.category === "decision" ? "decisions"
       : item?.category === "action" ? "work"
       : item ? memoryGroup(item) : null;
@@ -149,8 +149,10 @@ function memoryGroup(item: Item): string {
 }
 
 export function groupMembers(graph: MemoryGraph, id: string): Thought[] {
+  const rank = (node: Thought) => id === "group:work" ? ({ blocked: 0, in_progress: 1, open: 2, deferred: 3 }[node.status ?? ""] ?? 4)
+    : id === "group:knowledge" && !node.item ? 1 : 0;
   return graph.edges.filter((e) => e.from === id && e.kind === "group").map((e) => graph.nodes.get(e.to)!).filter(Boolean)
-    .sort((a, b) => (b.item?.at ?? 0) - (a.item?.at ?? 0) || a.title.localeCompare(b.title));
+    .sort((a, b) => rank(a) - rank(b) || (b.item?.at ?? 0) - (a.item?.at ?? 0) || a.title.localeCompare(b.title));
 }
 
 export interface PlacedThought { node: Thought; x: number; y: number; role: "focus" | "group" | "leaf"; count?: number }

@@ -89,3 +89,17 @@ it("keeps factual design/content mentions out of Preferences and shows task stat
   const item = plexLayout(graph, { focus: "item:mem:news", history: [], contextOnly: false });
   expect(item.nodes.map((n) => n.node.id)).toEqual(expect.arrayContaining(["group:knowledge", "person:Pat"]));
 });
+
+it("lets closure override stale blocked labels and ranks active work ahead of chat suggestions", () => {
+  const graph = mapGraph(savedItems([saved("news", "News updates hourly")], new Set()), [
+    { id: "done", title: "Done", status: "closed", labels: ["blocked"], issue_type: "task" },
+    { id: "later", title: "A later task", status: "deferred", issue_type: "task" },
+    { id: "active", title: "Z active", status: "in_progress", issue_type: "task" },
+    { id: "blocked", title: "Z blocked", status: "open", labels: ["blocked"], issue_type: "task" },
+    { id: "ready", title: "A ready", status: "open", issue_type: "task" },
+  ] as Bead[], [], []);
+  expect(graph.nodes.get("bead:done")?.status).toBe("closed");
+  expect(graph.nodes.get("bead:done")?.group).toBe("knowledge");
+  const work = plexLayout(graph, { focus: "group:work", history: [], contextOnly: false });
+  expect(work.nodes.filter((n) => n.role === "leaf").map((n) => n.node.id)).toEqual(["bead:blocked", "bead:active", "bead:ready", "bead:later"]);
+});
