@@ -316,6 +316,9 @@ describe("agents panel", () => {
     const el = await panel();
     // The question takes a line of its own, and the menu is closed.
     expect(el.querySelector(".agent-menu")).toBeNull();
+    // While it's asked, the menu offers no second Retire.
+    expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Retire");
+    click(row(await panel(), "app").querySelector(".more-btn"));
     expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
       "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
     );
