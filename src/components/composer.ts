@@ -29,10 +29,11 @@ interface Choice {
 
 /** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
 function choicesFor(query: string, leading: boolean): Choice[] {
-  // A guest's messages all go to the room's sous; @-bots are the host's (D9).
-  const tasks: Choice[] = [...(chat.beadIds.get(current?.id ?? "") ?? [])]
-    .filter((id) => id.toLowerCase().startsWith(query.toLowerCase()) || id.slice(id.lastIndexOf("-") + 1).toLowerCase().startsWith(query.toLowerCase()))
+  const q = query.toLowerCase();
+  const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
+    .filter((id) => id.toLowerCase().startsWith(q) || id.slice(id.lastIndexOf("-") + 1).toLowerCase().startsWith(q))
     .map((id) => ({ insert: "", bead: id, name: `@${id}`, detail: chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic ? "Epic" : "Task" }));
+  // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
   if (state.role === "guest") return tasks;
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
@@ -265,7 +266,9 @@ function build(): Built {
       // A task picked while this is on its way is the next message's.
       const about = refs.get(p.id);
       const mentions = taskMentions.get(p.id);
-      const outgoing = messageFor(p.id, withRef(about, [...(mentions ?? []).map((id) => `@${id}`), text].filter(Boolean).join(" ")));
+      // References are context, never leading @names that could route to an agent.
+      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+      const outgoing = messageFor(p.id, withRef(references.join(", ") || undefined, text));
       try {
         ok = await sendMessage(p, outgoing.message);
       } catch (error) {
