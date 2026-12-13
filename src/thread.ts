@@ -511,9 +511,8 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
-  const known = new Set([id]);
-  // The raw text first: parsing every message's Markdown is the slow part.
-  const around = (text: string) => (splitBeadIds(text, known).some((r) => r.bead) ? snippetAround(text, id) : null);
+  // Only a message holding the id somewhere is parsed: parsing every message's Markdown is the slow part.
+  const around = (text: string) => (text.includes(id) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
     const sent = t.posted ? null : around(t.text);
