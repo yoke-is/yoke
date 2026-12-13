@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -249,12 +249,18 @@ describe("live canvas", () => {
       ca.edit([], { [`f${i}`]: { id: `f${i}`, dataURL: "x".repeat(MAX_BYTES / 2) } });
       await settle();
     }
-    r.onHostSend((parts) => sizes.push(...parts.map((p) => p.data.length)));
+    // Each message's size, decoded, as its parts arrive.
+    r.onHostSend((parts) => {
+      const byId = new Map<string, number>();
+      for (const p of parts) byId.set(p.id, (byId.get(p.id) ?? 0) + (p.data.length / 4) * 3);
+      sizes.push(...byId.values());
+    });
     const late = await r.join("m2").open("yoke-1");
     await settle();
     expect(r.problems).toEqual([]);
     expect([...late.files.keys()].sort()).toEqual(["f0", "f1", "f2"]);
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(PART_CHARS);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(MAX_BYTES);
   });
 
   it("says a whole canvas is too big when it is over what a room carries at once", async () => {
@@ -262,9 +268,11 @@ describe("live canvas", () => {
     const ca = await r.host.open("yoke-1");
     for (let i = 0; i < Math.ceil(SHARED_MAX / (MAX_BYTES / 2)) + 1; i++) ca.edit([], { [`f${i}`]: { id: `f${i}`, dataURL: "x".repeat(MAX_BYTES / 2) } });
     await settle();
+    // The host's own change was too big to send already.
+    expect(r.problems).toEqual([CHANGE_TOO_BIG]);
     await r.join("m2").open("yoke-1");
     await settle();
-    expect(r.problems).toContain(CANVAS_TOO_BIG);
+    expect(r.problems).toEqual([CHANGE_TOO_BIG, CANVAS_TOO_BIG]);
   });
 
   it("sends a change over 1 MB in pieces: several images pasted at once", async () => {
