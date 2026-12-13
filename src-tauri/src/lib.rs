@@ -1946,6 +1946,13 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
         path.push(format!(".{ext}"));
     }
     let path = std::path::PathBuf::from(path);
+    // The save panel asked before replacing the name it showed, not this one.
+    if !has && path.symlink_metadata().is_ok() {
+        return Err(BridgeError::Invalid(format!(
+            "there's already a file named {}: pick another name",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )));
+    }
     std::fs::write(&path, bytes).map_err(|_| {
         BridgeError::Invalid(format!(
             "couldn't save it in {}",
@@ -2653,6 +2660,12 @@ mod tests {
             super::export_to(&at("b"), ext, &png).unwrap(),
             at("b.png").display().to_string()
         );
+        assert!(std::fs::read(at("b.png")).unwrap().starts_with(b"\x89PNG"));
+        // A name the panel didn't ask about is never written over.
+        let e = super::export_to(&at("b"), ext, b"other")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("already a file named b.png"), "{e}");
         assert!(std::fs::read(at("b.png")).unwrap().starts_with(b"\x89PNG"));
         let (ext, bytes) = super::export_bytes(None, Some(scene.into())).unwrap();
         super::export_to(&at("c.excalidraw"), ext, &bytes).unwrap();

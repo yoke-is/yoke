@@ -293,7 +293,7 @@ impl Rooms {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
         }
         self.with(project, |h, _, api| {
-            let link = api.invite().map(|(id, secret)| {
+            let link = api.invite().and_then(|(id, secret)| {
                 h.add_invite(&id);
                 room::invite_link_on(&h.room, &secret, bead)
             });
