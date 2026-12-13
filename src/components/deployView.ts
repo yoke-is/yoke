@@ -19,7 +19,10 @@ async function refresh(p: Project, state: Loaded) {
   state.loading = true;
   state.error = undefined;
   render();
-  try { state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id }); }
+  try {
+    state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id });
+    state.sent = false;
+  }
   catch { state.error = "Couldn't inspect this project's deployment process. Check the project's connection and GitHub sign-in, then try again."; }
   finally { state.loading = false; render(); }
 }
@@ -29,7 +32,8 @@ export function deployView(p: Project): HTMLElement {
   if (!state) {
     state = { loading: true, sending: false, sent: false };
     loaded.set(p.id, state);
-    void refresh(p, state);
+    const current = state;
+    queueMicrotask(() => void refresh(p, current));
   }
   return discoveryView(p, state, () => void refresh(p, state!));
 }
