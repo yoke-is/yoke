@@ -49,10 +49,8 @@ const PEERS: &str = "- These projects have their own kitchen and sous on this ma
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
     "- These agents answer in Plow chats that this Mac's Plow agent line is in. To
-  hand one a task, send it and read its answer:
-  {{plow}} chat send CHAT - <<'EOF'
-  (the task)
-  EOF
+  hand one a task, write the task to a file, send it, then read the answer:
+  {{plow}} chat send CHAT - < TASK_FILE
   {{plow}} chat read CHAT --limit 20
   The read is JSON, newest first; messages with \"direction\": \"outbound\" are yours.
   A send is tried once: if it exits 5, read the chat before sending again. Name
@@ -678,9 +676,11 @@ mod tests {
         let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(
-            head.contains("  PLOW_HOME='/h' '/bin/plow' chat send CHAT - <<'EOF'\n"),
+            head.contains("  PLOW_HOME='/h' '/bin/plow' chat send CHAT - < TASK_FILE\n"),
             "{t}"
         );
+        // Preamble lines are indented, and an indented heredoc terminator never ends one.
+        assert!(!head.contains("<<"), "{t}");
         assert!(
             head.contains("  PLOW_HOME='/h' '/bin/plow' chat read CHAT --limit 20\n"),
             "{t}"
