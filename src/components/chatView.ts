@@ -130,7 +130,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text)))),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -234,16 +234,21 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
   );
 }
 
+/** The project's bead ids in `text` as chips that open the card; the rest stays text. */
+function beadRuns(p: Project, text: string): (HTMLElement | string)[] {
+  const known = chat.beadIds.get(p.id) ?? new Set<string>();
+  return splitBeadIds(text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text));
+}
+
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
-  const known = chat.beadIds.get(p.id) ?? new Set<string>();
   return markdown(
     text,
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       splitMemoryKeys(t).flatMap((m) =>
-        m.key ? [memoryChip(m.key, p.id)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)),
+        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       ),
     runAction(p),
   );

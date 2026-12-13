@@ -501,6 +501,29 @@ describe("the host's card panel and moves", () => {
   });
 });
 
+describe("a card's chat button", () => {
+  it("sits beside Close and starts a chat message about the card", async () => {
+    const refer = vi.fn();
+    const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, { mentions: () => [], show: vi.fn(), refer });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    const head = el.querySelector(".drawer .drawer-head")!;
+    const talk = head.querySelector<HTMLButtonElement>("button.refer")!;
+    expect(talk.getAttribute("aria-label")).toBe("Write about this in the chat");
+    expect(talk.nextElementSibling?.matches("button.close")).toBe(true);
+    talk.click();
+    expect(refer).toHaveBeenCalledWith("demo-1");
+  });
+
+  it("isn't drawn when there's no chat to write in", async () => {
+    const el = boardView(room, vi.fn(async () => beads) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer button.close")).not.toBeNull();
+    expect(el.querySelector(".drawer button.refer")).toBeNull();
+  });
+});
+
 describe("a card's 'Mentioned in chat' list", () => {
   const two = [beads[0], { ...beads[0], id: "demo-9", title: "Another" }];
   const mentions = (id: string) =>

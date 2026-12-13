@@ -20,18 +20,22 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
 }
 
 /**
- * Run `f`, which may replace the element holding focus with itself elsewhere,
- * and give focus and caret back to it if it is still on the page.
+ * Run `f`, which may move the element holding focus elsewhere (moving it blurs it),
+ * and give focus back to it, with a text field's caret, if it is still on the page
+ * and nothing else took focus meanwhile.
  */
 export function keepingFocus(f: () => void) {
   const el = document.activeElement;
   const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
-  const caret = field ? [field.selectionStart, field.selectionEnd] : null;
+  // Checkboxes and the like have no caret, and setting one throws.
+  const caret = field && field.selectionStart !== null ? [field.selectionStart, field.selectionEnd] : null;
   f();
-  if (field && caret && field.isConnected && field !== document.activeElement) {
-    field.focus();
-    field.setSelectionRange(caret[0], caret[1]);
-  }
+  // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
+  const now = document.activeElement;
+  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || (now && now !== document.body)) return;
+  // It had focus where it is now: don't scroll to it.
+  el.focus({ preventScroll: true });
+  if (field && caret) field.setSelectionRange(caret[0], caret[1]);
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {
