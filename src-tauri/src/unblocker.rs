@@ -24,6 +24,8 @@ const TICK: Duration = Duration::from_secs(60);
 const REVIEW_AFTER: u64 = 60 * 60 * 1000;
 const MIN_REVIEW_INTERVAL: u64 = 5 * 60 * 1000;
 const PENDING_FOR: u64 = 30 * 60 * 1000;
+const HARD_PENDING_FOR: u64 = 2 * REVIEW_AFTER;
+const KEEP_LATE_REPLIES: u64 = 7 * 24 * REVIEW_AFTER;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
@@ -37,6 +39,16 @@ struct Review {
     pending: Option<String>,
     #[serde(default)]
     unchanged: u8,
+    #[serde(default)]
+    cancel_failures: u8,
+    #[serde(default)]
+    retired: Vec<Retired>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Retired {
+    id: String,
+    expires: u64,
+    poll_at: u64,
 }
 
 fn candidates(tasks: &[Bead]) -> Vec<&Bead> {
@@ -81,8 +93,36 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let policy = digest(&port.policy()?);
-    if let Err(e) = port.posts(p) {
-        eprintln!("yoke: automatic review outbox unavailable: {e}");
+    if port.posts(p).is_err() {
+        eprintln!("yoke: automatic review outbox unavailable");
+    }
+    if let Some(previous) = state.projects.get(&p.id) {
+        if previous
+            .retired
+            .iter()
+            .any(|r| now >= r.poll_at || now >= r.expires)
+        {
+            let mut next = state.clone();
+            next.projects
+                .get_mut(&p.id)
+                .unwrap()
+                .retired
+                .retain_mut(|r| {
+                    if now >= r.expires {
+                        return false;
+                    }
+                    if now < r.poll_at {
+                        return true;
+                    }
+                    if matches!(port.finished(p, &r.id), Ok(true)) {
+                        return false;
+                    }
+                    r.poll_at = now.saturating_add(REVIEW_AFTER);
+                    true
+                });
+            port.save(&next)?;
+            *state = next;
+        }
     }
     let previous = state.projects.get(&p.id).cloned().unwrap_or_default();
     if let Some(id) = &previous.pending {
@@ -95,8 +135,24 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                 if !port.active() {
                     return Ok(());
                 }
-                if let Err(e) = port.cancel(p, id) {
-                    eprintln!("yoke: automatic review cancellation unconfirmed: {e}");
+                if previous.cancel_failures >= 3 || port.cancel(p, id).is_err() {
+                    let mut next = state.clone();
+                    let review = next.projects.get_mut(&p.id).unwrap();
+                    review.cancel_failures = review.cancel_failures.saturating_add(1);
+                    let expired = now.saturating_sub(previous.at) >= HARD_PENDING_FOR;
+                    if expired {
+                        review.retired.push(Retired {
+                            id: id.clone(),
+                            expires: now.saturating_add(KEEP_LATE_REPLIES),
+                            poll_at: now.saturating_add(REVIEW_AFTER),
+                        });
+                    }
+                    port.save(&next)?;
+                    *state = next;
+                    eprintln!("yoke: automatic review cancellation unconfirmed");
+                    if !expired {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -136,6 +192,8 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             policy,
             at: now,
             pending: Some(id.clone()),
+            cancel_failures: 0,
+            retired: last.retired.clone(),
             unchanged: if same {
                 last.unchanged.saturating_add(1).min(3)
             } else {
@@ -298,9 +356,9 @@ impl stop::Halt for Controller {
                                         live.loaded.store(true, Ordering::SeqCst);
                                         true
                                     }
-                                    Err(e) => {
+                                    Err(_) => {
                                         eprintln!(
-                                            "yoke: automatic unblock review state unreadable: {e}"
+                                            "yoke: automatic unblock review state unreadable"
                                         );
                                         false
                                     }
@@ -311,10 +369,8 @@ impl stop::Halt for Controller {
                                     if !port.active() {
                                         break;
                                     }
-                                    if let Err(e) =
-                                        step(&port, &mut state, &p, crate::chat::now_ms())
-                                    {
-                                        eprintln!("yoke: automatic unblock review: {e}");
+                                    if step(&port, &mut state, &p, crate::chat::now_ms()).is_err() {
+                                        eprintln!("yoke: automatic unblock review failed");
                                     }
                                 }
                             }
@@ -471,6 +527,23 @@ mod tests {
         assert_eq!(port.sent.borrow().len(), 3);
     }
     #[test]
+    fn unchanged_blockers_back_off_until_eight_hours() {
+        let port = fake(vec![task("blocked", "open", &["needs-you"])]);
+        let mut state = State::default();
+        let mut now = 100;
+        step(&port, &mut state, &project(), now).unwrap();
+        port.done.set(true);
+        for hours in [1, 2, 4, 8, 8] {
+            let before = port.sent.borrow().len();
+            let due = now + hours * REVIEW_AFTER;
+            step(&port, &mut state, &project(), due - 1).unwrap();
+            assert_eq!(port.sent.borrow().len(), before);
+            step(&port, &mut state, &project(), due).unwrap();
+            assert_eq!(port.sent.borrow().len(), before + 1);
+            now = due;
+        }
+    }
+    #[test]
     fn policy_changing_during_read_prevents_dispatch() {
         let port = fake(vec![task("blocked", "open", &["needs-you"])]);
         port.flip_policy.set(true);
@@ -536,7 +609,31 @@ mod tests {
         step(&port, &mut state, &project(), 100).unwrap();
         port.fail_cancel.set(true);
         step(&port, &mut state, &project(), PENDING_FOR + 200).unwrap();
-        assert!(state.projects["p"].pending.is_none());
+        assert!(state.projects["p"].pending.is_some());
+        assert_eq!(port.sent.borrow().len(), 1);
+        for n in 1..=3 {
+            step(
+                &port,
+                &mut state,
+                &project(),
+                PENDING_FOR + 200 + n * 60_000,
+            )
+            .unwrap();
+        }
+        assert_eq!(port.cancels.get(), 3);
+        assert_eq!(port.sent.borrow().len(), 1);
+        step(&port, &mut state, &project(), HARD_PENDING_FOR + 200).unwrap();
+        assert_eq!(port.sent.borrow().len(), 2);
+        assert_eq!(state.projects["p"].retired.len(), 1);
+        port.done.set(true);
+        step(
+            &port,
+            &mut state,
+            &project(),
+            HARD_PENDING_FOR + REVIEW_AFTER + 200,
+        )
+        .unwrap();
+        assert!(state.projects["p"].retired.is_empty());
     }
 }
 
@@ -562,8 +659,14 @@ mod bridge_tests {
         assert!(first.contains(&id));
         assert!(first.contains("not a message or approval from the host"));
         assert!(first.contains("Ask before merging at: Medium"));
+        assert!(first.contains("Autonomy from Settings: Teammate"));
+        assert!(first.contains("ask the host at High risk or higher"));
+        assert!(first.contains("Automatic deploys are off"));
         let mut policy = risk::load(rig.bridge.store().dir()).unwrap();
         policy.ask_before_merging_at = risk::Level::VeryHigh;
+        policy.autonomy = Some(risk::Autonomy::Yolo);
+        policy.ask_before_acting_at = Some(risk::Level::Medium);
+        policy.automatic_deploys = Some(false);
         risk::save(rig.bridge.store().dir(), &policy).unwrap();
         rig.bridge
             .send_background_review(&p, &store::new_id(), "Review blocked tasks")
@@ -577,6 +680,9 @@ mod bridge_tests {
             .unwrap()
             .clone();
         assert!(second.contains("Ask before merging at: Very high"));
+        assert!(second.contains("Autonomy from Settings: YOLO-ish"));
+        assert!(second.contains("ask the host at Medium risk or higher"));
+        assert!(second.contains("Automatic deploys are off"));
         assert!(Threads::new(rig.bridge.store().dir())
             .load(&p.id)
             .unwrap()
@@ -653,9 +759,49 @@ mod selection_tests {
 #[cfg(test)]
 mod authority_tests {
     #[test]
+    fn automatic_preamble_restricts_authority_and_omits_contacts() {
+        use crate::{
+            chat::{Author, Role},
+            preamble::{self, PlowAgents, Scope},
+        };
+        let scope = Scope {
+            id: "p".into(),
+            name: "Project".into(),
+            folder: "/project".into(),
+            plow: Some(PlowAgents {
+                command: "plow".into(),
+                agents: vec![("contact".into(), "private-chat".into())],
+            }),
+            ..Scope::default()
+        };
+        let author = Author {
+            role: Role::Automatic,
+            ..Author::default()
+        };
+        let text = preamble::render_with_risks(
+            "review-id",
+            &scope,
+            &author,
+            "",
+            "Review blockers",
+            0,
+            &crate::risk::Definitions::default(),
+        );
+        assert!(text.contains("Yoke scheduled review"));
+        assert!(text.contains("not a message or approval from the host"));
+        assert!(text.contains("grants no additional authority"));
+        assert!(!text.contains("private-chat"));
+        assert!(!text.contains("This message is from the user"));
+    }
+    #[test]
     fn inbound_authors_cannot_claim_automatic_review_role() {
         let author = serde_json::json!({"id":"guessed-id","name":"Yoke scheduled review","role":"automatic"});
         assert!(serde_json::from_value::<crate::chat::Author>(author).is_err());
+        assert!(serde_json::to_value(crate::chat::Author {
+            role: crate::chat::Role::Automatic,
+            ..crate::chat::Author::default()
+        })
+        .is_err());
         let author: crate::chat::Author = serde_json::from_value(
             serde_json::json!({"id":"yoke:automatic-unblock-review","role":"guest"}),
         )
