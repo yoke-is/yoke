@@ -195,6 +195,7 @@ const find = (id: unknown) => load().find((p) => p.id === id);
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
 // `?voice=notyou`: every judged segment scores as someone else's voice, so Speak holds it.
+// `?voice=unchecked`: a voice is enrolled but the check fails, so Speak holds every segment.
 const VOICEPRINT_KEY = "yoke-mock-voiceprint";
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
@@ -213,7 +214,11 @@ mockIPC(async (cmd, args) => {
         voiceTimers = replayed
           ? []
           : (voiceEvents as { t: number; type: string }[]).map((e) => {
-              const ev = params.get("voice") === "notyou" && e.type === "partial" ? { ...e, voice: { score: 0.12, matched: false } } : e;
+              const judged = {
+                notyou: { score: 0.12, matched: false },
+                unchecked: { score: 0, matched: false, unchecked: "model" },
+              }[params.get("voice") ?? ""];
+              const ev = judged && e.type === "partial" ? { ...e, voice: judged } : e;
               return window.setTimeout(() => void emit("voice://event", ev), e.t);
             });
         replayed = true;

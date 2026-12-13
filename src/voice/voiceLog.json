@@ -18,6 +18,7 @@
     "ptt-release",
     "ptt-held-short",
     "held-not-you",
+    "held-unchecked",
     "held-claimed"
   ],
   "fields": [
