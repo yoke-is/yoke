@@ -1,11 +1,11 @@
-// An agent row's live preview: the last few lines of its terminal, read with
-// `kitchen peek` every few seconds, only while the row is on screen and the
-// window is visible. Lines are kept across renders, and a change repaints the
-// preview in place.
+// An agent row's live status: the working line on its terminal ("✻ Booping… (36m 3s ·
+// ↓ 56.6k tokens)"), read with `kitchen peek` every few seconds, only while the row is on
+// screen and the window is visible. The line is kept across renders, and a change repaints
+// it in place; with no working line on screen the row shows its ticket instead.
 
 import { call, render } from "../app";
 import { h } from "../dom";
-import { previewLines } from "../previewLogic";
+import { statusLine } from "../previewLogic";
 
 export const PREVIEW_MS = 2500;
 
@@ -36,7 +36,7 @@ export function previewFailing(project: string, cook: string): boolean {
   return (failures.get(keyOf(project, cook)) ?? 0) >= STALE_AFTER;
 }
 
-/** The preview under an agent's name. Drawing one starts the poll. */
+/** The status line under an agent's name. Drawing one starts the poll. */
 export function agentPreview(project: string, cook: string): HTMLElement {
   // Spans: the preview sits inside the row's live-view button.
   const el = h("span", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
@@ -93,7 +93,8 @@ async function read(project: string, cook: string) {
   let lines: string[];
   try {
     const screen = await call<{ lines: string[] }>("agent_peek", { id: project, cook, full: false });
-    lines = previewLines(screen.lines);
+    const status = statusLine(screen.lines);
+    lines = status ? [status] : [];
     failures.delete(k);
   } catch {
     // A failure or two keeps the lines (a slow ssh); more, and they go: the row's line comes back.
