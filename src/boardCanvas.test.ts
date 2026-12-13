@@ -570,6 +570,17 @@ describe("Send to agents", () => {
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
   });
 
+  it("closes over a Send that failed earlier, once its failure was shown", async () => {
+    added("t-1", "c1", drawing);
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    tell.mockResolvedValueOnce(false);
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("but couldn't tell the Concierge"));
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+  });
+
   it("isn't offered on a canvas not added yet", async () => {
     const el = await openCard("t-1");
     tab(el, "Canvas").click();

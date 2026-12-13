@@ -70,8 +70,11 @@ export class CanvasPanel {
   /** The scene as drawn now, for Send to agents. */
   private scene: string | null = null;
   private sending: Promise<void> | null = null;
-  /** The last Send failed and the person hasn't seen the canvas close over it yet. */
+  /** The last Send failed. */
   private sendFailed = false;
+  /** Settles when a close is forced, so a Send that never ends can't keep the canvas open. */
+  private force: () => void = () => {};
+  private readonly forced = new Promise<void>((r) => (this.force = r));
   /** Shown when closing couldn't save: drops the unsaved edit. */
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
@@ -155,14 +158,16 @@ export class CanvasPanel {
   close(force = false): Promise<boolean> {
     if (this.closed) return Promise.resolve(true);
     this.forcing ||= force;
+    if (force) this.force();
     this.closing ??= (async () => {
       await this.queue.flush();
       // A picture still to be written would land after a reopened canvas's own.
       await this.pictures;
-      // A Send under way finishes first, so its outcome is seen.
-      await this.sending;
-      if (this.sendFailed && !this.forcing) {
-        this.sendFailed = false;
+      // A Send under way finishes first, so its outcome is seen: one that fails while this
+      // waits keeps the canvas open saying why, until it is closed again.
+      const sending = this.sending;
+      if (sending && !this.forcing) await Promise.race([sending, this.forced]);
+      if (sending && this.sendFailed && !this.forcing) {
         this.closing = null;
         return false;
       }
@@ -239,7 +244,7 @@ export class CanvasPanel {
 
   /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
   private sendToAgents(): Promise<void> {
-    if (this.sending || !this.opts.onSent) return this.sending ?? Promise.resolve();
+    if (this.sending || this.closing || !this.opts.onSent) return this.sending ?? Promise.resolve();
     this.sending = this.sendNow().finally(() => {
       this.sending = null;
       this.send.disabled = false;
