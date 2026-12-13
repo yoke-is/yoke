@@ -91,7 +91,8 @@ fn account(r: Result<Option<Person>, AuthError>) -> Account {
 }
 
 fn with<T>(s: &Session, f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
-    // A panic mid-call can't leave the Option<Auth> half-built, so a poisoned lock is still usable.
+    // After a panic mid-call the Auth may be stale (a token saved, the cache not), never
+    // unusable: the next call reads the Keychain again. So a poisoned lock is still used.
     let mut guard = s.0.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.as_mut().ok_or(AuthError::NotConfigured)?)
 }
