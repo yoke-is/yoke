@@ -269,7 +269,7 @@ const status: KitchenStatus = {
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" }, owner: { name: "Maximiliana Featherstonehaugh-Abernathy", this_mac: false } },
     // Owner not known yet: no line.
-    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
+    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
 /** Each project's room, once Invite people opens one. */
