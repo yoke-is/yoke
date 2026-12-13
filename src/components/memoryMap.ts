@@ -112,12 +112,22 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       const x2 = (horizontal ? bx > ax ? b.left : b.right : bx) - base.x;
       const y2 = (horizontal ? by : by > ay ? b.top : b.bottom) - base.y;
       const path = document.createElementNS(svg.namespaceURI, "path");
-      path.setAttribute("d", horizontal ? `M ${x1} ${y1} C ${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}`);
+      let tagX = (x1 + x2) / 2, tagY = (y1 + y2) / 2;
+      if (by < ay && ((focus.kind === "project" && graph.nodes.get(edge.to)?.kind === "group") || (!horizontal && Math.abs(ax - bx) < 2))) {
+        // Route above-center links beside the column so they cannot peek through its title gaps.
+        const column = [...boxes.values()].filter((box) => Math.abs(box.x + box.width / 2 - bx) < 2);
+        const left = bx >= ax - 2;
+        const lane = (left ? Math.min(...column.map((box) => box.left)) - 32 : Math.max(...column.map((box) => box.right)) + 32) - base.x;
+        const endX = (left ? b.left : b.right) - base.x;
+        const startX = (bx > ax + 2 ? a.right : a.left) - base.x;
+        path.setAttribute("d", `M ${startX} ${ay - base.y} Q ${lane} ${ay - base.y}, ${lane} ${ay - base.y - 12} L ${lane} ${by - base.y + 12} Q ${lane} ${by - base.y}, ${endX} ${by - base.y}`);
+        tagX = lane; tagY -= 22;
+      } else path.setAttribute("d", horizontal ? `M ${x1} ${y1} C ${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}`);
       path.setAttribute("class", `mem-tone-${edge.tone ?? "knowledge"}`); svg.append(path);
       if (focus.kind !== "project" && tagged.has(edge.label)) continue;
       tagged.add(edge.label);
       const tag = h("span", { class: `mem-project-tag mem-tone-${edge.tone ?? "knowledge"}` }, edge.label);
-      tag.style.left = `${(x1 + x2) / 2}px`; tag.style.top = `${(y1 + y2) / 2}px`;
+      tag.style.left = `${tagX}px`; tag.style.top = `${tagY}px`;
       tags.append(tag);
     }
   };

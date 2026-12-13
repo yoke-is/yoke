@@ -128,3 +128,22 @@ it("renders blocked status in visible text and the accessible title", () => {
   expect(task.querySelector('.mem-node-status')?.textContent).toBe("blocked");
   expect(task.getAttribute("aria-label")).toBe("task: Crawl news, blocked");
 });
+
+it("routes an upper group connector and its tag outside the child-title column", async () => {
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.node === "project") return new DOMRect(100, 400, 80, 24);
+    if (this.dataset.node === "group:knowledge") return new DOMRect(100, 100, 80, 24);
+    if (this.dataset.node?.startsWith("item:")) return new DOMRect(80, 140, 120, 24);
+    if (this.classList.contains("mem-project-plex")) return new DOMRect(0, 0, 600, 540);
+    return original.call(this);
+  });
+  try {
+    const graph = mapGraph(items, [], [], []);
+    const pane = memoryMap(graph, { focus: "project", history: [], contextOnly: false }, () => {}, () => {}, () => document.createElement("button"));
+    document.body.append(pane);
+    await vi.waitFor(() => expect(pane.querySelectorAll('.mem-project-tag')).toHaveLength(6));
+    const tag = [...pane.querySelectorAll<HTMLElement>('.mem-project-tag')].find((el) => el.textContent === "remembers")!;
+    expect(parseFloat(tag.style.left)).toBeLessThan(80);
+  } finally { disposeMemoryMap(); bounds.mockRestore(); }
+});
