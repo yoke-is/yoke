@@ -167,6 +167,13 @@ pub struct Control {
     log: PathBuf,
     /// What the log should add about the command being carried out.
     note: Option<serde_json::Value>,
+    /// Whether a look has run since launch; until then `asks` is empty, not known.
+    looked: bool,
+    /// Answers to asks not yet seen, held for the first look (relay seq, command
+    /// id, sealed body). `last_seq` stays below them, so a relaunch replays them.
+    held: Vec<(Option<u64>, String, String)>,
+    /// The highest relay seq handled, which `last_seq` catches up to once nothing is held.
+    high: u64,
 }
 
 /// One read of every project, taken without holding the control room.
@@ -274,7 +281,6 @@ impl Control {
         let key = RoomKey::decode(&rec.key)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
         Ok(Control {
-            rec,
             key,
             path: path(app_dir),
             owner: None,
@@ -284,6 +290,10 @@ impl Control {
             answered: Vec::new(),
             log: log_path(app_dir),
             note: None,
+            looked: false,
+            held: Vec::new(),
+            high: rec.last_seq,
+            rec,
         })
     }
 
@@ -405,7 +415,7 @@ impl Control {
                     && self.owner.is_some()
                     && f.from == self.owner =>
             {
-                self.on_control(f.body.as_deref().unwrap_or(""), host)
+                self.on_control(f.seq, f.body.as_deref().unwrap_or(""), host)
             }
             "presence" => Vec::new(),
             other => {
@@ -414,13 +424,26 @@ impl Control {
             }
         };
         if let Some(seq) = f.seq {
-            self.rec.last_seq = seq;
+            self.high = self.high.max(seq);
         }
+        self.catch_up();
         self.persist();
         out
     }
 
-    fn on_control(&mut self, body: &str, host: &dyn Host) -> Vec<Wire> {
+    /// Move `last_seq` up to the highest seq handled, but never past a held command.
+    fn catch_up(&mut self) {
+        let floor = self
+            .held
+            .iter()
+            .filter_map(|(seq, _, _)| *seq)
+            .min()
+            .map(|s| s - 1);
+        let to = floor.map_or(self.high, |f| f.min(self.high));
+        self.rec.last_seq = self.rec.last_seq.max(to);
+    }
+
+    fn on_control(&mut self, seq: Option<u64>, body: &str, host: &dyn Host) -> Vec<Wire> {
         let (id, plain) = match self.key.open("control", &self.rec.room, body) {
             Ok(x) => x,
             Err(e) => {
@@ -432,8 +455,17 @@ impl Control {
             let ack = ack.clone();
             return vec![self.ack(&id, &ack)];
         }
+        let op = serde_json::from_slice::<Op>(&plain);
+        if let Ok(Op::Answer { ask, .. }) = &op {
+            if !self.looked && !self.asks.iter().any(|a| a.id == *ask) {
+                if !self.held.iter().any(|(_, h, _)| *h == id) {
+                    self.held.push((seq, id, body.to_string()));
+                }
+                return Vec::new();
+            }
+        }
         self.note = None;
-        let (ack, mut out) = match serde_json::from_slice::<Op>(&plain) {
+        let (ack, mut out) = match op {
             Ok(op) => self.apply(op, host),
             Err(e) => (
                 Ack::Refused {
@@ -585,7 +617,27 @@ impl Control {
     /// Read every project and send what changed (tests; the socket loop
     /// takes its look off the lock).
     pub fn tick(&mut self, host: &dyn Host) -> Vec<Wire> {
-        look(host).map(|l| self.take(l)).unwrap_or_default()
+        look(host)
+            .map(|l| {
+                let mut out = self.take(l);
+                out.extend(self.release(host));
+                out
+            })
+            .unwrap_or_default()
+    }
+
+    /// Carry out the answers held for the first look, now that the asks are known.
+    fn release(&mut self, host: &dyn Host) -> Vec<Wire> {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (seq, _, body) in std::mem::take(&mut self.held) {
+            out.extend(self.on_control(seq, &body, host));
+        }
+        self.catch_up();
+        self.persist();
+        out
     }
 
     /// Send what changed since the last look: the roster, each board, new
@@ -630,6 +682,7 @@ impl Control {
             serde_json::json!({"projects": roster}),
         ));
         out.extend(self.reconcile(found, &unread));
+        self.looked = true;
         self.persist();
         out
     }
@@ -1192,7 +1245,13 @@ fn session(
                     last = Some(Instant::now());
                     let go = || live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed);
                     if let Some(l) = look_while(host, &go).filter(|_| go()) {
-                        if tx.send(lock().take(l)).is_err() {
+                        let out = {
+                            let mut c = lock();
+                            let mut out = c.take(l);
+                            out.extend(c.release(host));
+                            out
+                        };
+                        if tx.send(out).is_err() {
                             return;
                         }
                     }
@@ -1987,6 +2046,108 @@ mod tests {
         assert!(c.tick(&h).is_empty());
         c.new_connection();
         assert_eq!(kinds(&c.tick(&h)), ["beads", "agents"]);
+    }
+
+    #[test]
+    fn an_answer_replayed_before_the_first_look_after_a_relaunch_is_carried_out() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "open", "labels": ["needs-you"]}]);
+        h.blocked(PROMPT);
+        c.tick(&h);
+        let ids: Vec<String> = c.asks().iter().map(|a| a.id.clone()).collect();
+        let (prompt, task) = (&ids[0], &ids[1]);
+        // Yoke quits; the phone answers both; the relay replays them right after hello.
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let replay = |c: &mut Control| {
+            let mut out = c.on_frame(
+                cmd(
+                    c,
+                    1,
+                    "a1",
+                    serde_json::json!({"op": "answer", "ask": prompt, "option": 1}),
+                ),
+                &h,
+            );
+            out.extend(c.on_frame(
+                cmd(
+                    c,
+                    2,
+                    "a2",
+                    serde_json::json!({"op": "answer", "ask": task, "text": "Done"}),
+                ),
+                &h,
+            ));
+            out
+        };
+        let out = replay(&mut again);
+        assert!(acks(&again, &out).is_empty(), "held, not answered");
+        assert!(
+            h.calls().is_empty(),
+            "nothing carried out before the first look"
+        );
+        // Quit again before that look: the relay still has them to replay.
+        let mut third = Control::load(d.path()).unwrap().unwrap();
+        assert_eq!(third.rec.last_seq, 0);
+        third.on_frame(hello(), &h);
+        replay(&mut third);
+        // A resend of a held command while it waits isn't carried out twice.
+        third.on_frame(
+            cmd(
+                &third,
+                3,
+                "a2",
+                serde_json::json!({"op": "answer", "ask": task, "text": "Done"}),
+            ),
+            &h,
+        );
+        let out = third.tick(&h);
+        let acked: Vec<_> = acks(&third, &out)
+            .iter()
+            .map(|a| a["status"].clone())
+            .collect();
+        assert_eq!(acked, ["done", "done"]);
+        assert_eq!(h.calls().len(), 2);
+        assert!(h.calls()[0].starts_with("press P eng1 1"));
+        assert_eq!(h.calls()[1], "comment P yoke-9 Done");
+        assert_eq!(
+            third.rec.last_seq, 3,
+            "the backlog is caught up once they ran"
+        );
+        // After the look, an answer to an ask that is gone is already handled.
+        let out = third.on_frame(
+            cmd(
+                &third,
+                4,
+                "a4",
+                serde_json::json!({"op": "answer", "ask": "pnope", "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&third, &out)[0]["status"], "already_handled");
+    }
+
+    #[test]
+    fn an_answer_held_for_the_first_look_to_an_ask_that_is_gone_is_already_handled() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "a1",
+                serde_json::json!({"op": "answer", "ask": "pnope", "option": 1}),
+            ),
+            &h,
+        );
+        assert!(out.is_empty());
+        let out = c.tick(&h);
+        assert_eq!(
+            acks(&c, &out),
+            [serde_json::json!({"status": "already_handled"})]
+        );
+        assert!(h.calls().is_empty());
     }
 
     #[test]
