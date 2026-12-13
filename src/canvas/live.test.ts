@@ -17,17 +17,24 @@ describe("a guest's live canvas tab", () => {
   it("draws what the host sent after the tab read the canvas but before the editor was listening", async () => {
     const box: El = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
     const sent: Part[] = [];
+    const deliveries: Promise<void>[] = [];
     const host = new CanvasRoom({ send: async (parts) => void sent.push(...parts) }, "host", async () => JSON.stringify({ type: "excalidraw", elements: [box], files: {} }));
     const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
-      if (cmd === "guest_canvas_send") return host.receive(a.parts!.map((p) => ({ ...p, from: "m1" })));
+      if (cmd === "guest_canvas_send") {
+        const delivered = host.receive(a.parts!.map((p) => ({ ...p, from: "m1" })));
+        deliveries.push(delivered);
+        return delivered;
+      }
       if (cmd === "guest_canvas_take") return { parts: sent.splice(0), resync: false, cursors: [] };
       throw new Error(cmd);
     }) as never;
     const tab = guestPanel(call, "yoke-1", "c1");
     // The tab reads the canvas before the host has answered: nothing yet.
     expect(await tab.initial()).toBeNull();
-    // The host's answer comes in while the editor is still loading.
-    await new Promise((r) => setTimeout(r, 0));
+    // Receiving sync1 waits for the host's file hash; a timer tick need not finish it.
+    // Wait for that reply before taking it, while the editor is still loading.
+    expect(deliveries).toHaveLength(1);
+    await Promise.all(deliveries);
     await guestTake(call);
     const drawn: unknown[] = [];
     tab.link.onRemote((elements) => drawn.push(...elements));
