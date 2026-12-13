@@ -89,15 +89,24 @@ describe("a refused token", () => {
       ['"iss"', token("user_a", { iss: "https://other-issuer.test" })],
       ['"typ"', token("user_a", { typ: "JWT" })],
       ["expired", token("user_a", { exp: Math.floor(Date.now() / 1000) - 60 })],
+      ["bad signature", generateKeyPair("RS256").then(({ privateKey }) => token("user_a", { key: privateKey }))],
+      ['its claims: unreadable', Promise.resolve("not-a-jwt")],
+      [
+        "(+1 others)",
+        // A forged token whose claim name tries to write its own log line.
+        Promise.resolve(`e30.${btoa(JSON.stringify({ sub: "x", "\nrelay: accepted": 1 })).replace(/=+$/, "")}.x`),
+      ],
     ];
     for (const [why, t] of cases) {
       warn.mockClear();
       const jwt = await t;
-      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" } })).status).toBe(401);
+      // Its own address: room creation is rate-limited per address, and the other tests share one.
+      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" }, from: "203.0.113.77" })).status).toBe(401);
       const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
+      expect(logged).not.toContain("\n");
       expect(logged, why).toContain(why);
-      expect(logged).toContain("sub");
-      expect(logged).not.toContain(jwt.split(".")[1]);
+      if (jwt !== "not-a-jwt") expect(logged).toContain("sub");
+      expect(logged).not.toContain(jwt.split(".")[1] ?? jwt);
       expect(logged).not.toContain("user_a");
       expect(logged).not.toContain("someone_else");
     }
