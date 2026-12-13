@@ -91,9 +91,12 @@ export const STATUS_COLOR: Record<Column, string> = {
 export function pillDot(column: Column, needsYou = false): string {
   if (column === "blocked") return STATUS_COLOR.blocked;
   if (column === "done") return STATUS_COLOR.done;
-  if (needsYou) return "var(--warn, #e07b00)";
+  if (needsYou) return NEEDS_YOU_COLOR;
   return STATUS_COLOR[column];
 }
+
+/** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
+export const NEEDS_YOU_COLOR = "var(--warn, #e07b00)";
 
 /** A bead's mark, as its pills and cards draw it: a task's dot or an epic's layered icon. */
 export interface BeadMark {
@@ -118,7 +121,7 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
   if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
-  if (needs(b) || kids.some(needs)) return mark("var(--warn, #e07b00)", "needs you");
+  if (needs(b) || kids.some(needs)) return mark(NEEDS_YOU_COLOR, "needs you");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
 }

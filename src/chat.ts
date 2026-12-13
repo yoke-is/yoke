@@ -116,8 +116,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
-  // Marks follow columns and needs-you labels, which the checks below already compare.
   const marks = new Map(beads.map((b) => [b.id, beadMark(b, beads, byId)]));
+  const oldMarks = chat.beadMarks.get(projectId);
   const same =
     !lightFactsChange(projectId, counts) &&
     old?.size === columns.size &&
@@ -129,7 +129,9 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
     oldPriority?.size === priority.size &&
-    [...priority].every(([id, p]) => oldPriority.get(id) === p);
+    [...priority].every(([id, p]) => oldPriority.get(id) === p) &&
+    oldMarks?.size === marks.size &&
+    [...marks].every(([id, m]) => JSON.stringify(oldMarks.get(id)) === JSON.stringify(m));
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);

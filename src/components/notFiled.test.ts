@@ -124,6 +124,9 @@ describe("not filed yet", () => {
       expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2f9e5b)");
       // An epic's colour follows its tasks: a task no longer needing you is news, and redraws it.
       expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress" })])).toBe(true);
+      // A task moving under the epic changes only its parent: the epic's colour still updates.
+      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress", parent: "yoke-ep" })])).toBe(true);
+      expect(chat.beadMarks.get("p")!.get("yoke-ep")!.words).toBe("Epic, on track");
     } finally {
       chat.threads.delete("p");
       for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
