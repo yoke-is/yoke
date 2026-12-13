@@ -36,4 +36,45 @@ check() { # name, then want: present or absent
 check pull_request present
 check merge_group present
 check push absent
+# Execute the classifier block as Actions does; no GitHub token or changed-file API is needed.
+classify=$(awk '
+  /      - id: classify/ { step = 1; next }
+  step && /^        run: \|/ { body = 1; next }
+  body && /^          / { sub(/^          /, ""); print; next }
+  body { exit }
+' .github/workflows/ci.yml)
+if [ -z "$classify" ]; then
+  echo "FAIL can't read the classify run block in .github/workflows/ci.yml"
+  exit 1
+fi
+# The gh stub exercises the old changed-file classifier if it is reintroduced.
+# A Rust PR used to request the same macOS matrix twice (here and in its merge group).
+gh() { printf '%s\n' src-tauri/src/lib.rs; }
+export -f gh
+output=$(mktemp)
+trap 'rm -f "$output"' EXIT
+for event in pull_request merge_group; do
+  : > "$output"
+  if [ "$event" = merge_group ]; then want=true; else want=false; fi
+  if GITHUB_REPOSITORY=yoke-is/yoke PR=1 GITHUB_EVENT_NAME="$event" GITHUB_OUTPUT="$output" bash -eu -c "$classify" &&
+      grep -qx "macos=$want" "$output"; then
+    echo "ok   $event macos=$want"
+  else
+    echo "FAIL $event must set macos=$want"
+    fail=1
+  fi
+done
+
+# ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
+# never run. Every test file must have its own `bash <file>` line (present, not proven to run).
+# Read once, not piped into grep -q: under pipefail, grep exiting at its match can fail the writer.
+ci_lines=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' .github/workflows/ci.yml)
+for t in scripts/tests/*.test.sh; do
+  if grep -qxF "bash $t" <<<"$ci_lines"; then
+    echo "ok   $t runs in CI"
+  else
+    echo "FAIL $t is not run by .github/workflows/ci.yml"
+    fail=1
+  fi
+done
 exit $fail
