@@ -1,3 +1,4 @@
+# Runs after supervisor-stop.sh (see SUPERVISOR_LOGIN), which sets the shell options and defines `started`.
 mkdir -p "$root"
 attempt=$(mktemp -d "$root/auth.claude.XXXXXX")
 child=''
@@ -45,7 +46,7 @@ function groupGone() {
 // Record the auth group with its leader's start time, so a later attempt signals it only while it is still ours.
 if (process.argv[2] && child.pid) {
   try {
-    const start = execFileSync('ps', ['-o', 'lstart=', '-p', String(child.pid)]).toString().trim();
+    const start = execFileSync('ps', ['-o', 'lstart=', '-p', String(child.pid)], {env: Object.assign({}, process.env, {LC_ALL: 'C', TZ: 'UTC'})}).toString().trim();
     if (start) fs.writeFileSync(path.join(process.argv[2], 'group'), child.pid + ' ' + start + '\n', {mode: 0o600});
   } catch (_) {}
 }

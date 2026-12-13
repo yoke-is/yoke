@@ -673,14 +673,22 @@ pub fn act(
             flag.store(true, Ordering::SeqCst);
         }
         // Dropping SSH can leave the remote shell and its sign-in running; end that
-        // attempt now so its link disappears and a retry starts at once.
-        let _ = b.worker_script(
-            &target.host,
-            &script(&target, include_str!("worker/supervisor-stop.sh")),
-            Duration::from_secs(20),
-            &|| false,
-        );
-        return Ok(connected(&b, &target, empty_check(&target, "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept.")));
+        // attempt now so its link disappears and a retry starts at once. The budget
+        // covers the stop script's longest wait (25 s).
+        let signin_stopped = b
+            .worker_script(
+                &target.host,
+                &script(&target, include_str!("worker/supervisor-stop.sh")),
+                Duration::from_secs(40),
+                &|| stop.is_stopped(),
+            )
+            .is_ok_and(|out| out.success());
+        let detail = if signin_stopped {
+            "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        } else {
+            "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended; one left running ends within 10 minutes. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        };
+        return Ok(connected(&b, &target, empty_check(&target, detail)));
     }
     if stop.is_stopped() {
         return Err(failed(
@@ -1733,6 +1741,56 @@ IFS= read -r code
         let _ = reaper.join();
         if let Err(panic) = result {
             kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn stopping_a_signin_drains_auth_helpers_that_outlived_their_leader_and_watchdog() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".local/share/yoke-worker");
+        let attempt = root.join("auth.claude.orphan");
+        std::fs::create_dir_all(&attempt).unwrap();
+        std::fs::write(attempt.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(attempt.join("pid"), "999999990\n").unwrap();
+        // A group leader that records itself as the auth group, leaves a helper that
+        // ignores SIGTERM, and exits; its watchdog is already gone.
+        let leader = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '%s %s\n' "$$" "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | sed 's/^ *//; s/ *$//')" > "$1/group"
+(trap '' TERM; exec sleep 60) &
+printf '%s\n' "$!" > "$1/helper""#,
+                "sh",
+            ])
+            .arg(&attempt)
+            .process_group(0)
+            .status()
+            .unwrap();
+        assert!(leader.success());
+        let helper = read_pid(&attempt.join("helper"));
+        std::fs::write(root.join("claude-current"), attempt.display().to_string()).unwrap();
+        let stopped = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&target(), include_str!("worker/supervisor-stop.sh")),
+            ])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        let result = std::panic::catch_unwind(|| {
+            assert!(stopped.success());
+            wait_until("orphaned helper drained", 5, || !alive(helper));
+            assert!(!attempt.exists());
+            assert!(!root.join("claude-current").exists());
+        });
+        if let Err(panic) = result {
+            // SAFETY: the helper PID was recorded by this test's own fixture.
+            unsafe {
+                libc::kill(helper, libc::SIGKILL);
+            }
             std::panic::resume_unwind(panic);
         }
     }
