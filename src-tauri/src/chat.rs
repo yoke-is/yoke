@@ -147,25 +147,20 @@ pub struct Polled {
     pub errors: Vec<(String, String)>,
 }
 
-/// Image bytes belong to the local chat, never text-only integrations or shell arguments.
+/// Image bytes, including code examples, stay out of text-only exports and shell arguments.
 pub fn text_only(text: &str) -> String {
-    text.split_inclusive('\n')
-        .map(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with("![")
-                && trimmed.contains("](data:image/")
-                && trimmed.ends_with(')')
-            {
-                if line.ends_with('\n') {
-                    "[Image attached]\n"
-                } else {
-                    "[Image attached]"
-                }
-            } else {
-                line
-            }
-        })
-        .collect()
+    text_with_image_notice(text, "[Image attached]")
+}
+
+/// Suppress image tokens even inside prose/code, including unsupported subtypes. A false
+/// positive loses only the encoded token; a false negative could upload private image bytes.
+pub fn text_with_image_notice(text: &str, notice: &str) -> String {
+    static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let image = IMAGE
+        .get_or_init(|| regex::Regex::new(r"(?i)!\[[^\]\r\n]*\]\(data:image/[^()\s]+\)").unwrap());
+    image
+        .replace_all(text, regex::NoExpand(notice))
+        .into_owned()
 }
 
 pub struct Threads {
@@ -670,6 +665,24 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn text_only_keeps_prose_and_line_endings_but_removes_image_bytes() {
+        let image = "![A](data:image/png;base64,aGVsbG8=)";
+        assert_eq!(text_only(image), "[Image attached]");
+        assert_eq!(
+            text_only(&format!("before\r\n{image}\r\nafter")),
+            "before\r\n[Image attached]\r\nafter"
+        );
+        let prose = format!("{image} see (note)");
+        assert_eq!(text_only(&prose), "[Image attached] see (note)");
+        assert_eq!(text_only("plain\r\ntext"), "plain\r\ntext");
+        // Code examples also stay out of text-only exports so their image bytes cannot upload.
+        assert_eq!(
+            text_only(&format!("```\n{image}\n```")),
+            "```\n[Image attached]\n```"
+        );
     }
 
     #[test]

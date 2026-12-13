@@ -1141,8 +1141,8 @@ fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        *text = crate::chat::text_only(text)
-            .replace("[Image attached]", "[Image available on the host Mac]");
+        *text =
+            crate::chat::text_with_image_notice(text, "[Image not shown: too large for this room]");
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -2013,7 +2013,7 @@ pub(crate) mod tests {
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
         };
-        assert!(text.contains("[Image available on the host Mac]"));
+        assert!(text.contains("[Image not shown: too large for this room]"));
         assert!(!text.contains("base64,"));
     }
 
