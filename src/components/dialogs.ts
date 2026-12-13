@@ -9,12 +9,12 @@ import { chat as chatState, loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { CONSOLE_URL, GROK_NAME, GROK_TARGET, type GrokKey } from "../grok";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
-import { codeChip, withCode } from "./codeSnippet";
+import { codeBlock, codeChip } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
@@ -187,6 +187,21 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  // Host setup's own step, run from here: the person types no command.
+  const fixButton = (step: SetupFix) => {
+    const t = setupFixText(step);
+    const b = button(t.label, async () => {
+      b.disabled = true;
+      b.textContent = t.busy;
+      try {
+        await call("setup_install", { step });
+        say(t.done);
+      } catch (e) {
+        say(`${t.label} didn't work: ${(e as UiError).message}`);
+      }
+    }, "btn");
+    return h("div", { class: "actions" }, b);
+  };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
   const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
   const form = h(
@@ -218,7 +233,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         name.value = nextCookName(backend, taken);
         say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
-        say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
+        out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
       }
     } catch (e) {
       say((e as UiError).message);
@@ -613,7 +628,7 @@ function botsForm(): HTMLElement {
       !listed
         ? h("p", { class: "muted" }, "Looking for your Plow chats…")
         : problem
-          ? h("p", { class: "notice", role: "status" }, ...withCode(problem), " ", button("Try again", () => void list(), "link"))
+          ? h("div", { role: "status" }, h("p", { class: "notice" }, problem.text, " ", button("Try again", () => void list(), "link")), problem.command ? codeBlock(problem.command) : "")
           : h("ul", { class: "chat-picks", "aria-label": "Agents in your Plow chats" }, ...ready.filter((c) => c.kind === "agent").map((c) => pick(c, byChat.get(c.uid)))),
       listed ? others(ready.filter((c) => c.kind !== "agent"), byChat) : "",
       added.length ? h("h3", {}, "Added") : "",
@@ -625,10 +640,9 @@ function botsForm(): HTMLElement {
             h(
               "p",
               { class: "help" },
-              "For a chat that isn't listed: in Terminal, run ",
-              codeChip(listCommand(bots?.plow_home ?? null)),
-              " and copy the chat's \"uid\" (it starts with cht_). Give it a name to type after @.",
+              "For a chat that isn't listed, run this in Terminal and copy the chat's \"uid\" (it starts with cht_). Give it a name to type after @.",
             ),
+            codeBlock(listCommand(bots?.plow_home ?? null)),
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),

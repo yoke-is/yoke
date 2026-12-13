@@ -5,7 +5,7 @@ vi.mock("../app", () => ({ call: vi.fn(async () => null) }));
 const writeText = vi.fn(async (_t: string) => {});
 Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-const { codeBlock, codeChip, withCode } = await import("./codeSnippet");
+const { codeBlock, codeChip } = await import("./codeSnippet");
 const { markdown } = await import("./markdownView");
 const { COPIED_MS } = await import("./copyButton");
 
@@ -54,11 +54,5 @@ describe("code and commands", () => {
     const a = p.querySelector("a")!;
     expect(a.querySelector("code")!.textContent).toBe("bd ready");
     expect(a.querySelector("button")).toBeNull();
-  });
-
-  it("backquoted text in a plain sentence becomes code, and nothing else does", () => {
-    const parts = withCode("Run `plow setup` in Terminal, then `x`.");
-    expect(parts.map((p) => (typeof p === "string" ? p : (p as HTMLElement).querySelector("code")!.textContent))).toEqual(["Run ", "plow setup", " in Terminal, then ", "x", "."]);
-    expect(withCode("no code here")).toEqual(["no code here"]);
   });
 });
