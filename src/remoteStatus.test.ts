@@ -35,10 +35,22 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
 
 it.each([
   ["Permission denied (publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (hostbased)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (password)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied, please try again.", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Too many authentication failures", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
   ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
   ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ['Load key "/Users/me/.ssh/key": Permission denied', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ['Load key "/Users/me/.ssh/key": invalid format', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["Bad owner or permissions on ~/.ssh/config", "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["UNPROTECTED PRIVATE KEY FILE!", "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ['Load key key: Permission denied\nuser@host: Permission denied (publickey)', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["An unrecognized SSH failure", "Connection unavailable", "Check SSH access from this Mac to {host}.", "unreachable"],
+  ["Permission denied", "Connection unavailable", "Check SSH access from this Mac to {host}.", "unreachable"],
   ["Connection refused", "Connection unavailable", "Check Remote Login on {host}.", "unreachable"],
   ["ssh: Could not resolve hostname imac", "Address not found", "Check the saved address for {host}.", "unreachable"],
   ["Name or service not known", "Address not found", "Check the saved address for {host}.", "unreachable"],
@@ -47,7 +59,7 @@ it.each([
   ["kitchen: permission denied", "Swarm unavailable", "Check the swarm on {host}.", "failed"],
   ["authentication token missing in kitchen status", "Swarm unavailable", "Check the swarm on {host}.", "parse"],
   ["unexpected JSON", "Status unavailable", "Check Yoke on {host}.", "parse"],
-  ["status timed out", "Offline · Mac unreachable", "Check that {host} is awake and online.", "timeout"],
+  ["status timed out", "Connection timed out", "Check that {host} is awake and online.", "timeout"],
 ])("classifies %s as %s with one concrete action", async (message, label, action, kind) => {
   const { remoteProblem } = await import("./remoteStatus");
   for (const remote_agent of [true, false]) {

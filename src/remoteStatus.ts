@@ -35,13 +35,15 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   if ("kind" in st) {
     if (st.kind === "unreachable") {
       if (/host key verification failed|remote host identification has changed/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.` };
-      if (/load key .*permission denied|bad (?:owner|permissions)|unprotected private key file/i.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac." };
-      if (/permission denied\s*\((?:publickey|password|keyboard-interactive)|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
+      if (/load key\b|bad (?:owner|permissions)|unprotected private key file|are too open/i.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac." };
+      if (/permission denied\s*\(|permission denied, please try again|too many authentication failures|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
     }
     if (isUnreachable(st)) {
       if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };
       if (/could not resolve|name or service|nodename/i.test(st.message)) return { label: "Address not found", action: `Check the saved address for ${where}.` };
-      return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
+      if (st.kind === "timeout" || /timed out/i.test(st.message)) return { label: "Connection timed out", action: `Check that ${where} is awake and online.` };
+      if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
+      return { label: "Connection unavailable", action: `Check SSH access from this Mac to ${where}.` };
     }
     if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.` };
     return { label: "Status unavailable", action: `Check Yoke on ${where}.` };
