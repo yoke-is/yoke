@@ -18,6 +18,8 @@ const BASE: &str = "https://api.sparkle.ai/public/v1";
 pub const MAX_TURNS_PER_ADD: usize = 500;
 /// A stream that sends nothing, not even a keep-alive comment, for this long is taken as dead.
 const STREAM_SILENCE: Duration = Duration::from_secs(120);
+/// Longest stream line read; a longer one ends the stream as broken.
+const MAX_LINE: usize = 1 << 20;
 
 /// A conversation Sparkle opened; turn times count in seconds from `started_at`.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,15 +81,18 @@ impl Live {
     }
 
     fn post(&self, path: &str, body: serde_json::Value) -> Result<ureq::Response, String> {
-        self.agent
+        let r = self
+            .agent
             .post(&format!("{}{path}", self.base))
             .set("X-API-Key", &self.key)
             .set("Idempotency-Key", &crate::store::new_id())
             .send_json(body)
-            .map_err(why)
+            .map_err(why)?;
+        success(r)
     }
 
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
+    /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
         let body = serde_json::json!({ "title": title, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
         let v: serde_json::Value = self
@@ -151,7 +156,11 @@ impl Live {
         if let Some(a) = after {
             req = req.set("Last-Event-ID", a);
         }
-        let reader = BufReader::new(req.call().map_err(why)?.into_reader());
+        let r = success(req.call().map_err(why)?)?;
+        if !r.content_type().eq_ignore_ascii_case("text/event-stream") {
+            return Err("Sparkle sent something unexpected (not an event stream).".into());
+        }
+        let reader = BufReader::new(r.into_reader());
         let mut last = after.map(String::from);
         let mut frames = Frames::new(reader);
         loop {
@@ -167,14 +176,17 @@ impl Live {
                 last = Some(i.clone());
             }
             let Some(body) = frame.body() else { continue };
-            if !seen.insert(body.id.clone()) {
+            if seen.contains(&body.id) {
                 continue;
             }
             match body.kind.as_str() {
                 "moment.detected" => {
-                    if let Ok(m) = serde_json::from_value::<RawMoment>(body.data) {
-                        on(Event::Moment(m));
-                    }
+                    // One that can't be read isn't marked seen, so a later replay can still bring it.
+                    let Ok(m) = serde_json::from_value::<RawMoment>(body.data) else {
+                        continue;
+                    };
+                    seen.insert(body.id);
+                    on(Event::Moment(m));
                 }
                 "conversation.ended" => {
                     let reason = body
@@ -183,13 +195,25 @@ impl Live {
                         .and_then(|r| r.as_str())
                         .unwrap_or("requested")
                         .to_string();
+                    seen.insert(body.id);
                     on(Event::Ended { reason });
                     return Ok(Stopped::Ended);
                 }
-                "stream.reset" => on(Event::Reset),
+                "stream.reset" => {
+                    seen.insert(body.id);
+                    on(Event::Reset);
+                }
                 _ => {}
             }
         }
+    }
+}
+
+/// Only a 2xx is an answer: with redirects off, ureq hands a 3xx back as one.
+fn success(r: ureq::Response) -> Result<ureq::Response, String> {
+    match r.status() {
+        200..=299 => Ok(r),
+        code => Err(format!("Sparkle answered {code}.")),
     }
 }
 
@@ -246,17 +270,28 @@ impl<R: Read> Iterator for Frames<R> {
     type Item = std::io::Result<Option<Frame>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
+        let mut bytes = Vec::new();
+        match (&mut self.reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
             Ok(0) => return None,
+            Ok(n) if n > MAX_LINE => {
+                return Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "stream line too long",
+                )))
+            }
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
         }
+        let line = String::from_utf8_lossy(&bytes);
         let line = line.trim_end_matches(['\n', '\r']);
         if line.is_empty() {
             let done = std::mem::take(&mut self.frame);
             let had = std::mem::replace(&mut self.has_data, false);
-            return Some(Ok(had.then_some(done)));
+            // A frame with only an id still moves the resume point.
+            return Some(Ok((had || done.id.is_some()).then_some(done)));
         }
         if line.starts_with(':') {
             return Some(Ok(None));
@@ -585,6 +620,54 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_or_an_error_is_not_taken_for_success() {
+        let (live, _) = fake(|_| (302, JSON, String::new()));
+        assert_eq!(
+            live.add("cnv_1", &[turn(1)]),
+            Err("Sparkle answered 302.".into())
+        );
+        assert_eq!(live.end("cnv_1"), Err("Sparkle answered 302.".into()));
+        let mut seen = HashSet::new();
+        let stop = AtomicBool::new(false);
+        assert!(live
+            .follow("cnv_1", None, &mut seen, &stop, |_| {})
+            .is_err());
+        let (live, _) = fake(|_| (200, JSON, "{}".into()));
+        assert!(
+            live.follow("cnv_1", None, &mut seen, &stop, |_| {})
+                .is_err(),
+            "not an event stream"
+        );
+    }
+
+    #[test]
+    fn a_frame_cut_off_is_dropped_but_an_id_only_frame_moves_the_resume_point() {
+        let stream = format!(
+            "id: evt_1\ndata: {}\n\nid: evt_2\n\nid: evt_3\ndata: {{\"id\":\"evt_3\",\"type\":\"moment.detected\",\"data\":{{}}}}\n\nid: evt_5\n\nid: evt_4\ndata: {}",
+            moment_event("evt_1", "mom_1", "m1"),
+            moment_event("evt_4", "mom_4", "m4"),
+        );
+        let (live, _) = fake(move |_| (200, SSE, stream.clone()));
+        let mut seen = HashSet::new();
+        let (got, stopped) = follow_all(&live, None, &mut seen);
+        assert_eq!(
+            got.len(),
+            1,
+            "the unreadable moment and the cut-off frame give nothing: {got:?}"
+        );
+        assert_eq!(
+            stopped,
+            Stopped::Dropped {
+                last: Some("evt_5".into())
+            }
+        );
+        assert!(
+            !seen.contains("evt_3"),
+            "an unreadable moment can come again"
+        );
+    }
+
+    #[test]
     fn frames_join_data_lines_and_ignore_comments_and_other_fields() {
         let text = ": hi\nretry: 1000\nid: a\nevent: x\ndata: {\"one\":\ndata:  2}\n\n\n";
         let frames: Vec<Frame> = Frames::new(BufReader::new(text.as_bytes()))
@@ -597,6 +680,16 @@ mod tests {
                 data: "{\"one\":\n 2}".into()
             }]
         );
+        let bad = b"data: caf\xe9\n\n";
+        let frames: Vec<Frame> = Frames::new(BufReader::new(&bad[..]))
+            .filter_map(|f| f.unwrap())
+            .collect();
+        assert_eq!(frames[0].data, "caf\u{fffd}");
+        let long = format!("data: {}\n\n", "x".repeat(MAX_LINE));
+        assert!(Frames::new(BufReader::new(long.as_bytes()))
+            .next()
+            .unwrap()
+            .is_err());
     }
 
     /// Against Sparkle itself with a test key (`SPARKLE_TEST_KEY`, `spk_test_…`): two made-up
