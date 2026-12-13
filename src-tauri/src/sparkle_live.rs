@@ -170,7 +170,7 @@ impl Live {
             let frame = match frames.next() {
                 Some(Ok(f)) => f,
                 // Reconnecting wouldn't help with a line Sparkle would send the same way again.
-                Some(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Some(Err(e)) if e.get_ref().is_some_and(|i| i.is::<TooLong>()) => {
                     return Err("Sparkle sent an event stream Yoke can't read.".into())
                 }
                 Some(Err(_)) | None => return Ok(Stopped::Dropped { last }),
@@ -229,6 +229,18 @@ fn checked(id: &str) -> Result<(), String> {
     }
 }
 
+/// A stream line longer than `MAX_LINE`: Sparkle's doing, not the connection's.
+#[derive(Debug)]
+struct TooLong;
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stream line too long")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
 /// One server-sent event: its `id:` line and its `data:` lines joined.
 #[derive(Debug, Default, PartialEq)]
 struct Frame {
@@ -280,12 +292,7 @@ impl<R: Read> Iterator for Frames<R> {
             .read_until(b'\n', &mut bytes)
         {
             Ok(0) => return None,
-            Ok(n) if n > MAX_LINE => {
-                return Some(Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "stream line too long",
-                )))
-            }
+            Ok(n) if n > MAX_LINE => return Some(Err(std::io::Error::other(TooLong))),
             Ok(_) => {}
             Err(e) => return Some(Err(e)),
         }
