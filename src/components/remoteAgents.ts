@@ -11,6 +11,10 @@ import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
+import { remoteProblem } from "../remoteStatus";
+import { remoteProblemNote } from "./remoteProblem";
+import { Unplug } from "lucide";
+import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 
 /** Remote agents other than `here`, under a Remote heading; null when there are none. */
@@ -24,10 +28,11 @@ export function remoteGroup(here: Project): HTMLElement | null {
 
 function remoteRow(r: Project): HTMLElement {
   const st = state.status.get(r.id);
-  const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  const problem = remoteProblem(r, st);
+  const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
-  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${sous ? `, ${stateWord(sous)}` : ""}`);
+  const mark = problem ? h("span", { class: "kind" }, icon(Unplug)) : kind ? kindIcon(kind) : h("span", { class: "kind" });
+  mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${problem ? `, ${problem.label}` : sous ? `, ${stateWord(sous)}` : ", checking connection"}`);
   const open = withContext(button(r.name, () => select(r.id), "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
   open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
   const host = state.role !== "guest";
@@ -51,12 +56,13 @@ function remoteRow(r: Project): HTMLElement {
       : null;
   return h(
     "li",
-    { class: `agent ${sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : "idle mark-gray"}` },
+    { class: `agent ${problem ? "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : "checking mark-gray"}` },
     mark,
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     more ? h("span", { class: "acts" }, more.button) : null,
     more?.menu,
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
+    problem ? remoteProblemNote(r, problem) : !st || st === "loading" ? h("span", { class: "now", role: "status" }, "Checking connection…") : null,
     asking ? forget : null,
   );
 }

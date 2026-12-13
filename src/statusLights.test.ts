@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("status lights", () => {
-  it("turns red when a host that was fine stops answering, and stays put on other failures", async () => {
+  it("surfaces remote failures and turns red when a host stops answering", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] });
@@ -36,9 +36,18 @@ describe("status lights", () => {
     answer([() => Promise.reject({ kind: "failed", message: "bd broke" }), () => Promise.reject({ kind: "unreachable", message: "can't reach imac" })]);
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
-    expect(lightOf(p)?.color).toBe("green");
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "bd broke" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
+  it("replaces stale remote agents when their swarm stops answering", async () => {
+    vi.useFakeTimers();
+    app.state.status.set("p", busy);
+    answer([() => Promise.reject({ kind: "failed", message: "kitchen daemon is not running" })]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "kitchen daemon is not running" });
   });
 
   it("turns red when the project's board has a blocked task, read every few rounds", async () => {
