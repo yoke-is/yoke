@@ -28,3 +28,8 @@ it("requires source confirmation for new display aliases, including an empty pro
  expect(mayNameBeads("task-abcd", ["yoke-abcd"])).toBe(false);
  expect(beadIdsIn("task-abcd", ["yoke-abcd"])).toEqual(["yoke-abcd"]);
 });
+
+it("preserves canonical lookup hints when a project itself uses a reserved display prefix",()=>{
+ expect(mayNameBeads("task-abcd", ["task-efgh"])).toBe(true);
+ expect(mayNameBeads("yoke-abcd", ["yoke-760w"])).toBe(true);
+});

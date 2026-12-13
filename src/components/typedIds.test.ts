@@ -53,3 +53,28 @@ it("leaves unconfirmed hyphen memory references as prose for guests", async () =
   expect(view.querySelector("button.mem-pill")).toBeNull();
  } finally { app.state.role="host"; }
 });
+
+it("waits for a fresh bead read before showing not-filed for a new typed alias", async () => {
+ const { chat, noteBeads, loadBeadIds }=await import("../chat");
+ const { chatView }=await import("./chatView");
+ noteBeads("p",[bead("yoke-old1")]);
+ chat.threads.set("p",[{type:"sent",id:"new-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"new-task",at:2,file:"new-task.md",seq:null,is_final:true,text:"Filed task-abcd."}] as never);
+ let give!:(value:unknown)=>void;
+ app.call.mockImplementation((()=>new Promise(resolve=>{give=resolve;})) as never);
+ const read=loadBeadIds("p");
+ try {
+  expect(chatView(project as never).querySelector(".not-filed")).toBeNull();
+  give([bead("yoke-abcd")]); await read;
+  const view=chatView(project as never);
+  expect(view.querySelector(".not-filed")).toBeNull();
+  expect(view.querySelector(".bead-pill")?.textContent).toContain("task-abcd");
+ } finally { give([bead("yoke-abcd")]); await read; app.call.mockImplementation(async()=>null); }
+ chat.threads.set("p",[{type:"sent",id:"missing-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"missing-task",at:2,file:"missing-task.md",seq:null,is_final:true,text:"Filed task-efgh."}] as never);
+ const missing=loadBeadIds("p"); await missing;
+ // A failed read is not evidence of an absent task.
+ expect(chatView(project as never).querySelector(".not-filed")).toBeNull();
+ app.call.mockResolvedValue([] as never);
+ await loadBeadIds("p");
+ expect(chatView(project as never).querySelector(".not-filed")).not.toBeNull();
+ app.call.mockResolvedValue(null);
+});
