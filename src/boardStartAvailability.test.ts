@@ -51,10 +51,12 @@ it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("d
   expect(el.querySelector(".start-availability")).toBeNull();
 });
 
-it("does not imply an agent is missing when a worker is already on the unassigned task", async () => {
-  const { el } = await setup({ status: "in_progress" }, true);
+it.each(["open", "in_progress"])("does not imply an agent is missing when a worker is already on the unassigned %s task", async (status) => {
+  const { el } = await setup({ status }, true);
   expect(el.querySelector(".drawer .worker")?.textContent).toContain("worker");
   expect(el.querySelector(".start-availability")).toBeNull();
+  expect(el.querySelector(".drawer")?.textContent).not.toContain("Waiting for an agent assignment");
+  expect(el.querySelector(".start-task")).toBeNull();
 });
 
 it("keeps the Concierge request path available even when no agent is free now", async () => {
