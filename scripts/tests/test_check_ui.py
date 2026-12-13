@@ -1,0 +1,137 @@
+import importlib.util
+import os
+from pathlib import Path
+import socket
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+spec = importlib.util.spec_from_file_location("ui_check", Path(__file__).resolve().parents[1] / "check-ui.py")
+ui = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ui)
+
+
+class CheckUiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        self.server_script = self.repo / "server.py"
+        self.server_script.write_text('''import http.server, os, sys
+from pathlib import Path
+port = int(sys.argv[1])
+server = http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
+Path("server.pid").write_text(str(os.getpid()))
+print(f"Local: http://127.0.0.1:{port}/", flush=True)
+server.serve_forever()
+''')
+        self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
+        self.port = self.free_port()
+
+    @staticmethod
+    def free_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    def tearDown(self):
+        # A failed assertion or a mutation must not leave the stand-in servers alive.
+        for name in ("server.pid", "checker.pid"):
+            receipt = self.repo / name
+            if not receipt.exists():
+                continue
+            pid = int(receipt.read_text())
+            try:
+                found, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if found == 0:
+                try:
+                    os.killpg(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+        self.tmp.cleanup()
+
+    def run_check(self, code, **options):
+        return ui.check(self.repo, [sys.executable, "-c", code], port=self.port,
+                        server_command=self.command, startup_timeout=1, **options)
+
+    def assert_server_gone(self):
+        pid = int((self.repo / "server.pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        with socket.socket() as probe:
+            self.assertNotEqual(probe.connect_ex(("127.0.0.1", self.port)), 0)
+
+    def test_success_passes_mock_url_and_stops_owned_server(self):
+        result = self.run_check('import os, urllib.request; u=os.environ["YOKE_MOCK_URL"]; assert u.endswith("/dev/mock.html"); urllib.request.urlopen(u.replace("/dev/mock.html", "/"), timeout=1).read()')
+        self.assertEqual(result, 0)
+        self.assert_server_gone()
+
+    def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
+        self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
+        self.assert_server_gone()
+
+    def test_timeout_stops_checker_and_server(self):
+        result = self.run_check('import os,time; from pathlib import Path; Path("checker.pid").write_text(str(os.getpid())); time.sleep(30)', timeout=0.2)
+        self.assertEqual(result, 124)
+        self.assert_server_gone()
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.repo / "checker.pid").read_text()), 0)
+
+    def test_port_collision_never_runs_check_or_kills_preexisting_listener(self):
+        with socket.socket() as foreign:
+            foreign.bind(("127.0.0.1", self.port))
+            foreign.listen()
+            result = self.run_check('from pathlib import Path; Path("unexpected-check").touch()')
+            self.assertEqual(result, 1)
+            self.assertFalse((self.repo / "unexpected-check").exists())
+            self.assertGreaterEqual(foreign.fileno(), 0)
+            with socket.socket() as probe:
+                self.assertEqual(probe.connect_ex(("127.0.0.1", self.port)), 0)
+
+    def test_a_live_child_without_its_own_readiness_line_times_out_and_is_stopped(self):
+        self.server_script.write_text('import os,time; from pathlib import Path; Path("server.pid").write_text(str(os.getpid())); print("starting", flush=True); time.sleep(30)')
+        result = ui.check(self.repo, [sys.executable, "-c", 'raise AssertionError("must not run")'],
+                          server_command=self.command, port=self.port, startup_timeout=0.2)
+        self.assertEqual(result, 1)
+        self.assert_server_gone()
+
+    def test_termination_of_the_wrapper_stops_its_owned_server(self):
+        binary = self.repo / "bin"
+        binary.mkdir()
+        node = binary / "node"
+        node.write_text(f"#!{sys.executable}\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
+        node.chmod(0o755)
+        wrapper = subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
+                                    sys.executable, "-c", 'from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)'],
+                                   env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 3
+            while not (self.repo / "ready").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue((self.repo / "ready").exists())
+            wrapper.terminate()
+            wrapper.communicate(timeout=3)
+            self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((self.repo / "server.pid").read_text()), 0)
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+            wrapper.communicate(timeout=3)
+
+    def test_missing_check_or_nonpositive_deadlines_are_refused(self):
+        with self.assertRaises(ValueError):
+            ui.check(self.repo, [])
+        with self.assertRaises(ValueError):
+            self.run_check("pass", timeout=0)
+        self.assertFalse((self.repo / "server.pid").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
