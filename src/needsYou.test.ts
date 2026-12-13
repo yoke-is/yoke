@@ -19,7 +19,8 @@ it("shows Needs you only in Blocked and explains the request in plain words", as
   await vi.waitFor(()=>expect(el.querySelector('[data-column="blocked"] [data-bead]')).not.toBeNull());
   await openBead(b.id);
   await vi.waitFor(()=>expect(el.querySelector('.unblock h3')?.textContent).toBe('Needs you'));
-  expect(el.querySelector('.unblock')?.textContent).toContain('organization ID and swarm ID with a screenshot');
+  expect(el.querySelector('.unblock')?.textContent).toContain('Ask the Concierge to explain this request in plain words');
+  expect(el.querySelector('.comment')?.textContent).toContain('org_id and kid with a capture');
 });
 
 it("moving a human-blocked task into In progress clears the request and its panel", async () => {

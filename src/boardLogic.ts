@@ -87,19 +87,13 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  /** The request needs a plain-language explanation before it can be acted on. */
+  needsExplanation?: boolean;
 }
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
 const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
-
-/** Expand internal names in prose while preserving executable code exactly. */
-function plainUnblockText(text: string): string {
-  return text.split(/(```[\s\S]*?```|`[^`]*`)/g).map((part, i) => i % 2 ? part : part
-    .replace(/\borg_id\b/g, "organization ID")
-    .replace(/\bkid\b/g, "swarm ID")
-    .replace(/\bcapture\b/gi, "screenshot")).join("");
-}
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
 export const APPROVED = "Approved. Go ahead.";
@@ -114,11 +108,13 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
-    const how = plainUnblockText(UNBLOCK.exec(texts[at])![1].trim());
+    const how = UNBLOCK.exec(texts[at])![1].trim();
+    const prose = how.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+    const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // Only instructions that start with the word "approve" ask the person for a one-click
     // approval, and only until the button's own approval follows them.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
+    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
@@ -330,10 +326,7 @@ export const NEEDS_YOU = "needs-you";
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
   const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  const byId = new Map(all.map((b) => [b.id, b]));
-  // Human requests have their own amber count; other blocking reasons remain red.
-  const blocked = columns.blocked.filter((b) => columnOf({ ...b, labels: b.labels.filter((label) => label !== NEEDS_YOU) }, byId) === "blocked").length;
-  return { blocked, inProgress: columns.in_progress.length, needsYou };
+  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

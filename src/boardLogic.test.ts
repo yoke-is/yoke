@@ -272,7 +272,7 @@ describe("lightCounts", () => {
       bead("g", { status: "closed", labels: ["needs-you"] }),
     ];
     // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
-    expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
+    expect(lightCounts(beads)).toEqual({ blocked: 2, inProgress: 1, needsYou: 2 });
     expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
   });
 });
