@@ -198,15 +198,23 @@ async function peek() {
 
 /**
  * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
- * for it at the prompt, and the person presses Return. A guest has no drawer; a name that
- * isn't plain text gets no button.
+ * for it at the prompt, and the person presses Return. A guest has no drawer, so no button.
+ * The command is made at the click, from the project as Yoke knows it then: its kitchen may
+ * have been found since the view opened.
  */
-function popOut(p: Project, cook: string, who: string, error: HTMLElement): HTMLElement | string {
-  const command = state.role === "guest" ? null : attachCommand(p, cook);
-  if (!command) return "";
+function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
+  if (state.role === "guest") return "";
   return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
+    const p = state.projects.find((x) => x.id === opened.id) ?? opened;
+    const command = attachCommand(p, cook);
+    if (!command) {
+      note.textContent = p.kitchen.name
+        ? "Couldn't open the terminal: this agent's or Mac's name has characters Yoke won't paste into a shell."
+        : "Couldn't open the terminal: Yoke hasn't found this project's kitchen yet. Try again in a moment.";
+      return;
+    }
     void runInTerminal(p, command).then((r) => {
-      error.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
+      note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
     });
   }, "live-close live-popout");
 }

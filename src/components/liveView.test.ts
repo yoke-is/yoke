@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map() } };
+const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
 vi.mock("../app", () => app);
 const runInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
 vi.mock("./terminalDrawer", () => ({ runInTerminal }));
@@ -61,9 +61,24 @@ describe("live view", () => {
     expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again.");
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
     await vi.waitFor(() => expect(note.textContent).toBe(""));
+    expect(runInTerminal).toHaveBeenCalledTimes(3);
     lv.closeLive();
-    lv.openLive({ ...p, kitchen: { host: "local", name: "" } } as never, "app");
-    expect(lv.liveOverlay()!.querySelector(".live-popout")).toBeNull();
+  });
+
+  it("makes the command when clicked: a kitchen found after the view opened is used, and none yet says so", async () => {
+    runInTerminal.mockClear();
+    const finding = { ...p, kitchen: { host: "local", name: "" } };
+    const projects = (app.state.projects = [finding]);
+    const lv = await import("./liveView");
+    lv.openLive(finding as never, "app");
+    const el = lv.liveOverlay()!;
+    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    expect(runInTerminal).not.toHaveBeenCalled();
+    expect(el.querySelector(".live-pop-note")!.textContent).toBe("Couldn't open the terminal: Yoke hasn't found this project's kitchen yet. Try again in a moment.");
+    projects[0] = p;
+    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    expect(runInTerminal).toHaveBeenCalledWith(p, "kitchen attach --kitchen yoke -- app");
+    app.state.projects = [];
     lv.closeLive();
   });
 
