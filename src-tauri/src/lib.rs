@@ -10,6 +10,7 @@ pub mod beads;
 pub mod bots;
 pub mod bridge;
 pub mod canvas;
+pub mod canvas_room;
 pub mod capture;
 pub mod chat;
 pub mod control;
@@ -61,6 +62,9 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // The host's window keeps the room's canvases and their files.
+    "room_canvas_take",
+    "room_canvas_send",
     // Attaching reads the host's files and screen.
     "chat_attach",
     "screenshot_access",
@@ -177,6 +181,8 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    "guest_canvas_take",
+    "guest_canvas_send",
     "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
@@ -473,6 +479,18 @@ fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
 async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.leave())).await
+}
+
+/// Canvas parts from the host since the last call, and whether to sync again.
+#[tauri::command]
+fn guest_canvas_take(g: GuestState<'_>) -> guest::CanvasTake {
+    g.take_canvas()
+}
+
+/// Send canvas parts to the host.
+#[tauri::command]
+fn guest_canvas_send(g: GuestState<'_>, parts: Vec<canvas_room::Part>) -> R<()> {
+    from_room(g.send_canvas(&parts))
 }
 
 /// Forget a message the host refused, or one that failed.
@@ -1636,6 +1654,29 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
     on_rooms(r, move |r| Ok(r.view(&id))).await
 }
 
+/// Canvas parts from the room's guests since the last call.
+#[tauri::command]
+async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<Vec<canvas_room::Incoming>> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, _| (Ok(h.take_canvas()), Vec::new()))
+    })
+    .await
+}
+
+/// Send canvas parts from the host's window to every guest.
+#[tauri::command]
+async fn room_canvas_send(r: RoomsState<'_>, id: String, parts: Vec<canvas_room::Part>) -> R<()> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, _| {
+            match parts.iter().map(|p| h.canvas_frame(p)).collect() {
+                Ok(frames) => (Ok(()), frames),
+                Err(e) => (Err(e), Vec::new()),
+            }
+        })
+    })
+    .await
+}
+
 type ControlsState<'a> = State<'a, Arc<control::Controls>>;
 
 async fn on_controls<T: Send + 'static>(
@@ -2108,14 +2149,20 @@ pub fn run() {
             let told = app.clone();
             stop.subscribe(move |_| drop(told.emit("stop-changed", "")));
             let a = app.clone();
-            joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
+            let c = app.clone();
+            joined.start(
+                Arc::new(move || drop(a.emit("guest-changed", ""))),
+                Arc::new(move || drop(c.emit("guest-canvas", ""))),
+            );
             // Whatever the mode: a guest who leaves, or a first launch, may host in
             // this same run, and its rooms need the callback. A guest has no
             // projects or saved rooms, so this starts nothing for one.
             std::thread::spawn(move || {
-                started.start_saved(Arc::new(move |project: &str| {
-                    drop(app.emit("room-changed", project))
-                }))
+                let c = app.clone();
+                started.start_saved(
+                    Arc::new(move |project: &str| drop(app.emit("room-changed", project))),
+                    Arc::new(move |project: &str| drop(c.emit("room-canvas", project))),
+                )
             });
             Ok(())
         });
@@ -2232,6 +2279,8 @@ pub fn run() {
             agent_paste_image,
             agent_attach_command,
             room_view,
+            room_canvas_take,
+            room_canvas_send,
             room_create,
             room_invite,
             room_act,
@@ -2244,6 +2293,8 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            guest_canvas_take,
+            guest_canvas_send,
             take_join_link,
             terminal::terminal_open,
             terminal::terminal_write,

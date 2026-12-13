@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CanvasScene } from "./canvas/adapter";
+import type { CanvasLink, CanvasScene } from "./canvas/adapter";
+import type { Part } from "./canvas/canvasSync";
 
 // A stand-in editor: records mounts and lets a test draw.
 const editor = vi.hoisted(() => ({
-  mounts: [] as { initial: string | null; onChange: (s: CanvasScene) => void; destroyed: boolean }[],
+  mounts: [] as { initial: string | null; onChange: (s: CanvasScene) => void; link?: CanvasLink; destroyed: boolean }[],
   previews: [] as string[],
   /** Pictures wait for this before they're drawn. */
   drawn: Promise.resolve() as Promise<void>,
@@ -13,8 +14,8 @@ const editor = vi.hoisted(() => ({
 }));
 vi.mock("./canvas/adapter", () => ({
   loadAdapter: async () => ({
-    mount: (host: HTMLElement, initial: string | null, onChange: (s: CanvasScene) => void) => {
-      const m = { initial, onChange, destroyed: false };
+    mount: (host: HTMLElement, initial: string | null, onChange: (s: CanvasScene) => void, link?: CanvasLink) => {
+      const m = { initial, onChange, link, destroyed: false };
       editor.mounts.push(m);
       host.append(Object.assign(document.createElement("div"), { className: "fake-editor" }));
       return { destroy: () => (m.destroyed = true) };
@@ -46,7 +47,14 @@ let comments: Record<string, { author: string; text: string; created_at: null }[
 let gate: Promise<void> = Promise.resolve();
 /** Every save fails with this, when set. */
 let failSave = "";
+/** This project has a room open on the host's Mac. */
+let hosting = false;
+/** On a guest's Mac: answers the guest's canvas parts as the host would. */
+let hostAnswers: ((parts: Part[]) => Promise<void>) | null = null;
 const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
+  if (cmd === "room_view") return hosting ? { online: true, hold: false, members: [], held: [] } : null;
+  if (cmd === "room_canvas_send") return null;
+  if (cmd === "guest_canvas_send") return hostAnswers?.(a.parts as Part[]);
   if (cmd === "beads_list") return beads;
   if (cmd === "bead_show") return { bead: beads.find((b) => b.id === a.bead), comments: comments[a.bead as string] ?? [] };
   const key = `${a.bead}/${a.canvas}`;
@@ -83,6 +91,8 @@ beforeEach(() => {
   comments = {};
   gate = Promise.resolve();
   failSave = "";
+  hosting = false;
+  hostAnswers = null;
   beads = [bead("t-1", "task"), bead("e-1", "epic"), bead("b-1", "bug")];
   call.mockClear();
   tell.mockClear();
@@ -479,5 +489,84 @@ describe("a card's added canvases", () => {
     await openBead("e-1");
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(el.querySelector(".canvas-panel")).toBeNull();
+  });
+});
+
+describe("a card's canvases in a room", () => {
+  const box = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
+
+  it("on the host's Mac, an added canvas is shared live and still saved by its tab; a new one isn't shared", async () => {
+    hosting = true;
+    added("t-1", "c1", JSON.stringify({ type: "excalidraw", elements: [box], files: {} }));
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    expect(JSON.parse(editor.mounts[0].initial!).elements.map((e: { id: string }) => e.id)).toEqual(["box"]);
+    expect(editor.mounts[0].link).toBeDefined();
+    editor.mounts[0].link!.edit([{ ...box, version: 2 }], {});
+    editor.mounts[0].onChange({ text: "edited", empty: false });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("room_canvas_send", { id: "p1", parts: [expect.objectContaining({ doc: "t-1/c1", op: "update" })] }));
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+    expect(saves()).toEqual([{ id: "p1", bead: "t-1", canvas: "c1", scene: "edited", empty: false, linked: true }]);
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(2));
+    expect(editor.mounts[1].link).toBeUndefined();
+  });
+
+  it("on the host's Mac, a canvas added while a room is open opens again shared live", async () => {
+    hosting = true;
+    // A guest asked which canvases the task has just before: none then.
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const { hostTake } = await import("./canvas/live");
+    const asked = new Promise<Part[]>((r) => void new CanvasRoom({ send: async (parts) => r(parts) }, "guest").canvases("t-1", 50));
+    const parts = (await asked).map((p) => ({ ...p, from: "m1" }));
+    await hostTake("p1", (async (cmd: string, a: Record<string, unknown>) => (cmd === "room_canvas_take" ? parts : call(cmd, a))) as never);
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(editor.mounts[0].link).toBeUndefined();
+    editor.mounts[0].onChange({ text: JSON.stringify({ type: "excalidraw", elements: [box], files: {} }), empty: false });
+    addButton(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(2), { timeout: 5000 });
+    expect(editor.mounts[0].destroyed).toBe(true);
+    expect(editor.mounts[1].link).toBeDefined();
+    expect(JSON.parse(editor.mounts[1].initial!).elements.map((e: { id: string }) => e.id)).toEqual(["box"]);
+  });
+
+  it("on a guest's Mac, lists the host's canvases, opens one shared live, and never reads or writes a file", async () => {
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const { guestTake } = await import("./canvas/live");
+    const toGuest: Part[] = [];
+    const host = new CanvasRoom(
+      { send: async (parts) => void toGuest.push(...parts) },
+      "host",
+      async () => JSON.stringify({ type: "excalidraw", elements: [box], files: {} }),
+      undefined,
+      undefined,
+      true,
+      async (b) => (b === "t-1" ? ["c1", "c2"] : []),
+    );
+    hostAnswers = async (parts) => {
+      await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
+      await new Promise((r) => setTimeout(r, 0));
+      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false })) as never);
+    };
+    const el = await openCard("t-1", true);
+    expect(tabs(el)).toEqual([]);
+    await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)"));
+    el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c2"]')!.click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the room. The host's Mac keeps the file.");
+    expect(addButton(el).hidden).toBe(true);
+    const drawn: unknown[] = [];
+    editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
+    await vi.waitFor(() => expect(drawn).toEqual([box]));
+    editor.mounts[0].onChange({ text: "guest edit", empty: false });
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+    const cmds = call.mock.calls.map((c) => c[0]);
+    expect(cmds).not.toContain("canvas_load");
+    expect(cmds).not.toContain("canvas_save");
+    expect(call).toHaveBeenCalledWith("guest_canvas_send", { parts: [expect.objectContaining({ doc: "t-1/c2", op: "sync1" })] });
   });
 });

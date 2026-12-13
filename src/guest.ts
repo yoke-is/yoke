@@ -140,12 +140,22 @@ export function welcome(start: () => void): HTMLElement {
 /** Keep the room's view, thread and snapshots current as frames arrive. */
 export function watchGuest() {
   void listen("guest-changed", () => void refreshGuest());
+  // Canvas parts come on their own event: the canvas code takes them in, not the whole view.
+  // A take that fails leaves the parts in Rust for the next one.
+  void listen("guest-canvas", () => void import("./canvas/live").then((m) => m.guestTake(call)).catch(() => {}));
 }
+
+/** Whether the host was online at the last refresh: a canvas edited while it was away syncs when it's back. */
+let hostWasOnline = true;
 
 async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v) return;
   state.joined = v;
+  if (v.host_online !== hostWasOnline) {
+    hostWasOnline = v.host_online;
+    void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
+  }
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);

@@ -75,6 +75,8 @@ pub struct Rooms {
     threads: Arc<Threads>,
     live: Mutex<HashMap<String, Live>>,
     notify: OnceLock<Notify>,
+    /// Told `project` when a guest's canvas part arrives.
+    canvas_notify: OnceLock<Notify>,
     /// Held while a room is being made, so two clicks make one room.
     creating: Mutex<()>,
 }
@@ -97,14 +99,16 @@ impl Rooms {
             threads,
             live: Mutex::new(HashMap::new()),
             notify: OnceLock::new(),
+            canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
         }
     }
 
     /// Connect every saved room of a known project, and finish closing the
     /// rooms of removed ones; `notify(project)` when a guest changed one.
-    pub fn start_saved(&self, notify: Notify) {
+    pub fn start_saved(&self, notify: Notify, canvas: Notify) {
         let _ = self.notify.set(notify);
+        let _ = self.canvas_notify.set(canvas);
         // Read, checked and started under one lock, so a close or resume can't interleave.
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let projects = self.bridge.store().load_projects();
@@ -128,8 +132,12 @@ impl Rooms {
         }
     }
 
-    fn start(&self, h: HostRoom) {
+    fn start(&self, mut h: HostRoom) {
         let project = h.room.project.clone();
+        if let Some(n) = self.canvas_notify.get().cloned() {
+            let p = project.clone();
+            h.set_canvas_notify(Arc::new(move || n(&p)));
+        }
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let api = Api::new(&h.room);
@@ -478,7 +486,7 @@ mod tests {
         HostRoom::new(d.path(), room::new_room(&p.id, NOWHERE, "r", "t", 0)).unwrap();
         r.create(&p.id).unwrap();
         let first = r.live(&p.id).unwrap().0;
-        r.start_saved(Arc::new(|_: &str| {}));
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         let (now, _, _) = r.live(&p.id).unwrap();
         assert!(Arc::ptr_eq(&first, &now));
         r.close(&p.id, true).unwrap_err();
@@ -506,7 +514,7 @@ mod tests {
             "set aside, not started"
         );
         let r = rooms(d.path());
-        r.start_saved(Arc::new(|_: &str| {}));
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         assert!(r.live("P").is_none());
         assert_eq!(r.create("P").err().as_deref(), Some(UNTRUSTED));
         assert!(r.live("P").is_none(), "opening it doesn't resume it either");
@@ -534,7 +542,7 @@ mod tests {
             name: "k".into(),
         };
         r.bridge.store().add_project("Other", "/f", k).unwrap();
-        r.start_saved(Arc::new(|_: &str| {}));
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         for _ in 0..50 {
             if !room::path(d.path(), "GONE").exists() {
                 break;

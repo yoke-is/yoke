@@ -2,18 +2,14 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { Excalidraw, exportToBlob, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, exportToBlob, MainMenu, reconcileElements, restore, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
+import { merge, type El } from "./canvasSync";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
-type Api = {
-  refresh(): void;
-  getSceneElements(): Elements;
-  getAppState(): Parameters<typeof serializeAsJSON>[1];
-  getFiles(): Files;
-};
+type Api = Parameters<NonNullable<Parameters<typeof Excalidraw>[0]["excalidrawAPI"]>>[0];
 
 /** A PNG of the scene on its own background, as the editor shows it. */
 function png(elements: Elements, appState: Partial<Parameters<typeof serializeAsJSON>[1]>, files: Files, maxWidthOrHeight?: number): Promise<Blob> {
@@ -27,12 +23,31 @@ function editKey(elements: Elements, files: Files, background: string): string {
 }
 
 export const adapter: CanvasAdapter = {
-  mount(host, initial, onChange) {
+  mount(host, initial, onChange, link) {
     const data = initial ? restore(JSON.parse(initial), null, null) : null;
     let last = data ? editKey(data.elements, data.files, data.appState.viewBackgroundColor) : editKey([], {}, "#ffffff");
     // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
     let api: Api | null = null;
     const refresh = () => api?.refresh();
+    // Others' edits that came before the editor had loaded its first scene, which would draw over them.
+    let early: { elements: unknown[]; files: Record<string, unknown> }[] = [];
+    let loaded = false;
+    const remote = (elements: unknown[], files: Record<string, unknown>) => {
+      if (!api || !loaded) return void early.push({ elements, files });
+      if (Object.keys(files).length) api.addFiles(Object.values(files) as Parameters<Api["addFiles"]>[0]);
+      const view = api.getSceneElementsIncludingDeleted();
+      type Remote = Parameters<typeof reconcileElements>[1];
+      // Excalidraw's own merge: the same version rule, plus z-order and the element being edited here.
+      // Restored first, as a loaded file is, so a field another peer left out gets its default.
+      const restored = restoreElements(elements as Parameters<typeof restoreElements>[0], null) as unknown as Remote;
+      const merged = reconcileElements(view, restored, api.getAppState());
+      // Never on this window's undo stack: undo takes back only what was drawn here.
+      api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+      // What this window holds that beats the document goes back into it, so every peer ends the same.
+      const { writeBack } = merge(view as unknown as El[], elements as El[]);
+      if (writeBack.length) link?.edit(writeBack, {});
+    };
+    const stopRemote = link?.onRemote(remote);
     const resized = new ResizeObserver(refresh);
     resized.observe(host);
     host.addEventListener("pointerenter", refresh);
@@ -49,11 +64,16 @@ export const adapter: CanvasAdapter = {
           validateEmbeddable: false,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
+            if (!loaded && !appState.isLoading) {
+              loaded = true;
+              for (const r of early.splice(0)) remote(r.elements, r.files);
+            }
             const key = editKey(elements, files, appState.viewBackgroundColor);
             if (key === last) return;
             last = key;
             const text = serializeAsJSON(elements, appState, files, "local");
             onChange({ text, empty: !elements.some((e) => !e.isDeleted) });
+            link?.edit(elements, files);
           },
         },
         createElement(
@@ -70,6 +90,7 @@ export const adapter: CanvasAdapter = {
     return {
       toPng: () => (api ? png(api.getSceneElements(), api.getAppState(), api.getFiles()) : Promise.reject(new Error("The canvas isn't ready yet."))),
       destroy: () => {
+        stopRemote?.();
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);
         root.unmount();

@@ -247,6 +247,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "canvas_load",
     "canvas_save",
     "canvas_picture",
+    // A person's own drawing on a room's canvas, over a room that is already open.
+    "room_canvas_take",
+    "room_canvas_send",
+    "guest_canvas_take",
+    "guest_canvas_send",
     "open_url",
     "open_in_app",
     "get_settings",

@@ -1,0 +1,381 @@
+// A bead's canvases shared live in a room. Each canvas is a Yjs document (Yjs,
+// MIT; see LICENSES/MIT-yjs.txt): a map of Excalidraw elements by id and a map
+// of pasted files by id. Peers swap state vectors (sync1), the updates the
+// other lacks (sync2), and each edit (update), split into parts small enough
+// for one relay frame. Only the host seeds a document from its file and writes
+// it back; a guest holds it in memory. A document is named `bead/canvas`; a
+// guest asks which canvases a bead has with `list`, which names the bead alone.
+import * as Y from "yjs";
+import { SaveQueue } from "./canvasLogic";
+
+/** The fields of an Excalidraw element this code reads; the rest travels as is. */
+export interface El {
+  id: string;
+  version: number;
+  versionNonce: number;
+  isDeleted?: boolean;
+  [k: string]: unknown;
+}
+export interface FileData {
+  id: string;
+  [k: string]: unknown;
+}
+export type Files = Record<string, FileData>;
+
+export type Op = "sync1" | "sync2" | "update" | "list";
+/** One part of a message, as the Rust side carries it. */
+export interface Part {
+  /** `bead/canvas`, or for `list` the bead. */
+  doc: string;
+  op: Op;
+  id: string;
+  part: number;
+  parts: number;
+  data: string;
+}
+/** A part the host took in: `from` names the guest. */
+export interface Incoming extends Part {
+  from: string;
+}
+
+/** Base64 characters per part (the Rust side refuses more). */
+export const PART_CHARS = 160_000;
+/** The largest message, decoded. */
+export const MAX_BYTES = 1024 * 1024;
+/** Edits within this long go out as one update, so a drag isn't a frame per pointer move. */
+export const BATCH_MS = 250;
+/** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
+const ASSEMBLING_MAX = 64;
+export const TOO_BIG = "This change is over 1 MB, so the room didn't get it. A smaller image will go.";
+/** A whole canvas past the cap can't be sent to someone catching up. */
+export const CANVAS_TOO_BIG = "This canvas is over 1 MB, so it can't be shared live. Large pasted images are usually why.";
+
+/** An element as Excalidraw needs it to place and draw it, stored under its own id.
+ *  Another peer's document may hold anything. */
+export function isElement(e: unknown, key?: string): e is El {
+  if (!e || typeof e !== "object") return false;
+  const x = e as Record<string, unknown>;
+  return (
+    typeof x.id === "string" &&
+    (key === undefined || x.id === key) &&
+    typeof x.type === "string" &&
+    ["version", "versionNonce", "x", "y", "width", "height"].every((k) => Number.isFinite(x[k]))
+  );
+}
+
+/** Excalidraw's rule: the higher version wins; on a tie, the lower nonce. */
+export function wins(a: El, b: El): boolean {
+  return a.version > b.version || (a.version === b.version && a.versionNonce < b.versionNonce);
+}
+
+/** What a view shows once `remote` arrives: each remote element unless the
+ *  view's own beats it, in which case the view's goes back to the document. */
+export function merge(view: readonly El[], remote: readonly El[]): { elements: El[]; writeBack: El[] } {
+  const byId = new Map(view.map((e) => [e.id, e]));
+  const writeBack: El[] = [];
+  for (const r of remote) {
+    const v = byId.get(r.id);
+    if (v && wins(v, r)) writeBack.push(v);
+    else byId.set(r.id, r);
+  }
+  return { elements: [...byId.values()], writeBack };
+}
+
+/** Canvas and sender pairs a bad part was already logged for, so a stream of them logs once. */
+const warned = new Set<string>();
+
+const LOCAL = "local";
+const REMOTE = "remote";
+const SEED = "seed";
+
+/** One canvas's document. */
+export class SharedCanvas {
+  readonly doc = new Y.Doc();
+  readonly elements = this.doc.getMap<El>("elements");
+  readonly files = this.doc.getMap<FileData>("files");
+  /** The file's own settings (background), kept when the host writes it back. */
+  appState: Record<string, unknown> = {};
+
+  /** This window's edit: an element goes in only if it beats what the document holds. */
+  edit(elements: readonly El[], files: Files, origin: string = LOCAL) {
+    this.doc.transact(() => {
+      for (const e of elements) {
+        const cur = this.elements.get(e.id);
+        if (!cur || wins(e, cur)) this.elements.set(e.id, e);
+      }
+      for (const [id, f] of Object.entries(files)) if (!this.files.has(id)) this.files.set(id, f);
+    }, origin);
+  }
+
+  /** The host's first read of the file. */
+  seed(text: string | null) {
+    if (!text) return;
+    const s = JSON.parse(text) as { elements?: El[]; files?: Files; appState?: Record<string, unknown> };
+    this.appState = s.appState ?? {};
+    this.edit(s.elements ?? [], s.files ?? {}, SEED);
+  }
+
+  /** What the document holds that an editor can draw: anything malformed is left out. */
+  scene(): { elements: El[]; files: Files } {
+    const elements = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
+    const files = Object.fromEntries([...this.files.entries()].filter(([k, f]) => !!f && typeof f === "object" && f.id === k));
+    return { elements, files };
+  }
+
+  /** The scene as an Excalidraw file, as the host writes it. */
+  text(): string {
+    const { elements, files } = this.scene();
+    return JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", elements, appState: this.appState, files });
+  }
+
+  empty(): boolean {
+    return ![...this.elements.entries()].some(([k, e]) => isElement(e, k) && !e.isDeleted);
+  }
+
+  /** `f` gets the elements and files another peer changed. */
+  onRemote(f: (elements: El[], files: Files) => void): () => void {
+    const seen = (tx: Y.Transaction) => {
+      if (tx.origin !== REMOTE) return;
+      const els: El[] = [];
+      const files: Files = {};
+      for (const [changed, keys] of tx.changed) {
+        const type: unknown = changed;
+        for (const key of keys) {
+          if (key === null) continue;
+          if (type === this.elements) {
+            const e = this.elements.get(key);
+            // A copy: the editor changes what it's given (its z-order index), and the document's own must only change in a transaction.
+            if (isElement(e, key)) els.push(structuredClone(e));
+          } else if (type === this.files) {
+            const file = this.files.get(key);
+            if (file && typeof file === "object" && file.id === key) files[key] = structuredClone(file);
+          }
+        }
+      }
+      if (els.length || Object.keys(files).length) f(els, files);
+    };
+    this.doc.on("afterTransaction", seen);
+    return () => this.doc.off("afterTransaction", seen);
+  }
+}
+
+export function toBase64(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function fromBase64(s: string): Uint8Array {
+  const bin = atob(s);
+  const b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+}
+
+function messageId(): string {
+  const abc = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => abc[x % abc.length]).join("");
+}
+
+/** A message as the parts that carry it, or null when it is over MAX_BYTES. */
+export function split(doc: string, op: Op, data: Uint8Array): Part[] | null {
+  if (data.length > MAX_BYTES) return null;
+  const b64 = toBase64(data);
+  const id = messageId();
+  const parts = Math.max(1, Math.ceil(b64.length / PART_CHARS));
+  return Array.from({ length: parts }, (_, part) => ({ doc, op, id, part, parts, data: b64.slice(part * PART_CHARS, (part + 1) * PART_CHARS) }));
+}
+
+/** Puts parts back into messages; parts of one message arrive in order from one sender. */
+export class Assembler {
+  private open = new Map<string, string[]>();
+
+  /** The whole message once its last part is in. */
+  add(p: Part, from = ""): { doc: string; op: Op; data: Uint8Array } | null {
+    if (p.parts === 1) return { doc: p.doc, op: p.op, data: fromBase64(p.data) };
+    const key = `${from}/${p.id}`;
+    // A first part starts the message over, even one seen before (a replay after a reconnect).
+    const got = p.part === 0 ? [] : (this.open.get(key) ?? []);
+    if (got.length !== p.part) {
+      // A part went missing (a dropped connection): the next sync fills the gap.
+      this.open.delete(key);
+      return null;
+    }
+    got.push(p.data);
+    if (got.length < p.parts) {
+      this.open.delete(key);
+      this.open.set(key, got);
+      if (this.open.size > ASSEMBLING_MAX) this.open.delete(this.open.keys().next().value!);
+      return null;
+    }
+    this.open.delete(key);
+    return { doc: p.doc, op: p.op, data: fromBase64(got.join("")) };
+  }
+}
+
+export interface RoomWire {
+  send(parts: Part[]): Promise<void>;
+}
+
+interface Entry {
+  canvas: SharedCanvas;
+  ready: Promise<SharedCanvas>;
+  pending: Uint8Array[];
+  timer?: ReturnType<typeof setTimeout>;
+  /** Open in a canvas tab on this Mac, which saves it itself. */
+  shown: number;
+  saver?: SaveQueue;
+}
+
+/** How long a guest waits for the host to say which canvases a bead has. */
+export const LIST_MS = 8000;
+
+/** Every canvas of one room, on the host's Mac or a guest's. */
+export class CanvasRoom {
+  private docs = new Map<string, Entry>();
+  private assembler = new Assembler();
+  /** Guest: who waits for the host's list of each bead's canvases. */
+  private asking = new Map<string, ((ids: string[]) => void)[]>();
+  constructor(
+    private readonly wire: RoomWire,
+    private readonly role: "host" | "guest",
+    /** Host only: the canvas's file (`doc` is `bead/canvas`), or null. Throws for one not added to its bead. */
+    private readonly load: (doc: string) => Promise<string | null> = async () => null,
+    /** Host only: write the file of a canvas no tab has open. */
+    private readonly save: (doc: string, text: string, empty: boolean) => Promise<void> = async () => {},
+    private readonly problem: (message: string) => void = () => {},
+    /** Guest: whether the host is online now. */
+    private hostOnline = true,
+    /** Host only: the canvases added to a bead. */
+    private readonly list: (bead: string) => Promise<string[]> = async () => [],
+  ) {}
+
+  /** Guest: the canvases added to `bead`, as the host says; null when it doesn't answer in time. */
+  canvases(bead: string, ms = LIST_MS): Promise<string[] | null> {
+    return new Promise((resolve) => {
+      const done = (ids: string[] | null) => {
+        clearTimeout(timer);
+        const left = (this.asking.get(bead) ?? []).filter((f) => f !== done);
+        if (left.length) this.asking.set(bead, left);
+        else this.asking.delete(bead);
+        resolve(ids);
+      };
+      const timer = setTimeout(() => done(null), ms);
+      this.asking.set(bead, [...(this.asking.get(bead) ?? []), done]);
+      this.post(bead, "list", new Uint8Array());
+    });
+  }
+
+  /** The canvas `doc` (`bead/canvas`); the host reads its file first, a guest asks the host for it. */
+  open(doc: string): Promise<SharedCanvas> {
+    const known = this.docs.get(doc);
+    if (known) return known.ready;
+    const canvas = new SharedCanvas();
+    const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0 };
+    this.docs.set(doc, entry);
+    if (this.role === "host") {
+      entry.ready = this.load(doc).then((text) => {
+        canvas.seed(text);
+        return canvas;
+      });
+      entry.ready.catch(() => this.docs.delete(doc));
+    } else this.sync(doc, canvas);
+    canvas.doc.on("update", (u: Uint8Array, origin: unknown) => this.changed(doc, entry, u, origin));
+    return entry.ready;
+  }
+
+  /** A tab shows this canvas and saves it; while it does, the room doesn't. */
+  show(doc: string, on: boolean) {
+    const e = this.docs.get(doc);
+    if (e) e.shown = Math.max(0, e.shown + (on ? 1 : -1));
+  }
+
+  /** Guest: whether the host is online. Edits made while it was away go with the sync when it's back. */
+  setHostOnline(on: boolean) {
+    if (on === this.hostOnline) return;
+    this.hostOnline = on;
+    if (on) this.resync();
+  }
+
+  /** Guest: sync every canvas with the host, as after a reconnect; what was waiting to go goes with it. */
+  resync() {
+    for (const [doc, e] of this.docs) {
+      e.pending = [];
+      this.sync(doc, e.canvas);
+    }
+  }
+
+  /** Parts from the relay, in the order they came. One that can't be read is
+   *  dropped on its own: the next sync brings its canvas back in step. */
+  async receive(parts: (Part | Incoming)[]) {
+    for (const p of parts) {
+      try {
+        const m = this.assembler.add(p, "from" in p ? p.from : "");
+        if (!m) continue;
+        if (m.op === "list") {
+          await this.listed(m.doc, m.data);
+          continue;
+        }
+        const canvas = await this.open(m.doc).catch(() => null);
+        if (!canvas) continue;
+        if (m.op === "sync1") {
+          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG);
+          // So the guest sends back what the host lacks.
+          if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
+        } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+      } catch (e) {
+        const from = "from" in p ? p.from : "the host";
+        if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
+        warned.add(`${p.doc}/${from}`);
+      }
+    }
+  }
+
+  /** Host: answer a guest asking for `bead`'s canvases. Guest: hand the host's answer to whoever asked. */
+  private async listed(bead: string, data: Uint8Array) {
+    if (this.role === "host") {
+      const ids = await this.list(bead);
+      return this.post(bead, "list", new TextEncoder().encode(JSON.stringify(ids)));
+    }
+    const ids: unknown = JSON.parse(new TextDecoder().decode(data));
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string")) return;
+    for (const f of this.asking.get(bead) ?? []) f(ids);
+  }
+
+  private sync(doc: string, canvas: SharedCanvas) {
+    this.post(doc, "sync1", Y.encodeStateVector(canvas.doc));
+  }
+
+  private changed(doc: string, e: Entry, update: Uint8Array, origin: unknown) {
+    if (origin === SEED) return;
+    if (this.role === "host" && !e.shown) {
+      e.saver ??= new SaveQueue((s) => this.save(doc, s.text, s.empty), (s) => {
+        if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
+      });
+      e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });
+    }
+    // A guest's change reaches the host, which passes it to every guest; a guest never passes one on.
+    if (origin === REMOTE && this.role === "guest") return;
+    e.pending.push(update);
+    if (this.role === "guest" && !this.hostOnline) return;
+    e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
+  }
+
+  private flush(doc: string, e: Entry) {
+    e.timer = undefined;
+    if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
+    const update = Y.mergeUpdates(e.pending);
+    e.pending = [];
+    this.post(doc, "update", update);
+  }
+
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
+    const parts = split(doc, op, data);
+    if (!parts) return this.problem(tooBig);
+    this.wire.send(parts).catch((err: unknown) => {
+      // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
+      const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
+      if (!/no room|haven't joined/i.test(message)) this.problem(`The room didn't take a canvas change: ${message}`);
+    });
+  }
+}
