@@ -98,3 +98,12 @@ it("refreshes an expired state instead of retaining it indefinitely", async () =
     expect(invoke).toHaveBeenCalledTimes(2);
   } finally { clock.mockRestore(); }
 });
+it("opens resolved shorthand even when GitHub cannot report a state", async () => {
+  const invoke = vi.fn(async () => ({ repo: "team/app", url: "https://github.com/team/app/pull/326", state: null }));
+  const pill = prPill(ref, "p", invoke as never) as HTMLButtonElement;
+  await vi.waitFor(() => expect(pill.disabled).toBe(false));
+  expect(pill.dataset.state).toBeUndefined();
+  expect(pill.textContent).toContain("state unavailable");
+  pill.click();
+  expect(invoke).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/326" });
+});

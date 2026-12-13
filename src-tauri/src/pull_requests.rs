@@ -9,7 +9,7 @@ use std::time::Duration;
 pub struct PullRequest {
     pub repo: String,
     pub url: String,
-    pub state: String,
+    pub state: Option<String>,
 }
 
 fn valid_repo(repo: &str) -> bool {
@@ -72,7 +72,7 @@ fn from_json(repo: String, number: u64, json: &str) -> Result<PullRequest, Bridg
     Ok(PullRequest {
         url: format!("https://github.com/{repo}/pull/{number}"),
         repo,
-        state: state.into(),
+        state: Some(state.into()),
     })
 }
 
@@ -124,14 +124,26 @@ pub fn read(
         path: &exec::path_for(&[]),
         stdin: None,
         timeout: Duration::from_secs(15),
-    })
-    .map_err(|_| BridgeError::Failed("GitHub pull request unavailable".into()))?;
-    if !output.success() {
-        return Err(BridgeError::Failed(
-            "GitHub pull request unavailable".into(),
-        ));
-    }
-    from_json(repo, number, &output.stdout)
+    });
+    // A known destination remains useful even when gh is missing or cannot read its state.
+    Ok(with_state(
+        repo,
+        number,
+        output
+            .ok()
+            .filter(|o| o.success())
+            .map(|o| o.stdout)
+            .as_deref(),
+    ))
+}
+
+fn with_state(repo: String, number: u64, json: Option<&str>) -> PullRequest {
+    json.and_then(|json| from_json(repo.clone(), number, json).ok())
+        .unwrap_or_else(|| PullRequest {
+            url: format!("https://github.com/{repo}/pull/{number}"),
+            repo,
+            state: None,
+        })
 }
 
 #[cfg(test)]
@@ -169,10 +181,19 @@ mod tests {
         }
     }
     #[test]
+    fn a_resolved_destination_survives_a_failed_state_lookup() {
+        for missing in [None, Some("not json"), Some(r#"{"state":"unknown"}"#)] {
+            let pr = with_state("team/app".into(), 42, missing);
+            assert_eq!(pr.url, "https://github.com/team/app/pull/42");
+            assert_eq!(pr.state, None);
+        }
+    }
+
+    #[test]
     fn uses_reported_state_and_never_labels_a_failed_read_open() {
         for (raw, state) in [("OPEN", "open"), ("MERGED", "merged"), ("CLOSED", "closed")] {
             let pr = from_json("team/app".into(), 42, &format!(r#"{{"state":"{raw}"}}"#)).unwrap();
-            assert_eq!(pr.state, state);
+            assert_eq!(pr.state.as_deref(), Some(state));
             assert_eq!(pr.url, "https://github.com/team/app/pull/42");
         }
         for bad in ["null", "{}", r#"{"state":"unknown"}"#, "invalid"] {
