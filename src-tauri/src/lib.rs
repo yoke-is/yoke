@@ -16,6 +16,7 @@ pub mod devserver;
 pub mod exec;
 pub mod grok;
 pub mod guest;
+pub mod hired_on;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
@@ -57,6 +58,7 @@ const HOST_ONLY: &[&str] = &[
     // Attaching reads the host's files and screen.
     "chat_attach",
     "screenshot_access",
+    "screenshot_request_access",
     "screenshot_take",
     "screenshot_open_settings",
     "chat_cancel",
@@ -150,6 +152,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -384,6 +387,28 @@ async fn guest_join(
     blocking(&b, move |_| from_room(g.join(&link, &name))).await
 }
 
+/// An invite link macOS opened Yoke with, kept until the window takes it.
+#[derive(Default)]
+struct JoinLink(std::sync::Mutex<Option<String>>);
+
+/// The invite link Yoke was opened with, once; the window puts it in the Join form.
+#[tauri::command]
+fn take_join_link(j: State<'_, JoinLink>) -> Option<String> {
+    j.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Keep an opened `yoke://join/…` link for the window, and tell it one came.
+fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    use tauri::{Emitter, Manager};
+    if let Some(link) = guest::join_link_in(urls.iter().map(tauri::Url::as_str)) {
+        *app.state::<JoinLink>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(link);
+        drop(app.emit("join-link", ""));
+    }
+}
+
 #[tauri::command]
 fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
     g.view()
@@ -472,6 +497,9 @@ async fn remove_project(
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
+        if let Err(e) = hired_on::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -505,6 +533,10 @@ async fn kitchen_status(
     blocking(&b, move |b| {
         let mut st = b.status(&b.store().get_project(&id)?)?;
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
+        // Which account each cook runs on only feeds Add agent's choice: never fail the status.
+        if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
+            eprintln!("yoke: couldn't read which account each agent runs on: {e}");
+        }
         Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
     })
     .await
@@ -1292,6 +1324,9 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = owners::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
         }
+        if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
+            eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+        }
         Ok(())
     })
     .await
@@ -1320,6 +1355,14 @@ async fn agent_hire(
         if hire == agents::Hire::Hired {
             if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
                 eprintln!("yoke: couldn't record {name}'s owner: {e}");
+            }
+            if let Err(e) = hired_on::hired(
+                b.store(),
+                &id,
+                &name,
+                accounts::saved_id(account.as_deref()),
+            ) {
+                eprintln!("yoke: couldn't record {name}'s account: {e}");
             }
         }
         Ok(hire)
@@ -1392,6 +1435,14 @@ async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<captur
 #[tauri::command]
 fn screenshot_access() -> &'static str {
     capture::screen_access()
+}
+
+/// Ask macOS for Screen Recording, which lists Yoke in System Settings; the same three words.
+#[tauri::command]
+async fn screenshot_request_access() -> &'static str {
+    tauri::async_runtime::spawn_blocking(capture::request_screen_access)
+        .await
+        .unwrap_or("not_granted")
 }
 
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
@@ -1520,6 +1571,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(JoinLink::default())
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
@@ -1528,6 +1581,14 @@ pub fn run() {
         .manage(Arc::clone(&terminals))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
+            use tauri_plugin_deep_link::DeepLinkExt;
+            // An invite opened Yoke, or reached it while it runs.
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                keep_join_link(app.handle(), &urls);
+            }
+            let opened = app.handle().clone();
+            app.deep_link()
+                .on_open_url(move |e| keep_join_link(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             #[cfg(all(feature = "voice", target_os = "macos"))]
@@ -1655,12 +1716,14 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            take_join_link,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
             chat_attach,
             screenshot_access,
+            screenshot_request_access,
             screenshot_take,
             screenshot_open_settings,
         ]);

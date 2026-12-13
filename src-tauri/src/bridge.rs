@@ -107,6 +107,10 @@ pub struct AgentState {
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owners::OwnerView>,
+    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
+    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -147,7 +151,7 @@ pub struct Sent {
 
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
-fn cancel_notice(id: &str, text: &str) -> String {
+fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
     const QUOTE: usize = 300;
     let mut quoted: String = text.trim().chars().take(QUOTE).collect();
     if text.trim().chars().count() > QUOTE {
@@ -158,10 +162,18 @@ fn cancel_notice(id: &str, text: &str) -> String {
         .map(|l| format!("> {l}"))
         .collect::<Vec<_>>()
         .join("\n");
-    format!(
-        "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
-         Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
-    )
+    match cook {
+        // A kitchen notice reaches only a sous, so the sous passes it on.
+        Some(cook) => format!(
+            "Yoke: the human cancelled their message {id} to your cook {cook} before it was answered:\n\n{quoted}\n\n\
+             It went to {cook} as a ticket. Tell {cook} to drop it: to stop if it started, and to skip it if it \
+             hasn't come up yet. Don't reply to it, and make sure {cook} doesn't either."
+        ),
+        None => format!(
+            "Yoke: the human cancelled their message {id} before it was answered:\n\n{quoted}\n\n\
+             Stop working on it if you started, drop any ticket you queued for it, and don't reply to it."
+        ),
+    }
 }
 
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
@@ -626,12 +638,21 @@ impl KitchenBridge {
     }
 
     /// Tell the project's chief of staff that message `message_id` (whose text was
-    /// `text`) is cancelled: a notice, so no reply is asked for.
-    pub fn cancel_to_sous(&self, project: &Project, message_id: &str, text: &str) -> Result<()> {
+    /// `text`, sent to `cook` when it went to one) is cancelled: a notice, so no reply is asked for.
+    pub fn cancel_to_sous(
+        &self,
+        project: &Project,
+        message_id: &str,
+        text: &str,
+        cook: Option<&str>,
+    ) -> Result<()> {
         check_id(message_id)?;
+        if let Some(c) = cook {
+            crate::agents::check_cook(c)?;
+        }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text);
+        let body = cancel_notice(message_id, text, cook);
         self.kitchen_call(
             &k.host,
             &k.name,

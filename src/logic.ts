@@ -34,6 +34,8 @@ export interface AgentState {
   blocked?: unknown;
   /** The human it belongs to, as Yoke recorded it; absent until known. */
   owner?: AgentOwner | null;
+  /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
+  account?: string | null;
 }
 
 export interface KitchenStatus {
