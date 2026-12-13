@@ -107,9 +107,16 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
 }
 
 /** The Invite people action resumes the same project after sign-in. */
-export function prepareInvite(p: Project) {
+const creating = new Set<string>();
+export async function prepareInvite(p: Project) {
+  try {
+    if (!rooms.has(p.id)) rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }));
+  } catch { return; }
+  if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
   signedIn(`share the ${p.name} project`, () => {
-    void run(p, () => call<RoomView>("room_create", { id: p.id }));
+    if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
+    creating.add(p.id);
+    void run(p, () => call<RoomView>("room_create", { id: p.id })).finally(() => creating.delete(p.id));
   });
 }
 
@@ -121,7 +128,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
-    const start = button("Invite someone to this project", () => signedIn(`share the ${p.name} project`, () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
+    const start = button("Invite someone to this project", () => void prepareInvite(p), "link");
     // A saved room that can't be read or reopened blocks a new one until it is forgotten.
     const forget = !unreadable.has(p.id)
       ? null
