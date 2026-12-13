@@ -38,7 +38,8 @@ function host(mode: Mode): boolean {
 
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
-  if (!p || state.role === "guest" || (kind === "invite" && !state.relayUp)) return false;
+  // Settings and Add project have no toolbar and draw no dialogs.
+  if (!p || state.role === "guest" || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
   openDialog(kind, p.id);
   return true;
 }

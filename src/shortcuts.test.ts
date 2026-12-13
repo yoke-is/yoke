@@ -71,9 +71,9 @@ it("runs a key and the menu item it also fires only once", () => {
 
 it("steps through projects while ⌘] is held, but opens a panel once while ⌘N is", () => {
   dispose = installShortcuts();
-  press("BracketRight", { metaKey: true, repeat: true });
+  for (let i = 0; i < 3; i++) press("BracketRight", { metaKey: true, repeat: true });
   press("KeyN", { metaKey: true, repeat: true });
-  expect(app.select).toHaveBeenCalledTimes(1);
+  expect(app.select).toHaveBeenCalledTimes(3);
   expect(app.setMode).not.toHaveBeenCalled();
 });
 
@@ -143,6 +143,13 @@ it("does nothing where the control isn't offered, and leaves the key to others",
   expect(dialogs.openDialog).not.toHaveBeenCalled();
   expect(app.setMode).not.toHaveBeenCalled();
   expect(app.setView).not.toHaveBeenCalled();
+});
+
+it("opens no dialog from Settings, which draws none", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  press("KeyA", { metaKey: true, shiftKey: true });
+  expect(dialogs.openDialog).not.toHaveBeenCalled();
 });
 
 it.each([
