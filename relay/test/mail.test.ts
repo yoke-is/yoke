@@ -273,3 +273,16 @@ describe("a removed Mac's key", () => {
     expect(await send(ca, b.id)).toMatchObject({ type: "error", error: "no_mac" });
   });
 });
+
+describe("looking up another owner's Mac", () => {
+  it("works in both directions of a grant, so the grantor can check its grantee's signatures, and never for an unrelated owner", async () => {
+    const a = await enroll();
+    const b = await enroll();
+    const c = await enroll();
+    expect((await call(`/api/mail/macs/${b.id}`, a.tok, "GET")).status).toBe(404);
+    expect((await call("/api/mail/grants", a.tok, "POST", { grantee: b.user })).status).toBe(201);
+    expect(await (await call(`/api/mail/macs/${b.id}`, a.tok, "GET")).json()).toMatchObject({ id: b.id, owner: b.user, sign_pub: b.sign_pub });
+    expect(await (await call(`/api/mail/macs/${a.id}`, b.tok, "GET")).json()).toMatchObject({ id: a.id, owner: a.user, sign_pub: a.sign_pub });
+    for (const id of [a.id, b.id]) expect((await call(`/api/mail/macs/${id}`, c.tok, "GET")).status).toBe(404);
+  });
+});
