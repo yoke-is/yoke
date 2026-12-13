@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -154,6 +154,46 @@ describe("Add agent's account picker", () => {
     // This Mac's login unknown: stay on it rather than move to a known, busy account.
     const busy = [acc("claude-default", "claude"), acc("busy", "claude", { meter: meter([95, 2000]) })];
     expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
+  });
+
+  it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
+    const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "idle", active: null, ...over });
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("a", { state: "busy", account: "work" }), ag("b", { active: "t1", account: "work" }), ag("c", { account: "work" })] },
+        { kitchen_id: "k2", agents: [ag("d", { queued: 2, account: "home" }), ag("sous", { state: "busy" }), ag("e", { state: "busy", backend: "codex" })] },
+        // A second project on kitchen k1 lists the same agents: not counted twice.
+        { kitchen_id: "k1", agents: [ag("a", { state: "busy", account: "work" }), ag("b", { active: "t1", account: "work" })] },
+      ]),
+    ).toEqual({ work: 2, home: 1, "claude-default": 1, "codex-default": 1 });
+  });
+
+  it("counts a shared kitchen's agent on its account even when another project's copy of it comes first", () => {
+    const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "busy", active: null, ...over });
+    // Only the project that hired eng1 knows its account; the other lists it plainly.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1"), ag("sous")] },
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work" }), ag("sous")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
+    // Either order; busy in any copy counts; a same-named cook in another kitchen is another agent.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work", state: "idle" })] },
+        { kitchen_id: "k1", agents: [ag("eng1")] },
+        { kitchen_id: "k2", agents: [ag("eng1")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
+  });
+
+  it("weighs busy agents against usage: an idle account can win over one with less usage", () => {
+    const pair = [acc("claude-default", "claude", { meter: meter([30, 2000]) }), acc("spare", "claude", { meter: meter([40, 2000]) })];
+    const choices = accountChoices(pair, "claude", now);
+    expect(preselect(choices, pair, now)).toBe("claude-default");
+    expect(preselect(choices, pair, now, { "claude-default": 1 })).toBe("claude-default");
+    expect(preselect(choices, pair, now, { "claude-default": 2 })).toBe("spare");
+    expect(preselect(choices, pair, now, { "claude-default": 3, spare: 2 })).toBe("claude-default");
   });
 
   it("tells the person what each step of a sign-in needs from them", () => {

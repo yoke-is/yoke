@@ -14,8 +14,10 @@ export interface Person {
   user_id: string;
   name: string;
   email: string;
-  /** The organization's name, when the person picked one at Clerk's consent screen. */
+  /** The `org_…` id of the organization picked at Clerk's consent screen. Never shown. */
   org: string | null;
+  /** That organization's name, when Clerk gave one. */
+  org_name: string | null;
 }
 
 /** Undefined until the first read; null when signed out. */
@@ -124,7 +126,7 @@ async function signOut() {
 export function personChip(): HTMLElement | null {
   if (!person) return null;
   const p = person;
-  const chip = button([h("b", {}, p.name), p.org ? h("span", { class: "sub" }, p.org) : null], () => ((menuOpen = !menuOpen), render()), "person-chip");
+  const chip = button([h("b", {}, p.name), p.org_name ? h("span", { class: "sub" }, p.org_name) : null], () => ((menuOpen = !menuOpen), render()), "person-chip");
   chip.setAttribute("title", p.email);
   chip.setAttribute("aria-expanded", String(menuOpen));
   return h(

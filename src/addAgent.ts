@@ -1,7 +1,8 @@
 // Add agent's logic, without DOM: the aliases it suggests and the words for
 // each state of the Plow chat list.
 
-import { KINDS } from "./agentLogic";
+import { KINDS, hasWork } from "./agentLogic";
+import type { AgentState } from "./logic";
 
 /** One Plow chat this Mac's agent line is in, as `list_plow_chats` names it. */
 export interface PlowChat {
@@ -183,12 +184,44 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   return choices;
 }
 
+/** How much one agent with work weighs against an account's usage, in percentage points. */
+export const BUSY_AGENT_POINTS = 10;
+
+/** Agents with work in progress or queued, counted by the account they run on: the saved
+ * account they were hired on, else this Mac's login for their kind (`claude-default`). Give it
+ * this Mac's kitchens only: a remote kitchen's agents use that machine's logins. Projects that
+ * share a kitchen list the same agents, and only the project that hired one knows its account,
+ * so each agent of a kitchen counts once, on the account any copy names. */
+export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<AgentState, "name" | "state" | "active" | "queued" | "backend" | "account">[] }[]): Record<string, number> {
+  const agents = new Map<string, { busy: boolean; account: string; backend: string }>();
+  for (const k of kitchens) {
+    for (const a of k.agents) {
+      const key = `${k.kitchen_id}/${a.name}`;
+      const seen = agents.get(key);
+      agents.set(key, {
+        busy: (seen?.busy ?? false) || hasWork(a),
+        account: seen?.account || a.account || "",
+        backend: seen?.backend || a.backend || "claude",
+      });
+    }
+  }
+  const busy: Record<string, number> = {};
+  for (const a of agents.values()) {
+    if (!a.busy) continue;
+    const id = a.account || `${a.backend}-default`;
+    busy[id] = (busy[id] ?? 0) + 1;
+  }
+  return busy;
+}
+
 /** The choice to start on: this Mac's login, unless its usage is known and a usable saved
- * account has more headroom. A person still confirms it with Add. */
-export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number): string {
+ * account has more headroom, counting usage plus `BUSY_AGENT_POINTS` for each agent with work
+ * on it (`busy`). A person still confirms it with Add. */
+export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    return a ? usedPercent(a, nowSec) : null;
+    const u = a ? usedPercent(a, nowSec) : null;
+    return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
   let least = used(best);
