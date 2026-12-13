@@ -36,7 +36,12 @@ export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boo
  *  scrubs) and the canvas editor (a drag there draws or selects shapes; ⌥-drag duplicates them). */
 const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail, .canvas-host";
 /** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
-const DRAGGABLE = ".pane-handle, [data-drag]";
+const DRAGGABLE = "[data-drag]";
+
+/** Resize handles always own their drag, including Option-drag and presses on a child. */
+export function isResizeHandle(target: Element): boolean {
+  return Boolean(target.closest("[data-resize-handle], [role='separator'], .pane-handle, .term-grip"));
+}
 
 /** Controls show an arrow or a hand over their labels, never the I-beam. */
 const CONTROLS = "button, a, label, [role='button'], .pane-handle, [data-drag]";
@@ -46,7 +51,7 @@ const CONTROLS = "button, a, label, [role='button'], .pane-handle, [data-drag]";
  * dragging a draggable element, or selecting the text under the I-beam (`onText`).
  */
 export function startsAsk(target: Element, altKey: boolean, onText = false): boolean {
-  return !target.closest(OWN_GESTURES) && (altKey || (!target.closest(DRAGGABLE) && !onText));
+  return !isResizeHandle(target) && !target.closest(OWN_GESTURES) && (altKey || (!target.closest(DRAGGABLE) && !onText));
 }
 
 type CaretDoc = Document & {

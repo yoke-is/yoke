@@ -6,6 +6,10 @@ on:
   # alone can't break main together. Main lands only through the queue, which lands the commit it
   # tested, so there is no run on push to main: it would test that commit again.
   merge_group:
+  # Main-scoped caches can be restored by every merge group; temporary queue refs cannot share caches.
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
 
 permissions:
   contents: read
@@ -16,31 +20,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # macOS runners are scarce and most PRs touch only the UI, so a PR runs the macOS legs only when
-  # it changes something they check. The merge queue always runs them.
+  # Reserve scarce macOS runners for the exact commits the merge queue will land.
+  # PRs get Linux feedback first; both Rust feature sets still gate every merge group.
+  # Even CI/script changes defer macOS feedback until the queue to avoid duplicate builds.
+  # Manual/daily main runs seed the shared dependency and bundled-tool caches.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
         run: |
-          bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
       - id: classify
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
-            printf '%s\n' "$files"
-            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
+            macos=false
           else
             macos=true
           fi
@@ -113,6 +110,8 @@ jobs:
         with:
           workspaces: src-tauri
           key: ${{ matrix.name }}
+          # Queue refs disappear after merging; their caches cannot warm the next group.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
         if: matrix.ui
       - name: Release script tests
@@ -126,9 +125,22 @@ jobs:
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/slot.test.sh
-      - name: Build the bundled tmux
+      - name: Restore bundled tmux
         if: matrix.ui
+        id: tmux-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries/tmux-*
+          key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
+      - name: Build the bundled tmux
+        if: matrix.ui && steps.tmux-cache.outputs.cache-hit != 'true'
         run: scripts/build-tmux.sh
+      - name: Save bundled tmux on main
+        if: matrix.ui && github.ref == 'refs/heads/main' && steps.tmux-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src-tauri/binaries/tmux-*
+          key: ${{ steps.tmux-cache.outputs.cache-primary-key }}
       # sherpa-onnx's build script reuses target/sherpa-onnx-prebuilt/<archive>/lib whenever
       # that folder exists, and a restored cache can hold it without the libraries.
       - name: Drop an incomplete cached sherpa-onnx download
@@ -159,7 +171,7 @@ jobs:
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
   # The one required check. It passes when every leg that should run passed, including a PR whose
-  # macOS legs were skipped because it changed nothing they check.
+  # macOS legs were deferred to the merge queue.
   ci-gate:
     if: always()
     needs: [changes, web, relay, build-and-test]

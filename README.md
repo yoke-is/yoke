@@ -1,18 +1,34 @@
 # Yoke
 
-Yoke is the open-source multiplayer agent swarm harness, where a team of people and a swarm of agents work together.
+**The multiplayer software factory.** A team of people and a swarm of agents, building products together.
 
-**Website:** [yoke.is](https://yoke.is)
+Built for teams of 2–100 people and 2–100 agents to swarm together effectively. Bring your Claude Code and Codex agents into a shared workspace: talk through the work, hand it off, and see what needs you.
 
-**Status:** pre-release. The v1 Mac app is being built here (macOS, Apple silicon).
+[Download for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) · [Website](https://yoke.is) · [Features](https://yoke.is/features) · [Docs](https://yoke.is/docs) · [Changelog](https://yoke.is/changelog)
 
-Yoke builds on existing open tools for agent work, such as [beads](https://github.com/gastownhall/beads) for the work graph and [kitchen](https://github.com/plow-pbc/kitchen) for running teams of coding agents.
+![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
 
-## Download
+## Build together
 
-[Download Yoke for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). It is signed and notarized by Apple; open the DMG and drag Yoke to Applications. The first time you use voice, macOS asks for microphone access.
+- **Talk to your swarm.** Type, push to talk, or speak with on-device voice transcription.
+- **Share the work.** Invite teammates to a room and collaborate with everyone's agents.
+- **Keep tasks in view.** Follow the board from open work to completion; see who owns each task and what needs a person.
+- **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
+- **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [the swarm runtime](https://github.com/plow-pbc/kitchen) for running coding agents.
 
-It's an early build: please report problems and ideas in [GitHub issues](https://github.com/yoke-is/yoke/issues). All releases are on the [releases page](https://github.com/yoke-is/yoke/releases).
+![Yoke board showing tasks, owners and progress](docs/images/board.png)
+
+![Yoke Memory connecting the team's decisions and tasks](docs/images/memory.png)
+
+*Screenshots show the real app UI with sample data from its browser dev mock.*
+
+## Install
+
+[Download Yoke for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). Open the DMG and drag Yoke to Applications. The app is signed and notarized by Apple. The first time you use voice, macOS asks for microphone access.
+
+Use your own agent logins and the tools already on your Mac. Follow the [setup guide](https://yoke.is/docs/install) to connect your first project and agents.
+
+Yoke is early and moving quickly. [Report a problem or suggest an improvement](https://github.com/yoke-is/yoke/issues). See all builds on the [releases page](https://github.com/yoke-is/yoke/releases).
 
 ## Build and run (macOS)
 
@@ -48,7 +64,7 @@ UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.
 
 Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
 `projects.json` (the sidebar), `config.json` (tool paths, your name). On first run it
-creates projects from an optional `seed.json` there, or else from the kitchens running
+creates projects from an optional `seed.json` there, or else from the swarms running
 on this Mac. It reaches agents only through the `kitchen`, `bd` and `ssh` commands
 already on your Mac; it holds no API keys.
 A dev build (`cargo tauri dev`, `target/debug/yoke`) uses `is.yoke.app.dev/` and its own
@@ -56,7 +72,7 @@ Keychain sign-in instead, so it never touches the installed app's; `YOKE_DATA_DI
 either. The command-line checks below still act on the installed app's folder.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
-`cd src-tauri && cargo build --features dev-tools`. Then, to check the kitchen bridge end to end,
+`cd src-tauri && cargo build --features dev-tools`. Then, to check the swarm bridge end to end,
 `target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and prints the reply
 it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
 sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
@@ -106,7 +122,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part is expected to foll
 
 `python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
 `--apply` to remove only generated artifacts that still satisfy the guards immediately before
-removal. Run it from the managed workspace's Beads/Kitchen context; `git`, `bd`, `kitchen`,
+removal. Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
 `gh`, `ps` and `lsof` must all work. Unknown metadata or incomplete process visibility refuses
 cleanup. No process is stopped by this tool.
 
@@ -135,3 +151,9 @@ listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not
 signal a process group after reaping its leader, because a reused group could belong to someone
 else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
+
+### Exploring project memory
+
+Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+
+Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.

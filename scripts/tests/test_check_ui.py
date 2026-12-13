@@ -60,6 +60,18 @@ server.serve_forever()
         return ui.check(self.repo, [sys.executable, "-c", code], port=self.port,
                         server_command=self.command, startup_timeout=5, **options)
 
+    def wait_for_receipt(self, child, name):
+        deadline = time.monotonic() + 5
+        receipt = self.repo / name
+        def recorded():
+            try:
+                return receipt.read_text().strip() == str(child.pid)
+            except FileNotFoundError:
+                return False
+        while not recorded() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(recorded(), f"Fixture did not start: {name}")
+
     def assert_server_gone(self):
         pid = int((self.repo / "server.pid").read_text())
         with self.assertRaises(ProcessLookupError):
@@ -81,7 +93,20 @@ server.serve_forever()
         self.assert_server_gone()
 
     def test_timeout_stops_checker_and_server(self):
-        result = self.run_check('import os,time; from pathlib import Path; Path("checker.pid").write_text(str(os.getpid())); time.sleep(30)', timeout=0.2)
+        code = 'import os,time; from pathlib import Path; time.sleep(0.35); Path("checker.pid").write_text(str(os.getpid())); time.sleep(30)'
+        # Exercise a running checker’s deadline after its scheduler-dependent startup.
+        spawn = subprocess.Popen
+        def started_checker(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            if args[0] == [sys.executable, "-c", code]:
+                try:
+                    self.wait_for_receipt(child, "checker.pid")
+                except BaseException:
+                    ui.stop(child)
+                    raise
+            return child
+        with patch.object(ui.subprocess, "Popen", side_effect=started_checker):
+            result = self.run_check(code, timeout=0.2)
         self.assertEqual(result, 124)
         self.assert_server_gone()
         with self.assertRaises(ProcessLookupError):
@@ -99,11 +124,32 @@ server.serve_forever()
                 self.assertEqual(probe.connect_ex(("127.0.0.1", self.port)), 0)
 
     def test_a_live_child_without_its_own_readiness_line_times_out_and_is_stopped(self):
-        self.server_script.write_text('import os,time; from pathlib import Path; Path("server.pid").write_text(str(os.getpid())); print("starting", flush=True); time.sleep(30)')
-        result = ui.check(self.repo, [sys.executable, "-c", 'raise AssertionError("must not run")'],
-                          server_command=self.command, port=self.port, startup_timeout=0.2)
+        self.server_script.write_text('import os,time; from pathlib import Path; time.sleep(0.35); Path("server.pid").write_text(str(os.getpid())); print("starting", flush=True); time.sleep(30)')
+        wait_ready = ui.wait_ready
+        def after_fixture_started(child, log, port, timeout):
+            self.wait_for_receipt(child, "server.pid")
+            return wait_ready(child, log, port, timeout)
+        with patch.object(ui, "wait_ready", side_effect=after_fixture_started):
+            result = ui.check(self.repo, [sys.executable, "-c", 'raise AssertionError("must not run")'],
+                              server_command=self.command, port=self.port, startup_timeout=0.2)
         self.assertEqual(result, 1)
         self.assert_server_gone()
+
+    def test_startup_timeout_before_a_receipt_still_reaps_its_owned_child(self):
+        self.server_script.write_text('import time; time.sleep(30)')
+        with patch.object(ui, "stop", wraps=ui.stop) as stopped:
+            result = ui.check(self.repo, [sys.executable, "-c", 'raise AssertionError("must not run")'],
+                              server_command=self.command, port=self.port, startup_timeout=0.2)
+        self.assertEqual(result, 1)
+        self.assertFalse((self.repo / "server.pid").exists())
+        child = stopped.call_args_list[-1].args[0]
+        self.assertIsNotNone(child)
+        try:
+            self.assertIsNotNone(child.poll())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child.pid, 0)
+        finally:
+            ui.stop(child)
 
     def test_chatty_server_does_not_block_after_announcing_readiness(self):
         text = self.server_script.read_text().replace('server.serve_forever()', 'print("x" * 1048576, flush=True)\nserver.serve_forever()')

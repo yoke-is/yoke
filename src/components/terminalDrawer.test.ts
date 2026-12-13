@@ -308,24 +308,54 @@ describe("terminal drawer", () => {
       expect(FakeTerminal.made[0].pasted).toEqual(["pwd"]);
     });
 
-    it("gives each agent's attach line a tab of its own, and pastes nothing more into it", async () => {
+    it("runs each agent's attach line in a tab of its own, and pastes nothing more into it", async () => {
       td.toggleTerminal(here as never);
       await flush();
-      const attach = async (line: string) => {
-        const r = td.runInTerminal(here as never, line, { ownTab: true });
-        await flush();
-        return r;
-      };
-      expect((await (await attach("kitchen attach a"))).ok).toBe(true);
-      // Once Return is pressed this tab shows agent A, whose input box takes a paste as a message.
+      expect((await td.attachInTerminal(here as never, "kitchen attach a", "a")).ok).toBe(true);
+      // That tab now shows agent A, whose input box would take a paste as a message.
       FakeTerminal.made[1].modes.bracketedPasteMode = true;
-      expect((await (await attach("kitchen attach b"))).ok).toBe(true);
+      expect((await td.attachInTerminal(here as never, "kitchen attach b", "b")).ok).toBe(true);
       expect(opened()).toHaveLength(3);
-      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([[], ["kitchen attach a"], ["kitchen attach b"]]);
-      // A command block, with B's tab on screen, goes to the plain shell.
+      expect(writes().map((w) => w.data)).toEqual(["kitchen attach a\r", "kitchen attach b\r"]);
+      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([[], [], []]);
+      // A command block, with B's tab on screen, goes to the plain shell, and only as a paste.
       expect((await (await run("pwd"))).ok).toBe(true);
-      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([["pwd"], ["kitchen attach a"], ["kitchen attach b"]]);
+      expect(FakeTerminal.made.map((t) => t.pasted)).toEqual([["pwd"], [], []]);
+      expect(writes()).toHaveLength(2);
       expect(opened()).toHaveLength(3);
+    });
+
+    it("attaches immediately in a new agent-named tab without changing ordinary command pastes", async () => {
+      const result = await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d");
+      expect(result.ok).toBe(true);
+      expect(writes()).toEqual([{ id: expect.any(Number), data: "kitchen attach cx-d\r" }]);
+      expect(document.querySelector(".term-tab.on")!.textContent).toBe("cx-d");
+      expect(FakeTerminal.made[0].pasted).toEqual([]);
+      expect(document.querySelector(".term-note")!.textContent).not.toContain("Press Return");
+      await run("pwd");
+      expect(opened()).toHaveLength(2);
+      expect(FakeTerminal.made[1].pasted).toEqual(["pwd"]);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("reports a failed attach write instead of claiming the session opened", async () => {
+      const original = call.getMockImplementation()!;
+      call.mockImplementation(async (...args: unknown[]) => {
+        if (args[0] === "terminal_write") throw { message: "closed" };
+        return original(...args);
+      });
+      expect(await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d")).toEqual({ ok: false, why: "Couldn't attach to the agent. Try again." });
+      expect(document.querySelectorAll(".term-tab")).toHaveLength(0);
+    });
+
+    it("rejects multiline attach commands before opening a shell", async () => {
+      expect((await td.attachInTerminal(here as never, "kitchen attach cx-d\necho other", "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
+    });
+
+    it.each(["", "   ", "kitchen\tattach cx-d"])("rejects unusable attach input %j without a tab", async command => {
+      expect((await td.attachInTerminal(here as never, command, "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
     });
 
     it("pastes several lines only when the shell takes them as one paste", async () => {

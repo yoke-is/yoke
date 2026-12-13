@@ -1,0 +1,57 @@
+name: App screenshots
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'dev/**'
+      - 'scripts/screenshots/**'
+      - 'scripts/screenshots.test.ts'
+      - 'scripts/check-ui.py'
+      - 'package*.json'
+      - '.github/workflows/screenshots.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - name: Capture current app and demo scenes
+        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-images-${{ github.sha }}
+          path: ${{ runner.temp }}/app-images
+          retention-days: 90
+          if-no-files-found: error
+  publish:
+    needs: capture
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-images-${{ github.sha }}
+          path: ${{ runner.temp }}/app-images
+      - name: Publish latest images
+        run: python3 scripts/screenshots/publish.py "$RUNNER_TEMP/app-images"
