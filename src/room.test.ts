@@ -69,7 +69,11 @@ it("shows the sharing-state read error in the invite controls", async () => {
   app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
   const p = { id: "read-error", name: "Yoke" } as any;
   await prepareInvite(p);
-  expect(roomFacts(p).textContent).toContain("Sharing store is locked");
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state. Try again.");
+  expect(roomFacts(p).textContent).not.toContain("Sharing store is locked");
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
 });
 it("concurrent invite actions create a missing room only once", async () => {
   app.call.mockReset(); auth.signedIn.mockClear();
