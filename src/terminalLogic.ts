@@ -39,12 +39,13 @@ const PLAIN_HOST = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:@[A-Za-z0-9_][A-Za-z0-9._-]*)
 
 /**
  * The command that shows a cook's own terminal (its tmux pane) in the person's shell, over ssh
- * for another Mac; null when a name doesn't pass as plain text, so nothing odd is ever pasted.
+ * for another Mac; null while the kitchen is unknown or when a name doesn't pass as plain text,
+ * so nothing odd is ever pasted.
  */
 export function attachCommand(p: Project, cook: string): string | null {
-  const kitchen = p.kitchen.name;
-  if (!PLAIN.test(cook) || (kitchen && !PLAIN.test(kitchen))) return null;
-  const attach = `kitchen attach${kitchen ? ` --kitchen ${kitchen}` : ""} -- ${cook}`;
+  // Until Yoke knows the kitchen, a bare attach could open another project's agent.
+  if (!PLAIN.test(cook) || !PLAIN.test(p.kitchen.name)) return null;
+  const attach = `kitchen attach --kitchen ${p.kitchen.name} -- ${cook}`;
   if (!isRemote(p.kitchen.host)) return attach;
   const host = p.kitchen.host.trim();
   return PLAIN_HOST.test(host) ? `ssh -t ${host} ${attach}` : null;

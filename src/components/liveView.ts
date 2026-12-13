@@ -203,7 +203,7 @@ function popOut(p: Project, cook: string, who: string, error: HTMLElement): HTML
   if (!command) return "";
   return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
     void runInTerminal(p, command).then((r) => {
-      if (!r.ok) error.textContent = `Couldn't open the terminal: ${r.why}`;
+      error.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
     });
   }, "live-close live-popout");
 }
