@@ -18,7 +18,9 @@ requester was not recorded. The `observed` flag is true for roster inference, fa
 history, and absent for explicitly attributed activity.
 
 Older runtimes omit `lifecycle`. They keep the previous persisted roster-baseline fallback;
-those rows explicitly describe observation time instead of claiming the exact action time.
+those rows explicitly describe observation time instead of claiming the exact action time. Once
+a source feed has been seen for a swarm, a missing feed never re-enables roster guessing.
+Source events whose executions already have an observed row are not appended a second time.
 Tickets and reports retain their existing capture and external-routing rules. Capture only
 reads the source and never starts, stops, or restarts an agent.
 
