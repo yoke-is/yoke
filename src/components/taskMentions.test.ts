@@ -61,8 +61,29 @@ describe("task mentions in the composer", () => {
     expect(document.activeElement).toBe(box);
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
-    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "@yoke-msd7 look at" }));
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7 look at" }));
     expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
+  });
+
+  it("doesn't list the whole graph on a bare @; guests can reference shared tasks without agent choices", async () => {
+    const { type } = await load();
+    type("@");
+    expect(document.querySelector(".mentions")?.textContent).not.toContain("yoke-msd7");
+    app.state.role = "guest";
+    try {
+      type("@msd7");
+      expect(document.querySelectorAll('.mentions [role="option"]')).toHaveLength(2);
+      expect(document.querySelector(".mentions")?.textContent).toContain("Epic");
+    } finally { app.state.role = "host"; }
+  });
+
+  it("sends a mention alone as context, never as a leading agent-routing token", async () => {
+    const { box, type } = await load();
+    type("@msd7.1");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7.1" }));
   });
 
   it("moves through the picker with arrow keys and accepts the selected task with Tab", async () => {
