@@ -87,6 +87,16 @@ pub struct Opened {
 pub enum Update {
     View(View),
     Frame(Opened),
+    /// The Mac's answer to one of this phone's commands: `{id, ack}`.
+    Ack(serde_json::Value),
+}
+
+/// A command for the Mac, kept until the Mac acks it. Sent again, with the same id,
+/// on every new connection: the Mac acts on an id once and acks a repeat as handled.
+struct Command {
+    room: String,
+    id: String,
+    op: serde_json::Value,
 }
 
 /// How a connection ended.
@@ -180,6 +190,7 @@ pub struct Link {
     bell: Condvar,
     stop: AtomicBool,
     view: Mutex<Option<View>>,
+    commands: Mutex<Vec<Command>>,
 }
 
 impl Link {
@@ -193,6 +204,45 @@ impl Link {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake();
+    }
+
+    /// Queue `op` for the Mac paired in `room`; returns the command's id, which its ack carries.
+    pub fn command(&self, room: &str, op: serde_json::Value) -> String {
+        use base64::Engine;
+        let mut raw = [0u8; 16];
+        getrandom::getrandom(&mut raw).expect("the system random source failed");
+        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        self.commands().push(Command {
+            room: room.into(),
+            id: id.clone(),
+            op,
+        });
+        id
+    }
+
+    fn commands(&self) -> std::sync::MutexGuard<'_, Vec<Command>> {
+        self.commands.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The commands for `room` not yet sent on this connection, sealed.
+    fn unsent(&self, room: &str, key: &RoomKey, sent: &mut Vec<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in self.commands().iter() {
+            if c.room == room && !sent.contains(&c.id) {
+                sent.push(c.id.clone());
+                let body = key.seal("control", room, &c.id, c.op.to_string().as_bytes());
+                out.push(serde_json::json!({"type": "control", "body": body}).to_string());
+            }
+        }
+        out
+    }
+
+    /// The Mac answered: the command is settled. True when it was one of ours.
+    fn settle(&self, id: &str) -> bool {
+        let mut cs = self.commands();
+        let before = cs.len();
+        cs.retain(|c| c.id != id);
+        cs.len() != before
     }
 
     pub fn view(&self) -> Option<View> {
@@ -284,6 +334,8 @@ pub fn run(
         if place.0 != t.room {
             place = (t.room.clone(), 0);
         }
+        // Commands for a Mac this phone is no longer paired with go nowhere.
+        link.commands().retain(|c| c.room == t.room);
         let mac = t.name();
         last_mac.clone_from(&mac);
         let token = match tokens.token(fresh) {
@@ -309,6 +361,11 @@ pub fn run(
             }
             // `session` ends the connection on this one before it gets here.
             Incoming::Restarted => {}
+            Incoming::Frame(f) if f.kind == "ack" => {
+                if f.body["id"].as_str().is_some_and(|id| link.settle(id)) {
+                    emit(Update::Ack(f.body));
+                }
+            }
             Incoming::Frame(f) => emit(Update::Frame(f)),
         })
         .unwrap_or(End::Retry);
@@ -397,7 +454,14 @@ fn session(
     ws.send(Message::text(auth.to_string()))
         .map_err(|e| e.to_string())?;
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+    // Commands go out once the relay has let this connection in, each once per connection.
+    let (mut greeted, mut sent) = (false, Vec::new());
     loop {
+        if greeted {
+            for c in link.unsent(&t.room, &reader.key, &mut sent) {
+                ws.send(Message::text(c)).map_err(|e| e.to_string())?;
+            }
+        }
         if link.stopped() || link.take_wake() {
             let _ = ws.close(None);
             let _ = ws.flush();
@@ -426,6 +490,7 @@ fn session(
                     let _ = ws.flush();
                     return Ok(End::Woken);
                 }
+                greeted |= matches!(got, Some(Incoming::Hello));
                 if let Some(i) = got {
                     on(i);
                 }
@@ -486,6 +551,7 @@ mod tests {
         link: Arc<Link>,
         views: mpsc::Receiver<View>,
         frames: mpsc::Receiver<Opened>,
+        acks: mpsc::Receiver<serde_json::Value>,
         tokens: Arc<FakeTokens>,
         key: RoomKey,
     }
@@ -504,6 +570,7 @@ mod tests {
             ));
             let (vt, views) = mpsc::channel();
             let (ft, frames) = mpsc::channel();
+            let (at, acks) = mpsc::channel();
             let target = Target {
                 relay: relay.into(),
                 room: ROOM.into(),
@@ -523,11 +590,15 @@ mod tests {
                         Update::Frame(f) => {
                             let _ = ft.send(f);
                         }
+                        Update::Ack(a) => {
+                            let _ = at.send(a);
+                        }
                     },
                 )
             });
             Phone {
                 link,
+                acks,
                 views,
                 frames,
                 tokens,
@@ -621,6 +692,86 @@ mod tests {
             .unwrap();
         let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!((f.seq, f.kind.as_str()), (1, "beads"));
+        p.link.stop();
+    }
+
+    /// The next control frame the phone sent, opened: (id, op).
+    fn command(
+        p: &Phone,
+        ws: &mut tungstenite::WebSocket<TcpStream>,
+    ) -> (String, serde_json::Value) {
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                assert_eq!(f["type"], "control");
+                let (id, plain) = p
+                    .key
+                    .open("control", ROOM, f["body"].as_str().unwrap())
+                    .unwrap();
+                return (id, serde_json::from_slice(&plain).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_goes_once_the_relay_lets_the_phone_in_and_again_until_the_mac_acks_it() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let id = p.link.command(ROOM, serde_json::json!({"op": "stop"}));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert_eq!(
+            command(&p, &mut ws),
+            (id.clone(), serde_json::json!({"op": "stop"}))
+        );
+        // Dropped before the Mac answered: the next connection sends it again, same id.
+        drop(ws);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert_eq!(command(&p, &mut ws).0, id);
+        // An ack for an id the phone never sent isn't passed on; this one's is.
+        let ack = |id: &str, seq| {
+            p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": "done"}}),
+            )
+        };
+        ws.send(ack("someone-elses", 5)).unwrap();
+        ws.send(ack(&id, 6)).unwrap();
+        assert_eq!(
+            p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
+            serde_json::json!({"id": id, "ack": {"status": "done"}})
+        );
+        assert!(p.acks.try_recv().is_err());
+        // Settled: a new connection has nothing to send.
+        p.link.wake();
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(600)))
+            .unwrap();
+        assert!(ws.read().is_err(), "nothing more was sent");
+        p.link.stop();
+    }
+
+    #[test]
+    fn a_command_for_a_mac_the_phone_is_no_longer_paired_with_is_dropped() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        p.link
+            .command("another-room", serde_json::json!({"op": "stop"}));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(600)))
+            .unwrap();
+        assert!(ws.read().is_err(), "nothing was sent");
+        // The next pass (a pairing change wakes the link) forgets it.
+        p.link.wake();
+        let (_, _ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(p.link.commands().is_empty());
         p.link.stop();
     }
 

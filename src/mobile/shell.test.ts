@@ -12,17 +12,59 @@ function state(over: Partial<ShellState> = {}): ShellState {
     account: null,
     pending: null,
     accountError: null,
+    stop: { kind: "idle" },
     ...over,
   };
 }
 
 function actions(): ShellActions {
-  return { go: vi.fn(), scan: vi.fn(), cancelScan: vi.fn(), unpair: vi.fn(), signIn: vi.fn(), signOut: vi.fn() };
+  return {
+    go: vi.fn(),
+    scan: vi.fn(),
+    cancelScan: vi.fn(),
+    unpair: vi.fn(),
+    signIn: vi.fn(),
+    signOut: vi.fn(),
+    stop: vi.fn(),
+  };
 }
 
 function tap(el: HTMLElement, label: string) {
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click();
 }
+
+describe("the phone's Stop in the header", () => {
+  const link = { kind: "connected", mac: "imac" } as const;
+
+  it("is on every tab once paired, and asks before it sends", () => {
+    for (const tab of ["projects", "waiting", "settings"] as const) {
+      const act = actions();
+      const el = shellView(state({ tab, link }), act);
+      tap(el, "Stop");
+      expect(act.stop).toHaveBeenCalledWith("ask");
+      expect(act.stop).not.toHaveBeenCalledWith("send");
+    }
+    expect(shellView(state(), actions()).textContent).not.toContain("Stop");
+  });
+
+  it("sends or cancels from the question", () => {
+    const act = actions();
+    const el = shellView(state({ link, stop: { kind: "confirm" } }), act);
+    expect(el.querySelector(".stop-bar")!.textContent).toContain("Only the Mac can start them again.");
+    expect([...el.querySelectorAll(".head-row button")]).toEqual([]);
+    tap(el, "Stop everything");
+    tap(el, "Cancel");
+    expect(vi.mocked(act.stop).mock.calls).toEqual([["send"], ["cancel"]]);
+  });
+
+  it("shows what the Mac answered, and no Stop while one is on its way", () => {
+    const el = shellView(state({ link, stop: { kind: "sent", id: "c1" } }), actions());
+    expect(el.querySelector(".stop-bar")!.textContent).toBe("Stop sent to imac. Waiting for it to answer.");
+    expect(el.querySelectorAll("button.stop-button")).toHaveLength(0);
+    const done = shellView(state({ link, stop: { kind: "stopped" } }), actions());
+    expect(done.querySelector(".stop-bar")!.textContent).toBe("imac stopped everything. Start it again on the Mac.");
+  });
+});
 
 describe("the phone shell's frame", () => {
   it("marks the current tab, titles the page after it, and switches tabs on a tap", () => {

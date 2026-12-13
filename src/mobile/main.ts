@@ -14,6 +14,7 @@ import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
+import { afterAck, type Acked } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
 
@@ -29,6 +30,7 @@ const state: ShellState = {
   account: null,
   pending: null,
   accountError: null,
+  stop: { kind: "idle" },
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
@@ -36,7 +38,7 @@ let accountTurn = 0;
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut }));
+  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
 }
 
 function go(tab: Tab) {
@@ -89,6 +91,8 @@ async function unpair() {
     await invoke("unpair");
     state.link = { kind: "unpaired" };
     state.pairError = null;
+    // The core drops a stop queued for the Mac this phone just left.
+    state.stop = { kind: "idle" };
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -115,6 +119,25 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
 
 const signIn = () => accountCall("sign_in", "Sign-in didn't finish. Try again.");
 const signOut = () => accountCall("sign_out", "Sign-out didn't finish. Try again.");
+
+async function stop(does: "ask" | "send" | "cancel") {
+  if (does !== "send") {
+    state.stop = { kind: does === "ask" ? "confirm" : "idle" };
+    return render();
+  }
+  if (state.stop.kind !== "confirm") return;
+  try {
+    state.stop = { kind: "sent", id: await invoke<string>("stop_mac") };
+  } catch (e) {
+    state.stop = { kind: "error", message: typeof e === "string" ? e : "The stop couldn't be sent. Try again." };
+  }
+  render();
+}
+
+listen<Acked>("control-ack", (e) => {
+  state.stop = afterAck(state.stop, e.payload);
+  render();
+}).catch(() => {});
 
 render();
 // Outside the app (the mock page in a browser) there is no version or pairing to read.
