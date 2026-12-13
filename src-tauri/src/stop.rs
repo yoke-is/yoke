@@ -1435,6 +1435,8 @@ mod tests {
         gate: Option<Arc<std::sync::Barrier>>,
         /// When set, each reopen waits here.
         reopen_gate: Option<Arc<std::sync::Barrier>>,
+        /// When set, the next read of the projects waits here once.
+        targets_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
@@ -1488,6 +1490,10 @@ mod tests {
                 !*self.panic_targets.lock().unwrap(),
                 "reading the projects panics"
             );
+            let gate = self.targets_gate.lock().unwrap().take();
+            if let Some(g) = gate {
+                g.wait();
+            }
             match &*self.no_projects.lock().unwrap() {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
@@ -1920,10 +1926,16 @@ mod tests {
             &[("local", vec![info("k1", "yoke", true)])],
         ));
         *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *fake.targets_gate.lock().unwrap() = Some(Arc::clone(&gate));
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         let st = s.stop("key");
         assert!(!st.settled && !st.checked, "not before the pass has run");
+        // Still held: the pass can't have reached the projects yet.
+        let st = s.state();
+        assert!(!st.settled && !st.checked, "not while the pass is held");
+        gate.wait();
         until("the pass ended", || s.state().settled);
         let st = s.state();
         assert!(!st.checked);
