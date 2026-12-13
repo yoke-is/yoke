@@ -3,22 +3,21 @@ name: CI
 on:
   pull_request:
   # The merge queue tests each PR on top of main and the PRs queued ahead of it, so two PRs that pass
-  # alone can't break main together.
+  # alone can't break main together. Main lands only through the queue, which lands the commit it
+  # tested, so there is no run on push to main: it would test that commit again.
   merge_group:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  # A newer push supersedes a PR's run; every commit on main or in the merge queue keeps its own result.
+  # A newer push supersedes a PR's run; every commit in the merge queue keeps its own result.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # macOS runners are scarce and most PRs touch only the UI, so a PR runs the macOS legs only when
-  # it changes something they check. Main and the merge queue always run them.
+  # it changes something they check. The merge queue always runs them.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -30,7 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
-        run: bash scripts/tests/needs-macos.test.sh
+        run: |
+          bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/ci-triggers.test.sh
       - id: classify
         env:
           GH_TOKEN: ${{ github.token }}

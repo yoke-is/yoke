@@ -22,6 +22,8 @@ stopped='set APPLE_SIGNING_IDENTITY to your'
 check "--test-config announces a test build" "1 yes yes" "$(rl --test-config '{}') $(said 'TEST BUILD') $(said "$stopped")"
 check "--update-url announces a test build" "1 yes yes" "$(rl --update-url http://127.0.0.1:1) $(said 'TEST BUILD') $(said "$stopped")"
 check "--notes without a value is a usage error" "2 yes" "$(rl --notes) $(said usage:)"
+check "--waive without a value is a usage error" "2 yes" "$(rl --waive) $(said usage:)"
+check "--waive KEY=REASON runs on to the identity check" "1 yes" "$(rl --waive 'docs=nothing to document') $(said "$stopped")"
 check "--notes naming an empty or missing file fails" "1 yes" "$(rl --notes "$tmp/none.md") $(said 'no release notes in')"
 check "a release without --notes warns" yes "$(rl >/dev/null; said 'no --notes FILE')"
 echo "- notes" > "$tmp/notes.md"
