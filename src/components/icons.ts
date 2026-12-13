@@ -1,9 +1,19 @@
 // UI icons from Lucide (lucide 1.90.0, ISC; see LICENSES/ISC-lucide.txt), drawn as inline SVG.
 import { createElement, type IconNode } from "lucide";
+import memorySvg from "../assets/memory.svg?raw";
 import { button } from "../dom";
 
-export function icon(node: IconNode, size = 16): SVGElement {
-  const svg = createElement(node, { width: size, height: size, "stroke-width": 1.75, "aria-hidden": "true" });
+// Remix Icon brain-4-line; see NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
+export const MemoryIcon = memorySvg;
+export type Icon = IconNode | typeof MemoryIcon;
+
+export function icon(node: Icon, size = 16): SVGElement {
+  const svg = typeof node === "string"
+    ? new DOMParser().parseFromString(node, "image/svg+xml").documentElement as unknown as SVGElement
+    : createElement(node, { "stroke-width": 1.75 });
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
   svg.classList.add("icon");
   return svg;
 }

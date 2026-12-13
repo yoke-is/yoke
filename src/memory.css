@@ -22,29 +22,9 @@
 .memory .mem-note button { border: 1px solid var(--rule); padding: 6px 12px; color: var(--ink); background: var(--white); }
 .memory .mem-note button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
 
-.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); flex: 1; min-height: 0; }
+.memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 45fr) minmax(0, 55fr); flex: 1; min-height: 0; }
 
-/* Graph: topics side by side, each a row of task columns; decisions above a task, the rest below. */
-.memory .mem-graph { position: relative; display: flex; align-items: stretch; gap: 28px; padding: 14px 22px 18px; overflow: auto; border-bottom: 1px solid var(--rule); }
-.memory .mem-links { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
-.memory .mem-links path { fill: none; stroke: #c9c6bd; stroke-width: 1.25; }
-.memory .mem-links path.on { stroke: var(--ink); stroke-width: 2; }
-.memory .mem-topic { position: relative; flex: none; display: flex; flex-direction: column; }
-.memory .mem-topic h3 { margin: 0 0 8px; font: 600 12px/1.2 var(--text); color: var(--ink); border-bottom: 2px solid var(--amber); padding-bottom: 4px; max-width: 100%; }
-.memory .mem-topic.loose h3 { border-bottom-color: var(--rule); }
-.memory .mem-cols { display: flex; gap: 14px; flex: 1; }
-.memory .mem-col { width: 184px; display: flex; flex-direction: column; justify-content: center; gap: 22px; }
-.memory .mem-up, .memory .mem-down { display: flex; flex-direction: column; gap: 6px; }
-.memory .mem-up { justify-content: flex-end; flex: 1; }
-.memory .mem-down { flex: 1; }
-.memory .mem-hub { position: relative; z-index: 1; padding: 7px 9px; background: var(--ink); color: var(--white); display: flex; flex-direction: column; gap: 2px; }
-.memory .mem-hub .mem-id { color: #d9d6cc; }
-.memory .mem-hub .mem-text { font-weight: 600; }
-
-.memory .mem-node { position: relative; z-index: 1; text-align: left; display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; background: var(--white); border: 1px solid var(--rule); }
-.memory .mem-node:hover { border-color: #b9b6ac; }
-.memory .mem-node.on { border-color: var(--ink); box-shadow: inset 3px 0 0 var(--amber); }
-.memory .mem-node .mem-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.memory .mem-map { min-height: 0; border-bottom: 1px solid var(--rule); }
 
 .memory .mem-kind { display: inline-flex; align-items: center; gap: 4px; font: 700 10px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .memory .mem-id { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
@@ -80,6 +60,17 @@
 .memory .mem-row .mem-kind { align-self: center; }
 .memory .mem-row .mem-text { flex: 1; min-width: 0; }
 .memory .mem-row.on { box-shadow: inset 3px 0 0 var(--amber); padding-left: 8px; }
+
+/* A continuous spine with one card beside each point in time. */
+.memory .mem-timeline { background: linear-gradient(var(--rule), var(--rule)) 30px 0 / 1px 100% no-repeat, var(--white); }
+.memory .mem-timeline .mem-day { z-index: 1; margin-left: -22px; padding-left: 22px; }
+.memory .mem-timeline .mem-row { position: relative; display: block; margin-left: 28px; padding: 8px 0; border: 0; }
+.memory .mem-timeline .mem-row::before { content: ""; position: absolute; left: -23px; top: 25px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+.memory .mem-card { min-width: 0; border: 1px solid var(--rule); padding: 10px 12px; background: var(--white); overflow-wrap: anywhere; }
+.memory .mem-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.memory .mem-card .mem-text { margin: 8px 0; }
+.memory .mem-card .mem-credit { display: flex; flex-wrap: wrap; margin-top: 8px; }
+.memory .mem-card > .mem-id { display: inline-block; margin-right: 8px; }
 
 /* Who defined an item, when, and the way back to its message. */
 .memory .mem-who { display: inline-flex; align-items: center; gap: 4px; }

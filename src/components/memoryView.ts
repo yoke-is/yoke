@@ -1,21 +1,21 @@
 // The Memory view: the project's saved memories (bd remember), and what the team decided,
-// remembered and agreed to do as Sparkle found it in the chat. A graph of items around the tasks
-// and epics they name, then the saved memories beside a timeline.
+// remembered and agreed to do as Sparkle found it in the chat. A reserved map area
+// sits above saved memories beside a vertical timeline.
 import "../memory.css";
-import { Bot, Brain, Gavel, SquareCheckBig, User, type IconNode } from "lucide";
+import { Bot, Gavel, SquareCheckBig, User } from "lucide";
 import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, graphOf, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
 import { threadTurns } from "../chat";
 import type { Turn } from "../thread";
-import { icon } from "./icons";
+import { icon, MemoryIcon, type Icon } from "./icons";
 import { showInChat } from "./chatView";
 
-const KIND: Record<Category, { icon: IconNode; word: string }> = {
+const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
-  memory: { icon: Brain, word: "Memory" },
+  memory: { icon: MemoryIcon, word: "Memory" },
   action: { icon: SquareCheckBig, word: "Action" },
 };
 const FILTERS: { key: Filter; label: string }[] = [
@@ -164,22 +164,19 @@ export function memoryView(p: Project): HTMLElement {
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
   const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
-  const graphed = [...found, ...saved.filter((it) => it.beads.length)];
   const body = h(
     "div",
     { class: "mem-body" },
-    graphed.length
-      ? graph(graphed, got.beads)
-      : h("p", { class: "mem-note" }, emptyNote(m, saved.length > 0)),
-    h("div", { class: "mem-lists" }, savedList(p, got, saved), timeline(found)),
+    h("section", { class: "mem-map", "aria-label": "Memory map", "aria-hidden": "true" }),
+    h("div", { class: "mem-lists" }, savedList(p, got, saved), found.length ? timeline(found) : h("p", { class: "mem-note" }, emptyNote(m))),
   );
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is imported to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
-/** What the empty graph says: what is happening, or what would fill it. */
-function emptyNote(m: MemoryState | "loading", anySaved: boolean): string {
+/** What the empty timeline says: what is happening, or what would fill it. */
+function emptyNote(m: MemoryState | "loading"): string {
   if (m === "loading") return "Reading the chat…";
-  if (anySaved) return "No saved memory names a task yet.";
+  if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided, remembered or assigned yet.";
 }
@@ -188,8 +185,8 @@ function emptyNote(m: MemoryState | "loading", anySaved: boolean): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const missing = missingNote(m.missing);
-    return missing ? h("div", { class: "mem-notice" }, h("span", {}, missing)) : null;
+    const words = [missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
@@ -276,12 +273,6 @@ function head(): HTMLElement {
   return h("div", { class: "mem-head" }, group, by);
 }
 
-function pick(id: string) {
-  picked = picked === id ? null : id;
-  render();
-  if (picked) document.querySelector(`.mem-lists [data-id="${CSS.escape(picked)}"]`)?.scrollIntoView({ block: "nearest" });
-}
-
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
 const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
@@ -319,81 +310,13 @@ const when = (ms: number) => (ms ? `${day(ms)}, ${time(ms)}` : "");
 function credit(it: Item, link = false): HTMLElement {
   const origin = it.category === "memory" || it.origin === "saved" ? h("span", { class: "mem-origin" }, it.origin === "saved" ? "Saved" : "Found") : null;
   const who = h("span", { class: "mem-who" }, icon(it.source === "agent" ? Bot : User, 12), creditLine(it));
-  // Lists show when a memory was saved; a graph card is too narrow, so its title says it.
+  // Saved memories show the recorded date alongside their attribution.
   const at = link && it.origin === "saved" && it.at ? h("span", { class: "mem-when" }, when(it.at)) : null;
   const key = link ? chatKey(here.turns, it.message, it.origin === "found" ? it.messageAt : undefined) : null;
   const project = here.project;
   const jump = key ? button("In chat", () => showInChat(project, key), "mem-link") : null;
   if (jump) jump.title = "Show the message this came from";
   return h("span", { class: "mem-credit" }, origin, who, at, jump);
-}
-
-/** Who and when, for a title. */
-const trail = (it: Item) => [creditLine(it), when(it.at)].filter(Boolean).join(", ");
-
-function node(it: Item): HTMLElement {
-  const k = KIND[it.category];
-  const b = button([h("span", { class: "mem-kind" }, icon(k.icon, 12), k.word), h("span", { class: "mem-text" }, it.text), credit(it)], () => pick(it.id), `mem-node ${it.category}${picked === it.id ? " on" : ""}`);
-  b.dataset.id = it.id;
-  b.setAttribute("title", `${it.origin === "saved" ? `Saved memory mem:${it.key}` : k.word}: ${it.text} (${trail(it)})`);
-  return b;
-}
-
-/** One column per task: decisions above it, actions and memories below; topics (epics) head their tasks. */
-function graph(items: Item[], beads: Bead[]): HTMLElement {
-  const g = graphOf(items, beads);
-  const home = new Map<string, string>();
-  for (const it of g.linked) home.set(it.id, it.beads[0]);
-  const cols: HTMLElement[] = [];
-  for (const t of g.topics) {
-    const tasks = t.beads.map((b) => {
-      const mine = g.linked.filter((it) => home.get(it.id) === b.id);
-      const hub = h("div", { class: "mem-hub", "data-bead": b.id, title: b.title }, h("span", { class: "mem-id" }, b.id), h("span", { class: "mem-text" }, b.title));
-      return h(
-        "div",
-        { class: "mem-col" },
-        h("div", { class: "mem-up" }, ...mine.filter((it) => it.category === "decision").map(node)),
-        hub,
-        h("div", { class: "mem-down" }, ...mine.filter((it) => it.category !== "decision").map(node)),
-      );
-    });
-    cols.push(h("section", { class: "mem-topic" }, h("h3", {}, t.title), h("div", { class: "mem-cols" }, ...tasks)));
-  }
-  if (g.loose.length) {
-    cols.push(h("section", { class: "mem-topic loose" }, h("h3", {}, "Not tied to a task"), h("div", { class: "mem-cols" }, h("div", { class: "mem-col" }, h("div", { class: "mem-down" }, ...g.loose.map(node))))));
-  }
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.classList.add("mem-links");
-  svg.setAttribute("aria-hidden", "true");
-  const wrap = h("div", { class: "mem-graph", role: "region", "aria-label": "How decisions, memories and actions connect to tasks" }, svg, ...cols);
-  // Lines are drawn once the boxes have their places.
-  requestAnimationFrame(() => drawLinks(wrap, svg, g.edges));
-  return wrap;
-}
-
-function drawLinks(wrap: HTMLElement, svg: SVGSVGElement, edges: { from: string; to: string }[]) {
-  if (!wrap.isConnected) return;
-  const base = wrap.getBoundingClientRect();
-  svg.setAttribute("width", String(wrap.scrollWidth));
-  svg.setAttribute("height", String(wrap.scrollHeight));
-  const at = (el: Element) => {
-    const r = el.getBoundingClientRect();
-    return { x: r.left - base.left + wrap.scrollLeft + r.width / 2, top: r.top - base.top + wrap.scrollTop, bottom: r.bottom - base.top + wrap.scrollTop };
-  };
-  svg.replaceChildren();
-  for (const e of edges) {
-    const a = wrap.querySelector(`.mem-node[data-id="${CSS.escape(e.from)}"]`);
-    const b = wrap.querySelector(`.mem-hub[data-bead="${CSS.escape(e.to)}"]`);
-    if (!a || !b) continue;
-    const p = at(a);
-    const q = at(b);
-    const [y1, y2] = p.bottom <= q.top ? [p.bottom, q.top] : [p.top, q.bottom];
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    const mid = (y1 + y2) / 2;
-    line.setAttribute("d", `M${p.x},${y1} C${p.x},${mid} ${q.x},${mid} ${q.x},${y2}`);
-    if (picked === e.from) line.classList.add("on");
-    svg.append(line);
-  }
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -412,11 +335,12 @@ function timeline(items: Item[]): HTMLElement {
     const row = h(
       "li",
       { class: `mem-row ${it.category}${picked === it.id ? " on" : ""}`, "data-id": it.id },
-      h("time", {}, time(it.at)),
-      h("span", { class: "mem-kind", title: k.word }, icon(k.icon, 14)),
-      h("span", { class: "mem-text" }, it.text),
-      ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
-      credit(it, true),
+      h("article", { class: "mem-card" },
+        h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
+        h("p", { class: "mem-text" }, it.text),
+        ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
+        credit(it, true),
+      ),
     );
     list.append(row);
   }
