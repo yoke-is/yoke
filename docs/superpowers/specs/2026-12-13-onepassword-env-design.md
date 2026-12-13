@@ -226,9 +226,9 @@ and about 300 lines of TypeScript and 150 of tests.
    you can create in 1Password, and it would be its own design.
 
 ## Addendum: what 1Password Environments covers (checked 2026-12-13)
-Sources: 1Password's Environments docs (www.1password.dev/environments/, its local-env-file and
-programmatic-access pages) and the CLI page for managing Environments
-(www.1password.dev/cli/manage-environments). The `op` on this Mac is 2.35.0, which has no
+Sources: 1Password's developer docs. developer.1password.com/docs/environments/ now redirects
+(301) to www.1password.dev/environments/. The pages read were that page, its `local-env-file`
+and `programmatic-access` pages, and www.1password.dev/cli/manage-environments. The `op` on this Mac is 2.35.0, which has no
 `environment` command (`op environment --help`: unknown command), so nothing below was run
 against an account. Homebrew offers 2.43.0.
 
@@ -248,15 +248,17 @@ What Environments does:
   restored.
 
 Against this design:
-- **Restore on a new Mac: covered.** A person who keeps a project's variables in an Environment
-  and mounts it at the project's `.env` path has them on any Mac and never on disk, which this
-  design's restore doesn't match.
+- **Restore on a new Mac: covered, where Environments is turned on** (see Reach). A person who
+  keeps a project's variables in an Environment and mounts it at the project's `.env` path has
+  them on any Mac without the file ever being written to disk. This design's restore writes the
+  file.
 - **Backup of files already on the Mac: partly covered.** Import is a manual step in the app,
   one file at a time. Yoke could import through the CLI only by setting each variable with
   `op environment secret create`, which needs op 2.43 and the admin policy.
 - **Undo: not covered.** Without a documented version history, an import over an existing
-  Environment can't be undone. A Document item keeps its earlier versions (yoke-b5rx checks
-  whether `op` can fetch them).
+  Environment can't be undone. A Document item keeps its earlier versions in 1Password.
+  yoke-b5rx checks whether `op` can fetch them. If it can't, the design's own fallback holds:
+  Undo says "Open in 1Password to restore the earlier version".
 - **Reach: narrower.** Environments needs the policy turned on and a recent `op`. The Document
   item design works with the `op` installed here and in any vault the person can write.
 
