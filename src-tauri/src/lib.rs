@@ -51,6 +51,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod whatsnew;
+pub mod worker;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -67,6 +68,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "worker_setup",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -772,6 +774,26 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// Inspect, prepare and connect a worker only at the host's explicit request.
+#[tauri::command]
+async fn worker_setup(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    target: worker::Target,
+    action: worker::Action,
+) -> R<worker::Check> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::act(bridge, stop, target, action).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Worker setup didn't finish.".into(),
+    })?
 }
 
 /// One card per kitchen, for the Kitchens view.
@@ -2655,6 +2677,7 @@ pub fn run() {
             has_beads,
             bd_init,
             kitchens_overview,
+            worker_setup,
             team_offer,
             give_own_team,
             last_project_action,
