@@ -380,8 +380,12 @@ export class CanvasRoom {
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);
     e.pending = [];
+    // `post` reports a failed send itself, so this only ever settles: kept while in flight.
     const sent = this.post(doc, "update", update);
     e.sending = sent;
+    void sent?.finally(() => {
+      if (e.sending === sent) e.sending = undefined;
+    });
     return sent;
   }
 

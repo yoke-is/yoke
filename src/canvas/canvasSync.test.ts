@@ -333,4 +333,37 @@ describe("flushing a canvas now", () => {
     c.edit([el("b", 1)], {});
     await expect(g.flushNow("b-1/c1")).rejects.toThrow("the host is away");
   });
+
+  it("waits for a batch the timer already sent, and a failed one doesn't fail the next flush", async () => {
+    vi.useFakeTimers();
+    try {
+      const lands: (() => void)[] = [];
+      let fail = false;
+      const g = new CanvasRoom(
+        { send: () => (fail ? Promise.reject(new Error("dropped")) : new Promise<void>((r) => lands.push(r))) },
+        "guest",
+        undefined,
+        undefined,
+        () => {},
+      );
+      const c = await g.open("b-1/c2");
+      lands.splice(0).forEach((f) => f());
+      c.edit([el("a", 1)], {});
+      await vi.advanceTimersByTimeAsync(BATCH_MS);
+      expect(lands).toHaveLength(1);
+      let done = false;
+      const flushed = g.flushNow("b-1/c2").then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      lands[0]();
+      await flushed;
+      fail = true;
+      c.edit([el("b", 1)], {});
+      await vi.advanceTimersByTimeAsync(BATCH_MS);
+      fail = false;
+      await expect(g.flushNow("b-1/c2")).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
