@@ -63,12 +63,59 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
+let removeScrollListener: (() => void) | null = null;
 
 /** The Settings screen; built once while open so typing survives re-renders. */
 export function settingsView(call: Call, onClose: () => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
+  const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
+  const content = h("div", { class: "settings-content" });
+  let currentSection = "Guidelines";
+  let sections: HTMLElement[] = [];
+  const updateNav = () => {
+    const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
+    if (next.length === sections.length && next.every((section, index) => section === sections[index])) return;
+    sections = next;
+    if (!sections.some((section) => section.querySelector("h2")!.textContent === currentSection)) currentSection = sections[0]?.querySelector("h2")!.textContent ?? "";
+    nav.replaceChildren(...sections.map((section) => {
+      const label = section.querySelector("h2")!.textContent!;
+      section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+      const button = btn(label, () => {
+        section.scrollIntoView({ block: "start" });
+        highlight(label);
+      });
+      button.setAttribute("aria-controls", section.id);
+      return button;
+    }));
+    highlight(currentSection);
+  };
+  const highlight = (label: string) => {
+    currentSection = label;
+    for (const button of nav.querySelectorAll("button")) {
+      if (button.textContent === label) button.setAttribute("aria-current", "location");
+      else button.removeAttribute("aria-current");
+    }
+  };
+  const onScroll = (event: Event) => {
+    const scroller = event.target;
+    if (!(scroller instanceof HTMLElement) || !scroller.contains(el)) return;
+    const top = scroller.getBoundingClientRect().top + 24;
+    const active = sections.filter((section) => section.getBoundingClientRect().top <= top).at(-1) ?? sections[0];
+    const atBottom = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    const section = atBottom ? sections.at(-1) : active;
+    if (section) highlight(section.querySelector("h2")!.textContent!);
+  };
+  // Scroll does not bubble; capture observes the main pane even when it is reparented.
+  document.addEventListener("scroll", onScroll, true);
+  // Integrations can load their headings later or hide unavailable features.
+  const observer = new MutationObserver(updateNav);
+  observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  removeScrollListener = () => {
+    document.removeEventListener("scroll", onScroll, true);
+    observer.disconnect();
+  };
   let data: SettingsData | null = null;
   let status = "";
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
@@ -386,11 +433,15 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         ),
       ),
     ];
-    el.replaceChildren(...parts.filter((x): x is Node => x !== null));
+    content.replaceChildren(...parts.slice(1).filter((x): x is Node => x !== null));
+    updateNav();
+    el.replaceChildren(parts[0]!, h("div", { class: "settings-layout" }, nav, content));
   }
 
   function close() {
     cancelTry?.();
+    removeScrollListener?.();
+    removeScrollListener = null;
     view = null;
     onClose();
   }
@@ -402,5 +453,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  removeScrollListener?.();
+  removeScrollListener = null;
   view = null;
 }

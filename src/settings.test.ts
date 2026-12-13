@@ -7,6 +7,49 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+describe("Settings section navigation", () => {
+  it("lists each section, jumps to it, and follows scrolling after a save", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call, () => {});
+    const main = document.createElement("main");
+    main.append(el);
+    document.body.append(main);
+    try {
+      await flush();
+      const buttons = () => [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
+      const sections = () => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].filter((s) => !s.hidden && s.querySelector("h2"));
+      expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
+      expect(buttons().length).toBeGreaterThan(10);
+      expect(buttons()[0].getAttribute("aria-current")).toBe("location");
+      const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
+      const jump = vi.fn();
+      agents.scrollIntoView = jump;
+      buttons().find((b) => b.textContent === "Agents")!.click();
+      expect(jump).toHaveBeenCalledWith({ block: "start" });
+      expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
+      // Saving rebuilds the sections, but must preserve navigation state and handlers.
+      agents.querySelector<HTMLButtonElement>("button")!.click();
+      await flush();
+      expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
+      for (const s of sections()) vi.spyOn(s, "getBoundingClientRect").mockReturnValue({ top: s.querySelector("h2")!.textContent === "Memory" ? 10 : 100 } as DOMRect);
+      main.dispatchEvent(new Event("scroll"));
+      expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Memory");
+      expect(el.querySelectorAll('[aria-current="location"]')).toHaveLength(1);
+      for (const s of sections()) expect(s.id).toBeTruthy();
+      expect(buttons().every((b) => document.getElementById(b.getAttribute("aria-controls")!))).toBe(true);
+    } finally {
+      closeSettings();
+      main.remove();
+    }
+  });
+});
+
 describe("Settings guidelines", () => {
   it("shows the saved guidelines and saves an edit", async () => {
     let saved = "Lead with what needs me.";
