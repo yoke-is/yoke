@@ -350,6 +350,21 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Persist the person's preference only after its config write succeeds.
+    pub fn set_ai_enabled(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. AI Enabled wasn't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_ai_enabled = !on;
+        self.save_config(&next)?;
+        *c = next;
+        Ok(on)
+    }
+
     /// Set (or clear) where `.env` backups go; answers the choice it replaced, for Undo.
     pub fn set_onepassword(
         &self,
@@ -2495,6 +2510,23 @@ HOME={home} exec /bin/sh -s
             .unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
         assert!(rig.bridge.config().remote_tools.contains_key("box"));
+    }
+
+    #[test]
+    fn ai_preference_defaults_on_persists_and_failed_saves_keep_the_old_choice() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        assert!(!b.config().no_ai_enabled);
+        b.set_ai_enabled(false).unwrap();
+        assert!(b.config().no_ai_enabled);
+        assert!(b.store().load_config().unwrap().no_ai_enabled);
+        b.set_ai_enabled(true).unwrap();
+        assert!(!b.store().load_config().unwrap().no_ai_enabled);
+        let file = b.store().dir().join("config.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(b.set_ai_enabled(false).is_err());
+        assert!(!b.config().no_ai_enabled);
     }
 
     #[test]
