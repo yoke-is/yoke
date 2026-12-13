@@ -1,5 +1,5 @@
 // The sidebar's project status lights: every project's agents, read every
-// LIGHT_MS while the window is visible, and its board's blocked tasks, read on the
+// LIGHT_MS while the window is visible, and its beads (blocked, needs-you and in-progress tasks), read on the
 // first look and every BEADS_EVERY rounds (the chat view's own refresh only covers
 // the project on screen).
 
@@ -16,7 +16,13 @@ export const BEADS_EVERY = 4;
 const reading = new Set<string>();
 
 export function lightOf(p: Project): Light | null {
-  const facts = { blockedTasks: chat.blocked.get(p.id) ?? 0, kitchen: p.kitchen.name, sharedWith: sharers(p) };
+  const facts = {
+    blockedTasks: chat.blocked.get(p.id) ?? 0,
+    needsYou: chat.needsYou.get(p.id) ?? 0,
+    inProgress: chat.inProgress.get(p.id),
+    kitchen: p.kitchen.name,
+    sharedWith: sharers(p),
+  };
   const st = state.status.get(p.id);
   if (!st || st === "loading" || ("kind" in st && !isUnreachable(st))) return statusLight(null, null, facts);
   if ("kind" in st) return statusLight(null, p.kitchen.host);
