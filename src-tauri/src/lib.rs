@@ -15,6 +15,7 @@ pub mod canvas_room;
 pub mod capture;
 pub mod chat;
 pub mod control;
+pub mod deploy;
 pub mod desktop;
 pub mod devserver;
 pub mod envbackup;
@@ -67,6 +68,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "deploy_inspect",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -705,6 +707,15 @@ async fn remove_project(
             }
         });
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::inspect(b, &p))
     })
     .await
 }
@@ -2627,6 +2638,7 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            deploy_inspect,
             stop_state,
             stop_all,
             resume_all,
