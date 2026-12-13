@@ -73,14 +73,52 @@ pub const CUSTOM_KINDS: [&str; 1] = ["memory"];
 #[derive(Debug, Clone, Deserialize)]
 pub struct CustomMoment {
     pub name: String,
-    pub status: String,
+    /// `draft`, `live` or `disabled`; anything else, or none, counts as not live.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// The most pages of custom moments read: 2,000 definitions, far past any real organization.
+const MOMENT_PAGES: usize = 20;
+
+/// The custom moments across Sparkle's pages, fetched by cursor. Stops at `MOMENT_PAGES`
+/// or a cursor seen before, so a page that keeps pointing on can't hold a read forever.
+fn custom_pages(
+    mut fetch: impl FnMut(Option<&str>) -> Result<serde_json::Value, String>,
+) -> Result<Vec<CustomMoment>, String> {
+    let mut all = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..MOMENT_PAGES {
+        let v = fetch(seen.last().map(String::as_str))?;
+        let items = v.get("items").and_then(|i| i.as_array()).cloned();
+        let items = items.ok_or("Sparkle sent something unexpected (no items)")?;
+        // An item that isn't a moment as Yoke reads them is skipped, not the whole list.
+        all.extend(
+            items
+                .into_iter()
+                .filter_map(|i| serde_json::from_value(i).ok()),
+        );
+        let next = v
+            .pointer("/page_info/has_next_page")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        match v.pointer("/page_info/end_cursor").and_then(|c| c.as_str()) {
+            Some(c) if next && !seen.iter().any(|s| s == c) => seen.push(c.to_string()),
+            _ => return Ok(all),
+        }
+    }
+    Ok(all)
 }
 
 /// The kinds of `CUSTOM_KINDS` that no live custom moment in `defined` provides.
 pub fn missing_kinds(defined: &[CustomMoment]) -> Vec<String> {
     CUSTOM_KINDS
         .iter()
-        .filter(|k| !defined.iter().any(|d| d.name == **k && d.status == "live"))
+        .filter(|k| {
+            !defined
+                .iter()
+                .any(|d| d.name == **k && d.status.as_deref() == Some("live"))
+        })
         .map(|k| k.to_string())
         .collect()
 }
@@ -571,30 +609,13 @@ impl Http {
 
     /// Every custom moment the key's organization defines, in any status.
     pub fn custom_moments(&self) -> Result<Vec<CustomMoment>, String> {
-        let mut all = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
+        custom_pages(|cursor| {
             let mut query = vec![("limit", "100")];
-            if let Some(c) = &cursor {
+            if let Some(c) = cursor {
                 query.push(("cursor", c));
             }
-            let v = self.get("/moments", &query)?;
-            let page: Vec<CustomMoment> =
-                serde_json::from_value(v.get("items").cloned().unwrap_or_default())
-                    .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
-            all.extend(page);
-            let next = v
-                .pointer("/page_info/has_next_page")
-                .and_then(|b| b.as_bool())
-                .unwrap_or(false);
-            cursor = v
-                .pointer("/page_info/end_cursor")
-                .and_then(|c| c.as_str())
-                .map(String::from);
-            if !next || cursor.is_none() {
-                return Ok(all);
-            }
-        }
+            self.get("/moments", &query)
+        })
     }
 }
 
@@ -803,7 +824,7 @@ mod tests {
     fn defined(name: &str, status: &str) -> CustomMoment {
         CustomMoment {
             name: name.into(),
-            status: status.into(),
+            status: Some(status.into()),
         }
     }
 
@@ -824,11 +845,51 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_moment_reads_from_sparkles_list_shape() {
-        let page = serde_json::json!({"items": [{"id": "mom_1", "name": "memory", "label": "Memory",
-            "status": "live", "version": 2}], "page_info": {"has_next_page": false}});
-        let got: Vec<CustomMoment> = serde_json::from_value(page["items"].clone()).unwrap();
+    fn custom_moments_are_read_across_pages_and_an_odd_item_is_skipped() {
+        let mut asked = Vec::new();
+        let got = custom_pages(|cursor| {
+            asked.push(cursor.map(String::from));
+            Ok(match cursor {
+                // The shape Sparkle answers with, as read from the real API.
+                None => serde_json::json!({"items": [{"id": "mdef_1", "name": "angry_customer",
+                    "status": "live"}, {"id": "mdef_2"}], "page_info": {"end_cursor": "c1",
+                    "start_cursor": "c0", "has_next_page": true, "has_previous_page": false}}),
+                Some(_) => serde_json::json!({"items": [{"name": "memory", "status": "live"}],
+                    "page_info": {"end_cursor": null, "has_next_page": false}}),
+            })
+        })
+        .unwrap();
+        assert_eq!(asked, [None, Some("c1".to_string())]);
+        assert_eq!(got.len(), 2);
         assert!(missing_kinds(&got).is_empty());
+        let no_status = custom_pages(|_| {
+            Ok(serde_json::json!({"items": [{"name": "memory"}], "page_info": {}}))
+        })
+        .unwrap();
+        assert_eq!(missing_kinds(&no_status), ["memory"]);
+        assert!(custom_pages(|_| Ok(serde_json::json!({"error": "x"}))).is_err());
+    }
+
+    #[test]
+    fn a_page_that_keeps_pointing_on_ends_the_read() {
+        let mut calls = 0;
+        let same = custom_pages(|_| {
+            calls += 1;
+            Ok(
+                serde_json::json!({"items": [], "page_info": {"end_cursor": "c1", "has_next_page": true}}),
+            )
+        });
+        assert!(same.is_ok());
+        assert_eq!(calls, 2, "a repeated cursor stops it");
+        let mut n = 0;
+        let fresh = custom_pages(|_| {
+            n += 1;
+            Ok(
+                serde_json::json!({"items": [], "page_info": {"end_cursor": format!("c{n}"), "has_next_page": true}}),
+            )
+        });
+        assert!(fresh.is_ok());
+        assert_eq!(n, MOMENT_PAGES);
     }
 
     fn fake() -> Fake {
