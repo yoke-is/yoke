@@ -504,8 +504,7 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    /// Resolve only after SSH reports a name lookup failure: SSH aliases, auth
-    /// failures and already-qualified addresses must keep their original meaning.
+    /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         self.no_guest()?;
         let started = Instant::now();
@@ -1339,6 +1338,8 @@ fn mdns_address(host: &str) -> Option<String> {
     .then(|| format!("{host}.local"))
 }
 
+/// SSH aliases, authentication failures and qualified addresses must keep
+/// their original meaning; only the named destination's lookup failure retries.
 fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
     let prefix = format!(
         "ssh: could not resolve hostname {}:",
