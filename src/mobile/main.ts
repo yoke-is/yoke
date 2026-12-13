@@ -14,6 +14,11 @@ import { scanAndPair } from "./pairingLogic";
 import type { Tab } from "./shellLogic";
 import "./mobile.css";
 
+/** A pairing step is under way: a second tap waits for it. */
+let busy = false;
+/** Pairing changed since launch, so the launch-time read of it is stale. */
+let changed = false;
+
 const state: ShellState = {
   tab: "projects",
   link: { kind: "unpaired" },
@@ -34,6 +39,8 @@ function go(tab: Tab) {
 }
 
 async function startScan() {
+  if (busy) return;
+  busy = true;
   state.pairError = null;
   const r = await scanAndPair({
     checkPermissions,
@@ -45,12 +52,17 @@ async function startScan() {
         return (await scan({ windowed: true, formats: [Format.QRCode] })).content;
       } finally {
         state.scanning = false;
+        render();
       }
     },
     pair: (link) => invoke("pair", { link }),
   });
-  if (r.kind === "paired") state.link = { kind: "paired" };
+  if (r.kind === "paired") {
+    state.link = { kind: "paired" };
+    changed = true;
+  }
   if (r.kind === "error") state.pairError = r.message;
+  busy = false;
   render();
 }
 
@@ -59,13 +71,17 @@ function cancelScan() {
 }
 
 async function unpair() {
+  if (busy) return;
+  busy = true;
   try {
     await invoke("unpair");
     state.link = { kind: "unpaired" };
     state.pairError = null;
+    changed = true;
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   }
+  busy = false;
   render();
 }
 
@@ -80,11 +96,11 @@ getVersion().then(
 );
 invoke<{ relay: string } | null>("paired").then(
   (p) => {
-    if (p) state.link = { kind: "paired" };
+    if (p && !changed) state.link = { kind: "paired" };
     render();
   },
   (e) => {
-    if (typeof e === "string") state.pairError = e;
+    if (typeof e === "string" && !changed) state.pairError = e;
     render();
   },
 );
