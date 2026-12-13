@@ -38,16 +38,18 @@ const IMAGE_EXTS: &[&str] = &[
 ];
 
 /// A small PNG of `file` as a data URL when it is an image macOS's sips can read; None otherwise.
-/// The thumbnail is made in Yoke's own folder and deleted once read.
 fn thumbnail(file: &Path) -> Option<String> {
+    thumbnail_in(file, &private_dir("yoke-thumbs").ok()?)
+}
+
+/// `thumbnail`, made in `dir` and deleted from it once read.
+fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
     if !IMAGE_EXTS.contains(&ext.as_str()) {
         return None;
     }
-    let out = private_dir("yoke-thumbs")
-        .ok()?
-        .join(format!("{}.png", ulid::Ulid::new()));
+    let out = dir.join(format!("{}.png", ulid::Ulid::new()));
     let args = [
         "-Z".to_string(),
         THUMB_PX.to_string(),
@@ -122,12 +124,11 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let thumb = thumbnail(&resolved);
     if project.is_local() {
         return Ok(Attachment {
             path: resolved.to_string_lossy().into_owned(),
             name,
-            thumb,
+            thumb: thumbnail(&resolved),
         });
     }
     let too_big = || {
@@ -154,7 +155,11 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         &format!("yoke-attach-{}-{}", ulid::Ulid::new(), safe_name(&name)),
         &bytes,
     )?;
-    Ok(Attachment { path, name, thumb })
+    Ok(Attachment {
+        path,
+        name,
+        thumb: thumbnail(&resolved),
+    })
 }
 
 /// Whether macOS lets Yoke capture the screen: "granted", "not_granted", or "unavailable"
@@ -453,11 +458,11 @@ mod tests {
                 f.display()
             );
         }
-        // The thumbnail's own file is gone.
-        let left = fs::read_dir(std::env::temp_dir().join("yoke-thumbs"))
-            .unwrap()
-            .count();
-        assert_eq!(left, 0);
+        // Made in its own folder, and gone from it once read.
+        let own = tempfile::tempdir().unwrap();
+        assert!(thumbnail_in(&png, own.path()).is_some());
+        assert!(thumbnail_in(&fake, own.path()).is_none());
+        assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
     }
 
     #[test]
