@@ -1247,11 +1247,12 @@ class Board {
           { class: "mentions-list" },
           ...found.map((m) => {
             const expanded = this.expandedMentions.has(m.key);
-            const jump = h("button", { type: "button", class: "mention-jump", title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
+            const jump = h("button", { type: "button", class: "mention-jump", "data-msg": m.key, title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
             jump.addEventListener("click", () => this.links.show(m.key));
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
-            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded) }, expanded ? "Collapse message" : snippet);
-            const full = h("div", { class: "mention-full" });
+            const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
+            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
+            const full = h("div", { class: "mention-full", id: bodyId });
             full.hidden = !expanded;
             if (expanded) full.append(...this.mentionBody(m.text));
             item.addEventListener("click", () => {
@@ -1259,7 +1260,6 @@ class Board {
               if (open) this.expandedMentions.add(m.key);
               else this.expandedMentions.delete(m.key);
               item.setAttribute("aria-expanded", String(open));
-              item.replaceChildren(open ? "Collapse message" : snippet);
               full.hidden = !open;
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
@@ -1321,9 +1321,16 @@ class Board {
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
+    const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
-    if (onToggle) this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
-    else if (onItem) this.el.querySelector<HTMLElement>(`.drawer .mentions-list [data-msg="${CSS.escape(onItem)}"]`)?.focus();
+    const target = onToggle
+      ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
+      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+    target?.focus();
+    // The outer app render can reparent the board after this redraw, blurring its new control.
+    if (target) queueMicrotask(() => {
+      if (target.isConnected && document.activeElement === document.body) target.focus({ preventScroll: true });
+    });
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
