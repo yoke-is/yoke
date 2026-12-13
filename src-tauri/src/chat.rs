@@ -1055,6 +1055,91 @@ mod tests {
     }
 
     #[test]
+    fn documented_agent_commands_reach_the_fake_remote_and_record_its_reply() {
+        for documentation in ["agents", "preamble"] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = rig.project("box", "ad", "/");
+            let target = rig.project("box", "ap", "/");
+            let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+            rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+            let rendered = crate::preamble::render_with(
+                "MSG",
+                &crate::preamble::Scope {
+                    id: source.id.clone(),
+                    ..Default::default()
+                },
+                &Author::default(),
+                "",
+                "hello",
+                0,
+            );
+            let doc = if documentation == "agents" {
+                include_str!("../../AGENTS.md")
+            } else {
+                &rendered
+            };
+            let command = doc
+                .split_once("```sh\n")
+                .expect("documented shell command")
+                .1
+                .split_once("```")
+                .unwrap()
+                .0
+                .replace("PROJECT_ID", &source.id)
+                .replace("YOUR_ROSTER_NAME", "AD");
+            let result = std::process::Command::new("/bin/sh")
+                .args(["-c", &command])
+                .env("HOME", rig.dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{documentation}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+            let files: Vec<_> = fs::read_dir(&outbox)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect();
+            assert_eq!(files.len(), 1, "no temporary files left behind");
+            assert_eq!(files[0].extension().unwrap(), "md");
+            let threads = Threads::new(rig.bridge.store().dir());
+            let sent = threads.outbox(&rig.bridge, &source.id).unwrap();
+            let Event::AgentChat {
+                id, from, to, text, ..
+            } = &sent.events[0]
+            else {
+                panic!("agent request")
+            };
+            assert_eq!(from.name, "AD");
+            assert_eq!(to.project, target.id);
+            assert_eq!(text, "@AP your request");
+            let calls = rig.calls();
+            let ticket = calls.iter().find(|a| a[0] == "ticket").unwrap();
+            assert_eq!(&ticket[..5], ["ticket", "--kitchen", "ap", "--", "sous"]);
+            assert!(ticket[5].contains("@AP your request"));
+            let replies = rig.dir.path().join(".yoke/replies");
+            fs::create_dir_all(&replies).unwrap();
+            fs::write(
+                replies.join(format!("{id}.md")),
+                "Fake AP received the request",
+            )
+            .unwrap();
+            let reopened = Threads::new(rig.bridge.store().dir());
+            let received = reopened.poll(&rig.bridge, &source.id).unwrap();
+            assert!(
+                matches!(&received.events[1], Event::AgentChat { from, to, text, is_final: true, .. }
+                if from.name == "AP" && to.name == "AD" && text == "Fake AP received the request")
+            );
+            assert_eq!(
+                reopened.poll(&rig.bridge, &source.id).unwrap().events.len(),
+                2
+            );
+        }
+    }
+
+    #[test]
     fn agent_outbox_crosses_ssh_and_replies_survive_restart_without_duplicates() {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");

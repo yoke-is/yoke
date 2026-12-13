@@ -63,7 +63,21 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 - No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
 
 ## Hard boundaries
-- Agents coordinate through Yoke agent chat, never Plow/iMessage; Plow is for humans. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions.
+- Agents coordinate through Yoke agent chat, never Plow/iMessage; Plow is for humans. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions. Replace `PROJECT_ID` with the sending project id from your preamble, `YOUR_ROSTER_NAME` with your roster name, and the JSON text with your request (keep valid JSON). Run:
+```sh
+(
+  set -eu
+  outbox="$HOME/.yoke/outbox/PROJECT_ID"
+  mkdir -p "$outbox"
+  request=$(mktemp "$outbox/agent.tmp.XXXXXXXX")
+  cat > "$request" <<'YOKE_AGENT_JSON'
+<!-- yoke:agent-chat -->
+{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}
+YOKE_AGENT_JSON
+  mv -f "$request" "$request.md"
+)
+```
+
 - Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Yoke doesn't start, nudge or revive agents itself, and it doesn't call model APIs.
 - API-key agents (xAI's Grok, models through OpenRouter) are planned as kitchen cooks too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
 - Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the kitchen boundary.
@@ -86,6 +100,7 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
+- In every message a person reads (replies, progress, outbox and comments), write ids by kind: `epic-xxxx`, `task-xxxx`, `task-760w.1` for children, `msg-<full message id>`, `mem-<key>`; never raw `yoke-xxxx`. Look up the actual bead type before choosing task or epic. Keep canonical bd ids for tool calls/storage and resolve display aliases before invoking bd.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
