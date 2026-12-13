@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { citedMessages, columnOf, lightCounts, type Bead, type Column } from "./boardLogic";
+import { citedMessages, columnOf, lightCounts, NEEDS_YOU, type Bead, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { grokMessages, isGrok, runGrokExchange } from "./grok";
@@ -35,6 +35,8 @@ export const chat = {
   blocked: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
   needsYou: new Map<string, number>(),
+  /** Each project's open beads labelled needs-you, for an agent's mark. */
+  beadNeedsYou: new Map<string, Set<string>>(),
   inProgress: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
@@ -106,6 +108,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
+  const needs = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).map((b) => b.id));
+  const oldNeeds = chat.beadNeedsYou.get(projectId);
   const same =
     !lightFactsChange(projectId, counts) &&
     old?.size === columns.size &&
@@ -113,11 +117,14 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     oldFiled?.size === filed.size &&
     [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
-    [...claims].every(([who, id]) => oldClaims.get(who) === id);
+    [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    oldNeeds?.size === needs.size &&
+    [...needs].every((id) => oldNeeds.has(id));
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
+  chat.beadNeedsYou.set(projectId, needs);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);

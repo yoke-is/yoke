@@ -12,6 +12,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
+import { markColor } from "./agentColor";
 
 export const PEEK_MS = 2000;
 const BRIEF_MS = 15000;
@@ -152,7 +153,7 @@ function paint() {
   if (!live) return;
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? agentTone(a) : "idle"}`;
+  live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project.id, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `kitchen name: ${live.cook}` }, shown));
   const brief = agents.briefs.get(live.project.id);

@@ -11,9 +11,10 @@
 }
 /* The live view's header shows the agent's mark in the same colour as its row. */
 .live-view .live-name .kind { color: var(--idle); }
-.agent.ok .kind, .live-name.ok .kind { color: var(--ok); }
-.agent.problem .kind, .live-name.problem .kind { color: var(--warn); }
-.agent.blocked .kind, .live-name.blocked .kind { color: var(--bad); }
+/* The project square's four colours (toneColor, agentColor): red blocked, amber waiting on a person, green working, gray idle. */
+.agent.mark-green .kind, .live-name.mark-green .kind { color: var(--ok); }
+.agent.mark-amber .kind, .live-name.mark-amber .kind { color: var(--warn); }
+.agent.mark-red .kind, .live-name.mark-red .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent .who .role { margin-left: 0; }
