@@ -240,7 +240,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .rank-menu button b { flex: none; width: 26px; font-weight: 600; }
 .board-view .rank-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b-muted); }
 .board-view .rank-menu button:hover, .board-view .rank-menu button:focus-visible { background: #f1f0ec; }
-.board-view .rank-menu button[aria-checked="true"] { box-shadow: inset 3px 0 0 var(--amber); }
+.board-view .rank-menu button[aria-checked="true"] { background: var(--side-sel); }
 /* An epic holding an open P0 shows first: this says why. Square, in the blocked red. */
 .board-view .epic .kind .p0-inside {
   margin-left: 6px; padding: 1px 4px; border: 1px solid var(--bad, #a61b1b); border-radius: 0;
