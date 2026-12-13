@@ -6,6 +6,7 @@ case "$(uname -m)" in arm64) node_arch=arm64; rust_arch=aarch64 ;; x86_64) node_
 [ ! -L "$root" ] || exit 22
 mkdir -p "$root"
 scratch=$(mktemp -d "$root/download.XXXXXX")
+printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
 child=''
 cleanup() { [ -z "$child" ] || kill "$child" 2>/dev/null || :; rm -rf "$scratch"; }
 trap cleanup EXIT HUP INT TERM

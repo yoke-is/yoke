@@ -587,6 +587,7 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
+    case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:true}], demo: true };
     case "worker_install": return { phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true}],detail:"Tools are ready. Sign in once to run Codex agents.",demo:true };
     case "worker_login": return { phase:"signin",free_gb:39.6,tools:[],detail:"Complete sign-in in your browser, then check sign-in here.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",demo:true };
