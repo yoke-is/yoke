@@ -17,5 +17,5 @@ export function memoryId({ project, source, storageId }: MemoryIdentity): string
 
 /** The full reference stays available even though its compact label is what the pill shows. */
 export function memoryDetail(identity: MemoryIdentity, text: string): string {
-  return `${memoryId(identity)}\n${identity.storageId}\n${text}`;
+  return [memoryId(identity), identity.storageId, text].filter(Boolean).join("\n");
 }

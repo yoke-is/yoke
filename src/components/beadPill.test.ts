@@ -69,9 +69,10 @@ describe("bead pills in a reply", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       const view = chatView(p as never);
       expect(view.textContent).toContain(`Memory saved ${memoryId({ project: "p", source: "saved", storageId: "confirmed" })}`);
-      expect(view.textContent).not.toContain("Memory saved mem-missing");
+      expect(view.textContent).not.toContain(`Memory saved ${memoryId({ project: "p", source: "saved", storageId: "missing" })}`);
+      expect(view.querySelector('.mem-pill[data-memory-key="missing"]')).not.toBeNull();
       expect(view.textContent).toContain(`per ${memoryId({ project: "p", source: "saved", storageId: "confirmed" })}`);
-      expect(view.querySelector('[title*="mem-leak"]')).toBeNull();
+      expect(view.querySelector('.mem-pill[data-memory-key="leak"]')).toBeNull();
     } finally {
       resetMemory();
       app.call.mockResolvedValue(null);
@@ -95,6 +96,7 @@ describe("bead pills in a reply", () => {
     expect(pill.querySelector("svg")).not.toBeNull();
 
     expect(pill.title).toContain("deploys-no-approval");
+    expect(pill.nextSibling?.textContent).toMatch(/^\. Also/);
     pill.click();
     expect(app.setView).toHaveBeenCalledWith("memory");
 
