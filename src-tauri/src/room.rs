@@ -1261,7 +1261,13 @@ impl Sous for AppSous<'_> {
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_json::Value {
-    st.agents.iter_mut().for_each(|a| a.active_seconds = None);
+    st.agents.iter_mut().for_each(|a| {
+        a.active_seconds = None;
+        // Only the host uses the account id to hide its own local attribution.
+        if let Some(owner) = &mut a.owner {
+            owner.user_id = None;
+        }
+    });
     let mut v = serde_json::to_value(st).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
@@ -1458,6 +1464,7 @@ pub(crate) mod tests {
                 name: "eng".into(),
                 owner: Some(crate::owners::OwnerView {
                     name: "DROdio".into(),
+                    user_id: Some("user_drodio".into()),
                     this_mac: false,
                 }),
                 ..Default::default()
@@ -1466,6 +1473,7 @@ pub(crate) mod tests {
         let v = shared_agents(st, "");
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
+        assert!(v["agents"][0]["owner"].get("user_id").is_none());
     }
 
     #[test]

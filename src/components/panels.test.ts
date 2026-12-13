@@ -238,12 +238,12 @@ describe("agents panel", () => {
   it("shows whose agent each one is under its name, and no line while the owner is unknown", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false };
-    st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
+    st.agents[1].owner = { name: "Bo", this_mac: false, user_id: "user_bo" };
     const el = await panel();
     const owner = (name: string) => row(el, name).querySelector(".owner");
-    expect(owner("Concierge")!.textContent).toBe("DROdio's agent");
+    expect(owner("Concierge")!.textContent).toBe("DROdio's agent · this Mac");
     expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
-    expect(owner("app")!.textContent).toBe("Dan Rodio's agent · this Mac");
+    expect(owner("app")!.textContent).toBe("Bo's agent · this Mac");
     expect(owner("rev")).toBeNull();
     // Under the name, above what it's doing (the live preview, or its line).
     const kids = [...row(el, "app").children].map((c) => c.className);
@@ -251,6 +251,32 @@ describe("agents panel", () => {
     expect(kids.indexOf("owner")).toBeGreaterThan(kids.indexOf("who"));
     expect(doing).toBeGreaterThan(-1);
     expect(kids.indexOf("owner")).toBeLessThan(doing);
+  });
+
+  it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "someone-else" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "viewer@example.com", org: null, org_name: null });
+    const local = await panel();
+    expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
+    expect(row(local, "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    const { agentsPanel } = await import("./agentsPanel");
+    const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
+    expect(row(remote, "Concierge").querySelector(".owner")!.textContent).toBe("DROdio's agent · imac");
+  });
+
+  it("hides a local account owner only on the host, keeping ownership visible to a guest", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
+    expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
+    app.state.role = "guest";
+    try {
+      const owner = row(await panel(), "app").querySelector(".owner")!;
+      expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
+      expect(owner.getAttribute("title")).toContain("the host's Mac account");
+    } finally { app.state.role = "host"; }
   });
 
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
