@@ -520,3 +520,30 @@ it("shows catalog labels and distinct starter icons, and combines kind with spea
   expect(el.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(0);
   expect(el.textContent).toContain("No moments match these filters.");
 });
+
+it("gives every enabled catalog kind its label and a distinct icon", async () => {
+  const { default: catalog } = await import("../memory/momentCatalog.json");
+  const enabled = catalog.moments.filter((m) => m.enabled);
+  memory = { state: "ready", moments: enabled.map((m, i) => moment(m.name, m.name, m.label, "person:Pat", i, "Pat", `message-${i}`)) };
+  const el = await drawn();
+  const icons = new Set<string>();
+  for (const m of enabled) {
+    const label = el.querySelector(`[data-id="${m.name}"] .mem-kind`)!;
+    expect(label.textContent).toBe(m.label);
+    icons.add(label.querySelector("svg")!.innerHTML);
+  }
+  expect(icons.size).toBe(enabled.length);
+});
+
+it("preserves exact action kinds in labels and filter options", async () => {
+  memory = { state: "ready", moments: [
+    moment("ask", "request.do", "Please write tests", "person:Pat", 1),
+    moment("work", "work_item", "Write tests", "person:Pat", 2),
+    moment("next", "next_steps", "Next run the tests", "person:Pat", 3),
+  ] };
+  const el = await drawn();
+  for (const [id, label] of [["ask", "Action request"], ["work", "Work item"], ["next", "Next steps"]]) {
+    expect(el.querySelector(`[data-id="${id}"] .mem-kind`)?.textContent).toBe(label);
+    expect([...el.querySelectorAll('select[aria-label="Moment kind"] option')].map((o) => o.textContent)).toContain(label);
+  }
+});
