@@ -112,12 +112,21 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
-    // The longest line wins: "Do you want to proceed?" asks about every
-    // command, but the command's own line is on screen only for its prompt.
-    let anchor = screen[from..first]
+    // The longest line inside the prompt's own box, past its header ("Bash
+    // command", "Edit file"), wins: "Do you want to proceed?" asks about every
+    // command, but the command's line is on screen only for its prompt. Lines
+    // above the box may be old output, so without a box (or with nothing past
+    // the header) the question is the anchor.
+    let top = screen[..first]
+        .iter()
+        .rposition(|l| l.trim_start().starts_with(['╭', '┌']));
+    let anchor = top
+        .map_or(&screen[first..first], |t| &screen[t + 1..first])
         .iter()
         .map(|l| inner(l))
-        .filter(|l| !l.is_empty() && !border(l) && !ticking(l) && *l != question)
+        .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .skip(1)
+        .filter(|l| *l != question)
         .max_by_key(|l| l.chars().count())
         .unwrap_or(&question)
         .to_string();
@@ -197,9 +206,25 @@ mod tests {
             ]
         );
         assert!(p.excerpt.contains("Update(src/room.rs)"));
-        assert_eq!(p.anchor, "⎿  Updated src/room.rs with 2 additions");
+        assert_eq!(p.anchor, "Do you want to make this edit to room.rs?");
         let bare = prompt(&lines("Proceed?\n❯ 1. Yes\n  2. No")).unwrap();
         assert_eq!(bare.anchor, "Proceed?");
+    }
+
+    #[test]
+    fn the_anchor_is_the_longest_line_in_the_prompts_own_box() {
+        let s = "\
+⏺ A very long line of earlier output that is still on screen above the prompt box
+╭──────────────────────────────╮
+│ Bash command                 │
+│                              │
+│   git push origin main       │
+│   Push the branch            │
+│ Do you want to proceed?      │
+│ ❯ 1. Yes                     │
+│   2. No                      │
+╰──────────────────────────────╯";
+        assert_eq!(prompt(&lines(s)).unwrap().anchor, "git push origin main");
     }
 
     #[test]

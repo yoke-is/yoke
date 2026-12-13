@@ -20,6 +20,7 @@ beforeEach(async () => {
   const { prompts } = await import("../agentPrompts");
   prompts.open.clear();
   prompts.note.clear();
+  prompts.answered.clear();
   app.call.mockReset();
   app.state.role = "host";
   app.state.status.set("p", busySous);
@@ -106,5 +107,24 @@ describe("reads racing answers", () => {
     await first;
     expect(prompts.open.get("p")).toEqual([ask]);
     expect(prompts.note.has("p")).toBe(false);
+  });
+});
+
+describe("a prompt just answered", () => {
+  it("stays hidden while the agent's screen catches up, then may show again", async () => {
+    const { prompts, readPrompts, answerPrompt, ANSWERED_MS } = await import("../agentPrompts");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      prompts.open.set("p", [ask]);
+      app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
+      await answerPrompt(p as never, ask, 1);
+      await readPrompts(p as never, busySous as never);
+      expect(prompts.open.has("p")).toBe(false);
+      vi.setSystemTime(Date.now() + ANSWERED_MS + 1);
+      await readPrompts(p as never, busySous as never);
+      expect(prompts.open.get("p")).toEqual([ask]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

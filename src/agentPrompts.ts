@@ -14,6 +14,8 @@ export const prompts = {
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
   note: new Map<string, string>(),
+  /** When each prompt was answered, by id. */
+  answered: new Map<string, number>(),
 };
 
 /** Bumped by each read and each answer: a read that comes back after either is stale. */
@@ -23,6 +25,9 @@ const bump = (id: string) => {
   seq.set(id, n);
   return n;
 };
+/** How long a prompt just answered stays hidden: the agent's screen may not have redrawn yet. */
+export const ANSWERED_MS = 10_000;
+
 /** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
 const reading = new Set<string>();
 
@@ -44,6 +49,9 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
     }
   }
   if (seq.get(p.id) !== mine) return;
+  const now = Date.now();
+  for (const [id, at] of prompts.answered) if (now - at > ANSWERED_MS) prompts.answered.delete(id);
+  found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
@@ -77,6 +85,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
+    if (r === "pressed") prompts.answered.set(ask.id, Date.now());
     if (r === "gone") prompts.note.set(p.id, "That question was already answered or changed, so nothing was pressed.");
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
