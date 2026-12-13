@@ -204,7 +204,7 @@ function destination(p: Project, node: Thought): HTMLElement {
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
-    filter = "all";
+    if (!passes(node.item!.source, filter)) filter = "all";
     if (node.item!.key) { edit(node.item!.key); focusKey = node.item!.key; }
     setView("memory");
     if (node.item!.key) revealFocus();
