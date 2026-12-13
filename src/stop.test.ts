@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { loadStop, stop, stopAll, stopBar } = await import("./stop");
 const { onStop } = await import("./stopSignal");
-const running = { stopped: false, running: ["Terminals"], saved: true };
+const running = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
 
 describe("the stop bar's errors", () => {
   beforeEach(() => {

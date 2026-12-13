@@ -11,6 +11,8 @@ import { onePasswordSection } from "./onePassword";
 import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
+import { stop } from "./stop";
+import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -338,6 +340,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
             tryLog,
           )
         : null,
+      h("section", { class: "stop-note" }, h("h2", {}, "Stop everything"), ...stopNote(stop.state).map((line) => h("p", { class: "help" }, line))),
       h(
         "section",
         {},
