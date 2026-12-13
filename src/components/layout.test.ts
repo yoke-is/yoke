@@ -458,6 +458,18 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
   });
 
+  it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "Add a Claude account")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude" }));
+    expect(d.querySelector('[aria-label="New Claude agent"]')).not.toBeNull();
+    expect(d.querySelector('.type-tile[aria-pressed="true"]')?.textContent).toContain("Claude");
+    expect(call.mock.calls.some(([cmd]) => cmd === "agent_hire")).toBe(false);
+    withText(d.querySelector(".signin")!, "Cancel")!.click();
+    expect(call).toHaveBeenCalledWith("account_signin_cancel");
+  });
+
   it("walks a Claude sign-in from link to saved account, and stops one left behind", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -593,6 +605,7 @@ describe("toolbar", () => {
       document.body.append(d);
       withText(d, "ClClaudeWorks in this project")!.click();
       expect(withText(d, "Choose…")).toBeUndefined();
+      expect(withText(d, "Add a Claude account")).toBeUndefined();
       expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
       withText(d, "Add")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
