@@ -138,6 +138,8 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       saveOwn(o);
       return null;
     }
+    case "agent_attach_command":
+      return `/Users/me/.local/bin/kitchen attach --kitchen yoke -- ${a.cook}`;
     case "agent_paste_image":
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
