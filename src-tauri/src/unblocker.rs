@@ -285,7 +285,7 @@ impl Port for LivePort<'_> {
     fn posts(&self, p: &Project) -> Result<()> {
         self.live
             .threads
-            .outbox(&self.live.bridge, &p.id)
+            .outbox(&self.live.bridge, &p.id, || self.active())
             .map(|_| ())
     }
     fn save(&self, state: &State) -> Result<()> {
