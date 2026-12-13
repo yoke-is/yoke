@@ -1,5 +1,7 @@
 // Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
 
+import { beadReferences } from "./beadReferenceLogic";
+
 export interface Dep {
   depends_on_id: string;
   type: string;
@@ -382,22 +384,12 @@ export function isNoBeads(message: string): boolean {
   return /no beads database/i.test(message);
 }
 
-/** Tokens shaped like a bead id; `beadIdsIn` and the chat's lookup gate share it. */
-export function beadTokens(text: string): string[] {
-  return [...text.matchAll(/[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g)].map((m) => m[0]);
-}
-
 /**
  * Bead ids named in a chat reply, among the ids the board knows, in order of
  * first mention: the chat renders each as a chip that opens its card.
  */
 export function beadIdsIn(text: string, known: Iterable<string>): string[] {
-  const ids = new Set(known);
-  const found: string[] = [];
-  for (const t of beadTokens(text)) {
-    if (ids.has(t) && !found.includes(t)) found.push(t);
-  }
-  return found;
+  return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
 // A chat message id is a ULID: 26 Crockford base-32 characters.
@@ -453,7 +445,7 @@ export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
 }
 
-/** A display alias only; commands, references and stored data keep the canonical bead id. */
+/** A human-facing label; bd calls and stored bead identities keep the canonical id. */
 export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);

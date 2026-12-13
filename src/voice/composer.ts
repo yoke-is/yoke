@@ -13,6 +13,9 @@ import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } fro
 import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
+const activeControllers = new Set<VoiceController>();
+export const voiceBlocksRestart = () => [...activeControllers].some(controller => controller.blocksRestart());
+
 export interface VoiceComposerOptions {
   send: (text: string) => void | Promise<void>;
   backend?: VoiceBackend;
@@ -164,6 +167,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   });
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
+  activeControllers.add(controller);
   const unstop = onStop(() => controller.setMode("send"));
 
   function render(v: VoiceView) {
@@ -299,6 +303,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       document.removeEventListener("visibilitychange", onVisibility);
       unbindPtt();
       unstop();
+      activeControllers.delete(controller);
       controller.destroy();
       root.remove();
     },

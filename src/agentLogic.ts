@@ -61,7 +61,7 @@ export function hasWork(a: Pick<AgentState, "state" | "active" | "queued">): boo
  * ticket in progress or queued) is told what retiring it now loses.
  */
 export function retireQuestion(name: string, a: Pick<AgentState, "state" | "active" | "queued">, tickets: Record<string, string> | undefined): string {
-  if (!hasWork(a)) return `Retire ${name}? Kitchen clocks it out.`;
+  if (!hasWork(a)) return `Retire ${name}? It will leave the swarm.`;
   const queued = a.queued ?? 0;
   const lost: string[] = [];
   if (a.active) lost.push(`its ticket in progress, “${tickets?.[a.active] || a.active}”, stops unfinished`);
@@ -338,7 +338,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   // Before the kitchen answers, only what's wrong is certain enough to show.
   if (!agents) return blockedLead ? light(facts.needsYou ? "red" : "amber", blockedLead) : needsYou ? light(facts.needsYou ? "red" : "amber", needsYou) : waiting ? { color: "amber", why: waiting } : null;
   // A kitchen shared by several projects: say whose agents these are.
-  const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} kitchen, which this project shares with ${andList(facts.sharedWith)}` : "";
+  const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
   const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
