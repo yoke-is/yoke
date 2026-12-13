@@ -596,6 +596,14 @@ mockIPC(async (cmd, args) => {
     }
     case "canvas_picture":
       return null;
+    case "canvas_send": {
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+      const dir = `.yoke/canvas/${a.bead}/sends/${stamp}-${a.canvas}`;
+      const text = `Sent to agents: ${dir}/ (brief.md first${(args as { png?: string | null }).png ? ", canvas.png for the layout" : ""}). A snapshot: later edits to the canvas don't change it.`;
+      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text, created_at: new Date().toISOString() }]);
+      ((window as unknown as { __briefs?: string[] }).__briefs ??= []).push(String((args as { brief?: string }).brief));
+      return dir;
+    }
     case "open_in_app": {
       // `?apps=missing`: neither desktop app is installed.
       if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };
