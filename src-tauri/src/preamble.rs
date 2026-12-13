@@ -212,6 +212,7 @@ fn scope(id: &str) -> Scope {
         id: id.into(),
         name: "Proj".into(),
         folder: "/work/proj".into(),
+        plow: None,
         peers: Vec::new(),
     }
 }
