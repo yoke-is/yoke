@@ -45,6 +45,15 @@ export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
 export const TOO_BIG = "This change is over 1 MB, so the room didn't get it. A smaller image will go.";
+/** A whole canvas past the cap can't be sent to someone catching up. */
+export const CANVAS_TOO_BIG = "This canvas is over 1 MB, so it can't be shared live. Large pasted images are usually why.";
+
+/** An element as Excalidraw needs it, stored under its own id. Another peer's document may hold anything. */
+export function isElement(e: unknown, key?: string): e is El {
+  if (!e || typeof e !== "object") return false;
+  const x = e as Record<string, unknown>;
+  return typeof x.id === "string" && (key === undefined || x.id === key) && Number.isFinite(x.version) && Number.isFinite(x.versionNonce);
+}
 
 /** Excalidraw's rule: the higher version wins; on a tie, the lower nonce. */
 export function wins(a: El, b: El): boolean {
@@ -95,8 +104,11 @@ export class SharedCanvas {
     this.edit(s.elements ?? [], s.files ?? {}, SEED);
   }
 
+  /** What the document holds that an editor can draw: anything malformed is left out. */
   scene(): { elements: El[]; files: Files } {
-    return { elements: [...this.elements.values()], files: Object.fromEntries(this.files.entries()) };
+    const elements = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
+    const files = Object.fromEntries([...this.files.entries()].filter(([k, f]) => !!f && typeof f === "object" && f.id === k));
+    return { elements, files };
   }
 
   /** The scene as an Excalidraw file, as the host writes it. */
@@ -106,7 +118,7 @@ export class SharedCanvas {
   }
 
   empty(): boolean {
-    return ![...this.elements.values()].some((e) => !e.isDeleted);
+    return !this.scene().elements.some((e) => !e.isDeleted);
   }
 
   /** `f` gets the elements and files another peer changed. */
@@ -121,10 +133,10 @@ export class SharedCanvas {
           if (key === null) continue;
           if (type === this.elements) {
             const e = this.elements.get(key);
-            if (e) els.push(e);
+            if (isElement(e, key)) els.push(e);
           } else if (type === this.files) {
             const file = this.files.get(key);
-            if (file) files[key] = file;
+            if (file && typeof file === "object" && file.id === key) files[key] = file;
           }
         }
       }
@@ -170,7 +182,8 @@ export class Assembler {
   add(p: Part, from = ""): { doc: string; op: Op; data: Uint8Array } | null {
     if (p.parts === 1) return { doc: p.doc, op: p.op, data: fromBase64(p.data) };
     const key = `${from}/${p.id}`;
-    const got = this.open.get(key) ?? [];
+    // A first part starts the message over, even one seen before (a replay after a reconnect).
+    const got = p.part === 0 ? [] : (this.open.get(key) ?? []);
     if (got.length !== p.part) {
       // A part went missing (a dropped connection): the next sync fills the gap.
       this.open.delete(key);
@@ -206,8 +219,6 @@ interface Entry {
 export class CanvasRoom {
   private docs = new Map<string, Entry>();
   private assembler = new Assembler();
-  private hostOnline = true;
-
   constructor(
     private readonly wire: RoomWire,
     private readonly role: "host" | "guest",
@@ -216,6 +227,8 @@ export class CanvasRoom {
     /** Host only: write the file of a canvas no tab has open. */
     private readonly save: (bead: string, text: string, empty: boolean) => Promise<void> = async () => {},
     private readonly problem: (message: string) => void = () => {},
+    /** Guest: whether the host is online now. */
+    private hostOnline = true,
   ) {}
 
   /** The canvas for `bead`; the host reads its file first, a guest asks the host for it. */
@@ -253,23 +266,22 @@ export class CanvasRoom {
     }
   }
 
-  /** Parts from the relay, in the order they came. */
+  /** Parts from the relay, in the order they came. One that can't be read is
+   *  dropped on its own: the next sync brings its canvas back in step. */
   async receive(parts: (Part | Incoming)[]) {
     for (const p of parts) {
-      const m = this.assembler.add(p, "from" in p ? p.from : "");
-      if (!m) continue;
-      const canvas = await this.open(m.doc).catch(() => null);
-      if (!canvas) continue;
-      if (m.op === "sync1") {
-        this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data));
-        // So the guest sends back what the host lacks.
-        if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
-      } else {
-        try {
-          Y.applyUpdate(canvas.doc, m.data, REMOTE);
-        } catch {
-          // A malformed update: dropped; the next sync brings the document back in step.
-        }
+      try {
+        const m = this.assembler.add(p, "from" in p ? p.from : "");
+        if (!m) continue;
+        const canvas = await this.open(m.doc).catch(() => null);
+        if (!canvas) continue;
+        if (m.op === "sync1") {
+          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG);
+          // So the guest sends back what the host lacks.
+          if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
+        } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+      } catch {
+        continue;
       }
     }
   }
@@ -301,9 +313,9 @@ export class CanvasRoom {
     this.post(bead, "update", update);
   }
 
-  private post(bead: string, op: Op, data: Uint8Array) {
+  private post(bead: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
     const parts = split(bead, op, data);
-    if (!parts) return this.problem(TOO_BIG);
+    if (!parts) return this.problem(tooBig);
     this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);

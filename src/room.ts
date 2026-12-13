@@ -74,7 +74,13 @@ export function watchRooms() {
   });
 }
 
-const act = (p: Project, act: string, args: Record<string, unknown> = {}) => run(p, () => call<RoomView | null>("room_act", { id: p.id, act, ...args }));
+const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
+  run(p, async () => {
+    const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
+    // Its canvases stop being shared; a room opened later starts again from the files.
+    if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
+    return v;
+  });
 
 async function invite(p: Project) {
   await run(p, async () => {

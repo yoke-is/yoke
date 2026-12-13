@@ -2,7 +2,7 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { CaptureUpdateAction, Excalidraw, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, MainMenu, reconcileElements, restore, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
 import { merge, type El } from "./canvasSync";
@@ -29,11 +29,15 @@ export const adapter: CanvasAdapter = {
     const remote = (elements: unknown[], files: Record<string, unknown>) => {
       if (!api || !loaded) return void early.push({ elements, files });
       if (Object.keys(files).length) api.addFiles(Object.values(files) as Parameters<Api["addFiles"]>[0]);
-      const view = api.getSceneElementsIncludingDeleted() as unknown as El[];
-      const m = merge(view, elements as El[]);
+      const view = api.getSceneElementsIncludingDeleted();
+      type Remote = Parameters<typeof reconcileElements>[1];
+      // Excalidraw's own merge: the same version rule, plus z-order and the element being edited here.
+      const merged = reconcileElements(view, elements as unknown as Remote, api.getAppState());
       // Never on this window's undo stack: undo takes back only what was drawn here.
-      api.updateScene({ elements: m.elements as unknown as Elements, captureUpdate: CaptureUpdateAction.NEVER });
-      if (m.writeBack.length) link?.edit(m.writeBack, {});
+      api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
+      // What this window holds that beats the document goes back into it, so every peer ends the same.
+      const { writeBack } = merge(view as unknown as El[], elements as El[]);
+      if (writeBack.length) link?.edit(writeBack, {});
     };
     const stopRemote = link?.onRemote(remote);
     const resized = new ResizeObserver(refresh);
