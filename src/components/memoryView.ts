@@ -170,6 +170,10 @@ async function write(p: Project, key: string, text: string, priority: number | n
 function revealFocus() {
   if (!focusKey) return;
   const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  if (!row) {
+    document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`)?.click();
+    return;
+  }
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -243,7 +247,7 @@ export function memoryView(p: Project): HTMLElement {
     const target = graph.nodes.has(savedId) ? savedId : graph.nodes.has(foundId) ? foundId : null;
     if (target) {
       visit(nav, target);
-      if (target === foundId) { edit(null); focusKey = null; }
+      if (target === foundId) edit(null);
       requestedKey = null;
     } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
   }
