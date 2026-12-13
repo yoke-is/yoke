@@ -354,9 +354,12 @@ describe("an agent's mark colour", () => {
   });
 
   it("says in the tooltip when the task, not the agent, gives the colour", () => {
-    expect(colorWhy(busy as never, { column: "blocked" })).toBe("working, its task is blocked");
-    expect(colorWhy(idle as never, { needsYou: true })).toBe("idle, its task needs you");
-    expect(colorWhy(held as never, { column: "blocked", needsYou: true })).toBe("blocked");
-    expect(colorWhy(busy as never)).toBe("working");
+    expect(colorWhy(busy, { column: "blocked" })).toBe("working, its task is blocked");
+    expect(colorWhy(idle, { needsYou: true })).toBe("idle, its task needs you");
+    expect(colorWhy(held, { column: "blocked", needsYou: true })).toBe("blocked");
+    expect(colorWhy(busy)).toBe("working");
+    // Already amber from kitchen: a blocked task still turns it red and says so; needs-you adds nothing.
+    expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets, its task is blocked");
+    expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets");
   });
 });

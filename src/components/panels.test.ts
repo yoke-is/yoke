@@ -410,6 +410,7 @@ describe("remote agents", () => {
     const r = group.querySelector(".agent")!;
     expect([r.querySelector(".name")!.textContent, r.querySelector(".badge")!.textContent, r.querySelector(".now")!.textContent]).toEqual(["Pool House iMac", "remote", "AP · imac"]);
     expect(r.classList.contains("ok")).toBe(true);
+    expect(r.classList.contains("mark-green")).toBe(true);
     // Messaging works as before: it opens the agent's own chat.
     click(r.querySelector("button.name"));
     expect(app.select).toHaveBeenCalledWith("ph");
