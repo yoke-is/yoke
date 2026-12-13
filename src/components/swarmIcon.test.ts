@@ -11,6 +11,7 @@ describe("Swarm mark", () => {
       "M8 11v-5l4 -2l4 2v5",
       "M12 13l4 -2l4 2v5l-4 2l-4 -2",
     ]);
+    expect(svg.querySelector("metadata")?.innerHTML).toContain("Permission is hereby granted");
     expect(svg.getAttribute("stroke-width")).toBe("1.75");
     expect(svg.getAttribute("aria-hidden")).toBe("true");
     expect(svg.getAttribute("width")).toBe("16");

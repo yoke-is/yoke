@@ -19,7 +19,7 @@ const assertMark = (el: Element | null) => {
 };
 it("uses the honeycomb on sidebar, page title, Main swarm and Add a swarm", () => {
   const nav = sidebar();
-  const swarms = [...nav.querySelectorAll("button")].find((b) => b.textContent === "Swarms")!;
+  const swarms = [...nav.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Swarms")!;
   assertMark(swarms);
   swarms.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "kitchens" });
@@ -28,6 +28,6 @@ it("uses the honeycomb on sidebar, page title, Main swarm and Add a swarm", () =
   const tree = swarmTree([main]);
   assertMark(tree.querySelector(".k-tag"));
   assertMark(tree.querySelector(".swarm-add"));
-  expect(tree.querySelector(".k-tag")?.textContent).toBe("Main swarm");
-  expect(tree.querySelector(".swarm-add")?.textContent).toBe("Add a swarm");
+  expect(tree.querySelector(".k-tag")?.textContent?.trim()).toBe("Main swarm");
+  expect(tree.querySelector(".swarm-add")?.textContent?.trim()).toBe("Add a swarm");
 });

@@ -6,6 +6,6 @@ Pinned upstream commit: 652b8a72d96705a6f975cef1ba1552953af001aa
 Source: https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/hexagons.svg
 License: https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/LICENSE
 
-The three path definitions are unchanged. src/components/swarmIcon.ts adapts
-those paths to Lucide's IconNode format; icon() supplies Yoke's 1.75 stroke
-weight, currentColor, size and decorative accessibility attributes.
+The three path definitions are unchanged. src/assets/swarm.svg supplies Yoke's
+1.75 stroke weight and embeds the MIT notice in SVG metadata so it travels
+with the bundled icon. icon() supplies size and decorative accessibility attributes.
