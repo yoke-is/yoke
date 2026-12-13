@@ -159,3 +159,20 @@ it("dismisses a removed terminal selection instead of staying on Copying after a
   finish();
   await vi.waitFor(() => expect(document.querySelector(".yk-copy")).toBeNull());
 });
+
+it.each(["input", "textarea", "div"])("yields to keyboard focus in %s instead of restoring old message text", async (tag) => {
+  const field = document.createElement(tag);
+  if (tag === "div") { field.contentEditable = "true"; field.tabIndex = 0; }
+  document.body.append(field);
+  drag();
+  await vi.waitFor(() => expect(status()).toBe("Copied"));
+  (document.querySelector(".yk-copy-ask") as HTMLButtonElement).focus();
+  expect(document.querySelector(".yk-copy")).not.toBeNull();
+  field.focus();
+  window.getSelection()!.removeAllRanges();
+  document.dispatchEvent(new Event("selectionchange"));
+  await vi.waitFor(() => expect(document.querySelector(".yk-copy")).toBeNull());
+  expect(document.activeElement).toBe(field);
+  expect(window.getSelection()?.toString()).toBe("");
+  expect(writeText).toHaveBeenCalledOnce();
+});
