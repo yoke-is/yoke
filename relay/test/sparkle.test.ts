@@ -39,6 +39,17 @@ function call(path: string, method: string, body?: unknown, auth = bearer) {
 }
 
 describe("Sparkle provisioning through the relay", () => {
+  it("advertises provisioning only when the required server-side keys are configured", async () => {
+    const health = () => worker.fetch(new Request("https://relay.test/api/health"), settings).then((r) => r.json() as Promise<{ memory_provisioning: boolean }>);
+    expect((await health()).memory_provisioning).toBe(true);
+    settings.SPARKLE_PARTNER_KEY = undefined;
+    expect((await health()).memory_provisioning).toBe(false);
+    settings.SPARKLE_PARTNER_KEY = partner;
+    settings.CLERK_SECRET_KEY = undefined;
+    expect((await health()).memory_provisioning).toBe(false);
+    expect(seen).toHaveLength(0);
+  });
+
   it("refuses to recreate Memory for a deleted Clerk user whose JWT has not expired", async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 404 }));
     expect((await call("/keys", "POST", { device: "device_a" })).status).toBe(401);

@@ -249,7 +249,7 @@ describe("health", () => {
   it("names the service and its room protocol, without sign-in", async () => {
     const res = await SELF.fetch(`${BASE}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2, memory_provisioning: false });
     expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
   });
 });
