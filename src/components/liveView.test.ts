@@ -118,27 +118,48 @@ describe("live view", () => {
     lv.closeLive();
   });
 
-  it("Escape leaves the typing box first, keeping its line, then closes; nothing reaches the agent", async () => {
+  it("closes on the first Escape from the typing box without sending a line", async () => {
     const { lv, el } = await open();
-    const input = el.querySelector<HTMLInputElement>(".live-input")!;
-    input.value = "half a line";
-    input.focus();
-    const esc = (t: EventTarget) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    esc(input);
-    expect([document.activeElement === input, input.value, lv.liveCook()]).toEqual([false, "half a line", { project: "p", cook: "app" }]);
-    esc(document.body);
-    expect(lv.liveCook()).toBeNull();
-    expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_press"]));
-    expect(call.mock.calls.map((c) => c[0])).not.toEqual(expect.arrayContaining(["agent_type"]));
+    try {
+      const input = el.querySelector<HTMLInputElement>(".live-input")!;
+      input.value = "half a line";
+      input.focus();
+      expect(document.activeElement).toBe(input);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(lv.liveCook()).toBeNull();
+      expect(el.isConnected).toBe(false);
+      expect(call.mock.calls.filter(([cmd]) => cmd === "agent_press" || cmd === "agent_type")).toEqual([]);
+    } finally { lv.closeLive(); }
   });
 
-  it("leaves Escape to a field outside the panel", async () => {
+  it("closes when Escape comes from the outside composer", async () => {
     const { lv } = await open();
-    const outside = document.createElement("textarea");
-    document.body.append(outside);
-    outside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(lv.liveCook()).not.toBeNull();
-    lv.closeLive();
+    try {
+      const outside = document.createElement("textarea");
+      document.body.append(outside);
+      outside.focus();
+      expect(document.activeElement).toBe(outside);
+      outside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(lv.liveCook()).toBeNull();
+    } finally { lv.closeLive(); }
+  });
+
+  it("leaves handled, repeated and composing Escape to their owner", async () => {
+    const { lv, el } = await open();
+    try {
+      const handled = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      handled.preventDefault(); document.body.dispatchEvent(handled);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, repeat: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, keyCode: 229 }));
+      expect(lv.liveCook()).not.toBeNull();
+      expect(el.isConnected).toBe(true);
+      const modal = document.createElement("div");
+      modal.setAttribute("aria-modal", "true"); document.body.append(modal);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(lv.liveCook()).not.toBeNull();
+      modal.remove();
+    } finally { lv.closeLive(); }
   });
 
   it("types a line on Enter with no Take control step", async () => {

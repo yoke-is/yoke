@@ -104,6 +104,29 @@ describe("@ a cook", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
   });
 
+  it("lets the mention menu consume Escape before a page-level panel shortcut", async () => {
+    await load();
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never); document.body.append(wrap);
+    const text = wrap.querySelector("textarea")!;
+    text.focus(); text.value = "@c"; text.selectionStart = text.selectionEnd = 2;
+    text.dispatchEvent(new Event("input"));
+    const menu = wrap.querySelector<HTMLElement>(".mentions")!;
+    expect(menu.hidden).toBe(false);
+    const pageEscape = vi.fn();
+    document.addEventListener("keydown", pageEscape);
+    try {
+      const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      text.dispatchEvent(first);
+      expect(menu.hidden).toBe(true);
+      expect(first.defaultPrevented).toBe(true);
+      expect(pageEscape).not.toHaveBeenCalled();
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(pageEscape).toHaveBeenCalledTimes(1);
+      expect(call.mock.calls.some(([cmd]) => cmd === "chat_send")).toBe(false);
+    } finally { document.removeEventListener("keydown", pageEscape); }
+  });
+
   it("offers this project's cooks, not the Concierge, when a message starts with @", async () => {
     await load();
     const { composer } = await import("./composer");

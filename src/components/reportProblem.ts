@@ -114,7 +114,11 @@ async function send(email: string, subject: string, message: string, include: bo
   if (state === s) draw();
 }
 
-document.addEventListener("keydown", (e) => e.key === "Escape" && state && close());
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !state) return;
+  e.preventDefault();
+  close();
+});
 
 export function reportModal(): HTMLElement | null {
   if (!state) return null;

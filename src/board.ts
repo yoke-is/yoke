@@ -181,6 +181,26 @@ class Board {
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
 
+  /** Let inline edits, menus and modal dialogs consume Escape before the panel. */
+  private readonly escape = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape" || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229 || !this.el.isConnected || document.querySelector('[aria-modal="true"], dialog[open]')) return;
+    if (this.blocking) {
+      ev.preventDefault();
+      this.blocking = null;
+      this.render();
+      return;
+    }
+    if (this.menu || this.rankMenu) {
+      ev.preventDefault();
+      this.closeMenu();
+      return;
+    }
+    // The drawing editor keeps its own tools and save/close lifecycle.
+    if (!this.detail || this.canvas || this.opening) return;
+    ev.preventDefault();
+    void this.close();
+  };
+
   constructor(
     readonly project: Project,
     private readonly call: Call,
@@ -200,13 +220,11 @@ class Board {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     });
-    this.el.addEventListener("keydown", (ev) => {
-      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
-    });
     this.render();
   }
 
   start() {
+    document.addEventListener("keydown", this.escape);
     this.refresh();
     this.timer = window.setInterval(() => {
       if (!document.hidden) this.refresh();
@@ -214,6 +232,7 @@ class Board {
   }
 
   stop() {
+    document.removeEventListener("keydown", this.escape);
     this.stopped = true;
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
@@ -753,7 +772,11 @@ class Board {
       e.preventDefault();
       go(true);
     });
-    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
     queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
     return form;
   }
@@ -1218,9 +1241,6 @@ class Board {
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
     return panel;
   }
 

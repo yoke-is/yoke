@@ -108,19 +108,12 @@ async function freshStatus(l: Live) {
   }
 }
 
-// Escape closes the panel. In its typing box the first Escape only leaves the box, keeping a
-// half-typed line; nothing is ever sent to the agent's terminal. A field elsewhere keeps its own.
+// Escape closes from either typing box, like X: discard unsent live input without sending it.
 document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Escape" || !live || ev.defaultPrevented) return;
-  const t = ev.target instanceof HTMLElement ? ev.target : null;
-  const field = t?.matches("input, textarea, select, [contenteditable]");
-  if (field && !live.el.contains(t)) return;
+  if (ev.key !== "Escape" || !live || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229 || !live.el.isConnected || document.querySelector('[aria-modal="true"], dialog[open]')) return;
   ev.preventDefault();
-  if (field) t!.blur();
-  else {
-    closeLive();
-    render();
-  }
+  closeLive();
+  render();
 });
 
 /** Close without rendering (callers that are mid-render or render next). */

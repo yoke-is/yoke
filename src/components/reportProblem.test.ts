@@ -113,7 +113,9 @@ describe("report a problem", () => {
 
   it("Escape closes it", async () => {
     const { mod } = await open();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
     expect(mod.reportModal()).toBeNull();
   });
 });

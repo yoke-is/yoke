@@ -102,7 +102,9 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
   render();
   document.addEventListener("keydown", (e) => {
     // Escape closes an enlarged demo first, then the dialog.
-    if (e.key === "Escape" && updates.whatsNew && !closeDemo()) closeWhatsNew();
+    if (e.key !== "Escape" || !updates.whatsNew || e.defaultPrevented) return;
+    e.preventDefault();
+    if (!closeDemo()) closeWhatsNew();
   }, { signal });
   void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
