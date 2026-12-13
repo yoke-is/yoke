@@ -2,12 +2,13 @@
 // remembered and agreed to do as Sparkle found it in the chat. A reserved map area
 // sits above saved memories beside a vertical timeline.
 import "../memory.css";
-import { Bot, Gavel, SquareCheckBig, User } from "lucide";
+import { Bot, Gavel, SquareCheckBig, User, BookOpen, TriangleAlert, GraduationCap, SlidersHorizontal, MessageSquareWarning, ShieldQuestion, ShieldAlert, CircleHelp, CircleOff, Bug, Lightbulb, Tag } from "lucide";
 import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { momentLabel } from "../memory/momentCatalogLogic";
 import { memoryLinks } from "../memoryLinksLogic";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
@@ -17,10 +18,13 @@ import { icon, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
 import { showInChat } from "./chatView";
 
-const KIND: Record<Category, { icon: Icon; word: string }> = {
-  decision: { icon: Gavel, word: "Decision" },
-  memory: { icon: MemoryIcon, word: "Memory" },
-  action: { icon: SquareCheckBig, word: "Action" },
+const KIND_ICONS: Record<string, Icon> = {
+  decision: Gavel, memory: MemoryIcon, action: SquareCheckBig,
+  "request.do": SquareCheckBig, work_item: SquareCheckBig, next_steps: SquareCheckBig,
+  coding_rule: BookOpen, gotcha: TriangleAlert, lesson_learned: GraduationCap,
+  preference: SlidersHorizontal, human_correction: MessageSquareWarning,
+  approval_needed: ShieldQuestion, risky_action_flagged: ShieldAlert,
+  unverified_claim: CircleHelp, blocker: CircleOff, bug_report: Bug, feature_request: Lightbulb,
 };
 const FILTERS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
@@ -39,6 +43,7 @@ interface Loaded {
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
+let kindFilter = "all";
 let picked: string | null = null;
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
@@ -63,6 +68,7 @@ export function focusMemory(key: string) {
   edit(key);
   picked = `mem:${key}`;
   filter = "all";
+  kindFilter = "all";
 }
 /** The project the view was last drawn for; leaving and coming back reads again. */
 let shown: string | null = null;
@@ -173,6 +179,7 @@ export function memoryView(p: Project): HTMLElement {
     }
     shown = p.id;
     picked = null;
+    kindFilter = "all";
     // This draw already shows "Reading the chat…".
     void load(p, false);
   }
@@ -180,20 +187,26 @@ export function memoryView(p: Project): HTMLElement {
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
-  const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
+  const allFound = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
+  const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
+  const matchesKind = (it: Item) => kindFilter === "all" || (it.kind ?? it.category) === kindFilter;
+  const found = allFound.filter(matchesKind);
+  const saved = allSaved.filter(matchesKind);
+  const kinds = new Set<string>([...allFound, ...allSaved].map((it) => it.kind ?? it.category));
+  if (kindFilter !== "all") kinds.add(kindFilter);
   const body = h(
     "div",
     { class: "mem-body" },
     h("section", { class: "mem-map", "aria-label": "Memory map", "aria-hidden": "true" }),
     h("div", { class: "mem-lists" }, savedList(p, got, saved), found.length ? timeline(found) : h("p", { class: "mem-note" }, emptyNote(m))),
   );
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading"): string {
   if (m === "loading") return "Reading the chat…";
+  if (m.state === "ready" && kindFilter !== "all") return "No moments match these filters.";
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided, remembered or assigned yet.";
@@ -222,7 +235,7 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   const list = h("ol", { class: "mem-saved", "aria-label": "Saved memories" }, h("li", { class: "mem-day" }, "Saved"));
   if (raw === "loading") list.append(h("li", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  else if (!items.length) list.append(h("li", { class: "mem-empty" }, kindFilter !== "all" ? "No saved memories match these filters." : filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory !== "loading" && got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
@@ -286,7 +299,7 @@ function editor(p: Project, it: Item): HTMLElement {
   );
 }
 
-function head(): HTMLElement {
+function head(kinds: Set<string>): HTMLElement {
   const group = h("div", { class: "mem-filter", role: "group", "aria-label": "Said by" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
@@ -296,12 +309,17 @@ function head(): HTMLElement {
     b.setAttribute("aria-pressed", String(filter === f.key));
     group.append(b);
   }
+  const kind = h("select", { "aria-label": "Moment kind", class: "mem-kind-filter" },
+    h("option", { value: "all" }, "All kinds"),
+    ...[...kinds].sort((a, b) => momentLabel(a).localeCompare(momentLabel(b))).map((k) => h("option", { value: k }, momentLabel(k))));
+  kind.value = kindFilter;
+  kind.addEventListener("change", () => { kindFilter = kind.value; render(); });
   const by = h("a", { class: "mem-by", href: "https://sparkle.ai" }, "Powered by Sparkle");
   by.addEventListener("click", (e) => {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, group, by);
+  return h("div", { class: "mem-head" }, group, kind, by);
 }
 
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
@@ -371,12 +389,12 @@ function timeline(items: Item[]): HTMLElement {
       list.append(h("li", { class: "mem-day" }, d));
       last = d;
     }
-    const k = KIND[it.category];
+    const kind = it.kind ?? it.category;
     const row = h(
       "li",
       { class: `mem-row ${it.category}${picked === it.id ? " on" : ""}`, "data-id": it.id },
       h("article", { class: "mem-card" },
-        h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
+        h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(KIND_ICONS[kind] ?? Tag, 14), momentLabel(kind))),
         h("p", { class: "mem-text" }, it.text),
         it.category === "memory" ? memoryPill(it.id, () => {
           edit(null);
@@ -398,6 +416,7 @@ export function resetMemory() {
   drafts.clear();
   loaded.clear();
   filter = "all";
+  kindFilter = "all";
   picked = null;
   shown = null;
   focusKey = null;

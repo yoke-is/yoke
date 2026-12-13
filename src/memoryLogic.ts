@@ -1,4 +1,5 @@
 // Pure Memory view logic: Sparkle's moments → items, filters and the relationship graph. No DOM, no Tauri.
+import { catalogKinds } from "./memory/momentCatalogLogic";
 import type { Bead } from "./boardLogic";
 import type { Turn } from "./thread";
 
@@ -25,7 +26,7 @@ export type MemoryState =
   | { state: "error"; message: string }
   | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean };
 
-export type Category = "decision" | "memory" | "action";
+export type Category = "decision" | "memory" | "action" | "moment";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
 export type Source = "person" | "agent" | "unknown";
 export type Filter = "all" | "people" | "agents";
@@ -33,6 +34,8 @@ export type Filter = "all" | "people" | "agents";
 export interface Item {
   id: string;
   category: Category;
+  /** Exact detected kind; saved memories use memory. */
+  kind?: string;
   text: string;
   /** The human who defined it (its audit trail), or null for an agent unasked or nobody on record. */
   human: string | null;
@@ -67,7 +70,7 @@ const ACTIONS = ["request.do", "work_item", "next_steps"];
 export function categoryOf(kind: string): Category | null {
   if (kind === "decision") return "decision";
   if (kind === "memory") return "memory";
-  return ACTIONS.includes(kind) ? "action" : null;
+  return ACTIONS.includes(kind) ? "action" : catalogKinds.has(kind) ? "moment" : null;
 }
 
 /** Yoke names each turn's speaker `agent:<name>` or `person:<name>`. */
@@ -114,7 +117,7 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
     const source: Source = human ? "person" : m.message ? "agent" : "unknown";
     const via = said === "agent" ? m.speaker.name : null;
-    items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
+    items.push({ id: m.id, category, kind: m.kind, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return withoutEchoes(items)
     .filter((it) => passes(it.source, filter))

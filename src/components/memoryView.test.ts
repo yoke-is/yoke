@@ -496,3 +496,27 @@ it("keeps newer typing back to the original value while a save is pending", asyn
     expect(saved.find((m) => m.key === "crawl-cap")!.text).toBe("Submitted change");
   } finally { land(); holdSave = null; saved = before; }
 });
+
+it("shows catalog labels and distinct starter icons, and combines kind with speaker filters", async () => {
+  memory = { state: "ready", moments: [
+    moment("rule", "coding_rule", "Use prepared queries", "person:Pat", 1000, "Pat", "m1"),
+    moment("trap", "gotcha", "Bash 3.2 lacks maps", "agent:Scout", 2000, null, "m2"),
+    moment("fix", "human_correction", "It is queued, not merged", "person:Pat", 3000, "Pat", "m3"),
+  ] };
+  let el = await drawn();
+  expect(el.querySelector('[data-id="rule"] .mem-kind')?.textContent).toBe("Coding rule");
+  expect(el.querySelector('[data-id="trap"] .mem-kind')?.textContent).toBe("Gotcha");
+  expect(el.querySelector('[data-id="fix"] .mem-kind')?.textContent).toBe("Human correction");
+  expect(new Set([...el.querySelectorAll(".mem-timeline .mem-kind svg")].map((x) => x.innerHTML)).size).toBe(3);
+  const select = el.querySelector<HTMLSelectElement>('select[aria-label="Moment kind"]')!;
+  expect(select).not.toBeNull();
+  select.value = "gotcha";
+  select.dispatchEvent(new Event("change"));
+  el = memoryView(p);
+  expect([...el.querySelectorAll(".mem-timeline .mem-row")].map((x) => x.getAttribute("data-id"))).toEqual(["trap"]);
+  expect(el.querySelectorAll(".mem-saved .mem-row")).toHaveLength(0);
+  [...el.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "People")!.click();
+  el = memoryView(p);
+  expect(el.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(0);
+  expect(el.textContent).toContain("No moments match these filters.");
+});

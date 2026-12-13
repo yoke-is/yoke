@@ -87,3 +87,6 @@
 .memory .mem-credit { flex-wrap: wrap; }
 .memory .bead-pill, .memory .msg-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--rule); background: var(--side); color: var(--ink); cursor: pointer; }
 .memory .bead-pill:hover, .memory .msg-pill:hover { background: var(--side-sel); }
+
+.memory .mem-head { flex-wrap: wrap; }
+.memory .mem-kind-filter { max-width: 100%; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--white); color: var(--ink); font: inherit; }
