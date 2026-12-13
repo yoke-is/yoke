@@ -1,5 +1,7 @@
 // The phone app's shell: its three tabs and what each says before there is anything to show.
 
+import type { Mirror } from "./controlLogic";
+
 export type Tab = "projects" | "waiting" | "settings";
 
 export const TABS: { id: Tab; label: string }[] = [
@@ -14,7 +16,10 @@ export type Link =
   /** Paired, but no one is signed in on the phone. */
   | { kind: "signed_out"; mac: string }
   | { kind: "connecting"; mac: string }
+  /** In the Mac's control room, and the Mac is there. */
   | { kind: "connected"; mac: string }
+  /** In the control room, but the Mac isn't: Yoke is closed there, or it's asleep or offline. */
+  | { kind: "away"; mac: string }
   /** Signed in as someone other than the Mac's owner: the relay won't let this phone in. */
   | { kind: "mismatch"; mac: string }
   | { kind: "offline"; mac: string }
@@ -28,8 +33,8 @@ export interface Empty {
   body: string;
 }
 
-/** What a tab says when it has nothing to list. */
-export function emptyState(tab: Tab, link: Link): Empty | null {
+/** What a tab says when it has nothing to list (`control`: what the Mac has said). */
+export function emptyState(tab: Tab, link: Link, control: Mirror | null = null): Empty | null {
   if (tab === "settings") return null;
   switch (link.kind) {
     case "unpaired":
@@ -62,12 +67,30 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
     case "offline":
       return { title: `Can't reach ${link.mac}`, body: "Check that the Mac is awake, online and has Yoke open." };
     case "connected":
-      // The connection is up; showing what the Mac sends comes in a later version.
-      return {
-        title: `Connected to ${link.mac}`,
-        body: tab === "waiting" ? "What waits on you will show here." : "Its projects will show here.",
-      };
+    case "away":
+      return heard(tab, link, control);
   }
+}
+
+/** In the room: what the Mac said fills the tab; until it says anything, the link speaks. */
+function heard(tab: Tab, link: Extract<Link, { kind: "connected" | "away" }>, control: Mirror | null): Empty | null {
+  const projects = control?.projects ?? null;
+  if (tab === "projects" && projects?.length) return null;
+  if (tab === "waiting" && control?.asks.length) return null;
+  if (link.kind === "away") {
+    return {
+      title: `${link.mac} isn't answering`,
+      body: "Yoke is closed there, or the Mac is asleep or offline. This phone picks up as soon as it's back.",
+    };
+  }
+  if (!projects) {
+    return {
+      title: `Connected to ${link.mac}`,
+      body: tab === "waiting" ? "What waits on you will show here." : "Its projects will show here.",
+    };
+  }
+  if (tab === "waiting") return { title: "Nothing is waiting on you", body: "When an agent needs an answer, it shows here." };
+  return { title: `No projects on ${link.mac}`, body: "Projects open in Yoke on the Mac show here." };
 }
 
 /** The line under the title bar: where this phone is connected to. */
@@ -85,6 +108,8 @@ export function linkLine(link: Link): string {
       return `Connecting to ${link.mac}`;
     case "connected":
       return `Connected to ${link.mac}`;
+    case "away":
+      return `${link.mac} isn't answering`;
     case "mismatch":
       return "Signed in as someone else";
     case "offline":

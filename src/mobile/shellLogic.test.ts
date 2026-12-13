@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyState, linkLine, TABS } from "./shellLogic";
+import type { Mirror } from "./controlLogic";
 
 describe("the phone shell", () => {
   it("has Projects, Waiting and Settings tabs, in that order", () => {
@@ -50,6 +51,34 @@ describe("the phone shell", () => {
       body: "What waits on you will show here.",
     });
     expect(emptyState("projects", { kind: "connected", mac: "imac" })!.body).toBe("Its projects will show here.");
+  });
+
+  it("fills a tab with what the Mac said, and says so plainly when it said there is nothing", () => {
+    const connected = { kind: "connected", mac: "imac" } as const;
+    const mirror = (projects: Mirror["projects"], asks: Mirror["asks"] = []): Mirror => ({
+      version: 1,
+      projects,
+      boards: {},
+      threads: {},
+      asks,
+    });
+    const one = [{ id: "p1", name: "yoke", agents: [] }];
+    expect(emptyState("projects", connected, mirror(one))).toBeNull();
+    expect(emptyState("projects", connected, mirror([]))!.title).toBe("No projects on imac");
+    expect(emptyState("waiting", connected, mirror(one))!.title).toBe("Nothing is waiting on you");
+    expect(emptyState("waiting", connected, mirror(one, [{ id: "a1", project: "p1", question: "Run it?" }]))).toBeNull();
+    // Before the roster arrives nothing is claimed either way.
+    expect(emptyState("waiting", connected, mirror(null))!.title).toBe("Connected to imac");
+  });
+
+  it("doesn't call the phone connected while the Mac itself isn't there", () => {
+    const away = { kind: "away", mac: "imac" } as const;
+    expect(linkLine(away)).toBe("imac isn't answering");
+    expect(emptyState("projects", away)!.title).toBe("imac isn't answering");
+    // What it said last stays readable under that line.
+    const said: Mirror = { version: 2, projects: [{ id: "p1", name: "yoke", agents: [] }], boards: {}, threads: {}, asks: [] };
+    expect(emptyState("projects", away, said)).toBeNull();
+    expect(emptyState("waiting", away, said)!.title).toBe("imac isn't answering");
   });
 
   it("says plainly when the phone is signed in as someone else", () => {

@@ -14,6 +14,7 @@ import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
+import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, type CommandState, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
@@ -31,6 +32,7 @@ const state: ShellState = {
   pending: null,
   accountError: null,
   stop: { kind: "idle" },
+  control: null,
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
@@ -182,6 +184,15 @@ followLink({
     state.stop = afterLink(state.stop, l);
     render();
     refreshStop();
+  },
+}).catch(() => {});
+// What the Mac has said: the core keeps all of it, so a late page misses nothing.
+followControl({
+  listen: (on) => listen<Mirror>("control", (e) => on(e.payload)),
+  read: () => invoke<Mirror>("control_state"),
+  apply: (m) => {
+    state.control = m;
+    render();
   },
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
