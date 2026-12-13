@@ -6,7 +6,7 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 
 [Download for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) · [Website](https://yoke.is) · [Features](https://yoke.is/features) · [Docs](https://yoke.is/docs) · [Changelog](https://yoke.is/changelog)
 
-![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
+![Yoke chat with the team's conversation and agents in one workspace](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/chat.png)
 
 ## Build together
 
@@ -16,11 +16,11 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 - **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
 - **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [the swarm runtime](https://github.com/plow-pbc/kitchen) for running coding agents.
 
-![Yoke board showing tasks, owners and progress](docs/images/board.png)
+![Yoke board showing tasks, owners and progress](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/board.png)
 
-![Yoke Memory connecting the team's decisions and tasks](docs/images/memory.png)
+![Yoke Memory connecting the team's decisions and tasks](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/memory.png)
 
-*Screenshots show the real app UI with sample data from its browser dev mock.*
+*Screenshots show the real app UI with sample data and refresh after merges to main. [Explore the views](docs/app-tour.md).*
 
 ## Install
 
