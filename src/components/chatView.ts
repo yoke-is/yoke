@@ -25,7 +25,7 @@ import { icon, iconButton } from "./icons";
 import { Brain, Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { splitMemoryKeys } from "../memoryLogic";
-import { focusMemory } from "./memoryView";
+import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
@@ -243,7 +243,7 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       splitMemoryKeys(t).flatMap((m) =>
-        m.key ? [memoryChip(m.key)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)),
+        m.key ? [memoryChip(m.key, p.id)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)),
       ),
     runAction(p),
   );
@@ -276,16 +276,19 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
 
-/** A saved memory's pill: the memory icon in green and its key. The host's opens it in the
- *  Memory view to edit; a guest has no Memory view, so theirs is only a label. */
-export function memoryChip(key: string): HTMLElement {
+/** A saved memory's pill: the memory icon in green and its key, with who defined it and when
+ *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
+ *  (nor the project's memories), so theirs is only a label. */
+export function memoryChip(key: string, project: string): HTMLElement {
   const parts = [icon(Brain, 13), key];
   if (state.role === "guest") return h("span", { class: "chip mem-pill", title: `Memory mem:${key}` }, ...parts);
   const pill = button(parts, () => {
     focusMemory(key);
     setView("memory");
   }, "chip mem-pill");
-  pill.title = "Open in Memory";
+  const m = savedMemory(project, key);
+  const trail = m && savedTrail(m);
+  pill.title = m ? `mem:${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem:${key}. Open in Memory.`;
   return withContext(pill, controlContext(`Open memory mem:${key} in the Memory view`));
 }
 

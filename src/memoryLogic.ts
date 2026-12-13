@@ -1,5 +1,6 @@
 // Pure Memory view logic: Sparkle's moments → items, filters and the relationship graph. No DOM, no Tauri.
 import type { Bead } from "./boardLogic";
+import type { Turn } from "./thread";
 
 /** A moment as Sparkle returns it, with `at` turned into epoch milliseconds by the core. */
 export interface Moment {
@@ -10,6 +11,11 @@ export interface Moment {
   speaker: { key: string; name: string };
   at: number;
   turn_ids: string[];
+  /** The human behind it: who said it, or whose message the agent answered; null when an
+   *  agent spoke unasked. Missing when the core couldn't trace it. */
+  human?: string | null;
+  /** The Yoke message its first line belongs to. */
+  message?: string | null;
 }
 
 /** What the core reports for a project's Memory view. */
@@ -20,18 +26,24 @@ export type MemoryState =
   | { state: "ready"; moments: Moment[] };
 
 export type Category = "decision" | "memory" | "action";
-export type Source = "person" | "agent";
+/** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
+export type Source = "person" | "agent" | "unknown";
 export type Filter = "all" | "people" | "agents";
 
 export interface Item {
   id: string;
   category: Category;
   text: string;
-  /** Who said it; empty for a saved memory. */
-  by: string;
+  /** The human who defined it (its audit trail), or null for an agent unasked or nobody on record. */
+  human: string | null;
+  /** The agent that put it in words for them, when it wasn't the human themselves. */
+  via: string | null;
   source: Source;
-  /** Epoch ms it was said; 0 for a saved memory, which bd keeps without a time. */
+  /** Epoch ms it was said or saved; 0 when nobody recorded when. */
   at: number;
+  /** The chat message it traces back to, and that line's exact time when known. */
+  message: string | null;
+  messageAt?: number;
   beads: string[];
   /** Saved with `bd remember`, or found in the chat by Sparkle. */
   origin: "saved" | "found";
@@ -44,6 +56,8 @@ export interface SavedMemory {
   key: string;
   text: string;
   priority: number | null;
+  /** Who it came from, as its text records: null for one saved without that. */
+  said: { by: string; at: number; message: string | null } | null;
 }
 
 const ACTIONS = ["request.do", "work_item", "next_steps"];
@@ -55,8 +69,14 @@ export function categoryOf(kind: string): Category | null {
 }
 
 /** Yoke names each turn's speaker `agent:<name>` or `person:<name>`. */
-export function sourceOf(key: string): Source {
+export function sourceOf(key: string): "person" | "agent" {
   return key.startsWith("agent:") ? "agent" : "person";
+}
+
+/** People: what a person defined, said by them or by an agent at their request. Agents: what
+ *  an agent raised unasked. An item with nobody on record shows only under All. */
+export function passes(source: Source, filter: Filter): boolean {
+  return filter === "all" || (filter === "people" ? source === "person" : source === "agent");
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -87,10 +107,13 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
   for (const m of moments) {
     const category = categoryOf(m.kind);
     if (!category) continue;
-    const source = sourceOf(m.speaker.key);
-    if ((filter === "people" && source !== "person") || (filter === "agents" && source !== "agent")) continue;
-    const text = headline(m);
-    items.push({ id: m.id, category, text, by: m.speaker.name, source, at: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
+    const said = sourceOf(m.speaker.key);
+    // A read the core couldn't trace has no message; one it could has a human or none on purpose.
+    const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
+    const source: Source = human ? "person" : m.message ? "agent" : "unknown";
+    if (!passes(source, filter)) continue;
+    const via = said === "agent" ? m.speaker.name : null;
+    items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return items.sort((a, b) => b.at - a.at);
 }
@@ -138,10 +161,42 @@ export function graphOf(items: Item[], beads: Bead[]): Graph {
   return { topics: [...topics.values()], linked, loose, edges };
 }
 
-/** Saved memories as view items, in the order the core gives (highest priority first). */
-export function savedItems(saved: SavedMemory[], known: Set<string>): Item[] {
+/** Saved memories as view items for `filter`, in the order the core gives (highest priority first). */
+export function savedItems(saved: SavedMemory[], known: Set<string>, filter: Filter = "all"): Item[] {
   const refs = beadFinder(known);
-  return saved.map((m) => ({ id: `mem:${m.key}`, category: "memory", text: m.text, by: "", source: "person", at: 0, beads: refs(m.text), origin: "saved", key: m.key, priority: m.priority }));
+  return saved
+    .map((m): Item => ({
+      id: `mem:${m.key}`,
+      category: "memory",
+      text: m.text,
+      human: m.said?.by ?? null,
+      via: null,
+      source: m.said ? "person" : "unknown",
+      at: m.said?.at ?? 0,
+      message: m.said?.message ?? null,
+      beads: refs(m.text),
+      origin: "saved",
+      key: m.key,
+      priority: m.priority,
+    }))
+    .filter((it) => passes(it.source, filter));
+}
+
+/** Where `message` is drawn in the chat (see `showInChat`): the message itself, or the reply
+ *  said at `at`. Null when the thread no longer holds it. */
+export function chatKey(turns: Turn[], message: string | null, at?: number): string | null {
+  const t = message ? turns.find((x) => x.id === message) : undefined;
+  if (!t) return null;
+  if (at === undefined || (!t.posted && t.at === at)) return t.id;
+  const n = t.replies.findIndex((r) => r.at === at && !r.note);
+  return n >= 0 ? `${t.id}#${n}` : t.id;
+}
+
+/** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked" or "Not recorded". */
+export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
+  if (it.human) return it.via ? `${it.human} via ${it.via}` : it.human;
+  if (it.source === "agent") return `${it.via ?? "An agent"}, unasked`;
+  return "Not recorded";
 }
 
 // A key starts and ends with a letter or digit, so "mem:a-b." ends before the full stop.

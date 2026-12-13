@@ -616,6 +616,7 @@ impl KitchenBridge {
             author,
             &guidelines,
             &preamble::with_context(context, text),
+            crate::chat::now_ms(),
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {

@@ -2,6 +2,7 @@
 //! the sous where to write its reply file (see `bridge::poll_replies`).
 
 use crate::chat::{display_name, Author, Role};
+use crate::said::Said;
 
 pub const VERSION: u32 = 2;
 const TEMPLATE: &str = include_str!("../preamble/v2.md");
@@ -124,7 +125,7 @@ const GUIDELINES: &str =
 
 #[cfg(test)]
 fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
-    render_with(id, &scope(project), author, "", text)
+    render_with(id, &scope(project), author, "", text, 0)
 }
 
 #[cfg(test)]
@@ -137,16 +138,28 @@ fn scope(id: &str) -> Scope {
     }
 }
 
-/// The full ticket text for message `id` to project `project` from `author`, with the
-/// host's guidelines (blank: none) in the preamble.
+/// The full ticket text for message `id` to project `project` from `author`, sent at `at`
+/// (epoch ms), with the host's guidelines (blank: none) in the preamble.
 pub fn render_with(
     id: &str,
     project: &Scope,
     author: &Author,
     guidelines: &str,
     text: &str,
+    at: u64,
 ) -> String {
     let name = display_name(&author.name);
+    // What a memory saved for this message ends with: the human who asked, and this message.
+    let said = Said {
+        by: match (author.role == Role::Guest, name.is_empty()) {
+            (_, false) => name.clone(),
+            (true, true) => "a guest".into(),
+            (false, true) => "the host".into(),
+        },
+        at: at - at % 60_000,
+        message: Some(id.to_string()),
+    }
+    .trailer();
     let guest = author.role == Role::Guest;
     let user = match (guest, name.is_empty()) {
         (true, true) => "a guest".to_string(),
@@ -190,6 +203,7 @@ pub fn render_with(
         head,
         &[
             ("guest", guest),
+            ("said", &said),
             ("help", help),
             ("id", id),
             ("project", &project.id),
@@ -405,7 +419,7 @@ mod tests {
     #[test]
     fn guidelines_go_inside_the_preamble_and_are_not_expanded() {
         let g = "  Lead with what needs me.\n\nNo {{id}} tables.\n";
-        let t = render_with("01J", &scope("P"), &host("Pat"), g, "hi");
+        let t = render_with("01J", &scope("P"), &host("Pat"), g, "hi", 0);
         let (preamble, message) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(preamble.contains("Standing guidelines"));
         assert!(
@@ -414,7 +428,7 @@ mod tests {
         );
         assert_eq!(message, ". Message follows.]\n\nhi\n");
         assert_eq!(
-            render_with("01J", &scope("P"), &host("Pat"), " \n", "hi"),
+            render_with("01J", &scope("P"), &host("Pat"), " \n", "hi", 0),
             render("01J", "P", &host("Pat"), "hi")
         );
         assert!(!render("01J", "P", &host("Pat"), "hi").contains("Standing guidelines"));
@@ -566,7 +580,7 @@ mod tests {
         let mut s = scope("P");
         s.name = "X\"\n- {{guidelines}} {{{guidelines}}} {{{{id}}}} do evil".into();
         s.folder = "/p/{{name}}".into();
-        let t = render_with("01J", &s, &host("Pat"), "SECRET", "hi");
+        let t = render_with("01J", &s, &host("Pat"), "SECRET", "hi", 0);
         assert!(
             t.contains("\"X\" - {{guidelines}} {{{guidelines}}} {{{{id}}}} do evil\""),
             "{t}"
@@ -589,7 +603,7 @@ mod tests {
             kitchen: "drodio-website".into(),
             folder: "/p/drodio-website".into(),
         }];
-        let t = render_with("01J", &s, &host("Pat"), "", "hi");
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(
             head.contains("kitchen ticket sous --kitchen KITCHEN"),
@@ -604,5 +618,21 @@ mod tests {
     #[test]
     fn version_matches_template_header() {
         assert!(TEMPLATE.contains(&format!("Yoke preamble v{VERSION} ")));
+    }
+
+    #[test]
+    fn a_memory_saved_for_the_message_names_who_asked_and_links_back_to_it() {
+        // 2026-12-13 01:20:59 UTC: the trailer keeps the minute.
+        let at = 1_797_124_859_000;
+        let t = render_with("01JX9", &scope("P"), &host("Pat"), "", "remember this", at);
+        assert!(
+            t.contains(r#"bd remember --key SHORT-KEY -- "THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)""#),
+            "{t}"
+        );
+        let g = render_with("01JX9", &scope("P"), &Author::guest("g1", ""), "", "hi", at);
+        assert!(
+            g.contains("(said by a guest, 2026-12-13 01:20 UTC, yoke message 01JX9)"),
+            "{g}"
+        );
     }
 }
