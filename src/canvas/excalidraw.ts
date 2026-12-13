@@ -2,13 +2,20 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { CaptureUpdateAction, Excalidraw, MainMenu, reconcileElements, restore, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, exportToBlob, MainMenu, reconcileElements, restore, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
 import { merge, type El } from "./canvasSync";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
+type Api = Parameters<NonNullable<Parameters<typeof Excalidraw>[0]["excalidrawAPI"]>>[0];
+
+/** A PNG of the scene on its own background, as the editor shows it. */
+function png(elements: Elements, appState: Partial<Parameters<typeof serializeAsJSON>[1]>, files: Files, maxWidthOrHeight?: number): Promise<Blob> {
+  const drawn = elements.filter((e) => !e.isDeleted);
+  return exportToBlob({ elements: drawn, appState: { ...appState, exportBackground: true, exportWithDarkMode: false }, files, mimeType: "image/png", maxWidthOrHeight, exportPadding: 16 });
+}
 
 /** What a save would change: element versions, image ids and the background. Cursor moves and selection leave it alone. */
 function editKey(elements: Elements, files: Files, background: string): string {
@@ -20,7 +27,6 @@ export const adapter: CanvasAdapter = {
     const data = initial ? restore(JSON.parse(initial), null, null) : null;
     let last = data ? editKey(data.elements, data.files, data.appState.viewBackgroundColor) : editKey([], {}, "#ffffff");
     // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
-    type Api = Parameters<NonNullable<Parameters<typeof Excalidraw>[0]["excalidrawAPI"]>>[0];
     let api: Api | null = null;
     const refresh = () => api?.refresh();
     // Others' edits that came before the editor had loaded its first scene, which would draw over them.
@@ -50,7 +56,7 @@ export const adapter: CanvasAdapter = {
       createElement(
         Excalidraw,
         {
-          excalidrawAPI: (a) => (api = a),
+          excalidrawAPI: (a) => (api = a as unknown as Api),
           initialData: data
             ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files, scrollToContent: data.elements.length > 0 }
             : null,
@@ -89,5 +95,9 @@ export const adapter: CanvasAdapter = {
         root.unmount();
       },
     };
+  },
+  preview(scene, size) {
+    const data = restore(JSON.parse(scene), null, null);
+    return png(data.elements, { viewBackgroundColor: data.appState.viewBackgroundColor }, data.files, size);
   },
 };

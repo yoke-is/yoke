@@ -14,7 +14,6 @@ let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
-let grokKey: Record<string, string> = { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
@@ -44,12 +43,6 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return signinNext;
   }
   if (cmd === "account_signin_code" || cmd === "account_signin_cancel") return null;
-  if (cmd === "grok_status") return grokKey;
-  if (cmd === "grok_save_key") return (grokKey = { state: "ready", source: "keychain" });
-  if (cmd === "grok_add") {
-    if (a!.alias in bots) throw { kind: "invalid", message: `@${a!.alias} is already taken` };
-    return void (bots[a!.alias] = "xai");
-  }
   if (cmd === "setup_install") {
     await setupGate;
     if (setupFails) throw { kind: "failed", message: setupFails };
@@ -206,12 +199,13 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
-  it("puts the Chat and Board icons right after the project name, with tooltips", async () => {
+  it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
-    const [chat, board] = toggle.querySelectorAll("button");
-    expect([chat.title, await drawn(chat, "MessageSquare"), chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "true"]);
-    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, ""]);
+    const [chat, board, memory] = toggle.querySelectorAll("button");
+    expect([chat.title, await drawn(chat, "MessageSquare"), chat.textContent, chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "Chat", "true"]);
+    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, "Board"]);
+    expect([memory.title, await drawn(memory, "Brain"), memory.textContent]).toEqual(["Memory", true, "Memory"]);
     board.click();
     expect(app.setView).toHaveBeenCalledWith("board");
   });
@@ -226,6 +220,8 @@ describe("toolbar", () => {
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
+    // The count follows the tab's name, hidden from screen readers, which hear it in the label.
+    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge", "true"]);
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
@@ -274,7 +270,6 @@ describe("toolbar", () => {
       ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true],
     ]);
     expect(tiles.slice(4).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
-    expect(tiles[3].textContent).not.toContain("Coming soon");
     // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
     expect(d.querySelector(".agent-types svg, .agent-types img")).toBeNull();
     const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
@@ -295,49 +290,12 @@ describe("toolbar", () => {
     expect(d.querySelector("form.hire")).toBeNull();
   });
 
-  it("adds Grok: says where to make an xAI key and where it's kept, then takes a name", async () => {
-    grokKey = { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
-    const { d } = await openAddAgent(false);
-    document.body.append(d);
-    try {
-      withText(d, "GrGrokWith your xAI API key")!.click();
-      await vi.waitFor(() => expect(byLabel(d, "xAI API key")).toBeTruthy());
-      const text = d.querySelector(".grok-setup")!.textContent!;
-      expect(text).toContain("Create one in the xAI console");
-      expect(text).toContain("this Mac's Keychain");
-      expect(text).toContain("xAI API key (Yoke)");
-      const checks = call.mock.calls.filter(([c]) => c === "grok_status").length;
-      withText(d, "Check again")!.click();
-      await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "grok_status").length).toBe(checks + 1));
-      await vi.waitFor(() => expect(byLabel(d, "xAI API key")).toBeTruthy());
-      expect(d.querySelector(".key-link .code-chip code")!.textContent).toBe("https://console.x.ai/team/default/api-keys");
-      expect(d.querySelector(".key-link .code-chip button.copy")).not.toBeNull();
-      withText(d, "Open")!.click();
-      expect(call).toHaveBeenCalledWith("open_url", { url: "https://console.x.ai/team/default/api-keys" });
-      const key = byLabel(d, "xAI API key") as HTMLInputElement;
-      expect(key.getAttribute("type")).toBe("password");
-      key.value = "xai-pasted-key-123";
-      withText(d, "Save key")!.click();
-      await vi.waitFor(() => expect(byLabel(d, "Name")).toBeTruthy());
-      expect(call).toHaveBeenCalledWith("grok_save_key", { key: "xai-pasted-key-123" });
-      // The pasted key isn't left in the field.
-      expect(key.value).toBe("");
-      const name = byLabel(d, "Name") as HTMLInputElement;
-      expect(name.value).toBe("grok");
-      name.value = "Grokky";
-      withText(d, "Add")!.click();
-      await vi.waitFor(() => expect(d.querySelector(".grok-setup .hire-status")!.textContent).toBe("Added @grokky. Type @grokky and your question in the chat."));
-      expect(call).toHaveBeenCalledWith("grok_add", { alias: "grokky" });
-    } finally {
-      d.remove();
-    }
-  });
-
   it("opens the Grok and Codex desktop apps from their tiles", async () => {
     const { d } = await openAddAgent(false);
     document.body.append(d);
     try {
-      withText(d, "GrGrokWith your xAI API key")!.click();
+      withText(d, "GrGrokIn its own app for now")!.click();
+      expect(d.querySelector(".hire-box")!.textContent).toContain("Grok can't join this chat yet.");
       withText(d, "Open Grok Bot")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "grok" }));
       withText(d, "CxCodexWorks in this project")!.click();
@@ -348,15 +306,6 @@ describe("toolbar", () => {
     } finally {
       d.remove();
     }
-  });
-
-  it("goes straight to a name when the xAI key is already in 1Password", async () => {
-    grokKey = { state: "ready", source: "1password" };
-    const { d } = await openAddAgent(false);
-    withText(d, "GrGrokWith your xAI API key")!.click();
-    await vi.waitFor(() => expect(byLabel(d, "Name")).toBeTruthy());
-    expect(d.querySelector(".grok-setup")!.textContent).toContain("from 1Password");
-    expect(byLabel(d, "xAI API key")).toBeFalsy();
   });
 
   it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {

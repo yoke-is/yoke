@@ -99,9 +99,9 @@ input, select { font: inherit; color: inherit; }
 .bar .spacer { flex: 1; }
 .modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
-.view-toggle button { display: inline-flex; padding: 3px 9px; }
-.view-toggle button { position: relative; }
-.view-toggle .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; box-shadow: 0 0 0 1.5px var(--white); pointer-events: none; }
+.view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
+/* Inline after the tab's name: a corner badge would sit over the next tab. */
+.view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
@@ -165,10 +165,6 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
-.dialog .key-link { display: flex; align-items: center; gap: 6px; }
-.dialog .key-link .code-chip code { font-size: 12px; }
-.dialog .key-link .btn { flex: none; white-space: nowrap; }
-.dialog .key-link .help { margin: 0; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -440,3 +436,10 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .thread .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
 /* Your own message sits right-aligned in a full-width row: ring its bubble, not the row. */
 .thread .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
+.agent-prompt { max-width: 560px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid #f1d3cf; border-left: 3px solid var(--danger); border-radius: 8px; }
+.agent-prompt h3 { margin: 0 0 6px; font-size: 13px; }
+.agent-prompt .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
+.agent-prompt .question { margin: 0 0 10px; }
+.agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.agent-prompt .options .btn { text-align: left; font-weight: 500; }
+.prompt-note { max-width: 560px; margin: 0 0 20px; font-size: 12.5px; color: var(--muted); }

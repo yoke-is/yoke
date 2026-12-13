@@ -454,7 +454,7 @@ impl HostRoom {
                 return;
             }
         };
-        if !self.beads.as_ref().is_some_and(|b| b.contains(&part.doc)) {
+        if !self.beads.as_ref().is_some_and(|b| b.contains(part.bead())) {
             eprintln!("yoke: a canvas change for a bead this project doesn't have was refused");
             return;
         }

@@ -1,5 +1,7 @@
-// A bead's canvas, open beside the board. It loads the scene from the project
-// folder, draws it with the canvas adapter, and saves each edit back.
+// A canvas open beside the board. A new one starts blank and is kept only once
+// it is added to its task (or epic); one already added loads from the project
+// folder. Once added, each edit is saved back, with a picture of it for agents.
+// In a room, an added canvas is also shared live (see live.ts).
 import "./canvas.css";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
@@ -7,6 +9,17 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 export type Saved = "skipped" | "linked" | "updated";
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...children);
+  return el;
+}
+
+function message(e: unknown): string {
+  return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
+}
 
 /** A canvas shared with a room (see live.ts). */
 export interface LivePanel {
@@ -22,26 +35,48 @@ export interface LivePanel {
 
 const SAVED = "Saved in the project folder.";
 const SHARED = "Shared live with the room. The host's Mac keeps the file.";
+/** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
+const PICTURE_PX = 2400;
+/** A picture that takes longer is skipped: the canvas is kept without one. */
+const PICTURE_MS = 10_000;
+const NEW = "Draw, then add it to the task to keep it.";
 
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  el.append(...children);
-  return el;
-}
-
-function message(e: unknown): string {
-  return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
+export interface CanvasOptions {
+  /** Which of the bead's canvases this is. */
+  canvas: string;
+  /** Already added to the bead: it loads, and each edit saves. A new canvas saves nothing until it is added. */
+  attached: boolean;
+  /** What the bead is called on the add button: "task" or "epic". */
+  kind: string;
+  /** It was just added to the bead, which now has a comment naming it. */
+  onAttached?: () => void;
+  /** "Close without saving" (or "without adding") was pressed. */
+  onDiscard?: () => void;
+  /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
+  live?: LivePanel | null;
 }
 
 export class CanvasPanel {
   readonly el: HTMLElement;
+  readonly canvas: string;
   private readonly host = h("div", { class: "canvas-host" });
-  private readonly status = h("p", { class: "canvas-status", role: "status" }, SAVED);
+  private readonly status = h("p", { class: "canvas-status", role: "status" });
+  private readonly add: HTMLButtonElement;
   /** Shown when closing couldn't save: drops the unsaved edit. */
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
   private editor: CanvasEditor | null = null;
+  private lib: CanvasAdapter | null = null;
+  /** Pictures are written one after another, after the scene each shows. */
+  private pictures: Promise<void> = Promise.resolve();
+  /** Counts scene saves, so a picture knows when its scene is no longer the latest. */
+  private saved = 0;
+  private attached: boolean;
+  /** The newest scene of a canvas not added yet. */
+  private draft: { text: string; empty: boolean } | null = null;
+  private adding = false;
+  private readonly live: LivePanel | null;
+  /** Stops hearing the room's problems. */
   private readonly unheard: () => void;
   private closed = false;
   private closing: Promise<boolean> | null = null;
@@ -59,24 +94,24 @@ export class CanvasPanel {
     private readonly projectId: string,
     private readonly call: Call,
     head: HTMLElement,
-    /** The bead has the `canvas` label already. */
-    private linked: boolean,
-    /** A save linked the canvas from the bead. */
-    private readonly onLinked: () => void = () => {},
-    /** "Close without saving" after a final save failed. */
-    private readonly onDiscard: () => void = () => {},
+    private readonly opts: CanvasOptions,
     private readonly adapter: () => Promise<CanvasAdapter> = loadAdapter,
-    /** Shared with a room: drawn from, and edited into, the room's live canvas. */
-    private readonly live: LivePanel | null = null,
   ) {
-    if (live && !live.saves) this.status.textContent = SHARED;
-    this.unheard = live?.problems((m) => this.say(m)) ?? (() => {});
+    this.canvas = opts.canvas;
+    this.attached = opts.attached;
+    this.live = opts.live ?? null;
+    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : NEW;
+    this.unheard = this.live?.problems((m) => this.say(m)) ?? (() => {});
+    this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
+    this.add.hidden = this.attached;
+    this.add.addEventListener("click", () => void this.attach());
     this.queue = new SaveQueue((s) => this.save(s.text, s.empty), (s) => this.show(s));
     this.discard.addEventListener("click", () => {
       this.queue.dispose();
-      this.onDiscard();
+      this.draft = null;
+      (this.opts.onDiscard ?? (() => {}))();
     });
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.discard), this.host);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.add, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -85,12 +120,16 @@ export class CanvasPanel {
   async start() {
     this.host.append(h("p", { class: "canvas-note" }, "Opening the canvas…"));
     try {
-      const scene = this.live ? this.live.initial() : this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead });
+      const scene = this.live
+        ? this.live.initial()
+        : this.attached
+          ? this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead, canvas: this.canvas })
+          : null;
       const [adapter, initial] = await Promise.all([this.adapter(), scene]);
       if (this.closed) return;
       this.host.replaceChildren();
-      const saves = this.live?.saves ?? true;
-      this.editor = adapter.mount(this.host, initial, (s) => saves && this.queue.push(s), this.live?.link);
+      this.lib = adapter;
+      this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
       this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${message(e)}`));
@@ -104,7 +143,18 @@ export class CanvasPanel {
     this.forcing ||= force;
     this.closing ??= (async () => {
       await this.queue.flush();
+      // A picture still to be written would land after a reopened canvas's own.
+      await this.pictures;
+      if (this.draft && !this.draft.empty && !this.forcing) {
+        this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
+        this.status.classList.remove("error");
+        this.discard.textContent = "Close without adding";
+        this.discard.hidden = false;
+        this.closing = null;
+        return false;
+      }
       if (this.queue.unsaved && !this.forcing) {
+        this.discard.textContent = "Close without saving";
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -123,11 +173,79 @@ export class CanvasPanel {
     return this.closing;
   }
 
+  private edited(s: { text: string; empty: boolean }) {
+    // A guest's edit reaches the host's file through the room.
+    if (this.live && !this.live.saves) return;
+    if (this.attached) return this.queue.push(s);
+    this.draft = s;
+    this.add.disabled = s.empty || this.adding;
+  }
+
+  /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */
+  private async attach() {
+    const draft = this.draft;
+    if (this.attached || this.adding || !draft || draft.empty) return;
+    this.adding = true;
+    this.add.disabled = true;
+    this.status.textContent = "Adding…";
+    this.status.classList.remove("error");
+    try {
+      await this.call<Saved>("canvas_save", { ...this.key(), scene: draft.text, empty: false, linked: false });
+      this.picture(draft.text, false);
+      this.attached = true;
+      this.add.hidden = true;
+      this.discard.hidden = true;
+      // An edit made while it was being added is saved like any later one.
+      if (this.draft !== draft && this.draft) this.queue.push(this.draft);
+      this.draft = null;
+      this.status.textContent = SAVED;
+      (this.opts.onAttached ?? (() => {}))();
+    } catch (e) {
+      this.status.textContent = `Couldn't add it: ${message(e)}`;
+      this.status.classList.add("error");
+      this.add.disabled = false;
+    } finally {
+      this.adding = false;
+    }
+  }
+
+  /** Save the scene at once (the page may be going away), then a picture of that same scene. */
   private async save(scene: string, empty: boolean) {
-    const saved = await this.call<Saved>("canvas_save", { id: this.projectId, bead: this.bead, scene, empty, linked: this.linked });
-    if (saved === "linked") {
-      this.linked = true;
-      this.onLinked();
+    await this.call<Saved>("canvas_save", { ...this.key(), scene, empty, linked: true });
+    this.picture(scene, empty);
+  }
+
+  /**
+   * Queue a picture of `scene`, saved just now. The save took the old picture
+   * away, so a picture that fails or never comes leaves none, never a wrong one;
+   * one for a scene saved since is skipped.
+   */
+  private picture(scene: string, empty: boolean) {
+    const turn = ++this.saved;
+    this.pictures = this.pictures.then(async () => {
+      if (empty || turn !== this.saved) return;
+      const png = await this.png(scene);
+      if (png && turn === this.saved) await this.call("canvas_picture", { ...this.key(), png }).catch(() => {});
+    });
+  }
+
+  private key() {
+    return { id: this.projectId, bead: this.bead, canvas: this.canvas };
+  }
+
+  /** A PNG of `scene`, base64, or null when it can't be drawn in time. */
+  private async png(scene: string): Promise<string | null> {
+    const lib = this.lib;
+    if (!lib) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
+    try {
+      const drawn = lib.preview(scene, PICTURE_PX).then(base64);
+      return await Promise.race([drawn, late]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -138,9 +256,15 @@ export class CanvasPanel {
   }
 
   private show(s: SaveState) {
-    const saved = this.live && !this.live.saves ? SHARED : SAVED;
-    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? saved : `Couldn't save: ${s.message}`;
+    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }
+}
+
+async function base64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
 }

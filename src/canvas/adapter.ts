@@ -23,6 +23,8 @@ export interface CanvasAdapter {
   /** Draw `initial` (null for a blank canvas) in `host`; `onChange` gets each edit, not cursor moves or selection.
    *  With `link`, edits are also shared and others' edits are drawn. */
   mount(host: HTMLElement, initial: string | null, onChange: (scene: CanvasScene) => void, link?: CanvasLink): CanvasEditor;
+  /** A PNG of a scene's file text: at most `size` px on its longer side, else at full size. */
+  preview(scene: string, size?: number): Promise<Blob>;
 }
 
 /** Fonts and other files the editor fetches, served from the app itself (see vite.config.ts). */

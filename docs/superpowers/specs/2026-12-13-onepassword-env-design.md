@@ -266,3 +266,26 @@ Recommendation: keep v1 as specced, with Document items, a hash and undo. Add on
 Settings section that points people who want their variables never stored on disk at
 1Password Environments, without building on it. Revisit if `op` gains a `.env` import and
 version history.
+
+## Addendum: the `op` checks (run 2026-12-13)
+Run with `op` 2.35.0 against a throwaway Document item holding dummy content, made in a vault the
+check could write, then archived and permanently deleted. No real secret was read.
+
+- **A hash on a Document item: yes, as a custom field.** `op item edit <id> 'yoke_sha256[text]=…'
+  'yoke_path[text]=…'` adds both fields. `op item get --format json` returns them in `.fields`
+  (type `STRING`, by label), and they survive a later `op document edit` that replaces the file.
+  So the hash and the path go in `yoke_sha256` and `yoke_path` fields, not the notes.
+- **The item's version changes on every write.** `op item get`'s `.version` went 1 (create), 2
+  (field edit), 3 (document edit), 4 (notes edit), 5 (archive). A backup is a document write and
+  then a hash write, so the version to record for Undo is the one read after the hash write.
+  An edit made in the 1Password app wasn't tried, since nothing was signed in there; it bumps the
+  same item version.
+- **Earlier document versions through `op`: no.** `op document get` and `op item get` have no
+  version option (`--version` is an unknown flag). Undo of a backup over an existing item is
+  therefore "Open in 1Password to restore the earlier version", as planned.
+- **An archived item is still found by id.** `op item get <id>` answers after `op item delete
+  --archive`, with `.state` `ARCHIVED`, so code that checks an item still exists reads `.state`.
+
+PR 1 notes: there is no global stop in the app yet (its design is a separate spec), so
+`onepassword.rs` has its own stop gate that the global stop will call. `grok.rs` keeps its own
+`op` lookup for now because a separate change removes that file.
