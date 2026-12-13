@@ -208,6 +208,7 @@ describe("toolbar", () => {
       expect(crumb).not.toBeNull();
       expect(crumb.textContent).toBe("Yoke › Settings");
       expect(crumb.querySelector('[aria-current="page"]')?.textContent).toBe("Settings");
+      expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("Settings");
       expect(el.querySelector("h1")).toBeNull();
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });

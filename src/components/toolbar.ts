@@ -18,7 +18,7 @@ export function toolbar(): HTMLElement {
   if (state.mode.kind === "settings") {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
-      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { "aria-current": "page" }, "Settings"),
+      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
     ));
   }
   if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"));
