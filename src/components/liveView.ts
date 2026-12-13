@@ -73,15 +73,18 @@ export function openLive(p: Project, cook: string) {
   const header = h("p", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
+  // The pop-out's own note: each screen read clears `error`, which would wipe it.
+  const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, popOut(p, cook, who, error), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
+      popNote,
       control,
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
