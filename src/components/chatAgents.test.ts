@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
+afterEach(async () => {
+ app.state.status.clear(); app.state.projects = []; openLive.mockClear();
+ const { chat } = await import("../chat"); chat.threads.delete("p");
+});
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 it("renders agent references in sent and reply prose and rechecks the current project's roster on redraw", async () => {
  const { chat } = await import("../chat");
@@ -19,5 +23,9 @@ it("renders agent references in sent and reply prose and rechecks the current pr
  expect(view.querySelectorAll(".agent-pill")).toHaveLength(2);
  reply!.click(); expect(openLive).toHaveBeenCalledWith(project, "cx-g");
  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+ expect(chatView(project).querySelector(".agent-pill")).toBeNull();
+ app.state.status.delete("p");
+ expect(chatView(project).querySelector(".agent-pill")).toBeNull();
+ app.state.status.set("p", { kind: "unreachable", message: "Offline" });
  expect(chatView(project).querySelector(".agent-pill")).toBeNull();
 });

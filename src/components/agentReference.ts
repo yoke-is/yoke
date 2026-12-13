@@ -32,7 +32,7 @@ export function agentReferences(
     const agent = names.get(match[0])!;
     const kind = kindOf(agent.backend);
     const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
-    pill.setAttribute("aria-label", `Live view of ${agentName(p, agent, aliases)}`);
+    pill.setAttribute("aria-label", `Live view of ${match[0]}`);
     runs.push(pill);
     start = index + match[0].length;
   }
