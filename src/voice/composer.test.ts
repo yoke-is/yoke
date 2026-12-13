@@ -54,11 +54,13 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(field.querySelector(".vc-ghost")!.textContent).toBe("First thing. Here it is");
     expect(field.querySelector(".vc-ghost-draft")!.textContent).toBe("First thing.");
     expect(field.querySelector(".vc-interim")!.textContent).toBe(" Here it is");
+    expect(field.getAttribute("data-scroll-managed")).toBe("true");
     expect(box()).toBe("First thing.");
     expect(vc.el.querySelector(".vc-live")).toBeNull();
     emit({ type: "partial", text: "Here it is." });
     expect(box()).toBe("First thing. Here it is.");
     expect(field.querySelector(".vc-interim")!.textContent).toBe("");
+    expect(field.getAttribute("data-scroll-managed")).toBe("false");
   });
 
   it("commits the words to the draft at the pause, once", async () => {
