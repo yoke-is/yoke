@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
@@ -39,4 +39,17 @@ it("renders typed memory and full message references as clickable pills", async 
  expect(view.querySelector("strong .mem-pill")?.textContent).toBe("mem-release-rule");
  expect(view.querySelector(".msg-pill")?.textContent).toBe("msg-BT3DPGM");
  resetMemory(); app.call.mockResolvedValue(null);
+});
+
+it("leaves unconfirmed hyphen memory references as prose for guests", async () => {
+ const { chat }=await import("../chat");
+ const { chatView }=await import("./chatView");
+ app.state.role="guest";
+ try {
+  chat.threads.set("p",[{type:"sent",id:"guest-memory",at:1,text:"mem-leak, mem-pool and explicit mem:known",to:"p",label:"Concierge"}] as never);
+  const view=chatView(project as never);
+  expect(view.textContent).toContain("mem-leak, mem-pool");
+  expect([...view.querySelectorAll(".mem-pill")].map(p=>p.textContent)).toEqual(["mem-known"]);
+  expect(view.querySelector("button.mem-pill")).toBeNull();
+ } finally { app.state.role="host"; }
 });
