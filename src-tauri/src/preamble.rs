@@ -172,6 +172,28 @@ pub fn render_with(
     text: &str,
     at: u64,
 ) -> String {
+    render_with_risks(
+        id,
+        project,
+        author,
+        guidelines,
+        text,
+        at,
+        &crate::risk::Definitions::default(),
+    )
+}
+
+/// Render a ticket with the current saved risk definitions.
+pub fn render_with_risks(
+    id: &str,
+    project: &Scope,
+    author: &Author,
+    guidelines: &str,
+    text: &str,
+    at: u64,
+    risks: &crate::risk::Definitions,
+) -> String {
+    let risks = risks.preamble();
     let name = display_name(&author.name);
     // What a memory saved for this message ends with: the human who asked, and this message.
     let said = Said {
@@ -253,6 +275,7 @@ pub fn render_with(
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
+            ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("load_ok", LOAD_OK),
         ],
@@ -272,6 +295,27 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_risk_definitions_are_included_without_expanding_their_text() {
+        let definitions = crate::risk::Definitions {
+            low: "Custom {{id}}".into(),
+            ..Default::default()
+        };
+        let t = render_with_risks(
+            "01J",
+            &scope("P"),
+            &host("Pat"),
+            "",
+            "hello",
+            0,
+            &definitions,
+        );
+        let (preamble, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(preamble.contains("Custom {{id}}"));
+        assert!(preamble.contains("risk:very-high"));
+        assert!(preamble.contains(&definitions.high));
+    }
 
     fn host(name: &str) -> Author {
         Author {

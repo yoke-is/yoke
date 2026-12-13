@@ -701,13 +701,14 @@ impl KitchenBridge {
         let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
-        let body = preamble::render_with(
+        let body = preamble::render_with_risks(
             &id,
             &scope,
             author,
             &guidelines,
             &preamble::with_context(context, text),
             crate::chat::now_ms(),
+            &crate::risk::load(self.store.dir())?,
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
