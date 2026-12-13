@@ -83,11 +83,11 @@ export class Room extends DurableObject<RoomEnv> {
   /** Brings a room made by an older relay up to this schema: its frames table predates the `yjs` column. */
   private upgrade() {
     if (!this.exists()) return;
-    const cols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('frames')").toArray();
-    if (cols.some((c) => c.name === "yjs")) return;
+    const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
+    if (!table || /\byjs\b/.test(table.sql)) return;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
-      this.sql.exec("UPDATE frames SET yjs = 1 WHERE json_extract(frame, '$.type') = 'yjs'");
+      this.sql.exec("UPDATE frames SET yjs = 1 WHERE json_valid(frame) AND json_extract(frame, '$.type') = 'yjs'");
       this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
     });
   }

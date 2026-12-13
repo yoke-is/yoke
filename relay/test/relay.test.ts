@@ -683,18 +683,26 @@ describe("sockets", () => {
       sql.exec("CREATE TABLE frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL)");
       sql.exec("INSERT INTO frames VALUES (1, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "yjs", body: "" }));
       sql.exec("INSERT INTO frames VALUES (2, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "event", body: "" }));
-      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', '2') ON CONFLICT (k) DO UPDATE SET v = '2'");
+      sql.exec("INSERT INTO frames VALUES (3, ?, ?)", Date.now(), "{ not json");
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', '3') ON CONFLICT (k) DO UPDATE SET v = '3'");
     });
     const rows = await runInDurableObject(stub, (_: Room, state) => {
+      // As the room would be on its next start; a second start finds nothing to do.
       const fresh = new Room(state, env as never);
+      new Room(state, env as never);
       (fresh as unknown as { store(f: Msg): number }).store({ v: 1, from: "u", type: "yjs", body: "" });
-      return [...state.storage.sql.exec("SELECT seq, yjs FROM frames ORDER BY seq")];
+      const index = state.storage.sql.exec("SELECT count(*) n FROM sqlite_master WHERE name = 'frames_by_class'").one().n;
+      return { index, frames: [...state.storage.sql.exec("SELECT seq, yjs FROM frames ORDER BY seq")] };
     });
-    expect(rows).toEqual([
-      { seq: 1, yjs: 1 },
-      { seq: 2, yjs: 0 },
-      { seq: 3, yjs: 1 },
-    ]);
+    expect(rows).toEqual({
+      index: 1,
+      frames: [
+        { seq: 1, yjs: 1 },
+        { seq: 2, yjs: 0 },
+        { seq: 3, yjs: 0 },
+        { seq: 4, yjs: 1 },
+      ],
+    });
   });
 
   it("revoke also silences a socket that was already closing", async () => {
