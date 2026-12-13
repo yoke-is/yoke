@@ -4,7 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
-import { agentMock, defaultInstructions, setDefaultInstructions } from "./mockAgents";
+import { agentMock, conciergeAtPrompt, defaultInstructions, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -423,7 +423,8 @@ mockIPC(async (cmd, args) => {
       const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio }));
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)) };
+      const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
