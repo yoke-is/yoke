@@ -63,8 +63,8 @@ function reason(e: unknown): string {
   }
   if (e instanceof errors.JWSSignatureVerificationFailed) return "bad signature";
   if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid) return "couldn't read Clerk's keys, not the token's fault";
-  // Anything else jose didn't raise is a failed fetch of Clerk's keys.
-  return e instanceof errors.JOSEError ? e.code : "couldn't reach Clerk's keys, not the token's fault";
+  // Anything else may be the key fetch, the relay's settings or the token: name it, don't guess.
+  return e instanceof errors.JOSEError ? e.code : e instanceof Error ? e.name : "unexpected error";
 }
 
 /**
