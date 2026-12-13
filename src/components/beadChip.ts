@@ -3,7 +3,7 @@
 
 import { setView } from "../app";
 import { openBead } from "../board";
-import { pillDot, pillWords, priorityLabel } from "../boardLogic";
+import { beadLabel, pillDot, pillWords, priorityLabel } from "../boardLogic";
 import { chat } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button } from "../dom";
@@ -30,9 +30,9 @@ export function beadChip(id: string, project: string, { priority: showPriority =
     prio.setAttribute("aria-hidden", "true");
     kids.push(prio);
   }
-  kids.push(id);
+  kids.push(beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic));
   const pill = button(kids, open, "chip bead-pill");
   const name = priority?.has(id) ? (priorityLabel(priority.get(id) ?? null) ?? "No priority") : null;
-  if (mark) pill.title = `${mark.words}${name ? ` · ${name}` : ""} · open on the board`;
+  pill.title = `${id}${mark ? ` · ${mark.words}${name ? ` · ${name}` : ""}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }

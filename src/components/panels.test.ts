@@ -63,11 +63,11 @@ describe("agents panel", () => {
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
     // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
     for (const [color, colour] of [["green", "--ok"], ["amber", "--warn"], ["red", "--bad"]]) {
-      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .app-bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
     }
     expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
-    expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
+    expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
   it("puts the agent's task pill on its name row; a click opens that card on the Board", async () => {
@@ -81,25 +81,26 @@ describe("agents panel", () => {
       const { chat } = await import("../chat");
       chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
       chat.beadColumns.set("p", new Map([["yoke-131", "in_progress"], ["yoke-9rp", "blocked"]]));
+      chat.beadMarks.set("p", new Map([["yoke-131", { epic: false, color: "gray", words: "In progress" }], ["yoke-9rp", { epic: false, color: "red", words: "Blocked" }]]));
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
       chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
       const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
       // The narrow name row: no priority chiclet, the priority in the tooltip.
-      expect(pill.textContent).toBe("yoke-131");
+      expect(pill.textContent).toBe("task-131");
       expect(pill.querySelector(".prio")).toBeNull();
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · P1 High · open on the board");
+      expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
       click(pill);
       expect(app.setView).toHaveBeenCalledWith("board");
       expect(openBead).toHaveBeenCalledWith("yoke-131");
       // A ticket that names no bead: the bead claimed under the agent's name.
-      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("yoke-9rp");
+      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("task-9rp");
       expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
-      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
+      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("yoke-9rp · Blocked · open on the board");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
       chat.beadPriority.delete("p");
     } finally {

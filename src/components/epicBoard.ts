@@ -32,9 +32,9 @@ export function epicBoard(strip: StripGroup[], open: (id: string) => void, title
       });
       return h(
         "div",
-        { class: `col col-${g.column}` },
+        { class: `status-col col-${g.column}` },
         titled ? h("p", { class: "col-name" }, name, h("span", {}, ` ${g.tasks.length}`)) : null,
-        ...(bars.length ? bars : [h("i", { class: "empty" })]),
+        ...(bars.length ? bars : [h("i", { class: "no-tasks" })]),
       );
     }),
   );
