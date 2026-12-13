@@ -21,6 +21,7 @@ import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
 import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
+import { msgMenu } from "./msgMenu";
 import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
@@ -87,13 +88,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them" },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), msgMenu(() => t.text)),
     t.context ? selectionTagLine(t.context) : null,
     h(
       "div",
       { class: "bubble" },
       ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
       mine ? copyButton(() => t.text, "Copy message") : null,
+      mine ? msgMenu(() => t.text) : null,
     ),
   );
   if (!t.posted) {
@@ -113,7 +115,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
       ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));
