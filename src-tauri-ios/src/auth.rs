@@ -195,6 +195,13 @@ impl Auth {
             ("redirect_uri", REDIRECT),
             ("code_verifier", &attempt.verifier),
         ])?;
+        if tokens.refresh_token.as_deref().unwrap_or("").is_empty() {
+            // Without one the sign-in can't outlast this token, and an older one in the
+            // Keychain would quietly bring back whoever signed in before.
+            return Err(AuthError::Failed(
+                "Clerk didn't grant a lasting sign-in".into(),
+            ));
+        }
         self.keep(tokens)?;
         self.person = None;
         self.person()?.ok_or(AuthError::SignedOut)
@@ -213,7 +220,7 @@ impl Auth {
                 self.keep(tokens)?;
                 Ok(self.access.as_ref().expect("just kept").0.clone())
             }
-            Err(AuthError::Refused(_)) => {
+            Err(AuthError::Refused(code)) if code == "invalid_grant" => {
                 // The refresh token is dead: forget it, so the app shows signed out.
                 self.access = None;
                 self.person = None;
@@ -298,7 +305,8 @@ impl Auth {
                 .set(refresh.as_bytes())
                 .map_err(AuthError::Failed)?;
         }
-        let life = Duration::from_secs(t.expires_in.unwrap_or(60));
+        // No lifetime given: assume a short one that still outlasts EARLY.
+        let life = Duration::from_secs(t.expires_in.unwrap_or(300));
         self.access = Some((t.access_token, Instant::now() + life));
         Ok(())
     }
@@ -561,6 +569,53 @@ mod tests {
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         assert_eq!(auth.person(), Ok(None));
         assert_eq!(vault.text(), None);
+    }
+
+    #[test]
+    fn only_a_dead_refresh_token_signs_out_and_other_refusals_keep_it() {
+        let vault = Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let (cfg, _) = clerk(|_, _| (401, r#"{"error":"invalid_client"}"#.into()));
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(
+            auth.access_token(),
+            Err(AuthError::Refused("invalid_client".into()))
+        );
+        assert_eq!(vault.text().as_deref(), Some("rt-1"));
+    }
+
+    #[test]
+    fn a_sign_in_without_a_refresh_token_keeps_nothing_and_says_so() {
+        let (cfg, _) = clerk(|path, _| match path {
+            "/oauth/token" => (200, r#"{"access_token":"at-new"}"#.into()),
+            _ => good(path, ""),
+        });
+        let vault = Memory::default();
+        vault.set(b"rt-someone-else").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let a = Attempt::new();
+        assert!(matches!(
+            auth.finish(&a, &redirect(&a, "code=c-1")),
+            Err(AuthError::Failed(_))
+        ));
+        assert_eq!(vault.text().as_deref(), Some("rt-someone-else"));
+    }
+
+    #[test]
+    fn a_token_without_a_lifetime_is_still_used_before_refreshing() {
+        let (cfg, log) = clerk(|path, _| match path {
+            "/oauth/token" => (
+                200,
+                r#"{"access_token":"at-1","refresh_token":"rt-2"}"#.into(),
+            ),
+            _ => (404, "{}".into()),
+        });
+        let vault = Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(auth.access_token().unwrap(), "at-1");
+        assert_eq!(auth.access_token().unwrap(), "at-1");
+        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     #[test]
