@@ -299,14 +299,14 @@ class Board {
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
     this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
-    this.reread();
+    await this.reread();
   }
 
   /** Poll now, dropping a poll that started before the write. */
   private reread() {
     this.generation += 1;
     this.inflight = null;
-    void this.refresh();
+    return this.refresh();
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1085,6 +1085,7 @@ class Board {
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
     const waiting = b.status === "in_progress";
     const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : "";
+    if (waiting && !this.room) return h("span", { class: "muted" }, why);
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why || this.starting.has(b.id);
     start.addEventListener("click", async () => {
@@ -1129,7 +1130,7 @@ class Board {
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, this.assigneeRow(known)),
+          h("dd", {}, this.assigneeRow({ ...known, assignee: b.assignee || known.assignee })),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
