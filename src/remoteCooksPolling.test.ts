@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
   const state = { role: "host", projects: [{ id: "remote", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house", kitchen: { host: "imac", name: "pool-house" } }], status: new Map<string, unknown>() };
   return { state, call: vi.fn(), render: vi.fn(), statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock('./app', () => app);
 vi.mock('./agentPrompts', () => ({ readPrompts: vi.fn(), waitingAgents: () => new Set(), waitingNames: () => new Set() }));
+beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockClear(); app.state.role = "host"; app.state.status.clear(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 it("reads remote task claims initially and refreshes them with the existing polling cadence", async () => {
   vi.useFakeTimers();
@@ -20,4 +21,21 @@ it("reads remote task claims initially and refreshes them with the existing poll
   expect(chat.beadClaims.get('remote')?.get('ph-1')).toBe('yoke-ph1');
   task = 'yoke-ph2'; startLights(); await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
   expect(chat.beadClaims.get('remote')?.get('ph-1')).toBe('yoke-ph2');
+});
+
+it("does not poll remote task facts as a guest", async () => {
+  vi.useFakeTimers(); app.state.role = "guest";
+  app.state.status.set("remote", { kitchen_id: "r", agents: [] });
+  app.call.mockResolvedValue({ kitchen_id: "r", agents: [] });
+  const { ensureLights, startLights, LIGHT_MS, BEADS_EVERY } = await import("./statusLights");
+  ensureLights(); startLights(); await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "beads_list")).toHaveLength(0);
+});
+it("clears stale remote claims quietly when its bead database cannot be read", async () => {
+  vi.useFakeTimers(); app.state.status.set("remote", { kitchen_id: "r", agents: [] });
+  app.call.mockRejectedValue({ kind: "failed", message: "no beads database found" });
+  const { chat } = await import("./chat"); chat.beadClaims.set("remote", new Map([["ph-1", "yoke-old"]]));
+  const { ensureLights } = await import("./statusLights"); ensureLights(); await vi.advanceTimersByTimeAsync(0);
+  expect(app.call).toHaveBeenCalledWith("beads_list", { id: "remote" });
+  expect(chat.beadClaims.has("remote")).toBe(false);
 });
