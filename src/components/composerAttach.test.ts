@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
   if (cmd === "chat_attach") return { path: a!.path, name: String(a!.path).split("/").pop(), thumb: "data:image/png;base64,AAAA" };
   if (cmd === "screenshot_access") return "granted";
   if (cmd === "screenshot_take") throw { kind: "failed", message: "no screen" };
@@ -54,5 +55,35 @@ describe("the composer's attachments", () => {
     const note = document.querySelector(".attach-note.error")!;
     expect(note.textContent).toContain("Couldn't take a screenshot");
     expect(box.contains(note)).toBe(false);
+  });
+
+  it("send with only an attachment: no words needed, and nothing to send without one", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const send = () => document.querySelector<HTMLButtonElement>(".vc-send")!;
+    expect(send().disabled).toBe(true);
+    open.mockResolvedValue(["/Users/me/shot.png"]);
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    expect(send().disabled).toBe(false);
+    send().click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "Attached:\n- /Users/me/shot.png" }));
+    // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
+    expect(document.querySelector(".attach-strip")).toBeNull();
+    expect(send().disabled).toBe(true);
+    const enter = () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
+    enter();
+    await flush();
+    expect(sends()).toBe(1);
+    // Enter sends an attachment alone, like the button.
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    enter();
+    await flush();
+    expect(sends()).toBe(2);
   });
 });
