@@ -46,7 +46,7 @@ it("sends once on repeated clicks and records the new request relationship",asyn
   expect(actionCalls()).toHaveLength(1);expect(app.call).toHaveBeenCalledWith('chat_agent_action',{id:'p',message:'request',action:'resend',confirm:true});
   resolve({events:[event,{...event,id:'fresh',at:event.at+1,resend_of:'request'}],errors:[],agent_requests:[request('uncertain',{can_resend:false,resend_id:'fresh'})]});
   await vi.waitFor(()=>expect(chat.agentRequests.get('p')?.[0].resend_id).toBe('fresh'));
-  expect(document.body.textContent).toContain('Resent as a new request');expect(document.querySelector('[data-agent-control="resend"]')).toBeNull();
+  expect(document.body.textContent).toContain('Resent as a new request');expect(control('cancel').textContent).toBe('Cancel original request');expect(document.querySelector('[data-agent-control="resend"]')).toBeNull();
 });
 
 it("drops an open confirmation when a final reply arrives",async()=>{
@@ -67,4 +67,11 @@ it("polls agent-only outgoing requests so final replies update their controls",a
   app.call.mockResolvedValue({events:[event],errors:[],agent_requests:[request('finished',{can_cancel:false,can_resend:false,can_poll:false})]});
   vi.useFakeTimers();startPolling();await vi.advanceTimersByTimeAsync(4000);
   expect(app.call).toHaveBeenCalledWith('chat_poll',{id:'p'});expect(chat.agentRequests.get('p')?.[0].state).toBe('finished');expect(document.querySelector('[data-agent-control="cancel"]')).toBeNull();
+});
+
+it("shows definitive rejection copy after rechecking the request",async()=>{
+  await setup();
+  app.call.mockImplementation(cmd=>cmd==='chat_agent_action'?Promise.reject({kind:'invalid',message:'requests are paused by Stop'}):Promise.resolve({events:[event],errors:[],agent_requests:[request()]}));
+  control('resend').click();control('acknowledge').click();control('confirm').click();
+  await vi.waitFor(()=>expect(document.body.textContent).toContain('Requests are paused. Resume before resending.'));
 });

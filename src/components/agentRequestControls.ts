@@ -46,7 +46,7 @@ export function agentRequestControls(p: Project, event: AgentChat): HTMLElement 
         control("Resend anyway","confirm",()=>void run("resend"),busy||!current.acknowledged))));
   } else {
     kids.push(h("div",{class:"agent-request-actions"},
-      ...(actions.cancel?[control("Cancel request","cancel",()=>void run("cancel"),busy)]:[]),
+      ...(actions.cancel?[control(request.resend_id ? "Cancel original request" : "Cancel request","cancel",()=>void run("cancel"),busy)]:[]),
       ...(actions.resend?[control("Resend…","resend",()=>{current.confirm=true;current.error="";render()},busy)]:[])));
   }
   if(current.error)kids.push(h("p",{class:"agent-request-error",role:"status"},current.error));
