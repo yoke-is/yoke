@@ -104,6 +104,12 @@ pub enum Event {
     AgentChat {
         id: String,
         at: u64,
+        /// Transport timestamp in Unix milliseconds, equal to `at`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<u64>,
+        /// The local chat thread owning both directions of this exchange.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         from: AgentPeer,
         to: AgentPeer,
         text: String,
@@ -221,7 +227,19 @@ impl Threads {
         match fs::read_to_string(self.path(thread)) {
             Ok(s) => Ok(s
                 .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter_map(|l| serde_json::from_str::<Event>(l).ok())
+                .map(|mut event| {
+                    if let Event::AgentChat {
+                        at, ts, project, ..
+                    } = &mut event
+                    {
+                        // Old logs predate the transport aliases. Normalize on
+                        // read without rewriting the append-only history.
+                        *ts = Some(*at);
+                        *project = Some(thread.to_string());
+                    }
+                    event
+                })
                 .collect()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
@@ -1131,6 +1149,14 @@ mod tests {
             lines[0]["to"],
             serde_json::json!({"name":"AP", "project":target.id})
         );
+        let stored: Vec<serde_json::Value> = fs::read_to_string(t.path(&source.id))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(stored[0]["ts"], stored[0]["at"]);
+        assert!(stored[0]["ts"].is_u64());
+        assert_eq!(stored[0]["project"], source.id);
         let id = lines[0]["id"].as_str().unwrap();
         let calls = rig.calls();
         let ticket = calls
@@ -1163,6 +1189,17 @@ mod tests {
         assert_eq!(lines[2]["from"]["name"], "AP");
         assert_eq!(lines[2]["to"]["name"], "AD");
         assert_eq!(lines[2]["text"], "Test passed");
+        assert_eq!(lines[2]["ts"], lines[2]["at"]);
+        assert_eq!(lines[2]["project"], source.id);
+        let persisted: Vec<serde_json::Value> = fs::read_to_string(t.path(&source.id))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let answer = persisted.last().unwrap();
+        assert_eq!(answer["ts"], answer["at"]);
+        assert!(answer["ts"].is_u64());
+        assert_eq!(answer["project"], source.id);
         assert!(open_messages(&final_reply.events, now_ms()).is_empty());
         // A failed outbox acknowledgment must never re-ticket the same file.
         fs::write(outbox.join("ask-ap.md"), request).unwrap();
@@ -1184,6 +1221,30 @@ mod tests {
             4
         );
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn legacy_agent_records_gain_transport_fields_without_rewriting_history() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let old: Event = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"old", "at":237,
+            "from":{"name":"AP","project":"REMOTE"}, "to":{"name":"AD","project":"LOCAL"},
+            "text":"Legacy reply", "reply_to":"request"
+        }))
+        .unwrap();
+        t.append("LOCAL", &[old]).unwrap();
+        let before = fs::read(t.path("LOCAL")).unwrap();
+        assert!(!serde_json::from_slice::<serde_json::Value>(&before)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("ts"));
+        let loaded = serde_json::to_value(t.load("LOCAL").unwrap()).unwrap();
+        assert_eq!(loaded[0]["ts"], 237);
+        assert_eq!(loaded[0]["at"], 237);
+        assert_eq!(loaded[0]["project"], "LOCAL");
+        assert_eq!(fs::read(t.path("LOCAL")).unwrap(), before);
     }
 
     #[test]
