@@ -9,7 +9,7 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string }
+interface Seat { role: string; first: string; last: string; email: string; banned?: boolean; locked?: boolean }
 const clerk = {
   down: false,
   garbled: false,
@@ -51,7 +51,7 @@ beforeEach(() => {
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -1332,6 +1332,29 @@ describe("project invitations with an organization owner", () => {
     const r=await project(), secret=await invite(r), jwt=await token(seat(newOrg(),"Guest"));
     clerk.down=true; expect((await redeem(r.room,secret,jwt)).status).toBe(503);
     clerk.down=false; expect((await redeem(r.room,secret,jwt)).status).toBe(201);
+  });
+  it("rejects banned, locked and deleted guest profiles after the cache expires", async () => {
+    for (const flag of ["banned", "locked", "deleted"] as const) {
+      const r = await project(), own = newOrg(), id = seat(own, "Guest"), jwt = await token(id), secret = await invite(r);
+      if (flag !== "deleted") {
+        clerk.orgs.get(own)!.get(id)![flag] = true;
+        expect((await redeem(r.room, secret, jwt)).status).toBe(403);
+        clerk.orgs.get(own)!.get(id)![flag] = false;
+      }
+      expect((await redeem(r.room, secret, jwt)).status).toBe(201);
+      if (flag === "deleted") clerk.orgs.get(own)!.delete(id);
+      else clerk.orgs.get(own)!.get(id)![flag] = true;
+      await ageCache(r.room);
+      const socket = await connect(r.room); socket.send({ type: "auth", token: jwt });
+      expect(await socket.closed).toBe(4004);
+    }
+  });
+  it("fails closed on stale guest profiles while Clerk is unavailable", async () => {
+    const r = await project(), jwt = await token(seat(newOrg(), "Guest")), secret = await invite(r);
+    expect((await redeem(r.room, secret, jwt)).status).toBe(201);
+    await ageCache(r.room); clerk.down = true;
+    const socket = await connect(r.room); socket.send({ type: "auth", token: jwt });
+    expect(await socket.closed).toBe(4013);
   });
   it("requires a real owner organization and refuses project guest scope for phone control", async () => {
     const org=newOrg(), jwt=await token(seat(org));
