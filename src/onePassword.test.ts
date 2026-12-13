@@ -116,6 +116,73 @@ describe("Settings > 1Password", () => {
     expect(el.textContent).toContain("Backups go to Private again.");
   });
 
+  it("a vault change forgets the old vault's rows and its backups' Undo, and keeps a restore's Undo", async () => {
+    saved = { account: "AAA", vault: { id: "v1", name: "Private" } };
+    app.state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local" } }] as never;
+    // The rows the vault saved when env_list was called.
+    const inVault = (v: string) => (v === "v1" ? "backed_up" : "never_backed_up");
+    call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "env_list") {
+        calls.push([cmd, args]);
+        return { git: "repo", rows: [{ path: ".env", state: inVault(saved!.vault.id), ignored: true, updated_at: null }] };
+      }
+      if (cmd === "env_backup") {
+        calls.push([cmd, args]);
+        return [{ path: "a/.env", outcome: { kind: "created", item: "it1", version: 1 } }];
+      }
+      if (cmd === "env_restore") {
+        calls.push([cmd, args]);
+        return [{ path: "b/.env", outcome: { kind: "restored", sha256: "s", replaced: false, excluded: [] } }];
+      }
+      return base(cmd, args);
+    });
+    try {
+      const el = onePasswordSection(call as never)!;
+      await flush();
+      button(el, "Check .env files").click();
+      await flush();
+      expect(el.querySelector('li[data-path=".env"]')!.textContent).toContain("Backed up");
+      // A first backup (Undo archives in this vault) and a restore (Undo is on this Mac only).
+      call.mockClear();
+      const more = { git: "repo", rows: [
+        { path: ".env", state: "backed_up", ignored: true, updated_at: null },
+        { path: "a/.env", state: "never_backed_up", ignored: true, updated_at: null },
+        { path: "b/.env", state: "only_in_vault", ignored: null, updated_at: null },
+      ] };
+      const list = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => (cmd === "env_list" ? more : list(cmd, args)));
+      button(el, "Check again").click();
+      await flush();
+      el.querySelector<HTMLButtonElement>('button[aria-label="Back up a/.env"]')!.click();
+      await flush();
+      el.querySelector<HTMLButtonElement>('button[aria-label="Restore b/.env"]')!.click();
+      await flush();
+      call.mockImplementation(list);
+      expect(el.querySelector('button[aria-label="Undo the backup of a/.env"]')).not.toBeNull();
+      expect(el.querySelector('button[aria-label="Undo the restore of b/.env"]')).not.toBeNull();
+
+      button(el, "Change").click();
+      await flush();
+      button(el, "Use this account").click();
+      await flush();
+      el.querySelector<HTMLSelectElement>('select[name="op_vault"]')!.value = "v2";
+      button(el, "Use this vault").click();
+      await flush();
+      expect(el.textContent).toContain("Backups go to the vault Backups");
+      // Nothing from Private is shown as this vault's.
+      expect(el.querySelector('li[data-path=".env"]')).toBeNull();
+      expect(el.querySelector('button[aria-label="Undo the backup of a/.env"]')).toBeNull();
+      expect(el.querySelector('button[aria-label="Undo the restore of b/.env"]')).not.toBeNull();
+      expect(el.textContent).toContain("The vault changed. The notes below are about Private.");
+      button(el, "Check .env files").click();
+      await flush();
+      expect(el.querySelector('li[data-path=".env"]')!.textContent).toContain("Never backed up");
+      expect(el.querySelector('button[aria-label="Back up .env"]')).not.toBeNull();
+    } finally {
+      app.state.projects = [];
+    }
+  });
+
   it("says to approve the request in 1Password while a check waits, and not before", async () => {
     vi.useFakeTimers();
     statusDelay = WAITING_MS * 3;

@@ -50,8 +50,13 @@ interface ProjectState {
   asking: Asking | null;
 }
 
-export function envBackupsSection(call: Call): HTMLElement {
+/** The section, and what to call when the chosen account or vault changes. */
+export type EnvSection = HTMLElement & { vaultChanged(from: string | null): void };
+
+export function envBackupsSection(call: Call): EnvSection {
   const el = h("div", { class: "env-backups" });
+  // Bumped when the chosen vault changes: an answer about the earlier vault is dropped.
+  let vault = 0;
   const projects = new Map<string, ProjectState>();
   const of = (id: string): ProjectState => {
     let s = projects.get(id);
@@ -77,7 +82,9 @@ export function envBackupsSection(call: Call): HTMLElement {
 
   const refresh = async (p: Project) => {
     const s = of(p.id);
-    s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+    const v = vault;
+    const list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+    if (v === vault) s.list = list;
   };
 
   /** Add notes, and spend `used` (tried once, whatever came of it). */
@@ -88,16 +95,20 @@ export function envBackupsSection(call: Call): HTMLElement {
 
   const check = (p: Project) =>
     work(p, "Checking…", async () => {
-      of(p.id).list = await call<EnvList>("env_list", { id: p.id });
+      const v = vault;
+      const list = await call<EnvList>("env_list", { id: p.id });
+      if (v === vault) of(p.id).list = list;
     });
 
   const backUp = (p: Project, path: string) =>
     work(p, `Backing up ${path}…`, async () => {
+      const v = vault;
       try {
         const done = await call<BackedUp[]>("env_backup", { id: p.id, paths: [path] });
+        // Undo archives in the chosen vault, so a backup made before a change keeps none.
         note(
           p,
-          done.map((b) => ({ text: outcomeText(b), action: b.outcome.kind === "created" ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null })),
+          done.map((b) => ({ text: outcomeText(b), action: b.outcome.kind === "created" && v === vault ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null })),
         );
       } finally {
         await refresh(p);
@@ -244,6 +255,20 @@ export function envBackupsSection(call: Call): HTMLElement {
     el.replaceChildren(h("h3", { class: "env-title" }, "Projects' .env files"), ...(all.length ? all.map(projectView) : [h("p", { class: "help" }, "No projects yet.")]));
   }
 
+  /** Rows and backups' Undo belong to the earlier vault; a restore's Undo is on this Mac only. */
+  function vaultChanged(from: string | null) {
+    vault++;
+    for (const s of projects.values()) {
+      s.list = null;
+      s.error = "";
+      s.asking = null;
+      const earlier = s.notes.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n));
+      // The notes stay as history, marked as the earlier vault's.
+      s.notes = earlier.length && from ? [{ text: `The vault changed. The notes below are about ${from}.`, action: null }, ...earlier] : earlier;
+    }
+    draw();
+  }
+
   draw();
-  return el;
+  return Object.assign(el, { vaultChanged });
 }
