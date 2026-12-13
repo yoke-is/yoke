@@ -240,7 +240,7 @@ pub struct HostTake {
     pub parts: Vec<Incoming>,
     /// Each guest's newest cursor.
     pub cursors: Vec<Seen>,
-    /// Guests' Sends to agents for the window to snapshot, each offered once per run.
+    /// Guests' Sends to agents for the window to snapshot: each once, and again if unanswered for a while.
     pub asks: Vec<CanvasAsk>,
 }
 
@@ -627,7 +627,10 @@ impl HostRoom {
 
     /// Canvas parts and the newest cursors from guests since the last call.
     pub fn take_canvas(&mut self) -> HostTake {
-        let now = std::time::Instant::now();
+        self.take_canvas_at(std::time::Instant::now())
+    }
+
+    fn take_canvas_at(&mut self, now: std::time::Instant) -> HostTake {
         // One the window took but never answered (it reloaded, say) is offered again.
         let due = |at: Option<&std::time::Instant>| {
             at.is_none_or(|t| now.duration_since(*t) >= OFFER_AGAIN)
@@ -2219,6 +2222,22 @@ pub(crate) mod tests {
             matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == "there's nothing on it")
         );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_canvas_send_the_window_never_answered_is_offered_again_after_a_while() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        let t0 = std::time::Instant::now();
+        assert_eq!(h.take_canvas_at(t0).asks.len(), 1);
+        assert!(h.take_canvas_at(t0 + OFFER_AGAIN / 2).asks.is_empty());
+        assert_eq!(h.take_canvas_at(t0 + OFFER_AGAIN).asks.len(), 1);
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(h.take_canvas_at(t0 + OFFER_AGAIN * 3).asks.is_empty());
     }
 
     #[test]

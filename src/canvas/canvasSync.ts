@@ -222,6 +222,8 @@ interface Entry {
   ready: Promise<SharedCanvas>;
   pending: Uint8Array[];
   timer?: ReturnType<typeof setTimeout>;
+  /** The last batch handed to the room, until the room took it. */
+  sending?: Promise<void>;
   /** Open in a canvas tab on this Mac, which saves it itself. */
   shown: number;
   saver?: SaveQueue;
@@ -361,12 +363,16 @@ export class CanvasRoom {
     e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
   }
 
-  /** Send `doc`'s waiting changes now, without the batch delay; settles once the room took them. */
+  /** Send `doc`'s waiting changes now, without the batch delay; settles once the room took them,
+   *  and any batch already on its way. Throws while a guest can't reach the host. */
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
     if (!e) return;
+    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the host is away, so your latest drawing hasn't reached them yet");
     clearTimeout(e.timer);
+    const before = e.sending;
     await this.flush(doc, e);
+    await before;
   }
 
   private flush(doc: string, e: Entry): Promise<void> | undefined {
@@ -374,7 +380,9 @@ export class CanvasRoom {
     if (!e.pending.length || (this.role === "guest" && !this.hostOnline)) return;
     const update = Y.mergeUpdates(e.pending);
     e.pending = [];
-    return this.post(doc, "update", update);
+    const sent = this.post(doc, "update", update);
+    e.sending = sent;
+    return sent;
   }
 
   private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG): Promise<void> | undefined {

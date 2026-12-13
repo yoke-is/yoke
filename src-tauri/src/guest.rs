@@ -710,6 +710,23 @@ impl GuestRoom {
         out
     }
 
+    /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
+    /// Taken together, so a Send to agents queued after an edit never overtakes it.
+    fn outgoing(&mut self, sent: &HashSet<String>) -> Vec<(Option<String>, Frame)> {
+        let mut out: Vec<(Option<String>, Frame)> = self
+            .take_canvas_out()
+            .into_iter()
+            .map(|f| (None, f))
+            .collect();
+        out.extend(
+            self.unacked()
+                .into_iter()
+                .filter(|(id, _)| !sent.contains(id))
+                .map(|(id, f)| (Some(id), f)),
+        );
+        out
+    }
+
     /// Drop sent messages once the thread shows them.
     fn prune(&mut self) {
         let shown: HashSet<&str> = self
@@ -953,8 +970,8 @@ fn session(
             changed();
         }
         if greeted {
-            // Canvas edits first: a Send to agents queued after them must reach the host after them.
-            for f in lock().take_canvas_out() {
+            let out = lock().outgoing(&sent);
+            for (id, f) in out {
                 if ws
                     .send(Message::text(
                         serde_json::to_string(&f).expect("serializable"),
@@ -963,20 +980,9 @@ fn session(
                 {
                     return greeted;
                 }
-            }
-            for (id, f) in lock().unacked() {
-                if sent.contains(&id) {
-                    continue;
+                if let Some(id) = id {
+                    sent.insert(id);
                 }
-                if ws
-                    .send(Message::text(
-                        serde_json::to_string(&f).expect("serializable"),
-                    ))
-                    .is_err()
-                {
-                    return greeted;
-                }
-                sent.insert(id);
             }
         }
     }
@@ -1576,6 +1582,24 @@ mod tests {
         );
         g.hello(true, None);
         assert!(g.take_canvas().resync);
+    }
+
+    #[test]
+    fn canvas_edits_go_out_ahead_of_a_send_queued_after_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        g.hello(true, None);
+        g.queue_canvas(&[crate::canvas_room::tests::part("b-1", "AAEC")])
+            .unwrap();
+        g.queue("Send the canvas on b-1 to agents", None).unwrap();
+        let kinds: Vec<String> = g
+            .outgoing(&HashSet::new())
+            .into_iter()
+            .map(|(_, f)| f.kind)
+            .collect();
+        assert_eq!(kinds, ["yjs", "send"]);
+        let id = g.unacked()[0].0.clone();
+        assert!(g.outgoing(&HashSet::from([id])).is_empty(), "nothing twice");
     }
 
     #[test]
