@@ -1328,14 +1328,17 @@ mod tests {
         .unwrap();
         assert_eq!(i.relay, "https://d.test");
         // A link that opens on a card (`b=`) is the same invite.
-        let on_card = parse_link(
-            &format!("https://relay.test/join/{ROOM}#k={key}&i=abc_-1&b=yoke-7k2.6"),
-            "",
-        )
-        .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut room = host_room(d.path()).room;
+        room.relay = "https://relay.test".into();
+        room.room = ROOM.into();
+        let plain = invite_link(&room, "abc_-1");
+        let on_card = crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6"));
+        assert_eq!(on_card, format!("{plain}&b=yoke-7k2.6"));
+        assert_eq!(crate::room::invite_link_on(&room, "abc_-1", None), plain);
         assert_eq!(
-            (on_card.secret.as_str(), on_card.key.as_str()),
-            ("abc_-1", key.as_str())
+            parse_link(&on_card, "").unwrap(),
+            parse_link(&plain, "").unwrap()
         );
         assert_eq!(
             parse_link(

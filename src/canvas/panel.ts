@@ -62,8 +62,6 @@ export interface CanvasOptions {
   askHost?: () => Promise<void>;
   /** Share: invite someone to the room, landing on this card. Only on the host's added canvas. */
   onShare?: () => void;
-  /** Where to export: the save panel's answer for a file named `name`, or null when cancelled. */
-  saveAs?: (name: string, ext: "png" | "excalidraw") => Promise<string | null>;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
   live?: LivePanel | null;
 }
@@ -77,6 +75,8 @@ export class CanvasPanel {
   private readonly send: HTMLButtonElement;
   private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the room; the link opens on this card" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
+  /** An export's save panel is open: another waits for it. */
+  private exporting = false;
   /** The scene as drawn now, for Send to agents. */
   private scene: string | null = null;
   private sending: Promise<void> | null = null;
@@ -141,6 +141,15 @@ export class CanvasPanel {
     this.share.addEventListener("click", () => this.opts.onShare?.());
     const exporting = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
     exporting.addEventListener("click", () => (this.exportMenu.hidden = !this.exportMenu.hidden));
+    // Any click elsewhere in the panel, or Escape, closes the menu.
+    const export_ = h("span", { class: "export" }, exporting, this.exportMenu);
+    this.el = h("aside");
+    this.el.addEventListener("click", (ev) => {
+      if (!export_.contains(ev.target as Node)) this.exportMenu.hidden = true;
+    });
+    this.el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") this.exportMenu.hidden = true;
+    });
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -149,8 +158,10 @@ export class CanvasPanel {
       });
       this.exportMenu.append(item);
     }
-    const tools = h("span", { class: "canvas-tools" }, this.share, h("span", { class: "export" }, exporting, this.exportMenu));
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
+    const tools = h("span", { class: "canvas-tools" }, this.share, export_);
+    this.el.className = "canvas-panel";
+    this.el.setAttribute("aria-label", `Canvas for ${bead}`);
+    this.el.append(head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -266,20 +277,23 @@ export class CanvasPanel {
     return this.attached && !!this.opts.onShare && !(this.live && !this.live.saves);
   }
 
-  /** Write what's drawn for someone outside Yoke: a picture, or a file excalidraw.com opens. */
+  /** Write what's drawn, as it is at the click, for someone outside Yoke: a picture, or a
+   *  file excalidraw.com opens. The save panel is the backend's, so only the person names the file. */
   private async exportAs(ext: "png" | "excalidraw") {
     const editor = this.editor;
     if (!editor) return this.say("The canvas isn't ready yet.");
+    if (this.exporting) return;
+    this.exporting = true;
     try {
-      const saveAs = this.opts.saveAs ?? savePanel;
-      const path = await saveAs(`${this.bead}-${this.canvas}.${ext}`, ext);
+      const what = ext === "png" ? { png: await base64(await editor.toPng()) } : { scene: editor.toScene() };
+      const path = await this.call<string | null>("canvas_export", { name: `${this.bead}-${this.canvas}.${ext}`, ...what });
       if (!path) return;
-      if (ext === "png") await this.call("canvas_export", { path, png: await base64(await editor.toPng()) });
-      else await this.call("canvas_export", { path, scene: editor.toScene() });
       this.status.textContent = `Exported to ${path}`;
       this.status.classList.remove("error");
     } catch (e) {
       this.say(`Couldn't export it: ${message(e)}`);
+    } finally {
+      this.exporting = false;
     }
   }
 
@@ -403,12 +417,6 @@ export async function picture(lib: CanvasAdapter, scene: string): Promise<string
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/** The system save panel, for one kind of file. */
-async function savePanel(name: string, ext: "png" | "excalidraw"): Promise<string | null> {
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  return save({ defaultPath: name, filters: [{ name: ext === "png" ? "PNG picture" : "Excalidraw", extensions: [ext] }] });
 }
 
 async function base64(blob: Blob): Promise<string> {

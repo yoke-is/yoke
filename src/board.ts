@@ -239,6 +239,8 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) this.mentionsOpen = false;
+    // Another card opened by hand: the invite's canvas doesn't open over it later.
+    if (this.landingCanvas !== id) this.landingCanvas = null;
     // A picture that couldn't be drawn last time is tried again.
     for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
     // A guest asks the host again each time: a canvas may have been added since.
@@ -425,7 +427,8 @@ class Board {
    *  shared leaves the guest on the board. */
   private land(beads: Bead[]) {
     const id = landing;
-    if (id === null) return;
+    // A guest's first list can come before the host's snapshot: wait for one with tasks.
+    if (id === null || !beads.length) return;
     landing = null;
     if (!beads.some((b) => b.id === id)) return;
     if (this.room) this.landingCanvas = id;

@@ -1875,48 +1875,84 @@ async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<S
     on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
 }
 
-/// Write a canvas exported for someone outside Yoke to `path`, which the person picked in a
-/// save panel: a picture (`png`, base64) or the `.excalidraw` scene (`scene`).
+/// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
+/// `.excalidraw` scene (`scene`), written where the person picks in the save panel,
+/// which opens here so only their choice names the file. None when they cancel.
 #[tauri::command]
 async fn canvas_export(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
-    path: String,
+    name: String,
     png: Option<String>,
     scene: Option<String>,
-) -> R<()> {
+) -> R<Option<String>> {
     blocking(&b, move |_| {
-        Ok(canvas_export_to(std::path::Path::new(&path), png, scene)?)
+        use tauri_plugin_dialog::DialogExt;
+        let (ext, bytes) = export_bytes(png, scene)?;
+        let label = if ext == "png" {
+            "PNG picture"
+        } else {
+            "Excalidraw"
+        };
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_file_name(name)
+            .add_filter(label, &[ext])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|_| BridgeError::Invalid("pick a folder on this Mac".into()))?;
+        Ok(Some(export_to(&path, ext, &bytes)?))
     })
     .await
 }
 
-fn canvas_export_to(
-    path: &std::path::Path,
+/// The file an export writes, checked: a PNG, or an Excalidraw scene.
+fn export_bytes(
     png: Option<String>,
     scene: Option<String>,
-) -> Result<(), BridgeError> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let bytes = match (ext, png, scene) {
-        ("png", Some(p), None) => {
+) -> Result<(&'static str, Vec<u8>), BridgeError> {
+    match (png, scene) {
+        (Some(p), None) => {
             let png = decode_png(Some(p))?.unwrap_or_default();
             canvas::check_png(&png)?;
-            png
+            Ok(("png", png))
         }
-        ("excalidraw", None, Some(s)) => {
+        (None, Some(s)) => {
             canvas::check_scene(&s)?;
-            s.into_bytes()
+            Ok(("excalidraw", s.into_bytes()))
         }
-        _ => {
-            return Err(BridgeError::Invalid(
-                "a canvas exports as a .png picture or a .excalidraw file".into(),
-            ))
-        }
-    };
+        _ => Err(BridgeError::Invalid(
+            "a canvas exports as a .png picture or a .excalidraw file".into(),
+        )),
+    }
+}
+
+/// Write `bytes` at `path`, ending in `.ext` (added when the name typed lacks it); the path written.
+fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, BridgeError> {
     if !path.is_absolute() {
         return Err(BridgeError::Invalid("pick where to save it".into()));
     }
-    std::fs::write(path, bytes)?;
-    Ok(())
+    let has = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let mut path = path.as_os_str().to_owned();
+    if !has {
+        path.push(format!(".{ext}"));
+    }
+    let path = std::path::PathBuf::from(path);
+    std::fs::write(&path, bytes).map_err(|_| {
+        BridgeError::Invalid(format!(
+            "couldn't save it in {}",
+            path.parent().unwrap_or(&path).display()
+        ))
+    })?;
+    Ok(path.display().to_string())
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
@@ -2603,34 +2639,37 @@ mod tests {
     fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
         use base64::Engine;
         let d = tempfile::tempdir().unwrap();
-        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake");
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         let scene = r#"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#;
+        let (ext, png) = super::export_bytes(Some(b64(b"\x89PNG\r\n\x1a\nfake")), None).unwrap();
+        assert_eq!(ext, "png");
         let at = |n: &str| d.path().join(n);
-        super::canvas_export_to(&at("c.png"), Some(png.clone()), None).unwrap();
-        assert!(std::fs::read(at("c.png")).unwrap().starts_with(b"\x89PNG"));
-        super::canvas_export_to(&at("c.excalidraw"), None, Some(scene.into())).unwrap();
+        // The panel's name, in any case, or none: it ends in the export's extension.
+        assert_eq!(
+            super::export_to(&at("a.PNG"), ext, &png).unwrap(),
+            at("a.PNG").display().to_string()
+        );
+        assert_eq!(
+            super::export_to(&at("b"), ext, &png).unwrap(),
+            at("b.png").display().to_string()
+        );
+        assert!(std::fs::read(at("b.png")).unwrap().starts_with(b"\x89PNG"));
+        let (ext, bytes) = super::export_bytes(None, Some(scene.into())).unwrap();
+        super::export_to(&at("c.excalidraw"), ext, &bytes).unwrap();
         assert_eq!(std::fs::read_to_string(at("c.excalidraw")).unwrap(), scene);
-        for (path, png, scene) in [
-            (at("c.sh"), Some(png.clone()), None),
-            (at("x.png"), None, Some(scene.to_string())),
-            (
-                at("y.excalidraw"),
-                None,
-                Some("{\"type\":\"other\"}".to_string()),
-            ),
-            (
-                at("z.png"),
-                Some(base64::engine::general_purpose::STANDARD.encode(b"not a png")),
-                None,
-            ),
-            (std::path::PathBuf::from("rel.png"), Some(png.clone()), None),
-        ] {
-            assert!(
-                super::canvas_export_to(&path, png, scene).is_err(),
-                "{path:?}"
-            );
-            assert!(!path.exists(), "{path:?}");
-        }
+        // Only a PNG or an Excalidraw scene, one of them.
+        assert!(super::export_bytes(Some(b64(b"not a png")), None).is_err());
+        assert!(super::export_bytes(None, Some(r#"{"type":"other"}"#.into())).is_err());
+        assert!(super::export_bytes(None, None).is_err());
+        assert!(super::export_bytes(Some(b64(b"\x89PNG\r\n\x1a\n")), Some(scene.into())).is_err());
+        assert!(super::export_to(std::path::Path::new("rel.png"), "png", &png).is_err());
+        let e = super::export_to(&at("missing/x.png"), "png", &png)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("couldn't save it in") && !e.contains("os error"),
+            "{e}"
+        );
     }
 
     #[test]
