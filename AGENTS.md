@@ -14,7 +14,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Lint: `cd src-tauri && cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
 - Voice code: the same test and clippy lines with `--features voice,dev-tools`
 - Heavy work on a Mac many agents share: run it through `scripts/slot.sh -- <command>` (cargo, `npm run build`, headless browsers), which allows about cores ÷ 3 at once machine-wide and never blocks for good. `npm test` takes a slot by itself.
-- Release-script tests: `bash scripts/tests/<name>.test.sh` (CI runs every file in `scripts/tests/`)
+- Release-script tests: `bash scripts/tests/<name>.test.sh` (`ci.yml` runs each `*.test.sh` there by name, and `ci-triggers.test.sh` fails when one is missing; the `test_*.py` suites run through Vitest wrappers in `scripts/*.test.ts`)
 - Changelog script tests: `npx vitest run scripts/changelog`
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
