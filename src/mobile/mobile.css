@@ -10,10 +10,11 @@
   --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
 }
 *, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+/* The whole web view, safe areas included (viewport-fit=cover): 100% stops short of it in WKWebView. */
+html, body { margin: 0; height: 100vh; overflow: hidden; }
 body { font: 400 16px/1.45 var(--text); color: var(--ink); background: var(--white); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
-#app { height: 100%; }
+#app { height: 100vh; }
 .phone { display: flex; flex-direction: column; height: 100%; padding-top: env(safe-area-inset-top); }
 .phone-head { padding: 12px 20px 10px; border-bottom: 1px solid var(--rule); }
 .phone-head h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700; }
