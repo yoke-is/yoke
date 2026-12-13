@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -355,11 +355,24 @@ describe("unblockPlan", () => {
     for (const text of ["Unblock: wait for Pat's PR to be approved", "Unblock: don't approve until CI is green"]) {
       expect(unblockPlan(t, byId, [c(text)])!.approve).toBe(false);
     }
-    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved. Go ahead.", "DROdio")])!.approve).toBe(false);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "DROdio")])!.approve).toBe(false);
+    expect(unblockPlan(t, byId, [c("Unblock: Approve? No, wait for CI")])!.approve).toBe(false);
+    // Someone else's approval isn't the person's.
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);
+  });
+  it("reads instructions on the next line, across lines up to a blank one, and with Windows line ends", () => {
+    const t = bead("t", { status: "blocked" });
+    const byId = new Map([["t", t]]);
+    expect(unblockPlan(t, byId, [c("Unblock:\nask Pat for the key")])!.how).toBe("ask Pat for the key");
+    expect(unblockPlan(t, byId, [c("Unblock: ask Pat for the key\nthen rerun the deploy\n\nunrelated")])!.how).toBe("ask Pat for the key\nthen rerun the deploy");
+    expect(unblockPlan(t, byId, [c("Unblock: ask Pat\r\nthen deploy\r\n\r\nunrelated")])!.how).toBe("ask Pat\nthen deploy");
   });
   it("tells a guest, who sees no comments, to ask the host", () => {
     const t = bead("t", { status: "blocked" });
     expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host how to unblock it.");
+    const a = bead("a");
+    const waiting = bead("w", { dependencies: [blocks("a")] });
+    expect(unblockPlan(waiting, new Map([["a", a], ["w", waiting]]), [], false)!.how).toBe("Finish a first, or remove the dependency if it no longer applies.");
   });
   it("says when no one has explained it yet, and reads a lower-case unblock: too", () => {
     const t = bead("t", { labels: ["stalled"] });

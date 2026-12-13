@@ -38,6 +38,7 @@ import {
   pillDot,
   pillWords,
   unblockPlan,
+  APPROVED,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -301,8 +302,8 @@ class Board {
     this.render();
   }
 
-  /** Post a comment on the bead and send it to the Concierge for the agent that holds it. */
-  /** `keepDraft`: a one-click comment leaves what the person is typing alone. */
+  /** Post a comment on the bead and send it to the Concierge for the agent that holds it.
+   *  `keepDraft`: a one-click comment leaves what the person is typing alone. */
   async comment(b: Bead, text: string, keepDraft = false) {
     if (!text.trim() || this.posting) return;
     this.posting = true;
@@ -954,9 +955,9 @@ class Board {
       actions.push(open);
     }
     if (plan.approve && !this.room) {
-      const approve = h("button", { type: "button", class: "approve", title: "Posts \"Approved. Go ahead.\" here; the Concierge is told too" }, "Approve");
+      const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
-      approve.addEventListener("click", () => void this.comment(b, "Approved. Go ahead.", true));
+      approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
       actions.push(approve);
     }
     return h(
