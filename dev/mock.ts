@@ -61,10 +61,6 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
-// Grok (xAI API): `?grokkey=missing` (until a key is saved), `?grokkey=1password` or `?grokkey=error`;
-// `?grokask=badkey` makes xAI refuse the key. Answers are canned and echo how much context went.
-const grokKeyMode = params.get("grokkey") ?? "keychain";
-let grokKeySaved = false;
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -698,29 +694,6 @@ mockIPC(async (cmd, args) => {
     case "bot_poll":
       botPolls += 1;
       return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
-    case "grok_status":
-      await new Promise((r) => setTimeout(r, 300));
-      if (grokKeyMode === "error") throw { kind: "failed", message: "Keychain read failed (-25293)" };
-      if (grokKeyMode === "missing" && !grokKeySaved) return { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
-      return { state: "ready", source: grokKeyMode === "1password" ? "1password" : "keychain" };
-    case "grok_save_key":
-      if (!/^\S{8,}$/.test(a.key.trim())) throw { kind: "invalid", message: "that doesn't look like an xAI API key: paste the whole key, with no spaces" };
-      grokKeySaved = true;
-      return { state: "ready", source: "keychain" };
-    case "grok_add": {
-      const b = bots();
-      if (a.alias in b.aliases) throw { kind: "invalid", message: `@${a.alias} is already taken` };
-      b.aliases[a.alias] = "xai";
-      saveBots(b);
-      return b;
-    }
-    case "grok_ask": {
-      await new Promise((r) => setTimeout(r, 1200));
-      if (params.get("grokask") === "badkey") throw { kind: "invalid", message: "xAI didn't accept the API key (401). Make a new one at console.x.ai, then save it with Add agent → Grok" };
-      const msgs = a.messages as unknown as { role: string; content: string }[];
-      const q = msgs[msgs.length - 1].content;
-      return { text: `Grok here. You asked: **${q}**\n\nI can see ${msgs.length - 2} earlier lines of this thread.`, model: "grok-4.7" };
-    }
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };

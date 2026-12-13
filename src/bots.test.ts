@@ -47,9 +47,7 @@ describe("botSuggestions", () => {
   });
 
   it("offers configured aliases", () => {
-    expect(botSuggestions("g", grok)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Plow chat", insert: "@grok ", detail: "Plow chat" }]);
-    const viaXai: BotSettings = { aliases: { grok: "xai" }, plow_home: null };
-    expect(botSuggestions("g", viaXai)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Grok", insert: "@grok ", detail: "Grok" }]);
+    expect(botSuggestions("g", grok)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Plow chat", insert: "@grok " }]);
   });
 });
 
