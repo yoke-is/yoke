@@ -213,7 +213,7 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
         note.textContent = `Couldn't open the terminal: ${(e as UiError).message}`;
         return;
       }
-      const r = await runInTerminal(p, command);
+      const r = await runInTerminal(p, command, { ownTab: true });
       note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
     })();
   }, "live-close live-popout");
