@@ -36,4 +36,15 @@ check() { # name, then want: present or absent
 check pull_request present
 check merge_group present
 check push absent
+
+# ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
+# never run. Every test file must be run by name.
+for t in scripts/tests/*.test.sh; do
+  if grep -qE "^[[:space:]]+bash $t\$" .github/workflows/ci.yml; then
+    echo "ok   $t runs in CI"
+  else
+    echo "FAIL $t is not run by .github/workflows/ci.yml"
+    fail=1
+  fi
+done
 exit $fail
