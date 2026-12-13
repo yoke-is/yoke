@@ -85,21 +85,29 @@ export interface UnblockPlan {
   approve: boolean;
 }
 
-/** Agents write "Unblock: <what to do>" on a blocked task; the latest one is its instructions. */
-const UNBLOCK = /^\s*unblock\s*:\s*/im;
+/** Agents write "Unblock: <what to do>" on a blocked task; the latest one is its instructions,
+ *  up to the first blank line. */
+const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*((?:.+\n?)+)/im;
 
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[]): UnblockPlan | null {
+/** `comments`: false for a guest, whose snapshot carries none and who can't comment. */
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
   if (columnOf(b, byId) !== "blocked") return null;
   const blockers = openBlockers(b, byId);
   const why = needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
-  const said = [...comments].reverse().find((c) => UNBLOCK.test(c.text));
-  if (said) {
-    const how = said.text.slice(said.text.search(UNBLOCK)).replace(UNBLOCK, "").trim();
-    return { why, how, blockers, approve: /\bapprov/i.test(how) };
+  let at = comments.length - 1;
+  while (at >= 0 && !UNBLOCK.test(comments[at].text)) at--;
+  if (at >= 0) {
+    const how = UNBLOCK.exec(comments[at].text)![1].trim();
+    // Only instructions that start with "approve" ask the person for a one-click approval, and
+    // only until someone has approved after them.
+    const approved = comments.slice(at + 1).some((c) => /^\s*approved\b/i.test(c.text));
+    return { why, how, blockers, approve: /^approve\b/i.test(how) && !approved };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
-    : "No one has said how to unblock it yet. Ask below: comments go to the Concierge too.";
+    : commentsShown
+      ? "No one has said how to unblock it yet. Ask below: comments go to the Concierge too."
+      : "Comments stay on the host's Mac; ask the host how to unblock it.";
   return { why, how, blockers, approve: false };
 }
 

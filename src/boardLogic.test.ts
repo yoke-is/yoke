@@ -344,10 +344,22 @@ describe("unblockPlan", () => {
     const t = bead("t", { status: "blocked", labels: ["needs-you"] });
     const plan = unblockPlan(t, new Map([["t", t]]), [
       c("Unblock: old advice"),
-      c("Tried it, failed.\nUnblock: approve the staging deploy."),
+      c("Tried it, failed.\nUnblock: approve the staging deploy.\n\nThanks, details below."),
       c("Still waiting."),
     ])!;
     expect(plan).toEqual({ why: "Blocked; it needs you", how: "approve the staging deploy.", blockers: [], approve: true });
+  });
+  it("offers Approve only for instructions that start with approve, until someone approves", () => {
+    const t = bead("t", { status: "blocked" });
+    const byId = new Map([["t", t]]);
+    for (const text of ["Unblock: wait for Pat's PR to be approved", "Unblock: don't approve until CI is green"]) {
+      expect(unblockPlan(t, byId, [c(text)])!.approve).toBe(false);
+    }
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved. Go ahead.", "DROdio")])!.approve).toBe(false);
+  });
+  it("tells a guest, who sees no comments, to ask the host", () => {
+    const t = bead("t", { status: "blocked" });
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host how to unblock it.");
   });
   it("says when no one has explained it yet, and reads a lower-case unblock: too", () => {
     const t = bead("t", { labels: ["stalled"] });
