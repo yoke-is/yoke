@@ -77,7 +77,15 @@ def under(path, parent):
 class Reader:
     def __init__(self, root, repo, github_repo, retired=()):
         self.root, self.repo, self.github_repo = root, repo, github_repo
-        self.retired = {str((root / path).resolve()) for path in retired}
+        self.retired = {}
+        for binding in retired:
+            name, separator, issue = str(binding).rpartition("=")
+            if not separator or not name or not re.fullmatch(r"[\w.-]+", issue):
+                raise ValueError("retired worktree requires PATH=ISSUE")
+            path = str((root / name).resolve())
+            if path in self.retired and self.retired[path] != issue:
+                raise ValueError("conflicting retirement task bindings")
+            self.retired[path] = issue
         self._quarantine = None
 
     def snapshot(self):
@@ -158,11 +166,18 @@ def reason(reader, snapshot, tree, now, idle_seconds):
     if any(ticket.startswith(token) or token.startswith(ticket) for token in tokens for ticket in snapshot["tickets"]):
         return "active or queued ticket"
     matches = [key for key in snapshot["issues"] if path.name == key or path.name.startswith(key + "-")]
-    if not matches:
-        if str(path) not in reader.retired:
-            return "unmapped ownership; retirement attestation required"
-    else:
-        issue = snapshot["issues"][max(matches, key=len)]
+    owners = [max(matches, key=len)] if matches else []
+    bound = reader.retired.get(str(path))
+    if bound is not None:
+        owners.append(bound)
+    if not owners:
+        return "unmapped ownership; explicit retirement task binding required"
+    # An explicit legacy binding supplements the path-derived owner. Both must remain
+    # closed at every recheck, including after the artifact has been quarantined.
+    for owner in owners:
+        issue = snapshot["issues"].get(owner)
+        if issue is None:
+            return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
     if not any(pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
@@ -314,8 +329,8 @@ def main():
     parser.add_argument("--root", type=Path, required=True, help="managed worktree parent; also the Beads/Kitchen context")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--github-repo", default="yoke-is/yoke")
-    parser.add_argument("--retired-worktree", type=Path, action="append", default=[],
-                        help="maintainer-attested retired legacy worktree; never overrides live/claimed/dirty/PR guards")
+    parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
+                        help="bind an exact legacy worktree to its task; the task must remain closed at every recheck")
     parser.add_argument("--apply", action="store_true", help="remove only artifacts that still pass every guard")
     args = parser.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
