@@ -51,6 +51,9 @@ export const hooliMoments = (): Moment[] => [
   m("m16", 0.2, "coding_rule", "Lena Ortiz", "Always test the empty query before changing ranking"),
   m("m17", 0.1, "gotcha", "ranker", "The ranking API caches empty queries separately", null, "hooli-m17"),
   m("m18", 0.05, "human_correction", "Marcus Webb", "The rollout is queued, not live yet"),
+  m("m19", 0.04, "permission_granted", "Lena Ortiz", "You may publish this reviewed draft once"),
+  m("m20", 0.03, "regression", "Marcus Webb", "Search worked before the update; now every query is empty"),
+  m("m21", 0.02, "preference_agent_behavior", "Lena Ortiz", "For my agents, investigate before proposing a fix"),
 ];
 
 /** Hooli's chat, as the thread the moments came from: each person's message, then the
