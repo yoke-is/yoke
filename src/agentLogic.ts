@@ -259,17 +259,20 @@ export type LightColor = "red" | "amber" | "green" | "gray";
 export interface TaskFacts {
   column?: Column | null;
   needsYou?: boolean;
+  /** A question it asked in the thread waits on the person's answer. */
+  asked?: boolean;
 }
 
 /**
  * An agent's mark colour, as a project's square: red when kitchen holds it or its task is
- * blocked, amber when it waits on a person (its task needs you, or kitchen can't run it),
+ * blocked, amber when it waits on a person (its question in the thread, its task needs you,
+ * or kitchen can't run it),
  * else green working and gray idle.
  */
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
   const own = toneColor(agentTone(a));
   if (own === "red" || task.column === "blocked") return "red";
-  if (own === "amber" || task.needsYou) return "amber";
+  if (own === "amber" || task.needsYou || task.asked) return "amber";
   return own;
 }
 
@@ -278,6 +281,7 @@ export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const own = toneColor(agentTone(a));
   const word = stateWord(a);
   if (own !== "red" && task.column === "blocked") return `${word}, its task is blocked`;
+  if (own !== "red" && own !== "amber" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && own !== "amber" && task.needsYou) return `${word}, its task needs you`;
   return word;
 }

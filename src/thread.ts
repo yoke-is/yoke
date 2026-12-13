@@ -315,13 +315,36 @@ export const stripMarkers = (text: string) => leadingMarkers(text).rest;
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
 export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
-  let n = 0;
+  return waitingAsks(events, viewer).length;
+}
+
+/** The marked questions newer than the viewer's last message in the thread, newest first. */
+function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+  const asks: ChatEvent[] = [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
-    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) n++;
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
   }
-  return n;
+  return asks;
+}
+
+/** Stands for the project's Concierge in askersWaiting. */
+export const CONCIERGE = "";
+
+/**
+ * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
+ * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts. A bot's
+ * reply isn't an agent's in the panel, so it names no one.
+ */
+export function askersWaiting(events: ChatEvent[], viewer: Author): Set<string> {
+  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+  const who = new Set<string>();
+  for (const e of waitingAsks(events, viewer)) {
+    if (e.type === "posted") who.add(CONCIERGE);
+    else if (e.type === "reply") who.add(to.get(e.id) ?? CONCIERGE);
+  }
+  return who;
 }
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
