@@ -552,6 +552,24 @@ describe("Send to agents", () => {
     expect(tell).not.toHaveBeenCalled();
   });
 
+  it("closing during a Send waits for it, and stays open once to show a failure", async () => {
+    added("t-1", "c1", drawing);
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    let deliver = (_: boolean) => {};
+    tell.mockImplementationOnce(() => new Promise<boolean>((r) => (deliver = r)));
+    sendButton(el).click();
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    tab(el, "Details").click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(editor.mounts[0].destroyed).toBe(false);
+    deliver(false);
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("but couldn't tell the Concierge"));
+    expect(editor.mounts[0].destroyed).toBe(false);
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+  });
+
   it("isn't offered on a canvas not added yet", async () => {
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
