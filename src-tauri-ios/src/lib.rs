@@ -26,7 +26,11 @@ fn view(p: &pairing::Paired) -> PairedView {
 /// replaced after Unpair, so a stray code can't move the phone to another room.
 fn pair_with(s: &dyn Secret, link: &str) -> Result<PairedView, String> {
     let p = pairing::parse(link)?;
-    if store::load(s).ok().flatten().is_some() {
+    // A Keychain that can't be read refuses; only a saved pairing that can't be decoded is replaced.
+    if store::load(s)
+        .or_else(|e| s.get().map(|_| None).map_err(|_| e))?
+        .is_some()
+    {
         return Err("This phone is already paired. Unpair it first.".into());
     }
     store::save(s, &p)?;
@@ -89,5 +93,33 @@ mod tests {
         );
         store::forget(&s).unwrap();
         assert!(pair_with(&s, &other).is_ok());
+        s.set(b"not json").unwrap();
+        assert!(pair_with(&s, link).is_ok(), "a damaged pairing is replaced");
+    }
+
+    /// A Keychain that can't be read: reads fail, writes land.
+    struct Locked(store::fake::Memory);
+
+    impl Secret for Locked {
+        fn get(&self) -> Result<Option<Vec<u8>>, String> {
+            Err("The Keychain couldn't be read.".into())
+        }
+        fn set(&self, value: &[u8]) -> Result<(), String> {
+            self.0.set(value)
+        }
+        fn delete(&self) -> Result<(), String> {
+            self.0.delete()
+        }
+    }
+
+    #[test]
+    fn a_keychain_that_cant_be_read_refuses_to_pair() {
+        let s = Locked(store::fake::Memory::default());
+        let link = "yoke://pair/r2#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&r=https://yoke.is";
+        assert_eq!(
+            pair_with(&s, link),
+            Err("The Keychain couldn't be read.".into())
+        );
+        assert!(s.0 .0.lock().unwrap().is_none(), "nothing was written");
     }
 }

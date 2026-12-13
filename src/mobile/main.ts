@@ -42,6 +42,15 @@ async function startScan() {
   if (busy) return;
   busy = true;
   state.pairError = null;
+  try {
+    await pairByScanning();
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function pairByScanning() {
   const r = await scanAndPair({
     checkPermissions,
     requestPermissions,
@@ -62,8 +71,6 @@ async function startScan() {
     changed = true;
   }
   if (r.kind === "error") state.pairError = r.message;
-  busy = false;
-  render();
 }
 
 function cancelScan() {
@@ -80,9 +87,10 @@ async function unpair() {
     changed = true;
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
+  } finally {
+    busy = false;
+    render();
   }
-  busy = false;
-  render();
 }
 
 render();
