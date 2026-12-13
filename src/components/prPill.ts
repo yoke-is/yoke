@@ -6,20 +6,48 @@ import { icon } from "./icons";
 import "./prPill.css";
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-const invokeApp: Invoke = async (cmd, args) => (await import("../app")).call(cmd, args);
+const invokeApp: Invoke = async (cmd, args) => {
+  const app = await import("../app");
+  if (app.state?.role === "guest") throw { kind: "host_only" };
+  return app.call(cmd, args);
+};
 
 type Info = { url: string; repo: string; state: "open" | "merged" | "closed" };
 const caches = new WeakMap<Invoke, Map<string, { at: number; value: Promise<Info | null> }>>();
-/** Failed reads are shared briefly too; a redraw must not hammer an unavailable service. */
+let active = 0;
+const waiting: (() => void)[] = [];
+/** Bound all automatic lookups, including links rendered outside chat. */
+function scheduled<T>(job: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      active++;
+      void Promise.resolve().then(job).then(resolve, reject).finally(() => {
+        active--;
+        waiting.shift()?.();
+      });
+    };
+    if (active < 4) start(); else waiting.push(start);
+  });
+}
+/** Share queued reads; cache resolved values briefly and discard expired entries. */
 function read(project: string | null, repo: string | null, number: number, invoke: Invoke): Promise<Info | null> {
   let pending = caches.get(invoke);
   if (!pending) { pending = new Map(); caches.set(invoke, pending); }
-  const key = JSON.stringify([project, repo, number]);
+  for (const [key, entry] of pending) if (Date.now() - entry.at >= 60_000) pending.delete(key);
+  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, number]);
   const old = pending.get(key);
-  if (old && Date.now() - old.at < 60_000) return old.value;
-  const value = invoke<Info>("pull_request", { id: project, repo, number }).catch(() => null);
-  pending.set(key, { at: Date.now(), value });
-  return value;
+  if (old) return old.value;
+  const entry = { at: Infinity, value: Promise.resolve<Info | null>(null) };
+  entry.value = scheduled(() => invoke<Info>("pull_request", { id: project, repo, number })).then(info => {
+    entry.at = Date.now();
+    return info;
+  }, error => {
+    if (error?.kind === "stopped" || error?.kind === "host_only") pending.delete(key);
+    else entry.at = Date.now();
+    return null;
+  });
+  pending.set(key, entry);
+  return entry.value;
 }
 
 export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp): HTMLElement {
@@ -45,7 +73,7 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
       pill.title = `${info.repo}#${ref.number} · ${info.state} · Open on GitHub`;
     } else {
       status.textContent = " · state unavailable";
-      pill.title = url ? `Open ${url} · state unavailable` : "Pull request repository unavailable";
+      pill.title = url ? `Open ${url} · state unavailable` : "Pull request details unavailable";
     }
   });
   return pill;

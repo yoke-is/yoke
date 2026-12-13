@@ -4,7 +4,7 @@ Chat messages, task descriptions and comments show PR references as buttons that
 
 The host resolves unqualified numbers against the project's GitHub `origin`. A repository-only reference uses that origin's owner. Explicit owner/repository references and URLs carry their own destination. An unavailable origin is never replaced with a guessed repository.
 
-The shared control is extracted from the task panel's existing PR reference button. Its state comes from `gh pr view --repo OWNER/REPO NUMBER --json state` using the host's existing GitHub CLI login. Only the repository and PR number go to GitHub. For remote projects, only the origin lookup runs on that project's host; the GitHub query uses this Mac's login. Duplicate reads share a one-minute cache. The global stop pauses new state reads.
+The shared control is extracted from the task panel's existing PR reference button. Its state comes from `gh pr view --repo OWNER/REPO NUMBER --json state` using the host's existing GitHub CLI login. Only the repository and PR number go to GitHub. For remote projects, only the origin lookup runs on that project's host; the GitHub query uses this Mac's login. Duplicate reads share a one-minute cache, expired entries are pruned, and at most four state lookups run at once. The global stop pauses new state reads.
 
 Open, merged and closed are reported only after a successful read. Missing GitHub CLI/login, inaccessible repositories and failed reads show “state unavailable”; known destinations remain clickable. Guests can open explicit destinations but cannot query the host's GitHub login. Shorthand without a resolvable project remains unavailable.
 
