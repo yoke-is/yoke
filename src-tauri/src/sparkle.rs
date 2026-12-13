@@ -396,13 +396,16 @@ pub fn read(
             ..
         }) => {
             // A read kept from before moments carried their human is credited now, and kept so.
-            if moments.iter().any(|m| m.message.is_none()) {
-                for m in &mut moments {
-                    if let Some(o) = first_origin(&m.turn_ids, &origins) {
-                        m.human = o.human.clone();
-                        m.message = Some(o.message.clone());
-                    }
+            // Only when that changes something: a moment whose lines have scrolled out stays untraced.
+            let mut changed = false;
+            for m in moments.iter_mut().filter(|m| m.message.is_none()) {
+                if let Some(o) = first_origin(&m.turn_ids, &origins) {
+                    m.human = o.human.clone();
+                    m.message = Some(o.message.clone());
+                    changed = true;
                 }
+            }
+            if changed {
                 keep(&Cache {
                     turn_ids: ids,
                     pending: None,
