@@ -157,6 +157,7 @@ describe("resizable panes", () => {
       expect(widths()).toEqual(["180px", "220px"]);
       expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 180, panel: 264 });
     } finally {
+      showPanel(true);
       resize(1024);
     }
   });

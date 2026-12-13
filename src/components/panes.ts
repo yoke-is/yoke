@@ -52,7 +52,7 @@ export function showPanel(on: boolean) {
   panelShown = on;
   fit();
 }
-let fitting = false;
+let listening = false;
 
 /** Read this window's saved widths and apply them. */
 export function loadPanes() {
@@ -64,8 +64,8 @@ export function loadPanes() {
   }
   for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p]);
   fit();
-  if (!fitting) window.addEventListener("resize", fit);
-  fitting = true;
+  if (!listening) window.addEventListener("resize", fit);
+  listening = true;
 }
 
 /** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
