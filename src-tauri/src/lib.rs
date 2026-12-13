@@ -99,6 +99,7 @@ const HOST_ONLY: &[&str] = &[
     "canvas_load",
     "canvas_save",
     "canvas_picture",
+    "canvas_send",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -957,6 +958,37 @@ async fn canvas_save(
             empty,
             linked,
             &actor,
+        )?)
+    })
+    .await
+}
+
+/// Send a canvas to agents: freeze `scene`, its picture `png` (base64) when there is
+/// one and `brief` in a new snapshot folder, comment on the bead, and answer the
+/// folder for the ticket that tells the Concierge.
+#[tauri::command]
+async fn canvas_send(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: String,
+    scene: String,
+    png: Option<String>,
+    brief: String,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        let png = decode_png(png)?;
+        Ok(canvas::send(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &canvas,
+            &scene,
+            png.as_deref(),
+            &brief,
+            &actor,
+            chat::now_ms(),
         )?)
     })
     .await
@@ -2303,6 +2335,7 @@ pub fn run() {
             canvas_load,
             canvas_save,
             canvas_picture,
+            canvas_send,
             open_url,
             open_in_app,
             get_settings,

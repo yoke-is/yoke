@@ -45,7 +45,7 @@ import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
-import { attachedCanvases, canvasPath, hasCanvas, newCanvasId } from "./canvas/canvasLogic";
+import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
@@ -383,6 +383,8 @@ class Board {
               .then(() => this.goLive(id, name))
               .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
+          // A guest's Send would go through the host, which isn't built yet.
+          onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           live,
         });
         this.canvas = panel;
@@ -452,6 +454,12 @@ class Board {
     this.forgetPreview(`${c.bead}/${c.canvas}`);
     if (!this.stopped) this.render();
     return true;
+  }
+
+  /** A canvas was sent to agents: its comment is on the card, and the Concierge gets the ticket. */
+  private async sentCanvas(bead: string, dir: string, picture: boolean): Promise<boolean> {
+    this.reread();
+    return this.tell(sendTicket(bead, dir, picture));
   }
 
   /** A canvas was just added to `bead`: tell the Concierge like any new comment, so the agent on it sees it. */
