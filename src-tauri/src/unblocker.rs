@@ -328,6 +328,27 @@ impl Controller {
         })
     }
 }
+impl Controller {
+    /// Whether an ordinary outbox poll may forward this project's Plow handoffs. While an
+    /// automatic review there is in flight or still awaiting replies, only an active
+    /// unblocker (not stopped or superseded, host mode, AI Enabled) may send them; until
+    /// then they stay queued.
+    pub fn may_hand_off(&self, project: &str) -> bool {
+        let live = &self.live;
+        let port = LivePort {
+            live,
+            generation: live.generation.load(Ordering::SeqCst),
+        };
+        port.active()
+            || !live
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .projects
+                .get(project)
+                .is_some_and(|r| r.pending.is_some() || !r.retired.is_empty())
+    }
+}
 impl stop::Halt for Controller {
     fn halt(&self) {
         let _wake = self.live.wake.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -895,6 +916,67 @@ mod roundtrip_tests {
         assert!(!calls.contains("the human cancelled"));
         assert!(calls.contains("cancelled automatically"));
         assert!(calls.contains("not a message or approval from the host"));
+    }
+
+    fn reviewing(controller: &Controller, project: &str) {
+        let mut state = controller.live.state.lock().unwrap();
+        state.projects.insert(
+            project.into(),
+            Review {
+                pending: Some(store::new_id()),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn host_controller() -> (tempfile::TempDir, Controller) {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let bridge = Arc::new(bridge);
+        std::fs::create_dir_all(bridge.store().dir()).unwrap();
+        let guest = Arc::new(guest::Guest::new(bridge.store().dir().to_path_buf()));
+        guest.choose_host().unwrap();
+        let controller = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(Threads::new(bridge.store().dir())),
+            guest,
+            Arc::new(stop::Stop::load(bridge.store().dir())),
+        )
+        .unwrap();
+        stop::Halt::resume(&controller);
+        (dir, controller)
+    }
+
+    #[test]
+    fn a_superseded_review_holds_its_projects_plow_handoffs() {
+        let (_rig, controller) = host_controller();
+        reviewing(&controller, "concierge");
+        assert!(controller.may_hand_off("concierge"));
+        stop::Halt::halt(&controller);
+        assert!(!controller.may_hand_off("concierge"));
+        assert!(controller.may_hand_off("other"));
+    }
+
+    #[test]
+    fn turning_ai_off_holds_handoffs_while_a_review_awaits_replies() {
+        let (_rig, controller) = host_controller();
+        controller.live.state.lock().unwrap().projects.insert(
+            "concierge".into(),
+            Review {
+                retired: vec![Retired {
+                    id: store::new_id(),
+                    expires: u64::MAX,
+                    poll_at: u64::MAX,
+                    cancelled: true,
+                }],
+                ..Default::default()
+            },
+        );
+        controller.live.bridge.set_ai_enabled(false).unwrap();
+        assert!(!controller.may_hand_off("concierge"));
+        assert!(controller.may_hand_off("other"));
+        controller.live.bridge.set_ai_enabled(true).unwrap();
+        assert!(controller.may_hand_off("concierge"));
+        stop::Halt::halt(&controller);
     }
 
     #[test]

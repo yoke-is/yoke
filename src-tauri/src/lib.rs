@@ -939,6 +939,7 @@ async fn chat_poll(
 /// Post what the project's Concierge left in its outbox; returns the whole thread.
 #[tauri::command]
 async fn chat_outbox(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
@@ -953,7 +954,16 @@ async fn chat_outbox(
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
+    use tauri::Manager as _;
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
+    blocking(&b, move |b| {
+        Ok(t.outbox(b, &id, || {
+            !stop.is_stopped() && reviews.as_ref().is_none_or(|r| r.may_hand_off(&id))
+        })?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2598,7 +2608,11 @@ pub fn run() {
                 Arc::clone(&joined),
                 Arc::clone(&stop),
             ) {
-                Ok(reviews) => stop.govern(Arc::new(reviews)),
+                Ok(reviews) => {
+                    let reviews = Arc::new(reviews);
+                    app.manage(Arc::clone(&reviews));
+                    stop.govern(reviews);
+                }
                 Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
             }
             // Before anything connects, so a launch while stopped connects nothing.
