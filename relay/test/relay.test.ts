@@ -673,6 +673,30 @@ describe("sockets", () => {
     ]);
   });
 
+  it("a room made before yjs had its own budget is upgraded when it starts", async () => {
+    const { room } = await createRoom();
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await runInDurableObject(stub, (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP INDEX frames_by_class");
+      sql.exec("DROP TABLE frames");
+      sql.exec("CREATE TABLE frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL)");
+      sql.exec("INSERT INTO frames VALUES (1, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "yjs", body: "" }));
+      sql.exec("INSERT INTO frames VALUES (2, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "event", body: "" }));
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', '2') ON CONFLICT (k) DO UPDATE SET v = '2'");
+    });
+    const rows = await runInDurableObject(stub, (_: Room, state) => {
+      const fresh = new Room(state, env as never);
+      (fresh as unknown as { store(f: Msg): number }).store({ v: 1, from: "u", type: "yjs", body: "" });
+      return [...state.storage.sql.exec("SELECT seq, yjs FROM frames ORDER BY seq")];
+    });
+    expect(rows).toEqual([
+      { seq: 1, yjs: 1 },
+      { seq: 2, yjs: 0 },
+      { seq: 3, yjs: 1 },
+    ]);
+  });
+
   it("revoke also silences a socket that was already closing", async () => {
     const r = await createRoom();
     const { room, hostToken } = r;
