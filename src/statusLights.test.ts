@@ -8,7 +8,7 @@ const app = vi.hoisted(() => {
 vi.mock("./app", () => app);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
-const { chat, loadBeadIds } = await import("./chat");
+const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
 function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () => []) {
@@ -81,6 +81,19 @@ describe("status lights", () => {
     app.render.mockClear();
     await loadBeadIds("q");
     expect([chat.beadClaims.has("q"), app.render.mock.calls.length > 0]).toEqual([false, true]);
+  });
+
+  it("forgets a board's columns, needs-you flags, marks and priorities when it can no longer be read, but keeps which asks were filed", async () => {
+    const bead = { id: "w", title: "w", description: "Yoke msg 01M9P4H7WAK72BYH7DB7A41HPR", status: "open", issue_type: "task", priority: 1, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
+    noteBeads("r", [bead] as never);
+    expect([chat.beadColumns.get("r")?.has("w"), chat.beadNeedsYou.get("r")?.has("w"), chat.beadMarks.get("r")?.has("w"), chat.beadPriority.get("r")?.get("w"), chat.filedFor.get("r")?.get("01M9P4H7WAK72BYH7DB7A41HPR")]).toEqual([true, true, true, 1, ["w"]]);
+    answer([], () => Promise.reject({ kind: "failed", message: "bd broke" }));
+    app.render.mockClear();
+    await loadBeadIds("r");
+    expect([chat.beadColumns.has("r"), chat.beadNeedsYou.has("r"), chat.beadMarks.has("r"), chat.beadPriority.has("r")]).toEqual([false, false, false, false]);
+    // A filed ask stays filed, and its pill stays a pill.
+    expect([chat.filedFor.get("r")?.get("01M9P4H7WAK72BYH7DB7A41HPR"), chat.beadIds.get("r")?.has("w")]).toEqual([["w"], true]);
+    expect(app.render).toHaveBeenCalled();
   });
 
   it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
