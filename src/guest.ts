@@ -58,9 +58,10 @@ export async function takeJoinLink() {
 }
 
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
-export function watchJoinLinks() {
-  void listen("join-link", () => void takeJoinLink());
-  void takeJoinLink();
+export async function watchJoinLinks() {
+  // Listening first, so a link that lands between the two isn't missed.
+  await listen("join-link", () => void takeJoinLink());
+  await takeJoinLink();
 }
 
 /** First launch: host projects on this Mac, or join someone's room. */
