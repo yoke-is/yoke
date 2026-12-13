@@ -646,27 +646,30 @@ describe("sockets", () => {
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
   });
 
-  it("a burst of yjs updates can't push other frames out of the backlog", async () => {
+  it("yjs updates and other frames each keep their own backlog budget", async () => {
     const r = await createRoom();
     const { room, hostToken } = r;
     const host = await authed(room, hostToken);
+    // A few of each, then a burst of each: neither burst may evict the other class.
     for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
+    for (let i = 0; i < 2; i++) host.send({ type: "yjs", body: `y${i}` });
     for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
+    for (let i = 0; i < BACKLOG_MAX + 7; i++) host.send({ type: "event", body: String(i) });
+    const total = 3 + 2 + YJS_BACKLOG_MAX + 5 + BACKLOG_MAX + 7;
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-    const total = 3 + YJS_BACKLOG_MAX + 5;
-    let kinds: Msg[] = [];
-    for (const until = Date.now() + 10_000; Date.now() < until; ) {
+    let hi = 0;
+    // The frames are stored as the socket delivers them; under load that takes well over a second.
+    for (const until = Date.now() + 15_000; Date.now() < until && hi !== total; ) {
       await new Promise((r) => setTimeout(r, 20));
-      const hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi);
-      if (hi !== total) continue;
-      kinds = await runInDurableObject(stub, (_: Room, state) => [
-        ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, min(seq) lo FROM frames GROUP BY 1 ORDER BY 1"),
-      ]);
-      break;
+      hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi as number);
     }
+    expect(hi, "every frame was stored").toBe(total);
+    const kinds = await runInDurableObject(stub, (_: Room, state) => [
+      ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1"),
+    ]);
     expect(kinds).toEqual([
-      { type: "event", n: 3, lo: 1 },
-      { type: "yjs", n: YJS_BACKLOG_MAX, lo: total - YJS_BACKLOG_MAX + 1 },
+      { type: "event", n: BACKLOG_MAX, hi: total },
+      { type: "yjs", n: YJS_BACKLOG_MAX, hi: 3 + 2 + YJS_BACKLOG_MAX + 5 },
     ]);
   });
 

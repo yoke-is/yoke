@@ -101,7 +101,8 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
     `);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
@@ -395,13 +396,13 @@ export class Room extends DurableObject<RoomEnv> {
     frame.seq = seq;
     const now = Date.now();
     this.setMeta("seq", String(seq));
-    this.sql.exec("INSERT INTO frames (seq, ts, frame) VALUES (?, ?, ?)", seq, now, JSON.stringify(frame));
-    // Prune only the new frame's class: yjs updates, or everything else.
     const yjs = frame.type === "yjs" ? 1 : 0;
+    this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, JSON.stringify(frame), yjs);
+    // Prune only the new frame's class (yjs updates, or everything else): drop what is older than its budget allows.
     this.sql.exec(
-      `DELETE FROM frames WHERE ts < ? OR seq IN (
-         SELECT seq FROM frames WHERE (json_extract(frame, '$.type') = 'yjs') = ? ORDER BY seq DESC LIMIT -1 OFFSET ?)`,
+      "DELETE FROM frames WHERE ts < ? OR (yjs = ? AND seq <= (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq DESC LIMIT 1 OFFSET ?))",
       now - BACKLOG_MS,
+      yjs,
       yjs,
       yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX,
     );
