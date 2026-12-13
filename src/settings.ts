@@ -121,23 +121,24 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
   let cancelTry: (() => void) | null = null;
 
-  const load = async () => {
+  const load = async (beforeDraw?: () => void) => {
     try {
       data = await call<SettingsData>("get_settings");
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    beforeDraw?.();
     draw();
   };
 
-  const save = async (fn: () => Promise<unknown>, done: string) => {
+  const save = async (fn: () => Promise<unknown>, done: string, beforeDraw?: () => void) => {
     try {
       await fn();
       status = done;
     } catch (e) {
       status = msg(e);
     }
-    await load();
+    await load(beforeDraw);
   };
 
   // Inputs that keep their text across redraws.
@@ -155,6 +156,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
+  let replacingSparkleKey = false;
+  const focusSparkleKey = () => {
+    (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
+  };
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
@@ -296,12 +301,46 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       });
       return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
     });
-    sparkleKey.placeholder = d?.sparkle?.has_key ? "Saved in your Keychain" : "spk_live_…";
-    const saveKey = (key: string, done: string) =>
-      save(async () => {
+    sparkleKey.placeholder = "spk_live_…";
+    const saveKey = async (key: string, done: string) => {
+      // WebKit may blur to the body before a clicked button's handler runs.
+      const beganOnBody = document.activeElement === document.body;
+      let restoreFocus = false;
+      await save(async () => {
         await call("set_sparkle_key", { key });
         sparkleKey.value = "";
-      }, done);
+        replacingSparkleKey = false;
+      }, done, () => {
+        // Capture focus after both calls settle, immediately before rebuilding the controls.
+        restoreFocus = keyControl.contains(document.activeElement) || (beganOnBody && document.activeElement === document.body);
+      });
+      if (restoreFocus && el.isConnected && document.activeElement === document.body) focusSparkleKey();
+    };
+    const saveSparkleKey = btn("Save", () => {
+      const key = sparkleKey.value.trim();
+      if (key) void saveKey(key, "Saved the Sparkle key in your Keychain.");
+    });
+    saveSparkleKey.disabled = !sparkleKey.value.trim();
+    sparkleKey.oninput = () => (saveSparkleKey.disabled = !sparkleKey.value.trim());
+    const keyControl = d?.sparkle?.has_key && !replacingSparkleKey
+      ? h("div", { class: "field" }, "Sparkle API key", h("div", { class: "row" },
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain"),
+          btn("Replace", () => {
+            replacingSparkleKey = true;
+            sparkleKey.value = "";
+            draw();
+            sparkleKey.focus();
+          }, "replace-sparkle-key"),
+          btn("Remove", () => void saveKey("", "Removed the Sparkle key.")),
+        ))
+      : h("label", { class: "field" }, "Sparkle API key", h("span", { class: "row" }, sparkleKey, saveSparkleKey,
+          d?.sparkle?.has_key ? btn("Cancel", () => {
+            replacingSparkleKey = false;
+            sparkleKey.value = "";
+            draw();
+            focusSparkleKey();
+          }) : null,
+        ));
 
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
@@ -351,18 +390,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
         ...sendBoxes,
-        h(
-          "label",
-          { class: "field" },
-          "Sparkle API key",
-          h(
-            "span",
-            { class: "row" },
-            sparkleKey,
-            btn("Save", () => saveKey(sparkleKey.value, "Saved the Sparkle key in your Keychain.")),
-            d?.sparkle?.has_key ? btn("Remove", () => saveKey("", "Removed the Sparkle key.")) : null,
-          ),
-        ),
+        keyControl,
       ),
       onePassword,
       h(
