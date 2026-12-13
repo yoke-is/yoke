@@ -159,7 +159,41 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     await vi.advanceTimersByTimeAsync(WATCH_MS * 3);
-    expect(call.mock.calls.filter(([c]) => c === "phone_devices").length).toBe(2);
+    const reads = () => call.mock.calls.filter(([c]) => c === "phone_devices").length;
+    expect(reads()).toBe(2);
+    // The ones asked for meanwhile come down to one more read, then checks go on.
+    answer([]);
+    await flush();
+    expect(reads()).toBe(3);
+    answer([]);
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect(reads()).toBe(4);
+  });
+
+  it("shows a second unpair's notice while the first one's read is slow", async () => {
+    let answer: (v: unknown) => void = () => {};
+    let list = [PHONE, { ...PHONE, id: "fedcba9876543210", name: "iPad" }];
+    const call = vi.fn((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "phone_unpair") {
+        list = list.filter((d) => d.id !== args?.device);
+        return Promise.resolve(null);
+      }
+      return new Promise((r) => (answer = () => r(list)));
+    });
+    const el = mount(call);
+    answer(null);
+    await flush();
+    const [a, b] = el.querySelectorAll<HTMLButtonElement>(".phone-list button");
+    a.click();
+    await flush();
+    b.click();
+    await flush();
+    expect(el.textContent).toContain("iPad won't get alerts");
+    answer(null);
+    await flush();
+    answer(null);
+    await flush();
+    expect(el.querySelector(".phone-list")).toBeNull();
   });
 
   it("says why pairing failed", async () => {
