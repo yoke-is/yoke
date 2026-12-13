@@ -4,7 +4,7 @@ import { call, render } from "./app";
 import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
-import { canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped } from "./stopSignal";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
@@ -18,7 +18,7 @@ export const stop = {
    *  reopen. Null until read. */
   suspended: null as KitchenRef[] | null,
   ticked: new Set<string>(),
-  /** The `not_reopened` list the person dismissed. */
+  /** What the person dismissed of a Resume's report (`afterResume`). */
   dismissedReopen: "",
 };
 
@@ -87,6 +87,16 @@ export async function stopAll(by: "key" | "button") {
   render();
 }
 
+async function retryReopen() {
+  stop.error = "";
+  try {
+    take(await call<StopState>("stop_retry_reopen"));
+  } catch (e) {
+    stop.error = (e as UiError).message;
+  }
+  render();
+}
+
 async function resumeAll() {
   stop.error = "";
   stop.dismissedReopen = "";
@@ -106,15 +116,17 @@ export function stopBar(): HTMLElement | null {
   const s = stop.state;
   const errors = [stop.error, stop.readError].filter(Boolean);
   if (!s?.stopped) {
-    const failed = s?.not_reopened ?? [];
-    if (failed.length && JSON.stringify(failed) !== stop.dismissedReopen) errors.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
+    const report = s ? afterResume(s) : [];
+    const shown = report.length > 0 && JSON.stringify(report) !== stop.dismissedReopen;
+    if (shown) errors.push(...report);
     if (!errors.length) return null;
+    const retry = shown && s?.not_reopened?.length ? button("Retry", () => void retryReopen(), "stop-retry") : null;
     const dismiss = button("Dismiss", () => {
       stop.error = stop.readError = "";
-      stop.dismissedReopen = JSON.stringify(failed);
+      stop.dismissedReopen = JSON.stringify(report);
       render();
     }, "stop-resume");
-    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
+    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("span", { class: "stop-error" }, e)), h("span", { class: "spacer" }), retry, dismiss);
   }
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {
