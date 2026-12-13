@@ -868,6 +868,7 @@ mod tests {
         "⏺ Bash(git push origin main)",
         "╭──────────────────────────────╮",
         "│ Bash command                 │",
+        "│   git push origin main       │",
         "│ Do you want to proceed?      │",
         "│ ❯ 1. Yes                     │",
         "│   2. Yes, and don't ask again│",
@@ -915,24 +916,18 @@ mod tests {
                 "press",
                 "--kitchen",
                 "chef",
-                "--expect=⏺ Bash(git push origin main)",
+                "--expect=git push origin main",
                 "--",
                 "sous",
                 "2"
             ]
         );
         // The same question about another command is another prompt: nothing is pressed.
-        let other: Vec<&str> = PROMPT
+        let other: Vec<String> = PROMPT
             .iter()
-            .map(|l| {
-                if l.contains("git push") {
-                    "⏺ Bash(rm -rf build)"
-                } else {
-                    l
-                }
-            })
+            .map(|l| l.replace("git push origin main", "rm -rf build        "))
             .collect();
-        show(&rig, &other);
+        show(&rig, &other.iter().map(String::as_str).collect::<Vec<_>>());
         let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
         assert_eq!(
             answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
