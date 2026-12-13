@@ -33,6 +33,10 @@ describe("What's new notes", () => {
     expect(notesParts("- a \uE000agent-row\uE001")[0].body).toBe("- a agent-row");
   });
 
+  it("a demo comment on a ### line stays out of the section's title", () => {
+    expect(notesParts("### Agents <!-- demo:agent-row -->\n- One.")[0].section).toBe("Agents");
+  });
+
   it("names a section's banner from its title", () => {
     expect(sectionKey("Agents and chat")).toBe("agents-and-chat");
     expect(sectionKey("  1Password & .env  ")).toBe("1password-env");

@@ -41,7 +41,8 @@ export function notesParts(notes: string): NotesPart[] {
     const heading = fence === null ? SECTION.exec(line) : null;
     if (heading) {
       done();
-      section = heading[1] ?? "";
+      // A demo is a bullet's, never a heading's.
+      section = (heading[1] ?? "").replace(DEMO_MARK, "").trim();
       lines = [];
       continue;
     }
