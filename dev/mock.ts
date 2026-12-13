@@ -109,6 +109,7 @@ if (params.has("epics")) {
     // needs-you: its epic is amber.
     { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z", labels: ["needs-you"] },
     { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
+    { id: "yoke-u2p.1", title: "The updater crashes on launch", status: "open", issue_type: "bug", parent: "yoke-u2p", priority: 0 } as never,
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }

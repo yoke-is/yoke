@@ -704,6 +704,35 @@ describe("epic rank", () => {
     await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=2", "e-b=1", "e-c=3"]));
   });
 
+  it("shows an epic holding an open P0 first, marked, and keeps its #N; a drop above it means #1", async () => {
+    const urgent = { ...beads[0], id: "t-0", title: "Fix the outage", priority: 0, parent: "e-c" };
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3), urgent]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    expect(order(el)).toEqual(["#3 e-c", "#1 e-a", "#2 e-b"]);
+    expect(el.querySelector('[data-epic="e-c"] .p0-inside')?.textContent).toBe("P0 inside");
+    expect(el.querySelector('[data-epic="e-a"] .p0-inside')).toBeNull();
+    // The menu lists places in rank order, whatever the column shows first.
+    el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!.click();
+    expect([...el.querySelectorAll(".rank-menu button")].map((b) => b.textContent)).toEqual(["#1", "#2Epic e-b", "#3Epic e-c"]);
+    el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!.click();
+    // Drag e-b to the top of the column, above the P0 epic: it becomes #1.
+    el.querySelectorAll<HTMLElement>(".epics .epic").forEach((e, i) => {
+      e.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80, left: 0, right: 200, width: 200, x: 0, y: i * 100, toJSON: () => ({}) });
+    });
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    el.querySelector<HTMLElement>('[data-epic="e-b"]')!.dispatchEvent(ptr("pointerdown", 210));
+    window.dispatchEvent(ptr("pointermove", 5));
+    expect(el.querySelector('[data-epic="e-c"]')!.classList.contains("drop-before")).toBe(true);
+    window.dispatchEvent(ptr("pointerup", 5));
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes).toEqual([
+      { bead: "e-b", rank: 1 },
+      { bead: "e-a", rank: 2 },
+    ]);
+    // e-c's stored rank never changes for its P0.
+    await vi.waitFor(() => expect(order(el)).toEqual(["#3 e-c", "#1 e-b", "#2 e-a"]));
+  });
+
   it("is shown but can't be changed in a guest's room, and a closed epic has none", async () => {
     const { el } = setup([epic("e-a", 1), epic("e-x", null, { status: "closed" })], true);
     await vi.waitFor(() => expect(el.querySelector('[data-epic="e-a"] .rank')).not.toBeNull());
