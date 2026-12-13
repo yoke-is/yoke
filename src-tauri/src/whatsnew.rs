@@ -126,6 +126,7 @@ pub async fn whats_new<R: tauri::Runtime>(
     again: bool,
 ) -> Option<WhatsNew> {
     let current = app.package_info().version.to_string();
+    // one-shot: reads this release's notes once
     let found = tauri::async_runtime::spawn_blocking(move || {
         pending(&Store::default_dir(), &current, again, github_body)
     });
