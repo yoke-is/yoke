@@ -21,10 +21,6 @@ pub const REOPEN_FILE: &str = "reopening.json";
 /// always keep running; agents stop with their kitchens, each shown in `StopState::kitchens`.
 pub const STILL_RUNNING: &[&str] = &["Terminals"];
 
-/// What the bar adds because nobody has yet shown it false: a suspended kitchen's schedules
-/// may still fire.
-pub const UNPROVEN: &[&str] = &["Schedules may still run"];
-
 /// How long one kitchen gets to suspend before it counts as unreachable.
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -132,8 +128,6 @@ pub struct StopState {
     pub by: Option<String>,
     /// What keeps running while stopped.
     pub running: Vec<String>,
-    /// What may still run, unproven either way.
-    pub unproven: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
     /// Every kitchen has answered (or timed out): Resume may run.
@@ -321,7 +315,6 @@ impl Stop {
             at: saved.as_ref().map(|s| s.at),
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
-            unproven: UNPROVEN.iter().map(|s| s.to_string()).collect(),
             kitchens,
             settled,
             checked,
@@ -1571,6 +1564,80 @@ mod tests {
         let st = s.state();
         let k = st.kitchens.iter().find(|k| k.name == name).unwrap();
         (k.before, k.result)
+    }
+
+    #[test]
+    fn suspend_keeps_stub_schedules_silent_until_resume_with_a_fake_clock() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path().to_path_buf();
+        std::fs::write(root.join("kitchen"), include_str!("stop/scheduled_cli.sh")).unwrap();
+        rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        std::fs::write(root.join("next"), "60").unwrap();
+        std::fs::write(root.join("fired"), "0").unwrap();
+        let tick = |now: u64| {
+            std::fs::write(root.join("now"), now.to_string()).unwrap();
+            let out = std::process::Command::new(root.join("kitchen"))
+                .arg("_tick")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::read_to_string(root.join("fired"))
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert_eq!(tick(60), 1, "control: the schedule fires before suspension");
+        let bridge = Arc::new(rig.bridge);
+        let stopped = Arc::new(Stop::load(&root.join("stop-state")));
+        stopped.set_kitchens(bridge as Arc<dyn Kitchens>);
+        stopped.stop("key");
+        until("the stub kitchen suspended", || {
+            stopped.state().settled && stopped.kitchen_turn_free()
+        });
+        assert_eq!(
+            result_of(&stopped, "chef"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
+        assert!(root.join("suspended").exists());
+        for now in [120, 180, 240, 300, 360] {
+            assert_eq!(tick(now), 1, "no firing during five suspended minutes");
+        }
+        let stopped_view = serde_json::to_value(stopped.state()).unwrap();
+        stopped.resume(&[]).unwrap();
+        until("the stub kitchen reopened", || {
+            !root.join("suspended").exists() && stopped.kitchen_turn_free()
+        });
+        assert_eq!(tick(360), 2, "one overdue firing after resume");
+        assert_eq!(tick(360), 2, "no burst of missed firings");
+        assert_eq!(tick(420), 3, "normal cadence resumes");
+        let calls = std::fs::read_to_string(root.join("schedule-calls")).unwrap();
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.starts_with("suspend "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.starts_with("open "))
+                .count(),
+            1
+        );
+        assert!(calls.lines().any(|line| line == "suspend --kitchen-id i1"));
+        assert!(calls
+            .lines()
+            .any(|line| line == "open --kitchen-id i1 --resume --detach --no-wait"));
+        assert!(
+            stopped_view.get("unproven").is_none(),
+            "verified suspension state has no schedule-disclaimer field"
+        );
     }
 
     #[test]
