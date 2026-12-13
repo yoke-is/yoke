@@ -101,3 +101,32 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part is expected to foll
 ## License
 
 [MIT](LICENSE)
+
+## Worktree hygiene
+
+`python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
+`--apply` to remove only generated artifacts that still satisfy the guards immediately before
+removal. Run it from the managed workspace's Beads/Kitchen context; `git`, `bd`, `kitchen`,
+`gh`, `ps` and `lsof` must all work. Unknown metadata or incomplete process visibility refuses
+cleanup. No process is stopped by this tool.
+
+A linked worktree must map to a closed task and an exactly matching merged PR, be clean,
+and have no active/queued ticket match or process cwd/open file beneath it. The main checkout,
+locked worktrees and `.build-cache` are excluded. Legacy names without an issue match are skipped;
+a maintainer who has verified retirement can supply `--retired-worktree <name-or-path>` for
+that exact legacy checkout. This never overrides a known active claim or the other guards.
+
+Only `src-tauri/target` and `node_modules` can be removed. Rust output becomes disposable with
+its retired task; dependencies additionally require two days without changes to the checkout
+or dependency tree. This does **not** assume `target` is unused merely because Cargo has an
+external build directory: final binaries and bundles can still land there. Source files and
+worktrees are retained, and symlink destinations are never traversed. Removal claims a directory
+by renaming it, checks live ownership again, then removes that exact artifact; a failed check
+restores it. JSON reports logical bytes removed, not physical disk savings (APFS clones may share
+blocks).
+
+For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
+It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
+command in `YOKE_MOCK_URL`. Its server and timed-out checker are stopped on success, failure,
+timeout or interruption. A port collision fails startup; it never adopts or stops an existing
+listener. Use a headless browser command, with no Yoke app windows.
