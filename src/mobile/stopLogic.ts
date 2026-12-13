@@ -28,7 +28,7 @@ export type StopAction = "ask" | "send" | "cancel" | "withdraw";
 
 /** Where a stop can be sent from: paired with the Mac and signed in as its owner. */
 export function canStop(link: Link): link is Extract<Link, { mac: string }> {
-  return link.kind === "connected" || link.kind === "connecting" || link.kind === "offline";
+  return link.kind === "connected" || link.kind === "away" || link.kind === "connecting" || link.kind === "offline";
 }
 
 /**

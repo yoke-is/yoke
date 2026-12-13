@@ -20,6 +20,10 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .phone-head h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700; }
 .phone-head .link { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 .phone-head .link.mismatch { color: var(--danger); }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; flex-direction: column; gap: 2px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.rows .row-title { font-size: 17px; }
+.rows .row-detail { font-size: 13px; color: var(--muted); }
 .phone-page { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 20px; }
 .empty { margin-top: 18vh; text-align: center; }
 .empty h2 { margin: 0 0 8px; font-size: 20px; }

@@ -412,6 +412,32 @@ impl Control {
         }
     }
 
+    /// The owner's phone asking whether the Mac is there. The answer echoes the phone's
+    /// nonce, so a recorded answer can't pass for a fresh one.
+    fn answer_presence(&self, f: &Wire) -> Option<Wire> {
+        let ours =
+            f.device.as_deref() == Some("remote") && self.owner.is_some() && f.from == self.owner;
+        if !ours {
+            return None;
+        }
+        let (_, plain) = self
+            .key
+            .open("presence", &self.rec.room, f.body.as_deref()?)
+            .ok()?;
+        let asked: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+        // Sealed, so the relay can't change it: this Mac's own answer, relabelled as the
+        // phone's, says `host`.
+        if asked["remote"] != "online" {
+            return None;
+        }
+        let n = asked["n"].as_u64()?;
+        Some(self.out(
+            "presence",
+            "host",
+            &serde_json::json!({"host": "online", "n": n}),
+        ))
+    }
+
     /// A new connection: resend every snapshot and open ask on the next tick.
     pub fn new_connection(&mut self) {
         self.snapshots.clear();
@@ -453,6 +479,8 @@ impl Control {
                 self.owner = f.host;
                 return Vec::new();
             }
+            // Not stored by the relay, so never replayed: nothing to catch up on or save.
+            "presence" => return self.answer_presence(&f).into_iter().collect(),
             "error" => {
                 eprintln!(
                     "yoke: the relay refused a control frame: {}",
@@ -473,7 +501,6 @@ impl Control {
             {
                 self.on_control(f.seq, f.body.as_deref().unwrap_or(""), HELD_LOOKS, host)
             }
-            "presence" => Vec::new(),
             other => {
                 eprintln!("yoke: the control room ignored a {other:?} frame");
                 Vec::new()
@@ -772,12 +799,15 @@ impl Control {
                 out.extend(self.events(&p.id, events, &look.me));
             }
         }
+        out.extend(self.reconcile(found, &unread));
+        // The asks still open ride with the roster: a phone that missed an ask's close (it aged
+        // out of the relay's backlog) drops it on the next roster.
+        let open: Vec<&str> = self.asks.iter().map(|a| a.id.as_str()).collect();
         out.extend(self.snapshot(
             "agents",
             "agents".into(),
-            serde_json::json!({"projects": roster}),
+            serde_json::json!({"projects": roster, "asks": open}),
         ));
-        out.extend(self.reconcile(found, &unread));
         self.looked = true;
         self.unread = unread;
         self.persist();
@@ -1647,6 +1677,107 @@ mod tests {
         );
         cs.unpair().unwrap();
         assert!(!path(d.path()).exists());
+    }
+
+    /// The owner's phone's beat with nonce `n`, as the relay passes it on.
+    fn phone_beat(c: &Control, from: &str, device: &str, n: u64) -> Wire {
+        let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
+        Wire {
+            v: 1,
+            from: Some(from.into()),
+            device: Some(device.into()),
+            kind: "presence".into(),
+            body: Some(
+                c.key
+                    .seal("presence", &c.rec.room, "remote", plain.as_bytes()),
+            ),
+            ..Wire::default()
+        }
+    }
+
+    #[test]
+    fn the_mac_answers_its_owners_phone_with_the_phones_own_nonce() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(phone_beat(&c, OWNER, "remote", 41), &h);
+        assert_eq!(kinds(&out), ["presence"]);
+        assert_eq!(
+            open(&c, &out[0]),
+            serde_json::json!({"host": "online", "n": 41})
+        );
+        assert!(c
+            .on_frame(phone_beat(&c, "user_other", "remote", 42), &h)
+            .is_empty());
+        assert!(c.on_frame(phone_beat(&c, OWNER, "host", 43), &h).is_empty());
+        let mut bare = phone_beat(&c, OWNER, "remote", 0);
+        bare.body = Some(
+            c.key
+                .seal("presence", &c.rec.room, "remote", br#"{"remote":"online"}"#),
+        );
+        assert!(c.on_frame(bare, &h).is_empty(), "nothing to echo");
+        let mut mine = phone_beat(&c, OWNER, "remote", 45);
+        mine.body = Some(c.key.seal(
+            "presence",
+            &c.rec.room,
+            "host",
+            br#"{"host":"online","n":45}"#,
+        ));
+        assert!(
+            c.on_frame(mine, &h).is_empty(),
+            "its own answer, relabelled, isn't the phone"
+        );
+        c.retired = true;
+        assert!(c
+            .on_frame(phone_beat(&c, OWNER, "remote", 44), &h)
+            .is_empty());
+    }
+
+    #[test]
+    fn the_answer_to_the_phones_beat_goes_out_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = Mutex::new(control(d.path()));
+        let halt = Arc::new(AtomicBool::new(false));
+        let h = StopHost {
+            stop: Arc::new(crate::stop::Stop::load(d.path())),
+            halt: Arc::clone(&halt),
+        };
+        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
+        let phone = phone_beat(&ctl.lock().unwrap(), OWNER, "remote", 7);
+        let (answer, took) = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                // Ends the Mac's loop however this ends, a failed read included.
+                struct Halt<'a>(&'a AtomicBool);
+                impl Drop for Halt<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _halt = Halt(&halt);
+                let (tcp, _) = l.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                let _auth = ws.read().unwrap();
+                ws.send(Message::text(serde_json::to_string(&hello()).unwrap()))
+                    .unwrap();
+                let asked = Instant::now();
+                ws.send(Message::text(serde_json::to_string(&phone).unwrap()))
+                    .unwrap();
+                loop {
+                    if let Message::Text(t) = ws.read().unwrap() {
+                        let f: Wire = serde_json::from_str(&t).unwrap();
+                        if f.kind == "presence" {
+                            return (f, asked.elapsed());
+                        }
+                    }
+                }
+            });
+            run(&ctl, &h, &token, &url, &halt);
+            relay.join().unwrap()
+        });
+        assert_eq!(open(&ctl.lock().unwrap(), &answer)["n"], 7);
+        assert!(took < TICK / 2, "answered on arrival: {took:?}");
     }
 
     #[test]
@@ -2582,6 +2713,27 @@ mod tests {
         );
         assert_eq!(kinds(&out).iter().filter(|k| **k == "event").count(), 3);
         assert!(!kinds(&c.tick(&h)).contains(&"notify"));
+    }
+
+    #[test]
+    fn the_roster_names_the_asks_still_open_so_a_missed_close_heals() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let roster = |c: &Control, out: &[Wire]| {
+            let f = out.iter().find(|f| f.kind == "agents").expect("a roster");
+            open(c, f)["asks"].clone()
+        };
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "open", "labels": ["needs-you"]}]);
+        let out = c.tick(&h);
+        let id = c.asks()[0].id.clone();
+        assert_eq!(roster(&c, &out), serde_json::json!([id]));
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "closed", "labels": ["needs-you"]}]);
+        let out = c.tick(&h);
+        assert_eq!(
+            roster(&c, &out),
+            serde_json::json!([]),
+            "a new roster goes with the close"
+        );
     }
 
     #[test]

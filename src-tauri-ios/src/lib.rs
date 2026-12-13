@@ -3,6 +3,7 @@
 
 pub mod auth;
 mod link;
+mod mirror;
 mod pairing;
 /// Sealing and opening room frames: the Mac's own code, so the two can't drift.
 /// Only opening is used until the phone sends commands.
@@ -107,6 +108,12 @@ fn command_state(id: String, w: tauri::State<'_, Wire>) -> Option<link::CommandS
 #[tauri::command]
 fn withdraw_command(id: String, w: tauri::State<'_, Wire>) -> bool {
     w.0.withdraw(&id)
+}
+
+/// What the Mac has said, as of now: for a page that just opened or slept through `control` events.
+#[tauri::command]
+fn control_state(w: tauri::State<'_, Wire>) -> mirror::Mirror {
+    w.0.mirror()
 }
 
 /// Where the link stands, before its first `link` event reaches the page.
@@ -273,10 +280,8 @@ pub fn run() {
                 link::run(&wire, &|| target(pairing.0.as_ref()), &session, &|u| {
                     let _ = match u {
                         link::Update::View(v) => handle.emit("link", v),
-                        // Nothing on the page reads these yet, and one sent before the page
-                        // listens is gone for this run: whatever shows them must ask the
-                        // core for what it missed rather than rely on this event alone.
-                        link::Update::Frame(f) => handle.emit("control-frame", f),
+                        // Missed by a page that wasn't listening: `control_state` has it all.
+                        link::Update::Mirror(m) => handle.emit("control", m),
                         link::Update::Command { id, state } => handle.emit(
                             "control-command",
                             serde_json::json!({"id": id, "state": state}),
@@ -294,6 +299,7 @@ pub fn run() {
             sign_out,
             link_state,
             link_wake,
+            control_state,
             stop_mac,
             command_state,
             withdraw_command
