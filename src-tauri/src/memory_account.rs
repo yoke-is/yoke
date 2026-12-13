@@ -277,17 +277,38 @@ impl<'a> Account<'a> {
         self.ensure()?;
         Ok((self.key()?, self.session_epoch()?))
     }
-    /// Source selection follows setup, so the first managed read keeps automatic enrollment.
+    /// Background collection never provisions a key, including after device removal.
+    pub fn background_read(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(Option<Credential>, Option<String>)> {
+        if self.session_epoch()?.as_deref() != expected {
+            return Err("The Memory device changed. Try again.".into());
+        }
+        Ok((self.key()?, self.session_epoch()?))
+    }
+    /// Fresh managed projects default to chat on; explicit opt-outs require no enrollment.
     pub fn reading(&self, project: &str, expected: Option<&str>) -> Result<Reading> {
+        let p = self.prefs()?;
+        let chat_on = !p.removing && !p.deleting && !p.off.iter().any(|id| id == project);
+        let sessions_on = crate::sessions::projects(&self.root)
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p == project);
+        if !chat_on && !sessions_on {
+            return Ok(Reading {
+                key: None,
+                epoch: self.session_epoch()?,
+                chat_on: false,
+                sessions_on: false,
+            });
+        }
         let (key, epoch) = self.session_read(expected)?;
         Ok(Reading {
             key,
             epoch,
             chat_on: self.enabled(project)?,
-            sessions_on: crate::sessions::projects(&self.root)
-                .unwrap_or_default()
-                .iter()
-                .any(|p| p == project),
+            sessions_on,
         })
     }
     pub fn enabled(&self, project: &str) -> Result<bool> {
@@ -825,5 +846,34 @@ mod tests {
         assert!(!read.chat_on);
         assert!(read.sessions_on);
         assert!(read.key.is_some());
+    }
+    #[test]
+    fn background_reads_after_device_removal_do_not_provision_a_replacement_key() {
+        let d = tempfile::tempdir().unwrap();
+        let v = FakeVault::default();
+        let r = FakeRelay::default();
+        let a = Account::new(d.path(), "user_a", &v, &r).unwrap();
+        a.ensure().unwrap();
+        a.remove_device().unwrap();
+        let calls = r.devices.borrow().len();
+        let epoch = a.session_epoch().unwrap();
+        let (key, same) = a.background_read(epoch.as_deref()).unwrap();
+        assert!(key.is_none());
+        assert_eq!(same, epoch);
+        assert_eq!(r.devices.borrow().len(), calls);
+    }
+
+    #[test]
+    fn an_all_off_project_reads_off_without_provisioning_even_when_the_relay_is_down() {
+        let d = tempfile::tempdir().unwrap();
+        let v = FakeVault::default();
+        let r = FakeRelay::default();
+        let a = Account::new(d.path(), "user_a", &v, &r).unwrap();
+        a.set_enabled("p1", false).unwrap();
+        *r.fail.borrow_mut() = true;
+        let read = a.reading("p1", None).unwrap();
+        assert!(!read.chat_on && !read.sessions_on);
+        assert!(read.key.is_none());
+        assert!(r.devices.borrow().is_empty());
     }
 }

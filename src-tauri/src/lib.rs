@@ -1756,12 +1756,24 @@ fn sessions_on(b: &KitchenBridge, scope: &SessionScope, id: &str) -> bool {
 }
 
 #[tauri::command]
-async fn set_sessions(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
+async fn set_sessions(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    on: bool,
+) -> R<Vec<String>> {
+    let stopped = Arc::clone(s.inner());
     blocking(&b, move |b| {
+        if on && stopped.is_stopped() {
+            return from_room(Err(sessions::PAUSED.into()));
+        }
         b.store().get_project(&id)?;
         if memory_managed(b)? {
             Ok(with_memory(b, |a| {
                 if on {
+                    if stopped.is_stopped() {
+                        return Err(sessions::PAUSED.into());
+                    }
                     a.ensure()?;
                 }
                 sessions::set_enabled(&a.root, &id, on)
@@ -1794,7 +1806,7 @@ async fn sessions_tick(
                 if a.user != user {
                     return Err("The Memory account changed. Try again.".into());
                 }
-                a.session_read(scope.epoch.as_deref())
+                a.background_read(scope.epoch.as_deref())
                     .map(|(key, epoch)| (key.map(|k| k.raw_key), epoch))
             })
             .map(|(key, epoch)| {
