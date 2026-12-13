@@ -290,7 +290,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           "Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel.",
         ),
         instructions,
-        h("div", { class: "row" }, btn("Save", () => save(() => call("set_default_instructions", { text: instructions.value }).then(() => (instructionsShown = instructions.value)), "Saved the instructions for new agents."))),
+        h("div", { class: "row" }, btn("Save", () => {
+          const text = instructions.value;
+          void save(() => call("set_default_instructions", { text }).then(() => (instructionsShown = text)), "Saved the instructions for new agents.");
+        })),
         instructionUpdates,
       ),
       h(

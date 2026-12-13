@@ -33,7 +33,8 @@ describe("Settings > Agents: recommended updates", () => {
     const rows = el.querySelectorAll("li");
     expect(rows[0].textContent).toContain("Add:");
     expect(rows[0].textContent).toContain("Why: Why 1.");
-    expect(rows[0].querySelector("a")!.getAttribute("href")).toBe("https://example.com/1");
+    expect(rows[0].querySelector("a")).toBeNull();
+    expect(button(el, "Open the source of update 1")!.textContent).toBe("https://example.com/1");
     expect(rows[1].textContent).toContain("~/code/yoke/AGENTS.md");
     expect(rows[1].textContent).toContain("Replace:Old line.with:Text 2.");
     expect(button(el, "Accept update 3")).toBeNull();
@@ -83,5 +84,19 @@ describe("Settings > Agents: recommended updates", () => {
     expect(waitingLine([update(1)])).toBe("1 recommended update to your agents' instructions. Nothing changes until you accept one.");
     expect(waitingLine([update(1), update(2)])).toContain("2 recommended updates");
     expect(waitingLine([update(1, { state: "accepted" })])).toBe("No recommended updates are waiting.");
+  });
+
+  it("opens a source in the browser, and shows no link for one that isn't a web address", async () => {
+    const calls: [string, unknown][] = [];
+    const call = vi.fn(async (cmd: string, args?: unknown) => {
+      calls.push([cmd, args]);
+      return cmd === "instruction_updates" ? [update(1), update(2, { source: "" })] : null;
+    }) as never;
+    const el = instructionUpdatesSection(call, () => {});
+    await flush();
+    button(el, "Open the source of update 1")!.click();
+    expect(calls[1]).toEqual(["open_url", { url: "https://example.com/1" }]);
+    expect(button(el, "Open the source of update 2")).toBeNull();
+    expect(el.querySelectorAll("li")[1].textContent).not.toContain("Source:");
   });
 });

@@ -68,7 +68,9 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
     const change = u.replace
       ? h("div", {}, h("p", { class: "help" }, "Replace:"), h("blockquote", {}, u.replace), h("p", { class: "help" }, "with:"), h("blockquote", {}, u.text))
       : h("div", {}, h("p", { class: "help" }, "Add:"), h("blockquote", {}, u.text));
-    const source = u.source ? h("a", { href: u.source, target: "_blank", rel: "noreferrer" }, u.source) : null;
+    // Opened in the browser, never in this window; Yoke passes only web addresses.
+    const source = /^https?:\/\//.test(u.source) ? btn(u.source, () => void call("open_url", { url: u.source }).catch(() => {}), `Open the source of ${n}`) : null;
+    source?.classList.add("link");
     const decided = u.state === "accepted" ? "Accepted: applied." : u.state === "skipped" ? "Skipped." : null;
     const buttons =
       u.state === "pending"

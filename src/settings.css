@@ -46,4 +46,4 @@
 .settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--amber); background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates li.accepted blockquote, .settings .instruction-updates li.skipped blockquote { border-left-color: var(--line); }
 .settings .instruction-updates .muted { color: var(--ink-2); }
-.settings .instruction-updates a { color: var(--ink); overflow-wrap: anywhere; }
+.settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }

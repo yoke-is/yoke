@@ -39,6 +39,20 @@ struct Update {
     source: String,
 }
 
+impl Update {
+    fn change(&self) -> String {
+        format!(
+            "{}\u{0}{}",
+            self.replace.as_deref().unwrap_or(""),
+            self.text
+        )
+    }
+
+    fn decided<'a>(&self, d: Option<&'a Decision>) -> Option<&'a Decision> {
+        d.filter(|d| d.target == self.target && d.change == self.change())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -50,6 +64,10 @@ pub enum State {
 #[derive(Serialize, Deserialize, Clone)]
 struct Decision {
     state: State,
+    /// The update it was made on: its target, and `replace` and `text` joined, so a scan file
+    /// rewritten in place doesn't hand the decision to a different update.
+    target: String,
+    change: String,
     /// The file's text before and after an accept, to undo it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<String>,
@@ -81,8 +99,8 @@ pub fn list(store: &Store) -> Result<Vec<UpdateView>> {
     for (name, scan) in &scans {
         for (i, u) in scan.updates.iter().enumerate() {
             let id = format!("{name}#{}", i + 1);
-            let state = decisions
-                .get(&id)
+            let state = u
+                .decided(decisions.get(&id))
                 .map_or(State::Pending, |d| d.state.clone());
             if state != State::Pending && Some(name) != newest.as_ref() {
                 continue;
@@ -92,7 +110,7 @@ pub fn list(store: &Store) -> Result<Vec<UpdateView>> {
                 replace: u.replace.clone(),
                 text: u.text.clone(),
                 why: u.why.clone(),
-                source: u.source.clone(),
+                source: web_link(&u.source),
                 scan: name.clone(),
                 id,
                 state,
@@ -106,27 +124,33 @@ pub fn list(store: &Store) -> Result<Vec<UpdateView>> {
 pub fn accept(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
     let _g = store.lock();
     let mut decisions = load_decisions(store.dir())?;
-    if decisions.contains_key(id) {
+    let u = find(store.dir(), id)?;
+    if u.decided(decisions.get(id)).is_some() {
         return Err(already());
     }
-    let u = find(store.dir(), id)?;
     let target = Target::of(&u.target)?;
     let before = target.read(store)?;
     let after = apply(&before, &u, &target)?;
     target.write(store, &after)?;
-    crate::report::record(&format!(
-        "instructions: accepted update {id} to {}",
-        target_label(&u.target)
-    ));
     decisions.insert(
         id.into(),
         Decision {
             state: State::Accepted,
-            before: Some(before),
+            target: u.target.clone(),
+            change: u.change(),
+            before: Some(before.clone()),
             after: Some(after),
         },
     );
-    save_decisions(store.dir(), &decisions)?;
+    // Unrecorded, the update would show as waiting, and accepting it again would add it twice.
+    if let Err(e) = save_decisions(store.dir(), &decisions) {
+        target.write(store, &before)?;
+        return Err(e);
+    }
+    crate::report::record(&format!(
+        "instructions: accepted update {id} to {}",
+        target_label(&u.target)
+    ));
     drop(_g);
     list(store)
 }
@@ -134,14 +158,16 @@ pub fn accept(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
 pub fn skip(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
     let _g = store.lock();
     let mut decisions = load_decisions(store.dir())?;
-    if decisions.contains_key(id) {
+    let u = find(store.dir(), id)?;
+    if u.decided(decisions.get(id)).is_some() {
         return Err(already());
     }
-    find(store.dir(), id)?;
     decisions.insert(
         id.into(),
         Decision {
             state: State::Skipped,
+            target: u.target.clone(),
+            change: u.change(),
             before: None,
             after: None,
         },
@@ -162,21 +188,20 @@ pub fn undo(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
         ));
     };
     if d.state == State::Accepted {
-        let u = find(store.dir(), id)?;
-        let target = Target::of(&u.target)?;
+        let target = Target::of(&d.target)?;
         let (Some(before), Some(after)) = (d.before, d.after) else {
             return Err(BridgeError::Store(format!("no earlier text kept for {id}")));
         };
         if target.read(store)? != after {
             return Err(BridgeError::Invalid(format!(
                 "{} changed after this update was applied, so Yoke won't put back its earlier text. Edit it yourself to undo the update.",
-                target_label(&u.target)
+                target_label(&d.target)
             )));
         }
         target.write(store, &before)?;
         crate::report::record(&format!(
             "instructions: undid update {id} to {}",
-            target_label(&u.target)
+            target_label(&d.target)
         ));
     }
     decisions.remove(id);
@@ -213,13 +238,21 @@ impl Target {
                 "Yoke applies updates only to the instructions for new agents or to an AGENTS.md or CLAUDE.md, not {target}."
             )));
         }
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() => Ok(Target::File(path.into())),
-            _ => Err(BridgeError::Invalid(format!(
-                "{} isn't there anymore.",
+        // A link (CLAUDE.md -> AGENTS.md) is written through, as long as it ends at one of the two.
+        let real = fs::canonicalize(path).map_err(|_| {
+            BridgeError::Invalid(format!("{} isn't there anymore.", target_label(target)))
+        })?;
+        let real_named = real
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| FILE_NAMES.contains(&n));
+        if !real_named || !real.is_file() {
+            return Err(BridgeError::Invalid(format!(
+                "{} leads to a file that isn't an AGENTS.md or CLAUDE.md, so Yoke won't write to it.",
                 target_label(target)
-            ))),
+            )));
         }
+        Ok(Target::File(real))
     }
 
     fn read(&self, store: &Store) -> Result<String> {
@@ -343,7 +376,20 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     tmp.push(".yoke-tmp");
     let tmp = PathBuf::from(tmp);
     fs::write(&tmp, text)?;
+    if let Ok(m) = fs::metadata(path) {
+        fs::set_permissions(&tmp, m.permissions())?;
+    }
     Ok(fs::rename(tmp, path)?)
+}
+
+/// A source shown as a link only when it's a web address.
+fn web_link(source: &str) -> String {
+    let s = source.trim();
+    if s.starts_with("https://") || s.starts_with("http://") {
+        s.into()
+    } else {
+        String::new()
+    }
 }
 
 #[cfg(test)]
@@ -532,5 +578,90 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("isn't in Yoke's list"));
+    }
+    #[test]
+    fn undo_works_from_what_was_kept_even_when_the_scan_is_gone_or_rewritten() {
+        let r = rig();
+        let path = r.repo_file("AGENTS.md", "A.\n");
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target": path, "text":"B."}]}),
+        );
+        accept(&r.store, "s1#1").unwrap();
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target":"default", "text":"Other."}]}),
+        );
+        assert_eq!(list(&r.store).unwrap()[0].state, State::Pending);
+        fs::remove_file(r.store.dir().join(DIR).join("s1.json")).unwrap();
+        undo(&r.store, "s1#1").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A.\n");
+    }
+
+    #[test]
+    fn an_accept_that_cant_be_recorded_puts_the_file_back() {
+        let r = rig();
+        let path = r.repo_file("AGENTS.md", "A.\n");
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target": path, "text":"B."}]}),
+        );
+        // A folder where the decisions file's temporary copy goes makes saving it fail.
+        fs::create_dir_all(
+            r.store
+                .dir()
+                .join(format!("{DECISIONS}.yoke-tmp"))
+                .join("x"),
+        )
+        .unwrap();
+        assert!(accept(&r.store, "s1#1").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A.\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_written_through_only_when_it_ends_at_an_instructions_file() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let r = rig();
+        let agents = r.repo_file("AGENTS.md", "A.\n");
+        fs::set_permissions(&agents, fs::Permissions::from_mode(0o640)).unwrap();
+        let readme = r.repo_file("README.md", "R.\n");
+        let claude = r.dir.path().join("repo").join("CLAUDE.md");
+        symlink(&agents, &claude).unwrap();
+        let other = r.dir.path().join("other").join("CLAUDE.md");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        symlink(&readme, &other).unwrap();
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target": claude, "text":"B."},{"target": other, "text":"x"}]}),
+        );
+        accept(&r.store, "s1#1").unwrap();
+        assert!(fs::symlink_metadata(&claude)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&agents).unwrap(), "A.\n\nB.\n");
+        assert_eq!(
+            fs::metadata(&agents).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let e = accept(&r.store, "s1#2").unwrap_err().to_string();
+        assert!(e.contains("won't write to it"), "{e}");
+        assert_eq!(fs::read_to_string(&readme).unwrap(), "R.\n");
+    }
+
+    #[test]
+    fn only_a_web_address_is_offered_as_the_source() {
+        let r = rig();
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[
+                {"target":"default","text":"a","source":"javascript:alert(1)"},
+                {"target":"default","text":"b","source":" https://ok.example/x "}
+            ]}),
+        );
+        let v = list(&r.store).unwrap();
+        assert_eq!(v[0].source, "");
+        assert_eq!(v[1].source, "https://ok.example/x");
     }
 }
