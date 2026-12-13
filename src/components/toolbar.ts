@@ -42,7 +42,7 @@ export function toolbar(): HTMLElement {
     toggle.append(b);
   }
 
-  return h(
+  const bar = h(
     "header",
     { class: "app-bar" },
     conciergeMark(p),
@@ -50,7 +50,6 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
-    stopButton(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -61,7 +60,14 @@ export function toolbar(): HTMLElement {
           state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
           withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
+    stopButton(),
   );
+  for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
+    const label = action.textContent?.trim() ?? "";
+    action.title = label;
+    action.setAttribute("aria-label", label);
+  }
+  return bar;
 }
 
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
