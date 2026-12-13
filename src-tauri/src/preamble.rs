@@ -283,6 +283,20 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn merge_policy_rates_first_and_requires_the_very_high_approval_path() {
+        let t = render("01J", "P", &host("Pat"), "Ship it");
+        assert!(t.contains("Merge without asking for Low, Medium and High risk tasks"));
+        assert!(t.contains("For Very high risk, add needs-you"));
+        assert!(t.contains("Unblock: approve merging"));
+        assert!(t.contains("wait for the host's approval before queueing or merging"));
+        assert!(t.contains("Rate an unrated task before deciding"));
+        let instructions = include_str!("../../AGENTS.md");
+        assert!(instructions.contains("Merge without asking for Low, Medium and High risk tasks"));
+        assert!(instructions.contains("Unblock: approve merging"));
+        assert!(instructions.contains("wait for the host's approval before queueing or merging"));
+    }
+
     fn host(name: &str) -> Author {
         Author {
             name: name.into(),
