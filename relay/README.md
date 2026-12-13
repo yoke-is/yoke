@@ -42,13 +42,19 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org}` | any member of `org` (rate-limited per IP) | 201 `{room, org}`; the caller is the host |
+| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind` |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
+| `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
+| `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
+| `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+Device routes on a project room get 409 `not_control_room`. A device name is
+cleaned to one line of at most 40 characters with no brackets.
 
 Member ids are Clerk user ids. Names and emails come from Clerk, never from a
 client; the app still cleans a name before showing it. Invite secrets are
@@ -57,24 +63,63 @@ stored as SHA-256 hashes; access tokens are not stored.
 Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
 page hands it to the app as `yoke://join/<room>#k=…&i=…`.
 
+## Control rooms
+
+A control room is its creator's alone: one per host Mac, for that person's phone,
+carrying every project (the body says which). It has no invites (`POST /invites`
+is 409 `control_room`), so no one else can join it, not even an org admin. The
+phone signs in as the same Clerk user as the host and says `"device":"remote"`
+in its `auth` frame. The host's app and the phone are then one member on two
+devices, and the relay stamps each frame's `device` (`host` or `remote`) so they
+can tell each other apart. A phone may send only `control` and `presence`.
+`control` frames are stored and replayed like any other, so a phone's command
+reaches a Mac that was offline. The host must therefore act on each one at most
+once: it keeps the last `seq` it handled, and dedupes on the command id inside
+the sealed body.
+
+## Push
+
+When the host sends a `notify` frame in a control room, the relay sends an APNs
+alert to each registered device, at `api.push.apple.com` or
+`api.sandbox.push.apple.com` by the device's `env`. The alert is always the
+same words ("An agent is waiting on you"), because the relay can't read the
+frame. Its payload carries only `{"room","seq"}`: the app catches up to that
+`seq` and opens the sealed frame itself. If APNs answers 410, or 400 with
+`BadDeviceToken` or `DeviceTokenNotForTopic`, the device is forgotten. No other
+frame type pushes.
+
+Config: `APNS_KEY` (the team's .p8 auth key, a Worker secret only),
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_TOPIC` (the app's bundle id). With any
+unset, nothing is pushed. The provider token is signed with ES256 and reused
+for 50 minutes, or replaced sooner (but not within 20 minutes) when APNs
+refuses it. Alerts for one room replace each other on the phone
+(`apns-collapse-id`), and APNs keeps trying an offline phone for 24 hours.
+
 ## WebSocket `GET /api/rooms/<room>/ws`
 
-1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`.
+1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<lastSeq>}`,
+   plus `"device":"remote"` from the room creator's phone. The host's app sends
+   `"device":"host"` or no `device`; any other value closes the creator's socket
+   with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
    not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
-   (`host` is the room creator's user id: the `from` of the host's frames),
+   (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
+   the `from` of the host's frames),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
    The relay sets `from` to the socket's Clerk user id (the host's too) and
-   `seq`, whatever the frame said, and forwards
-   `{"v":1,"seq","from","type","body"}`.
+   `seq`, and for the creator's devices `device`, whatever the frame said, and forwards
+   `{"v":1,"seq","from","device"?,"type","body"}`. A socket never gets back a frame
+   from its own device.
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
 | `send` | guest | host only | yes |
-| `event`, `beads`, `agents`, `ack` | host only | admitted guests | yes |
+| `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
+| `ask`, `notify` | host only | the phone, never a guest | yes |
+| `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | everyone else | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
@@ -96,7 +141,7 @@ is never a member id.
 A guest who has redeemed but not been admitted can send `send` frames (the host
 holds them) and receives nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
-`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"not_admitted"|"held_full"}`;
+`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"}`;
 a held member may have at most 20 `send` frames waiting.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with

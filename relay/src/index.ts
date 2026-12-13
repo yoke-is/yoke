@@ -29,8 +29,11 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const org = (await request.json<{ org?: unknown }>().catch(() => null))?.org;
+  const body = await request.json<{ org?: unknown; kind?: unknown }>().catch(() => null);
+  const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
+  const kind = body?.kind ?? "project";
+  if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
@@ -41,9 +44,9 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person);
+  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, org }, 201);
+  return json({ room, org, kind }, 201);
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
