@@ -35,3 +35,10 @@ export const hooliMoments = (): Moment[] => [
   m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions for srch-52 this week"),
   m("m15", 0.3, "decision", "Dev Okafor", "Lunch order goes in at noon"),
 ];
+
+/** Saved memories (bd remember), as the core lists them: highest priority first. */
+export const SAVED_MEMORIES = [
+  { key: "golden-rule-never-idle", text: "While anything is in the backlog or in progress, no agent is idle; idle agents pull the next ready task.", priority: 0 },
+  { key: "crawl-rate-cap", text: "Infra caps the news crawl at 4x today's rate; srch-44 starts with 500 sites.", priority: 1 },
+  { key: "deploys-no-approval", text: "Don't wait for approval on any deploy; deploy, verify, report.", priority: null },
+];

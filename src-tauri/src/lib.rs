@@ -121,6 +121,8 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
+    "memories_list",
+    "memory_save",
     "set_sparkle",
     "set_sparkle_key",
     "account_signin_start",
@@ -903,6 +905,38 @@ async fn set_sparkle_key(key: String) -> R<()> {
     from_room(r)
 }
 
+/// The project's saved memories (`bd memories`).
+#[tauri::command]
+async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
+    blocking(&b, move |b| {
+        Ok(beads::memories(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Save a memory's text and priority in the project's beads, under the host's name.
+#[tauri::command]
+async fn memory_save(
+    b: State<'_, Bridge>,
+    id: String,
+    key: String,
+    text: String,
+    priority: Option<u8>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::remember(
+            b,
+            &b.store().get_project(&id)?,
+            &key,
+            &text,
+            priority,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
@@ -1557,6 +1591,8 @@ pub fn run() {
             set_sparkle,
             set_sparkle_key,
             memory_read,
+            memories_list,
+            memory_save,
             grok_status,
             grok_save_key,
             grok_add,

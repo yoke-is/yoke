@@ -27,10 +27,23 @@ export interface Item {
   id: string;
   category: Category;
   text: string;
+  /** Who said it; empty for a saved memory. */
   by: string;
   source: Source;
+  /** Epoch ms it was said; 0 for a saved memory, which bd keeps without a time. */
   at: number;
   beads: string[];
+  /** Saved with `bd remember`, or found in the chat by Sparkle. */
+  origin: "saved" | "found";
+  key?: string;
+  priority?: number | null;
+}
+
+/** A memory saved in the project's beads, as the core reads it. */
+export interface SavedMemory {
+  key: string;
+  text: string;
+  priority: number | null;
 }
 
 const ACTIONS = ["request.do", "work_item", "next_steps"];
@@ -77,7 +90,7 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     const source = sourceOf(m.speaker.key);
     if ((filter === "people" && source !== "person") || (filter === "agents" && source !== "agent")) continue;
     const text = headline(m);
-    items.push({ id: m.id, category, text, by: m.speaker.name, source, at: m.at, beads: refs(`${m.title ?? ""} ${m.text}`) });
+    items.push({ id: m.id, category, text, by: m.speaker.name, source, at: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return items.sort((a, b) => b.at - a.at);
 }
@@ -123,4 +136,27 @@ export function graphOf(items: Item[], beads: Bead[]): Graph {
     }
   }
   return { topics: [...topics.values()], linked, loose, edges };
+}
+
+/** Saved memories as view items, in the order the core gives (highest priority first). */
+export function savedItems(saved: SavedMemory[], known: Set<string>): Item[] {
+  const refs = beadFinder(known);
+  return saved.map((m) => ({ id: `mem:${m.key}`, category: "memory", text: m.text, by: "", source: "person", at: 0, beads: refs(m.text), origin: "saved", key: m.key, priority: m.priority }));
+}
+
+// A key starts and ends with a letter or digit, so "mem:a-b." ends before the full stop.
+const MEM_KEY = /(^|[^\w:-])mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
+
+/** `text` split around its `mem:<key>` references. */
+export function splitMemoryKeys(text: string): { text: string; key?: string }[] {
+  const out: { text: string; key?: string }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(MEM_KEY)) {
+    const at = m.index! + m[1].length;
+    if (at > last) out.push({ text: text.slice(last, at) });
+    out.push({ text: `mem:${m[2]}`, key: m[2] });
+    last = at + 4 + m[2].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
 }

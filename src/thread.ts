@@ -290,7 +290,67 @@ function eventKey(e: ChatEvent): string {
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
 export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
-export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
+
+/** An agent's message that begins with this asks the person something it can't go on without.
+ *  Until they write in the thread again, it waits on them. It never shows. */
+export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
+export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+
+/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
+function leadingMarkers(text: string): { markers: string[]; rest: string } {
+  const markers: string[] = [];
+  let rest = text;
+  for (;;) {
+    const s = rest.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
+    if (!m) return { markers, rest };
+    markers.push(m);
+    rest = s.slice(m.length).trimStart();
+  }
+}
+
+export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+
+/** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
+ *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
+ *  not timestamps, which come from more than one clock. */
+export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
+  return waitingAsks(events, viewer).length;
+}
+
+/** The marked questions newer than the viewer's last message in the thread, newest first. */
+function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+  const asks: ChatEvent[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
+  }
+  return asks;
+}
+
+/** Stands for the project's Concierge in askersWaiting. */
+export const CONCIERGE = "";
+
+/**
+ * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
+ * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts. A bot's
+ * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
+ * placed, so neither names anyone.
+ */
+export function askersWaiting(events: ChatEvent[], viewer: Author): Set<string> {
+  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+  const who = new Set<string>();
+  for (const e of waitingAsks(events, viewer)) {
+    if (e.type === "posted") who.add(CONCIERGE);
+    else if (e.type === "reply") {
+      // Its message is gone from the thread: who was asked isn't known, so no one is named.
+      const asked = to.get(e.id);
+      if (asked !== undefined) who.add(asked);
+    }
+  }
+  return who;
+}
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
  *  messages (another's mic isn't theirs), each once. */
@@ -387,7 +447,7 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   for (const t of turns) {
     if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
     t.replies.forEach((r, n) => {
-      const text = stripRoomMarker(r.text);
+      const text = stripMarkers(r.text);
       if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
     });
   }

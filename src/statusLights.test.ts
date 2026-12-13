@@ -82,6 +82,17 @@ describe("status lights", () => {
     expect(lightOf(p)?.color).toBe("red");
   });
 
+  it("goes amber while an agent's marked question waits on the person's answer", () => {
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
+    chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 question waits on your answer; 1 agent is working" });
+    chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
+    expect(lightOf(p)?.color).toBe("green");
+    chat.threads.delete("p");
+  });
+
   it("says a kitchen's agents are shared when another project uses the same kitchen", () => {
     const yoke = { id: "y", name: "Yoke", kitchen: { host: "local", name: "yoke" }, folder: "/y" };
     const site = { id: "d", name: "DROdio", kitchen: { host: "local", name: "yoke" }, folder: "/d" };
