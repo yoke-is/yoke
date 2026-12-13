@@ -1767,9 +1767,14 @@ mod tests {
     #[test]
     fn a_panic_while_the_saved_stop_is_held_doesnt_break_the_stop() {
         let fake = Arc::new(Fake::with(
-            &[("local", "yoke")],
-            &[("local", vec![info("k1", "yoke", true)])],
+            &[("local", "yoke"), ("local", "site")],
+            &[(
+                "local",
+                vec![info("k1", "yoke", true), info("k2", "site", true)],
+            )],
         ));
+        // "site" refuses at first, so the retry under the poisoned lock has work to do.
+        fake.refuse.lock().unwrap().push("k2".into());
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         s.stop("key");
@@ -1783,12 +1788,18 @@ mod tests {
         assert!(s.saved.is_poisoned());
         assert!(s.state().stopped);
         assert!(s.suspended(&kref("local", "yoke")));
-        // A pass under the poisoned lock still runs to the end.
+        // A pass under the poisoned lock still runs to the end and records its answer.
+        fake.refuse.lock().unwrap().clear();
         s.stop("button");
         until("the retry answered", || s.state().settled);
-        assert!(s.state().checked);
+        assert_eq!(
+            result_of(&s, "site"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
+        assert!(s.state().checked && s.state().kitchens_problem.is_none());
         assert!(!s.resume(&[]).unwrap().stopped);
         assert!(s.stop("key").stopped);
+        until("the last pass ended", || s.state().settled);
     }
 
     #[test]
