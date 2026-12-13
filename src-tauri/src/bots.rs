@@ -57,18 +57,6 @@ pub fn set_alias(store: &Store, alias: &str, chat: &str) -> Result<BotSettings> 
     })
 }
 
-/// Add a Grok agent (xAI's API) as `alias`; an alias already taken is refused.
-pub fn add_grok(store: &Store, alias: &str) -> Result<BotSettings> {
-    let alias = normalize_alias(alias)?;
-    update(store, |s| {
-        if s.aliases.contains_key(&alias) {
-            return Err(BridgeError::Invalid(format!("@{alias} is already taken")));
-        }
-        s.aliases.insert(alias, crate::grok::TARGET.to_string());
-        Ok(())
-    })
-}
-
 /// Give the bot at `from` the alias `to`, keeping its chat.
 pub fn rename_alias(store: &Store, from: &str, to: &str) -> Result<BotSettings> {
     let from = normalize_alias(from)?;
@@ -150,11 +138,6 @@ pub fn for_alias(b: &KitchenBridge, alias: &str) -> Result<(Plow, String)> {
             "@{alias} isn't set up: add its Plow chat in Settings"
         ))
     })?;
-    if chat == crate::grok::TARGET {
-        return Err(BridgeError::Invalid(format!(
-            "@{alias} is a Grok agent, not a Plow chat"
-        )));
-    }
     Ok((plow(b, settings.plow_home)?, chat))
 }
 
@@ -749,26 +732,6 @@ mod tests {
         assert_eq!(s.aliases.get("grok").map(String::as_str), Some("cht_abc"));
         assert_eq!(s.plow_home.as_deref(), Some("/Users/me/.plow"));
         remove_alias(&store, "grok").unwrap();
-        add_grok(&store, "@Grok").unwrap();
-        assert_eq!(
-            load(&store)
-                .unwrap()
-                .aliases
-                .get("grok")
-                .map(String::as_str),
-            Some("xai")
-        );
-        assert!(add_grok(&store, "grok").is_err(), "a taken alias");
-        rename_alias(&store, "grok", "grok-2").unwrap();
-        assert_eq!(
-            load(&store)
-                .unwrap()
-                .aliases
-                .get("grok-2")
-                .map(String::as_str),
-            Some("xai")
-        );
-        remove_alias(&store, "grok-2").unwrap();
         set_plow_home(&store, Some("  ")).unwrap();
         assert_eq!(load(&store).unwrap(), BotSettings::default());
     }

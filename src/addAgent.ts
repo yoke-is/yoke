@@ -2,6 +2,7 @@
 // each state of the Plow chat list.
 
 import { KINDS } from "./agentLogic";
+import type { DesktopApp } from "./openInApp";
 
 /** One Plow chat this Mac's agent line is in, as `list_plow_chats` names it. */
 export interface PlowChat {
@@ -88,21 +89,21 @@ export function listProblem(list: ChatList | { state: "error"; message: string }
 /** The runtimes Add agent can start a cook on, as kitchen's `--backend` names them. */
 export type HireBackend = "claude" | "codex";
 
-/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, Grok through xAI's API, or one not offered yet. */
+/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, an agent only its own app runs, or one not offered yet. */
 export interface AgentType {
   key: string;
   label: string;
   /** Initials drawn in a circle, the same as the agent's mark once added: no product logos. */
   glyph: string;
   blurb: string;
-  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "grok" } | { kind: "soon" };
+  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "app"; app: DesktopApp } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
   { key: "claude", label: "Claude", glyph: KINDS.claude.mono, blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
   { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
   { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
-  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "With your xAI API key", action: { kind: "grok" } },
+  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "In its own app for now", action: { kind: "app", app: "grok" } },
   { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 
