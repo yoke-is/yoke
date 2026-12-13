@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -309,5 +309,39 @@ describe("notFiled", () => {
   it("skips bot exchanges", () => {
     const t = turns([{ type: "bot", id: "b", at: 1, alias: "grok", role: "me", from: "", text: ask }])[0];
     expect(notFiled(t, [])).toBe(false);
+  });
+});
+
+describe("beadMentions", () => {
+  const me = { kind: "host", id: "h", name: "DROdio", role: "host" };
+  const ev = (o: object) => o as never;
+  const events = [
+    ev({ type: "sent", id: "m1", at: 10, text: "is yoke-7k2 done? not yoke-7k2.4", to: "p", label: "AD", author: me }),
+    ev({ type: "reply", id: "m1", at: 20, file: "a", seq: null, is_final: true, text: `${ROOM_MARKER}\nyoke-7k2 shipped.` }),
+    ev({ type: "sent", id: "m2", at: 30, text: "and yoke-7k2.4?", to: "p", label: "AD", author: me }),
+    ev({ type: "reply", id: "m2", at: 40, file: "b", seq: null, is_final: true, text: "Not yet." }),
+    ev({ type: "posted", id: "m3", at: 50, text: `Started yoke-7k2 follow-up. ${"word ".repeat(40)}`, label: "AD" }),
+  ];
+
+  it("finds the messages and replies that name the id, whole ids only, newest first", () => {
+    const found = beadMentions(turns(events), "yoke-7k2");
+    expect(found.map((m) => m.key)).toEqual(["m3#0", "m1#0", "m1"]);
+    expect(found[2]).toMatchObject({ who: "DROdio", at: 10, snippet: "is yoke-7k2 done? not yoke-7k2.4" });
+    expect(found[1].snippet).toBe("yoke-7k2 shipped.");
+    expect(found[0].snippet.endsWith("…")).toBe(true);
+    expect(found[0].snippet.length).toBeLessThanOrEqual(111);
+    expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
+    expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
+  });
+
+  it("keeps the id in view in a long message, and skips status lines", () => {
+    const long = `${"x ".repeat(100)}see yoke-7k2 here`;
+    const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(t, "yoke-7k2")[0].snippet).toMatch(/^….*see yoke-7k2 here$/);
+    // The snippet is around the whole id, not an earlier longer id that starts the same.
+    const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
+    const noted = turns(events);
+    expect(beadMentions([{ ...noted[1], replies: [{ at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });
 });
