@@ -475,6 +475,19 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_reads_the_global_key_as_the_same_key() {
+        use muda::accelerator::{Accelerator, Code, Modifiers};
+        let key: Accelerator = GLOBAL_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Accelerator::new(
+                Modifiers::CONTROL | Modifiers::ALT | Modifiers::META,
+                Code::Period
+            )
+        );
+    }
+
+    #[test]
     fn the_state_says_whether_the_global_key_works() {
         let d = tempfile::tempdir().unwrap();
         let s = Stop::load(d.path());

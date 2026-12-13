@@ -113,6 +113,8 @@ voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "de
 
 [dev-dependencies]
 tempfile = "3"
+# The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
+muda = "0.22"
 
 # Hashing and unpacking the ~650 MB speech model is unusably slow unoptimized.
 [profile.dev.package.sha2]
