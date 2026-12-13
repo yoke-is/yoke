@@ -562,3 +562,74 @@ it("keeps the focused thought while the history author filter changes", async ()
   pane = draw();
   expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
 });
+
+
+it("rehydrates setup history and sends preview and Undo without replacing the timeline", async () => {
+  const setup = { message: null, missing: [], automatic: true, can_undo: true, changes: ["memory: set up by Pat"], preview: [] };
+  memory = { state: "ready", moments: [moment("kept", "memory", "Keep this thought", "person:Pat", 1000, "Pat")], setup };
+  const el = await drawn();
+  const details = el.querySelector<HTMLDetailsElement>(".mem-setup")!;
+  details.open = true;
+  expect(details.textContent).toContain("memory: set up by Pat");
+  const button = (label: string) => [...details.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  memory = { state: "ready", moments: [], setup: { ...setup, preview: [{name: "coding_rule", change: "create"}] } };
+  button("Preview setup").click(); await flush();
+  expect(calls).toContainEqual(["memory_read", {id: "p1", catalogAction: "preview"}]);
+  expect(details.textContent).toContain("coding_rule: create");
+  expect(el.querySelector('[data-id="kept"]')).not.toBeNull();
+  memory = { state: "ready", moments: [], setup: { ...setup, automatic: false, can_undo: false, changes: ["memory: undone by Pat"] } };
+  button("Undo setup").click(); await flush();
+  expect(calls).toContainEqual(["memory_read", {id: "p1", catalogAction: "undo"}]);
+  expect(details.textContent).toContain("Automatic moment setup is paused after Undo.");
+  expect(details.textContent).toContain("Resume automatic setup");
+  const redrawn = memoryView(p);
+  expect(redrawn.querySelector<HTMLDetailsElement>(".mem-setup")!.open).toBe(true);
+  expect(redrawn.querySelector(".mem-setup")!.textContent).toContain("memory: undone by Pat");
+});
+
+
+it("names all unavailable catalog moments and keeps cached results when setup is unverified", async () => {
+  const names = Array.from({length: 101}, (_, i) => `catalog_${i}`);
+  memory = {state: "ready", moments: [moment("cached", "memory", "Earlier result", "person:Pat", 1000, "Pat")], missing: names,
+    setup: {message: "Moment setup couldn't be verified. Showing saved results; no new chat was sent.", missing: [], automatic: null, can_undo: false, changes: [], preview: []}};
+  const el = await drawn();
+  const notice = el.querySelector(".mem-notice")!;
+  for (const name of names) expect(notice.textContent).toContain(`"${name}"`);
+  expect(notice.textContent).toContain("no new chat was sent");
+  expect(el.querySelector('[data-id="cached"]')).not.toBeNull();
+  expect(el.textContent).not.toContain("paused after Undo");
+});
+
+it("discards an earlier person's late setup result and leaves the next person's controls enabled", async () => {
+  const signin = await import("../signin");
+  const person = vi.spyOn(signin, "signedInPerson");
+  const profile = (user_id: string) => ({user_id, name: user_id, email: "test@example.com", org: null, org_name: null});
+  const setup = {message: null, missing: [], automatic: true, can_undo: true, changes: [], preview: []};
+  person.mockReturnValue(profile("alice"));
+  memory = {state: "ready", moments: [], setup};
+  let finish!: (value: unknown) => void;
+  try {
+    const el = await drawn();
+    memory = new Promise((resolve) => { finish = resolve; });
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-setup button")].find((b) => b.textContent === "Preview setup")!.click();
+    person.mockReturnValue(profile("bob"));
+    memory = {state: "ready", moments: [], setup};
+    let current = await drawn();
+    finish({state: "ready", moments: [], setup: {...setup, message: "Alice's private setup result"}});
+    await flush();
+    current = memoryView(p);
+    expect(current.textContent).not.toContain("Alice's private setup result");
+    expect([...current.querySelectorAll<HTMLButtonElement>(".mem-setup button")].every((b) => !b.disabled)).toBe(true);
+  } finally { person.mockRestore(); }
+});
+
+it("offers setup preview in an error state and reports its failure without hiding the original error", async () => {
+  memory = {state: "error", message: "Memory could not be read"};
+  const el = await drawn();
+  const preview = [...el.querySelectorAll<HTMLButtonElement>(".mem-setup button")].find((b) => b.textContent === "Preview setup")!;
+  memory = {state: "error", message: "Sparkle refused moment setup"};
+  preview.click(); await flush();
+  expect(el.textContent).toContain("Memory could not be read");
+  expect(el.textContent).toContain("Sparkle refused moment setup");
+  expect(preview.disabled).toBe(false);
+});

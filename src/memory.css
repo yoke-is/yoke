@@ -145,3 +145,12 @@
 
 .memory .mem-node-status { flex: none; font-size: 11px; font-weight: 400; color: var(--muted); }
 .memory .mem-node-blocked { color: var(--danger); }
+
+/* All history rows remain available by scrolling when a catalog is large. */
+.memory .mem-setup { padding: 8px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
+.memory .mem-setup summary { cursor: pointer; font-weight: 600; }
+.memory .mem-setup > div { max-height: 240px; overflow: auto; }
+.memory .mem-setup p { margin: 8px 0; }
+.memory .mem-setup button { margin: 4px 8px 4px 0; padding: 6px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+
+.memory .mem-notice { max-height: 160px; overflow: auto; align-items: flex-start; flex-shrink: 0; }

@@ -42,6 +42,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod sparkle;
+pub mod sparkle_catalog;
 pub mod sparkle_live;
 pub mod stop;
 pub mod store;
@@ -1610,17 +1611,49 @@ async fn memory_save(
     .await
 }
 
+fn memory_setup_error(
+    error: sparkle_catalog::Failure,
+    action: Option<sparkle_catalog::Action>,
+    root: &std::path::Path,
+    id: &str,
+    allowed: &impl Fn() -> bool,
+) -> sparkle::MemoryState {
+    if action.is_some() || error.credentials_rejected() || !allowed() {
+        return sparkle::MemoryState::Error {
+            message: error.message,
+        };
+    }
+    let moments = sparkle::cached(root, id);
+    if !allowed() {
+        return sparkle::MemoryState::Error {
+            message: "Memory is no longer active for this account.".into(),
+        };
+    }
+    sparkle::MemoryState::Ready {
+        moments, missing: vec![], reading: false,
+        setup: Some(sparkle_catalog::Setup { message: Some(format!("Moment setup couldn't be verified. Showing saved results; no new chat was sent. {}", error.message)), missing: vec![], automatic: None, can_undo: false, changes: vec![], preview: vec![] }),
+    }
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     id: String,
+    s: State<'_, Arc<stop::Stop>>,
+    catalog_action: Option<sparkle_catalog::Action>,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
+        }
+        if b.config().no_ai_enabled {
+            return Ok(sparkle::MemoryState::Error {
+                message: "AI Enabled is off. Turn it on in Settings to update Memory.".into(),
+            });
         }
         let key = match sparkle::key() {
             Ok(Some(k)) => k,
@@ -1630,7 +1663,34 @@ async fn memory_read(
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
-        let http = sparkle::Http::new(key);
+        let root = b.store().dir();
+        let allowed = || {
+            !stop.is_stopped()
+                && !b.config().no_ai_enabled
+                && b.config().sparkle_projects.contains(&id)
+        };
+        let (setup, kinds) =
+            match sparkle_catalog::prepare(key.clone(), root, &host, catalog_action, &allowed) {
+                Ok(result) => result,
+                Err(error) => {
+                    return Ok(memory_setup_error(
+                        error,
+                        catalog_action,
+                        root,
+                        &id,
+                        &allowed,
+                    ))
+                }
+            };
+        if catalog_action.is_some() {
+            return Ok(sparkle::MemoryState::Ready {
+                moments: vec![],
+                missing: setup.missing.clone(),
+                reading: false,
+                setup: Some(setup),
+            });
+        }
+        let http = sparkle::Http::new(key).with_kinds(kinds);
         Ok(
             match sparkle::read(
                 &http,
@@ -1640,23 +1700,15 @@ async fn memory_read(
                 &events,
                 &host,
                 sparkle::WAIT,
-                &|| b.config().sparkle_projects.contains(&id),
+                &allowed,
             ) {
                 Ok(sparkle::Read { moments, reading }) => {
-                    // A read that found no memories may be one that can't: Sparkle has no built-in
-                    // memory kind. Asked only while none are found; a check that fails, or a list
-                    // it can't read whole, says nothing rather than guess.
-                    let missing = if moments.iter().any(|m| m.kind == "memory") {
-                        Vec::new()
-                    } else {
-                        http.custom_moments()
-                            .map(|d| sparkle::missing_kinds(&d))
-                            .unwrap_or_default()
-                    };
+                    let missing = setup.missing.clone();
                     sparkle::MemoryState::Ready {
                         moments,
                         missing,
                         reading,
+                        setup: Some(setup),
                     }
                 }
                 Err(message) => sparkle::MemoryState::Error { message },
@@ -2813,6 +2865,54 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_failure_preserves_cached_memory_but_rejected_credentials_and_actions_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let thought = serde_json::json!({"id":"cached","kind":"memory","title":null,"text":"Earlier result","speaker":{"key":"person:Pat","name":"Pat"},"at":1000,"turn_ids":[]});
+        crate::store::write_json(
+            &dir.path().join("memory/p1.json"),
+            &serde_json::json!({"turn_ids":[],"moments":[thought]}),
+        )
+        .unwrap();
+        let failure = || crate::sparkle_catalog::Failure {
+            message: "History is locked".into(),
+            status: None,
+        };
+        match super::memory_setup_error(failure(), None, dir.path(), "p1", &|| true) {
+            crate::sparkle::MemoryState::Ready {
+                moments,
+                setup: Some(setup),
+                ..
+            } => {
+                assert_eq!(moments.len(), 1);
+                assert_eq!(moments[0].id, "cached");
+                assert_eq!(setup.automatic, None);
+                assert!(setup.message.unwrap().contains("no new chat was sent"));
+            }
+            _ => panic!("cached timeline must remain available"),
+        }
+        for (action, status, allowed) in [
+            (None, Some(401), true),
+            (None, Some(403), true),
+            (Some(crate::sparkle_catalog::Action::Preview), None, true),
+            (None, None, false),
+        ] {
+            assert!(matches!(
+                super::memory_setup_error(
+                    crate::sparkle_catalog::Failure {
+                        status,
+                        ..failure()
+                    },
+                    action,
+                    dir.path(),
+                    "p1",
+                    &|| allowed
+                ),
+                crate::sparkle::MemoryState::Error { .. }
+            ));
+        }
+    }
+
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]

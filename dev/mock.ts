@@ -878,14 +878,27 @@ mockIPC(async (cmd, args) => {
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
+      const setup = {
+        message: null, missing: [], automatic: localStorage.getItem("yoke-mock-moment-paused") !== "yes",
+        can_undo: localStorage.getItem("yoke-mock-moment-undone") !== "yes",
+        changes: ["memory: set up by Alex"], preview: [] as {name: string; change: string}[],
+      };
+      if (a.catalogAction === "undo") { setup.automatic = false; setup.can_undo = false; setup.changes = ["memory: undone by Alex"]; localStorage.setItem("yoke-mock-moment-paused", "yes"); localStorage.setItem("yoke-mock-moment-undone", "yes"); }
+      if (a.catalogAction === "resume") { setup.automatic = true; setup.can_undo = true; localStorage.removeItem("yoke-mock-moment-paused"); localStorage.removeItem("yoke-mock-moment-undone"); }
+      if (a.catalogAction === "preview") setup.preview = [{name: "memory", change: setup.automatic ? "unchanged" : "paused"}, {name: "coding_rule", change: "create"}];
       if (!v.projects.includes(a.id)) return { state: "off" };
       if (!v.has_key) return { state: "no_key" };
+      if (a.catalogAction) return {state: "ready", moments: [], missing: [], setup};
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
+      if (params.get("memory") === "missing-catalog") {
+        const catalog = (await import("../src/memory/momentCatalog.json")).default;
+        return {state: "ready", moments: hooliMoments(), missing: catalog.moments.map((m) => m.name), setup: {...setup, automatic: false, can_undo: false}};
+      }
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
       if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), missing: [], reading: true };
-      return { state: "ready", moments: hooliMoments(), missing: [] };
+      return { state: "ready", moments: hooliMoments(), missing: [], setup };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };

@@ -8,6 +8,8 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 
 ![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
 
+[Memory moment setup, preview and Undo](docs/moment-setup.md) describes how Yoke maintains its Sparkle catalog.
+
 ## Build together
 
 - **Talk to your swarm.** Type, push to talk, or speak with on-device voice transcription.
