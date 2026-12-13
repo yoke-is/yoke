@@ -264,7 +264,7 @@ pub fn render_with(
 /// sous reads it after the preamble. No block (or a blank one): the text alone.
 pub fn with_context(context: Option<&str>, text: &str) -> String {
     match context.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => format!("{c}\n\n{}", text.trim_start()),
+        Some(c) => format!("{}\n\n{}", crate::secrets::redact(c), text.trim_start()),
         None => text.to_string(),
     }
 }
@@ -278,6 +278,18 @@ mod tests {
             name: name.into(),
             ..Author::default()
         }
+    }
+
+    #[test]
+    fn selection_context_is_screened_at_the_agent_boundary() {
+        let token = format!("sk-ant-oat01-{}", "a".repeat(40));
+        let result = with_context(
+            Some(&format!("[Selected in Yoke]\n{token}")),
+            "Explain this",
+        );
+        assert!(!result.contains(&token));
+        assert!(result.contains(crate::secrets::MARKER));
+        assert!(result.ends_with("Explain this"));
     }
 
     #[test]
