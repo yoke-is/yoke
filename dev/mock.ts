@@ -739,6 +739,13 @@ mockIPC(async (cmd, args) => {
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
       return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+    // macOS answers "not yet" at once and shows its prompt; the mock's person then says yes,
+    // so the next screenshot is taken as if Yoke had been reopened.
+    case "screenshot_request_access": {
+      const was = params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+      localStorage.setItem("yoke.mock.screenGranted", "1");
+      return was;
+    }
     case "screenshot_take":
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;

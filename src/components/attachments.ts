@@ -17,7 +17,7 @@ interface Note {
 }
 const notes = new Map<string, Note>();
 const DENIED =
-  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke.";
+  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke. If Yoke isn't in the list, click + and choose Yoke in Applications.";
 /** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
 export const EXPLAINED_KEY = "yoke.screenshot.explained";
 
@@ -81,7 +81,17 @@ export async function screenshot(p: Project) {
     render();
     return;
   }
-  await capture(p);
+  if (access === "not_granted") await askThenCapture(p);
+  else await capture(p);
+}
+
+/** Ask macOS for Screen Recording, which puts Yoke in System Settings' list; capture only with it. */
+async function askThenCapture(p: Project) {
+  const access = await call<string>("screenshot_request_access").catch(() => "not_granted");
+  if (access !== "not_granted") return capture(p);
+  // Without the permission the capture is only the desktop picture: don't take it.
+  notes.set(p.id, { kind: "denied", text: DENIED });
+  render();
 }
 
 async function capture(p: Project) {
@@ -146,7 +156,7 @@ export function attachmentStrip(p: Project): HTMLElement | null {
   if (note?.kind === "permission") {
     const go = () => {
       localStorage.setItem(EXPLAINED_KEY, "1");
-      void capture(p);
+      void askThenCapture(p);
     };
     noteEl = h(
       "div",
