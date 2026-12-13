@@ -17,6 +17,7 @@ pub mod exec;
 pub mod grok;
 pub mod guest;
 pub mod instructions;
+pub mod kitchens;
 pub mod links;
 pub mod preamble;
 pub mod quote;
@@ -68,6 +69,7 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "list_kitchens",
     "bd_init",
+    "kitchens_overview",
     "team_offer",
     "give_own_team",
     "last_project_action",
@@ -514,6 +516,12 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// One card per kitchen, for the Kitchens view.
+#[tauri::command]
+async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
+    blocking(&b, move |b| Ok(kitchens::overview(b)?)).await
 }
 
 /// Whether project `id` shares its kitchen, so "give this project its own team" is offered.
@@ -1425,6 +1433,7 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
+            kitchens_overview,
             team_offer,
             give_own_team,
             last_project_action,
