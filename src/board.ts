@@ -1390,7 +1390,7 @@ class Board {
             if (!r.bead) return r.text;
             return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
           })).map((node) => !interactive && node instanceof HTMLButtonElement
-            ? h("span", { class: node.className, title: node.title }, ...Array.from(node.childNodes))
+            ? h("span", { class: node.className, title: node.title, role: "img", "aria-label": node.getAttribute("aria-label") ?? node.title }, ...Array.from(node.childNodes))
             : node);
         case "code":
           return [h("code", {}, x.text)];

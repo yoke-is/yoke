@@ -236,6 +236,14 @@ it("shows the message's images above its mention and updates them when only chat
     expect(entry.querySelector("strong")?.textContent).toBe("Choose");
     expect(entry.querySelector(".snippet .msg-pill")?.textContent).toBe("msg-BGMYF46");
     expect(entry.querySelector(".mention-expand button")).toBeNull();
+    expect(entry.querySelector(".snippet .msg-pill")?.getAttribute("aria-label")).toContain("01M9MAJBPEPKKS6V7RJBGMYF46");
+    expect(entry.querySelector(".snippet .task-id-pill .prio")?.textContent).toBe("P1");
+    entry.querySelector<HTMLButtonElement>(".mention-expand")!.click();
+    const message = entry.querySelector<HTMLButtonElement>(".mention-full button.msg-pill")!;
+    expect(message.textContent).toBe("msg-BGMYF46");
+    message.click();
+    expect(links.show).toHaveBeenCalledWith("01M9MAJBPEPKKS6V7RJBGMYF46");
+
     entry.querySelector<HTMLButtonElement>(".message-image")!.click();
     expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(picture);
     document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();
