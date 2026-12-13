@@ -12,7 +12,7 @@ export function taskTextRuns(text: string, known: ReadonlySet<string>): TaskText
     const trailing = m[0].slice(token.length);
     const pr = /^(?:https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)|([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*))$/.exec(token);
     if (known.has(token)) runs.push({ kind: "bead", text: token });
-    else if (pr && !/\.(?:json|toml|yaml|yml|env|ts|tsx|js|jsx|rs|css|html|md|sh)$/.test(pr[1] ?? pr[3])) {
+    else if (pr && (pr[1] || !/\.(?:json|toml|yaml|yml|env|ts|tsx|js|jsx|rs|css|html|md|sh)$/.test(pr[3]))) {
       const repo = pr[1] ?? pr[3];
       const number = pr[2] ?? pr[4];
       runs.push({ kind: "pr", text: `${repo}#${number}`, url: `https://github.com/${repo}/pull/${number}` });

@@ -22,3 +22,7 @@ it("does not mistake source paths for PRs and preserves punctuation after real P
   const runs = taskTextRuns("(https://github.com/yoke-is/yoke/pull/48).", new Set());
   expect(runs).toEqual([{ kind: "text", text: "(" }, { kind: "pr", text: "yoke-is/yoke#48", url: "https://github.com/yoke-is/yoke/pull/48" }, { kind: "text", text: ")." }]);
 });
+
+it("recognizes explicit GitHub URLs even when the repository name looks like a filename", () => {
+  expect(taskTextRuns("https://github.com/vercel/next.js/pull/5", new Set())).toEqual([{ kind: "pr", text: "vercel/next.js#5", url: "https://github.com/vercel/next.js/pull/5" }]);
+});
