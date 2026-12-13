@@ -9,6 +9,7 @@ import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
 import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
+  beadLabel,
   COLUMNS,
   PRIORITIES,
   DROP_STATUS,
@@ -970,7 +971,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, b.id),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
         this.pill(b),
         ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
@@ -1170,12 +1171,12 @@ class Board {
 
   /** The card's id with the same status dot as its card on the board. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, id);
+    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const known = byId.get(data.bead.id) ?? data.bead;
     const column = columnOf(known, byId);
     const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, id);
+    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description. */
@@ -1281,7 +1282,7 @@ class Board {
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
             const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), r.text);
+            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
           });
         case "code":
           return [h("code", {}, x.text)];

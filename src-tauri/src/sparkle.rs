@@ -349,7 +349,10 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: text.chars().take(MAX_TEXT).collect(),
+                text: crate::secrets::redact(&text)
+                    .chars()
+                    .take(MAX_TEXT)
+                    .collect(),
             }
         })
         .collect();
@@ -646,9 +649,27 @@ fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+// Screen user-authored fields. Protocol IDs must stay stable so returned moments
+// still map to their local turns; random IDs can resemble high-entropy secrets.
+fn import_body(title: &str, turns: &[Turn]) -> serde_json::Value {
+    let safe_turns: Vec<serde_json::Value> = turns
+        .iter()
+        .map(|turn| {
+            let mut value = serde_json::to_value(turn).expect("a turn serializes");
+            for field in ["text", "name", "speaker"] {
+                if let Some(text) = value[field].as_str() {
+                    value[field] = crate::secrets::redact(text).into();
+                }
+            }
+            value
+        })
+        .collect();
+    serde_json::json!({ "title": crate::secrets::redact(title), "turns": safe_turns, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } })
+}
+
 impl Api for Http {
     fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String> {
-        let body = serde_json::json!({ "title": title, "turns": turns, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        let body = import_body(title, turns);
         let v: serde_json::Value = self
             .agent
             .post(&format!("{BASE}/conversations/import"))
@@ -741,6 +762,31 @@ mod tests {
             is_final,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn import_payload_screens_names_and_text_without_changing_local_turns() {
+        let key = format!("spk_live_{}", "a".repeat(40));
+        let events = vec![sent("m1", 1000, &key, Author::default(), None)];
+        let (mut out, _) = turns(&events, &key);
+        out[0].text = key.clone();
+        out[0].id = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL".into();
+        let body = import_body(&key, &out);
+        assert!(!body.to_string().contains(&key));
+        assert_eq!(body["title"], crate::secrets::MARKER);
+        assert_eq!(body["turns"][0]["id"], out[0].id);
+        assert_eq!(body["turns"][0]["text"], crate::secrets::MARKER);
+        assert_eq!(out[0].text, key);
+    }
+
+    #[test]
+    fn turns_redact_before_clipping_and_leave_local_events_intact() {
+        let token = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL";
+        let text = format!("{}{}", "safe ".repeat(1597), token);
+        let events = vec![sent("m1", 1000, &text, Author::default(), None)];
+        let (out, _) = turns(&events, "You");
+        assert!(!out[0].text.contains(&token[..12]));
+        assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == &text));
     }
 
     #[test]
