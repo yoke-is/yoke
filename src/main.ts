@@ -31,7 +31,7 @@ import { loadPanes, paneHandle } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
-import { installSettingsShortcut } from "./settingsShortcut";
+import { installShortcuts, shortcutSheet } from "./shortcuts";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -118,13 +118,13 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 
 logUiErrors();
 onRender(render);
-installSettingsShortcut();
+installShortcuts();
 loadPanes();
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
