@@ -708,7 +708,7 @@ impl KitchenBridge {
             &guidelines,
             &preamble::with_context(context, text),
             crate::chat::now_ms(),
-            &crate::risk::load(self.store.dir())?,
+            &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {

@@ -26,10 +26,10 @@ impl Default for Definitions {
 impl Definitions {
     fn validate(&self) -> io::Result<()> {
         for value in [&self.low, &self.medium, &self.high, &self.very_high] {
-            if value.trim().is_empty() || value.len() > 8000 {
+            if value.trim().is_empty() || value.chars().count() > 8000 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Each risk definition needs 1–8000 bytes of text",
+                    "Each risk definition needs between 1 and 8000 characters",
                 ));
             }
         }
@@ -67,6 +67,19 @@ pub fn load(dir: &Path) -> io::Result<Definitions> {
     }
 }
 
+/// Keep Settings available to repair a bad file without silently replacing it.
+pub fn for_settings(dir: &Path) -> (Definitions, Option<String>) {
+    match load(dir) {
+        Ok(definitions) => (definitions, None),
+        Err(_) => (Definitions::default(), Some("Saved risk levels could not be read. Showing defaults; save to replace the unreadable definitions.".into())),
+    }
+}
+
+/// Never send an agent defaults in place of definitions the person saved.
+pub fn for_ticket(dir: &Path) -> Result<Definitions, String> {
+    load(dir).map_err(|_| "Risk levels could not be read. Open Settings → Risk levels and save them before sending.".into())
+}
+
 pub fn save(dir: &Path, definitions: &Definitions) -> io::Result<()> {
     definitions.validate()?;
     write_json(&dir.join("risk-levels.json"), definitions)
@@ -100,5 +113,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("risk-levels.json"), b"{}").unwrap();
         assert!(load(dir.path()).is_err());
+        let (shown, notice) = for_settings(dir.path());
+        assert_eq!(shown, Definitions::default());
+        assert!(notice.unwrap().contains("Showing defaults"));
+        assert!(for_ticket(dir.path())
+            .unwrap_err()
+            .contains("Settings → Risk levels"));
+        assert_eq!(
+            fs::read(dir.path().join("risk-levels.json")).unwrap(),
+            b"{}"
+        );
+        save(dir.path(), &shown).unwrap();
+        assert!(for_settings(dir.path()).1.is_none());
+        assert_eq!(for_ticket(dir.path()).unwrap(), shown);
     }
 }

@@ -23,3 +23,19 @@ it("edits all four saved risk definitions and restores them on a fresh Settings 
  const reopened=settingsView(call as never, () => {});document.body.append(reopened);
  await vi.waitFor(() => expect(reopened.querySelector<HTMLTextAreaElement>('textarea[name="risk-very_high"]')?.value).toBe("Real money edited"));
 });
+
+it("keeps typed definitions and permits retry after a rejected save", async () => {
+ const call = vi.fn(async (cmd: string) => {
+  if (cmd === "get_settings") return { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "", risk_levels: { low: "Low", medium: "Medium", high: "High", very_high: "Very high" }, risk_levels_error: "Showing defaults; save to repair." };
+  if (cmd === "set_risk_levels") throw { message: "Definition needs text." };
+  if (cmd === "accounts_list") return [];
+  return null;
+ });
+ const el = settingsView(call as never, () => {}); document.body.append(el);
+ await vi.waitFor(() => expect(el.textContent).toContain("Showing defaults"));
+ const input=el.querySelector<HTMLTextAreaElement>('textarea[name="risk-low"]')!; input.value="";
+ el.querySelector<HTMLButtonElement>('button.save-risk-levels')!.click();
+ await vi.waitFor(() => expect(el.textContent).toContain("Definition needs text."));
+ expect(input.value).toBe("");
+ expect(el.querySelector<HTMLButtonElement>('button.save-risk-levels')!.disabled).toBe(false);
+});
