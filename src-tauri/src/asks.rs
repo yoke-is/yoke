@@ -79,6 +79,17 @@ fn ticking(line: &str) -> bool {
     hint.is_match(line) || spinner.is_match(line)
 }
 
+/// A line drawn across the screen to open a prompt that has no side bars.
+fn rule(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 8 && t.chars().all(|c| "─━".contains(c))
+}
+
+/// A line inside a box's side bars.
+fn boxed(line: &str) -> bool {
+    line.trim_start().starts_with(['│', '┃'])
+}
+
 fn border(line: &str) -> bool {
     line.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c))
 }
@@ -123,7 +134,27 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .map(|l| inner(l))
         .find(|l| !l.is_empty() && !border(l))?
         .to_string();
-    let from = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
+    // The prompt's own box: the nearest open corner or rule above the options. A closed box
+    // higher up is old output.
+    let top = screen[..first]
+        .iter()
+        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']) || rule(l))
+        .filter(|&t| !screen[t].trim_start().starts_with(['╰', '└']));
+    // Inside side bars with no top on screen, the box began above it: what it asks about
+    // can't all be shown, so no answer is offered from here.
+    if top.is_none()
+        && screen[..first]
+            .iter()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| boxed(l))
+    {
+        return None;
+    }
+    let window = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
+    // The lines above a short box (an edit's own tool line names its file), and all of a long
+    // box however long: an answer must go only to the prompt the person saw.
+    let from = top.map_or(window, |t| window.min(t + 1));
     let subject = screen[from..first]
         .iter()
         .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
@@ -135,12 +166,6 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // command, but the command's line is on screen only for its prompt. Lines
     // above the box may be old output, so without a box (or with nothing past
     // the header) the question is the anchor.
-    // The box must still be open above the options: a closed box higher up is
-    // old output.
-    let top = screen[..first]
-        .iter()
-        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']))
-        .filter(|&t| screen[t].trim_start().starts_with(['╭', '┌']));
     let anchor = top
         .map_or(&screen[first..first], |t| &screen[t + 1..first])
         .iter()
@@ -287,6 +312,51 @@ Proceed with the deploy?
             prompt(&lines(&again)).unwrap().anchor,
             "git push origin main"
         );
+    }
+
+    /// A Bash prompt whose command, `first`, is followed by more lines than the old window kept.
+    fn long_box(first: &str, open: &str, side: &str) -> Vec<String> {
+        let mut s = vec![
+            open.to_string(),
+            format!("{side} Bash command"),
+            format!("{side}   {first}"),
+        ];
+        for i in 0..13 {
+            s.push(format!(
+                "{side}   && step {i} of the same long command, wrapped"
+            ));
+        }
+        s.extend([
+            format!("{side} Do you want to proceed?"),
+            format!("{side} ❯ 1. Yes"),
+            format!("{side}   2. No"),
+        ]);
+        s
+    }
+
+    #[test]
+    fn the_whole_box_is_the_subject_however_long_the_command() {
+        for (open, side) in [
+            ("╭────────────────────╮", "│"),
+            ("────────────────────", ""),
+        ] {
+            let a = prompt(&long_box("rm -rf ~/work", open, side)).unwrap();
+            let b = prompt(&long_box("cd ~/work/yoke", open, side)).unwrap();
+            assert!(a.subject.contains("rm -rf ~/work"), "{open}: {}", a.subject);
+            assert!(a.subject.starts_with("Bash command"), "{open}");
+            assert!(a.excerpt.contains("rm -rf ~/work"), "{open}");
+            assert_ne!(
+                prompt_ask("p", "cook", &a).id,
+                prompt_ask("p", "cook", &b).id,
+                "{open}: an answer to one command must not go to the other"
+            );
+        }
+    }
+
+    #[test]
+    fn a_box_whose_top_is_off_screen_offers_no_answer() {
+        let s = long_box("rm -rf ~/work", "╭────────────────────╮", "│");
+        assert_eq!(prompt(&s[2..]), None);
     }
 
     #[test]
