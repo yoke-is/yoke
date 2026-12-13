@@ -34,6 +34,9 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
+  needsYou,
+  pillDot,
+  pillWords,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -750,6 +753,7 @@ class Board {
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
     const size = sizeOf(b);
+    const needs = needsYou(b);
     const el = h(
       "button",
       {
@@ -767,7 +771,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, b.id),
         this.pill(b),
         ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,

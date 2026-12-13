@@ -106,6 +106,11 @@ export interface BeadMark {
   words: string;
 }
 
+/** It's open and labelled needs-you: waiting on its person. */
+export function needsYou(b: Bead): boolean {
+  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+}
+
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
  * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
@@ -113,15 +118,17 @@ export interface BeadMark {
  * board's done colour once it's closed or all its tasks are.
  */
 export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
-  const needs = (x: Bead) => x.status !== "closed" && x.labels.includes(NEEDS_YOU);
   const column = columnOf(b, byId);
-  if (!isEpic(b)) return { epic: false, color: pillDot(column, needs(b)), words: pillWords(column, needs(b)) };
+  if (!isEpic(b)) {
+    const needs = needsYou(b);
+    return { epic: false, color: pillDot(column, needs), words: pillWords(column, needs) };
+  }
   const s = summarizeEpic(b, all, byId);
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
   if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
-  if (needs(b) || kids.some(needs)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
 }
