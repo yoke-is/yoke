@@ -101,7 +101,32 @@ describe("not filed yet", () => {
       expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
     } finally {
       chat.threads.delete("p");
-      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadClaims, chat.filedFor]) m.delete("p");
+      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
+    }
+  });
+
+  it("draws an epic's pill with its layered icon in its status colour, a task's with the dot", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const bead = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", labels: ["needs-you"] }), bead("yoke-t", { status: "in_progress" })]);
+    chat.threads.set("p", [
+      { type: "sent", id: "m7", at: 1, text: "What is under way for voice?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m7", at: 2, file: "m7.md", seq: null, is_final: true, text: "Epic yoke-ep, starting with yoke-t." },
+    ]);
+    try {
+      const [epic, task] = [...chatView(p as never).querySelectorAll<HTMLElement>(".msg .bead-pill")];
+      expect(epic.querySelector(".dot")).toBeNull();
+      expect(epic.querySelector<SVGElement>("svg.epic-mark")!.style.color).toBe("var(--warn, #e07b00)");
+      expect(epic.title).toBe("Epic, needs you · P1 High · open on the board");
+      expect(task.querySelector("svg.epic-mark")).toBeNull();
+      expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2f9e5b)");
+      // An epic's colour follows its tasks: a task no longer needing you is news, and redraws it.
+      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress" })])).toBe(true);
+    } finally {
+      chat.threads.delete("p");
+      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
     }
   });
 });
