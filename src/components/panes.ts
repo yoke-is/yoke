@@ -17,9 +17,9 @@ function windowLabel(): string {
 }
 const key = () => `yoke.panes.${windowLabel()}`;
 
-export function clampWidth(pane: Pane, px: number): number {
-  const [lo, hi] = LIMITS[pane];
-  return Math.round(Math.min(hi, Math.max(lo, px)));
+/** A pane width within its limits; `lo` drops to PANE_FLOOR for widths a small window allowed. */
+export function clampWidth(pane: Pane, px: number, lo = LIMITS[pane][0]): number {
+  return Math.round(Math.min(LIMITS[pane][1], Math.max(lo, px)));
 }
 
 /** The widths the person chose; a small window shows them narrower without changing them. */
@@ -63,7 +63,7 @@ export function loadPanes() {
     // A damaged entry: the defaults.
   }
   // A width saved in a small window may be below the usual minimum, down to PANE_FLOOR.
-  for (const p of ["side", "panel"] as Pane[]) widths[p] = Math.round(Math.min(LIMITS[p][1], Math.max(PANE_FLOOR, Number(saved[p]) || DEFAULTS[p])));
+  for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p], PANE_FLOOR);
   lead = "panel";
   fit();
   if (!listening) window.addEventListener("resize", fit);
@@ -72,9 +72,8 @@ export function loadPanes() {
 
 /** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
 function setWidth(pane: Pane, px: number) {
-  const [lo, hi] = LIMITS[pane];
   // A pane a small window already shows below its usual minimum can go down to PANE_FLOOR, so making it smaller never widens it.
-  const want = Math.round(Math.min(hi, Math.max(shown[pane] < lo ? PANE_FLOOR : lo, px)));
+  const want = clampWidth(pane, px, shown[pane] < LIMITS[pane][0] ? PANE_FLOOR : LIMITS[pane][0]);
   // Nothing would change on screen: keep the saved width.
   if (want === shown[pane]) return;
   widths[pane] = want;
