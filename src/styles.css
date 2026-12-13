@@ -99,7 +99,6 @@ input, select { font: inherit; color: inherit; }
 .modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
-.view-toggle button { position: relative; }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
