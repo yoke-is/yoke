@@ -606,6 +606,9 @@ it("gives all catalog kinds their labels and distinct icons", async () => {
     icons.add(label.querySelector("svg")!.innerHTML);
   }
   expect(icons.size).toBe(enabled.length);
+  const options = [...el.querySelectorAll<HTMLOptionElement>('select[aria-label="Moment kind"] option')].filter((o) => o.value !== "all");
+  expect(options.map((o) => o.value).sort()).toEqual(enabled.map((m) => m.name).sort());
+  expect(new Set(options.map((o) => o.textContent)).size).toBe(enabled.length);
 });
 
 it("preserves exact action kinds in labels and filter options", async () => {
