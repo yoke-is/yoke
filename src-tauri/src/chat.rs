@@ -23,7 +23,7 @@ pub enum Role {
     #[default]
     Host,
     Guest,
-    /// Internal only: an inbound author cannot claim scheduled-review authority.
+    /// Internal only: serialization and deserialization intentionally fail for this role.
     #[serde(skip)]
     Automatic,
 }

@@ -42,6 +42,8 @@ struct Review {
     #[serde(default)]
     cancel_failures: u8,
     #[serde(default)]
+    cancel_at: u64,
+    #[serde(default)]
     retired: Vec<Retired>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ struct Retired {
     id: String,
     expires: u64,
     poll_at: u64,
+    #[serde(default)]
+    cancelled: bool,
 }
 
 fn candidates(tasks: &[Bead]) -> Vec<&Bead> {
@@ -117,6 +121,9 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                     if matches!(port.finished(p, &r.id), Ok(true)) {
                         return false;
                     }
+                    if !r.cancelled && port.active() && port.cancel(p, &r.id).is_ok() {
+                        r.cancelled = true;
+                    }
                     r.poll_at = now.saturating_add(REVIEW_AFTER);
                     true
                 });
@@ -135,16 +142,23 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                 if !port.active() {
                     return Ok(());
                 }
-                if previous.cancel_failures >= 3 || port.cancel(p, id).is_err() {
+                let expired = now.saturating_sub(previous.at) >= HARD_PENDING_FOR;
+                if !expired && (previous.cancel_failures >= 4 || now < previous.cancel_at) {
+                    return Ok(());
+                }
+                if port.cancel(p, id).is_err() {
                     let mut next = state.clone();
                     let review = next.projects.get_mut(&p.id).unwrap();
                     review.cancel_failures = review.cancel_failures.saturating_add(1);
-                    let expired = now.saturating_sub(previous.at) >= HARD_PENDING_FOR;
+                    let delay = [60_000, 300_000, 900_000, 1_800_000]
+                        [usize::from(previous.cancel_failures.min(3))];
+                    review.cancel_at = now.saturating_add(delay);
                     if expired {
                         review.retired.push(Retired {
                             id: id.clone(),
                             expires: now.saturating_add(KEEP_LATE_REPLIES),
                             poll_at: now.saturating_add(REVIEW_AFTER),
+                            cancelled: false,
                         });
                     }
                     port.save(&next)?;
@@ -193,6 +207,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             at: now,
             pending: Some(id.clone()),
             cancel_failures: 0,
+            cancel_at: 0,
             retired: last.retired.clone(),
             unchanged: if same {
                 last.unchanged.saturating_add(1).min(3)
@@ -265,12 +280,7 @@ impl Port for LivePort<'_> {
         Ok(done)
     }
     fn cancel(&self, p: &Project, id: &str) -> Result<()> {
-        self.live.bridge.cancel_to_sous(
-            p,
-            id,
-            "Scheduled review: policy changed or review expired",
-            None,
-        )
+        self.live.bridge.cancel_background_review(p, id)
     }
     fn posts(&self, p: &Project) -> Result<()> {
         self.live
@@ -603,6 +613,44 @@ mod tests {
         assert_eq!(port.sent.borrow().len(), 2);
     }
     #[test]
+    fn retired_reply_tracking_survives_restart_and_expires() {
+        let port = fake(vec![]);
+        port.fail_cancel.set(true);
+        let mut state = State::default();
+        state.projects.insert(
+            "p".into(),
+            Review {
+                retired: vec![Retired {
+                    id: "old-review".into(),
+                    expires: KEEP_LATE_REPLIES,
+                    poll_at: 0,
+                    cancelled: false,
+                }],
+                ..Review::default()
+            },
+        );
+        state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        step(&port, &mut state, &project(), KEEP_LATE_REPLIES - 1).unwrap();
+        assert_eq!(state.projects["p"].retired.len(), 1);
+        step(&port, &mut state, &project(), KEEP_LATE_REPLIES).unwrap();
+        assert!(state.projects["p"].retired.is_empty());
+    }
+    #[test]
+    fn cancellation_recovers_after_a_short_outage() {
+        let port = fake(vec![task("one", "open", &["needs-you"])]);
+        let mut state = State::default();
+        step(&port, &mut state, &project(), 100).unwrap();
+        *port.policy.borrow_mut() = "More cautious".into();
+        port.fail_cancel.set(true);
+        for now in [200, 60_200, 120_200, 180_200] {
+            step(&port, &mut state, &project(), now).unwrap();
+        }
+        assert_eq!(port.cancels.get(), 2);
+        port.fail_cancel.set(false);
+        step(&port, &mut state, &project(), 360_200).unwrap();
+        assert_eq!(port.sent.borrow().len(), 2);
+    }
+    #[test]
     fn an_expired_review_does_not_wedge_on_failed_cancellation() {
         let port = fake(vec![task("one", "open", &["needs-you"])]);
         let mut state = State::default();
@@ -611,26 +659,37 @@ mod tests {
         step(&port, &mut state, &project(), PENDING_FOR + 200).unwrap();
         assert!(state.projects["p"].pending.is_some());
         assert_eq!(port.sent.borrow().len(), 1);
-        for n in 1..=3 {
+        for minutes in [1, 6, 21, 51] {
             step(
                 &port,
                 &mut state,
                 &project(),
-                PENDING_FOR + 200 + n * 60_000,
+                PENDING_FOR + 200 + minutes * 60_000,
             )
             .unwrap();
         }
-        assert_eq!(port.cancels.get(), 3);
+        assert_eq!(port.cancels.get(), 4);
         assert_eq!(port.sent.borrow().len(), 1);
         step(&port, &mut state, &project(), HARD_PENDING_FOR + 200).unwrap();
         assert_eq!(port.sent.borrow().len(), 2);
+        assert_eq!(state.projects["p"].retired.len(), 1);
+        let cancels = port.cancels.get();
+        step(
+            &port,
+            &mut state,
+            &project(),
+            HARD_PENDING_FOR + REVIEW_AFTER + 200,
+        )
+        .unwrap();
+        assert!(port.cancels.get() > cancels);
+        state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         assert_eq!(state.projects["p"].retired.len(), 1);
         port.done.set(true);
         step(
             &port,
             &mut state,
             &project(),
-            HARD_PENDING_FOR + REVIEW_AFTER + 200,
+            HARD_PENDING_FOR + 2 * REVIEW_AFTER + 200,
         )
         .unwrap();
         assert!(state.projects["p"].retired.is_empty());
@@ -813,6 +872,31 @@ mod authority_tests {
 #[cfg(test)]
 mod roundtrip_tests {
     use super::*;
+    #[test]
+    fn automatic_cancellation_does_not_impersonate_a_human() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("local", "k", "/project");
+        let dir = rig.dir;
+        let bridge = Arc::new(rig.bridge);
+        let controller = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(Threads::new(bridge.store().dir())),
+            Arc::new(guest::Guest::new(bridge.store().dir().to_path_buf())),
+            Arc::new(stop::Stop::load(bridge.store().dir())),
+        )
+        .unwrap();
+        LivePort {
+            live: &controller.live,
+            generation: 0,
+        }
+        .cancel(&p, &store::new_id())
+        .unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+        assert!(!calls.contains("the human cancelled"));
+        assert!(calls.contains("cancelled automatically"));
+        assert!(calls.contains("not a message or approval from the host"));
+    }
+
     #[test]
     fn background_replies_are_polled_and_acknowledged_without_a_human_thread_entry() {
         let rig = crate::bridge::tests::Rig::new();
