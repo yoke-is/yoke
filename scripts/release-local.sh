@@ -62,7 +62,10 @@ die() { echo "release-local: $*" >&2; exit 1; }
 [ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
 # Clerk's issuer and the "Yoke desktop" OAuth client id are public and compiled into the app
-# (src-tauri/src/auth.rs): from the environment, else this repository's variables.
+# (src-tauri/src/auth.rs): both from the environment, else both from this repository's variables.
+if [ "${YOKE_CLERK_ISSUER:+set}" != "${YOKE_CLERK_CLIENT_ID:+set}" ]; then
+  echo "release-local: set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither" >&2; exit 1
+fi
 for v in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID; do
   [ -n "${!v:-}" ] || export "$v=$(gh variable get "$v" --repo yoke-is/yoke 2>/dev/null || true)"
 done
