@@ -1021,11 +1021,13 @@ describe("plain references in task text", () => {
     const card = el.querySelector<HTMLElement>('[data-bead-id="demo-1"]')!;
     const pill = card.querySelector<HTMLElement>(".why .bead-pill")!;
     expect(pill).not.toBeNull();
-    expect(card.tagName).not.toBe("BUTTON");
+    expect(card.tagName).toBe("ARTICLE");
+    expect(card.getAttribute("role")).toBeNull();
     pill.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-2" }));
     expect(call).not.toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-1" });
-    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(card.querySelector("button.t")?.getAttribute("type")).toBe("button");
+    card.querySelector<HTMLButtonElement>("button.t")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-1" }));
   });
 

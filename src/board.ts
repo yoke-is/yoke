@@ -972,10 +972,8 @@ class Board {
     const size = sizeOf(b);
     const needs = needsYou(b);
     const el = h(
-      "div",
+      "article",
       {
-        role: "button",
-        tabindex: "0",
         class: "card",
         "data-bead": b.id,
         "data-bead-id": b.id,
@@ -984,7 +982,7 @@ class Board {
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
-      h("p", { class: "t" }, b.title || b.id),
+      h("button", { type: "button", class: "t" }, b.title || b.id),
       blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
@@ -996,12 +994,6 @@ class Board {
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
-    el.addEventListener("keydown", (e) => {
-      if (e.target === el && (e.key === "Enter" || e.key === " ")) {
-        e.preventDefault();
-        void this.open(b.id);
-      }
-    });
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
   }

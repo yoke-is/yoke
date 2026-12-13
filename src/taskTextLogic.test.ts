@@ -16,3 +16,9 @@ it("leaves prose, unknown ids and URL contents intact without inventing referenc
   expect(runs.every((r) => r.kind === "text")).toBe(true);
   expect(runs.map((r) => r.text).join("")).toBe(text);
 });
+
+it("does not mistake source paths for PRs and preserves punctuation after real PR URLs", () => {
+  expect(taskTextRuns("src/foo.ts#12 docs/readme.md#2 some/dir/repo#5", new Set()).filter((r) => r.kind === "pr")).toEqual([]);
+  const runs = taskTextRuns("(https://github.com/yoke-is/yoke/pull/48).", new Set());
+  expect(runs).toEqual([{ kind: "text", text: "(" }, { kind: "pr", text: "yoke-is/yoke#48", url: "https://github.com/yoke-is/yoke/pull/48" }, { kind: "text", text: ")." }]);
+});

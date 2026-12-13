@@ -272,3 +272,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 /* Reference controls carry their own task or PR icon instead of the chip dot. */
 .board-view .chip.task-reference::before { content: none; }
 .board-view .chip.task-reference { cursor: pointer; color: var(--ink); }
+
+.board-view .card { user-select: none; }
+.board-view .card > button.t { display: block; width: 100%; padding: 0; text-align: left; cursor: pointer; }
