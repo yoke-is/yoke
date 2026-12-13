@@ -1008,7 +1008,7 @@ pub struct Controls {
     /// Set by the global stop: no connection runs until Resume. The pairing is kept.
     halted: AtomicBool,
     /// The connection thread, so Resume waits for a halted one to end first.
-    loop_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 impl Controls {
@@ -1020,7 +1020,7 @@ impl Controls {
             live: Mutex::new(None),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
-            loop_thread: Mutex::new(None),
+            loops: Mutex::new(Vec::new()),
         }
     }
 
@@ -1057,7 +1057,7 @@ impl Controls {
                     &run_stop,
                 )
             });
-            *self.loop_thread.lock().unwrap() = Some(t);
+            crate::stop::keep(&self.loops, t);
         }
         if let Some((_, old)) = live.replace((Arc::clone(&ctl), stop)) {
             old.store(true, Ordering::Relaxed);
@@ -1155,11 +1155,12 @@ impl crate::stop::Halt for Controls {
         }
     }
 
-    /// Connect again once the halted connection has ended, so two never handle one command.
+    /// Waits for the halted connection to end, so two never handle one command.
+    fn settle(&self) {
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+    }
+
     fn resume(&self) {
-        if let Some(t) = self.loop_thread.lock().unwrap().take() {
-            let _ = t.join();
-        }
         self.halted.store(false, Ordering::SeqCst);
         self.start_saved();
     }

@@ -112,7 +112,10 @@ fn unless_stopped<T: Send + 'static>(
         if task.inner().is_finished() {
             return match tauri::async_runtime::block_on(task) {
                 Ok(t) => Ran::Done(t),
-                Err(e) => Ran::Failed(format!("the update check failed: {e}")),
+                Err(e) => {
+                    eprintln!("yoke: the update check failed: {e}");
+                    Ran::Failed("The update check failed unexpectedly.".into())
+                }
             };
         }
         if stopped() {

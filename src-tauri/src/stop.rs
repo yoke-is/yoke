@@ -330,7 +330,44 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
 /// rooms, keys, members, the outbox and pairings stay.
 pub trait Halt: Send + Sync {
     fn halt(&self);
+    /// Before `resume`, outside the lock a new stop takes: wait for halted loops to end, so a
+    /// resumed piece never runs beside its old loop.
+    fn settle(&self) {}
     fn resume(&self);
+}
+
+/// The longest Resume waits for a halted loop: a connect in progress ends within its own
+/// 10-second timeout, then sees the stop.
+pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Keep `t` in `loops`, forgetting loops that have already ended.
+pub fn keep(loops: &Mutex<Vec<std::thread::JoinHandle<()>>>, t: std::thread::JoinHandle<()>) {
+    let mut all = loops.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|t| !t.is_finished());
+    all.push(t);
+}
+
+/// Wait up to `limit` for every loop in `loops` to end; whether they all did. One still running
+/// is logged and left to end on its own.
+pub fn wait_ended(
+    loops: &Mutex<Vec<std::thread::JoinHandle<()>>>,
+    limit: std::time::Duration,
+) -> bool {
+    let all: Vec<_> = std::mem::take(&mut *loops.lock().unwrap_or_else(|e| e.into_inner()));
+    let until = std::time::Instant::now() + limit;
+    let mut ended = true;
+    for t in all {
+        while !t.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if t.is_finished() {
+            let _ = t.join();
+        } else {
+            eprintln!("stop: a halted connection hasn't ended yet; resuming beside it");
+            ended = false;
+        }
+    }
+    ended
 }
 
 impl Stop {
@@ -349,6 +386,7 @@ impl Stop {
             let (p, stop) = (std::sync::Arc::clone(&p), std::sync::Arc::clone(&stop));
             // one-shot: starts one piece again on Resume
             std::thread::spawn(move || {
+                p.settle();
                 let _turn = stop.turning.lock().unwrap_or_else(|e| e.into_inner());
                 if !stop.is_stopped() {
                     p.resume();
@@ -401,6 +439,48 @@ mod tests {
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
+    #[test]
+    fn resume_waits_for_halted_loops_to_end_but_not_forever() {
+        let loops = Mutex::new(Vec::new());
+        keep(
+            &loops,
+            std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(200))),
+        );
+        let at = std::time::Instant::now();
+        assert!(wait_ended(&loops, std::time::Duration::from_secs(5)));
+        assert!(
+            at.elapsed() >= std::time::Duration::from_millis(180),
+            "it waited"
+        );
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        keep(
+            &loops,
+            std::thread::spawn(move || {
+                let _ = held.recv();
+            }),
+        );
+        let at = std::time::Instant::now();
+        assert!(
+            !wait_ended(&loops, std::time::Duration::from_millis(200)),
+            "a stuck loop"
+        );
+        assert!(at.elapsed() < std::time::Duration::from_secs(2), "bounded");
+        drop(release);
+        assert!(loops.lock().unwrap().is_empty(), "handed over, not kept");
+    }
+
+    #[test]
+    fn keep_forgets_loops_that_ended() {
+        let loops = Mutex::new(Vec::new());
+        let t = std::thread::spawn(|| {});
+        while !t.is_finished() {
+            std::thread::yield_now();
+        }
+        keep(&loops, t);
+        keep(&loops, std::thread::spawn(|| {}));
+        assert_eq!(loops.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn every_spawn_is_a_governed_loop_or_marked_one_shot() {
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
