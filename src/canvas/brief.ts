@@ -4,6 +4,8 @@
 interface El {
   id: string;
   type: string;
+  x?: number;
+  y?: number;
   isDeleted?: boolean;
   text?: string;
   name?: string | null;
@@ -23,6 +25,19 @@ interface Scene {
 }
 
 const one = (s: string) => s.replace(/\s+/g, " ").trim();
+const a = (type: string) => `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`;
+/** Top to bottom, then left to right: the order a person reads a board in. */
+const byPlace = (p: El, q: El) => (p.y ?? 0) - (q.y ?? 0) || (p.x ?? 0) - (q.x ?? 0);
+
+/** Whether the scene's file text has anything drawn on it. */
+export function hasDrawing(sceneText: string): boolean {
+  try {
+    const els = (JSON.parse(sceneText) as Scene).elements;
+    return Array.isArray(els) && els.some((e) => e && !e.isDeleted);
+  } catch {
+    return false;
+  }
+}
 
 /** The scene's file text as markdown, or null when it isn't a scene. */
 export function canvasBrief(sceneText: string, bead: string, canvas: string): string | null {
@@ -48,7 +63,7 @@ export function canvasBrief(sceneText: string, bead: string, canvas: string): st
     const e = id ? byId.get(id) : undefined;
     if (!e) return "(nothing)";
     if (e.type === "frame" || e.type === "magicframe") return frameName(e);
-    return words(e) || `a ${e.type}`;
+    return words(e) || a(e.type);
   };
 
   const frames = live.filter((e) => e.type === "frame" || e.type === "magicframe");
@@ -56,7 +71,7 @@ export function canvasBrief(sceneText: string, bead: string, canvas: string): st
   // Text on a shape or an arrow is part of it; text alone is its own item.
   const notes = live.filter((e) => e.type !== "arrow" && e.type !== "text" && e.type !== "frame" && e.type !== "magicframe" && words(e));
   const loose = live.filter((e) => e.type === "text" && !(e.containerId && byId.has(e.containerId)) && words(e));
-  const items = [...notes, ...loose];
+  const items = [...notes, ...loose].sort(byPlace);
   const where = (e: El) => (e.frameId && byId.has(e.frameId) ? e.frameId : "");
   const item = (e: El) => `- ${words(e)}${e.type === "text" ? "" : ` (${e.type === "rectangle" && e.backgroundColor && e.backgroundColor !== "transparent" ? "sticky note" : e.type})`}`;
 
@@ -76,7 +91,7 @@ export function canvasBrief(sceneText: string, bead: string, canvas: string): st
     out.push("");
   }
   const links = live.filter((e) => e.link);
-  if (links.length) out.push("## Links", "", ...links.map((e) => `- ${words(e) || `a ${e.type}`}: ${e.link}`), "");
+  if (links.length) out.push("## Links", "", ...links.map((e) => `- ${words(e) || a(e.type)}: ${e.link}`), "");
   const images = live.filter((e) => e.type === "image");
   if (images.length) {
     out.push("## Images", "");

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { canvasBrief } from "./brief";
+import { canvasBrief, hasDrawing } from "./brief";
 
 const scene = {
   type: "excalidraw",
   elements: [
     { id: "f1", type: "frame", name: "Sign-in flow" },
-    { id: "r1", type: "rectangle", frameId: "f1", backgroundColor: "#ffec99", boundElements: [{ id: "t1", type: "text" }] },
+    { id: "r1", type: "rectangle", x: 0, y: 0, frameId: "f1", backgroundColor: "#ffec99", boundElements: [{ id: "t1", type: "text" }] },
     { id: "t1", type: "text", text: "Email\nfield", containerId: "r1", frameId: "f1" },
-    { id: "e1", type: "ellipse", frameId: "f1", boundElements: [{ id: "t2", type: "text" }], link: "https://example.com/spec" },
+    { id: "e1", type: "ellipse", x: 0, y: 200, frameId: "f1", boundElements: [{ id: "t2", type: "text" }], link: "https://example.com/spec" },
     { id: "t2", type: "text", text: "Send code", containerId: "e1", frameId: "f1" },
     { id: "a1", type: "arrow", startBinding: { elementId: "r1" }, endBinding: { elementId: "e1" }, boundElements: [{ id: "t3", type: "text" }] },
     { id: "t3", type: "text", text: "on submit", containerId: "a1" },
@@ -57,6 +57,19 @@ describe("a canvas's brief for agents", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("lists items top to bottom, then left to right, whatever order they were drawn in", () => {
+    const at = (id: string, x: number, y: number) => ({ id, type: "text", text: id, x, y });
+    const s = JSON.stringify({ elements: [at("third", 0, 50), at("second", 90, 0), at("first", 10, 0)] });
+    expect(canvasBrief(s, "b", "c")).toContain("- first\n- second\n- third\n");
+  });
+
+  it("knows a blank canvas from one with something drawn", () => {
+    expect(hasDrawing(JSON.stringify(scene))).toBe(true);
+    expect(hasDrawing('{"type":"excalidraw","elements":[]}')).toBe(false);
+    expect(hasDrawing(JSON.stringify({ elements: [{ id: "x", type: "text", isDeleted: true }] }))).toBe(false);
+    expect(hasDrawing("")).toBe(false);
   });
 
   it("says when there are no words to give, and refuses what isn't a scene", () => {
