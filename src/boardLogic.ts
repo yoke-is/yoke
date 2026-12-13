@@ -451,3 +451,9 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
 export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
 }
+
+/** A display alias only; commands, references and stored data keep the canonical bead id. */
+export function beadLabel(id: string, epic = false): string {
+  const suffix = id.slice(id.lastIndexOf("-") + 1);
+  return `${epic ? "epic" : "task"}-${suffix}`;
+}
