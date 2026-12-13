@@ -1607,6 +1607,7 @@ mod tests {
             d.path().to_path_buf(),
             bridge,
             Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
         );
         let c = Control::new(
             d.path(),
@@ -1619,6 +1620,7 @@ mod tests {
                 done: VecDeque::new(),
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
+                stop_pending: false,
             },
         )
         .unwrap();
