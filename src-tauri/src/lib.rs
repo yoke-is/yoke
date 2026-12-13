@@ -955,6 +955,7 @@ async fn chat_outbox(
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
     use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
     let reviews = app
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
