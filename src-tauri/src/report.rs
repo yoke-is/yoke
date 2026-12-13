@@ -93,6 +93,7 @@ pub fn capture_stderr() {
         TERMINAL.store(original, std::sync::atomic::Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut out = std::fs::File::from_raw_fd(original);
+        // one-shot: copies Yoke's own stderr into its log
         std::thread::spawn(move || {
             let mut lines = LineSplitter::default();
             let mut buf = [0u8; 4096];
@@ -284,6 +285,7 @@ pub async fn report_send<R: tauri::Runtime>(
 ) -> Result<String, ReportError> {
     let version = app.package_info().version.to_string();
     let body = ticket_body(&report, &version, &os_line());
+    // one-shot: sends the report the person pressed Send on
     tauri::async_runtime::spawn_blocking(move || post_ticket(body))
         .await
         .map_err(|e| ReportError {

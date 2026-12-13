@@ -67,27 +67,70 @@ pub async fn app_version<R: Runtime>(app: AppHandle<R>) -> String {
 #[tauri::command]
 pub async fn update_check<R: Runtime>(
     app: AppHandle<R>,
-    staged: State<'_, Staged>,
+    stop: State<'_, std::sync::Arc<crate::stop::Stop>>,
 ) -> Result<Outcome, String> {
-    Ok(check(&app, &staged).await)
+    let stop = std::sync::Arc::clone(stop.inner());
+    // one-shot: one update check the person asked for
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        unless_stopped(
+            async move {
+                use tauri::Manager;
+                check(&app, app.state::<Staged>().inner()).await
+            },
+            move || stop.is_stopped(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(checked.unwrap_or_else(|| Outcome::Error {
+        message: "Everything was stopped, so the check was cancelled.".into(),
+    }))
+}
+
+/// Run `work` until it finishes, or until `stopped()` (checked every tenth of a second), when
+/// it is dropped: a download in progress ends there, and nothing it would have staged is kept.
+fn unless_stopped<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+    stopped: impl Fn() -> bool,
+) -> Option<T> {
+    // one-shot: one update check, aborted on the stop
+    let task = tauri::async_runtime::spawn(work);
+    loop {
+        if task.inner().is_finished() {
+            return tauri::async_runtime::block_on(task).ok();
+        }
+        if stopped() {
+            task.abort();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Checks in the background while `auto()` says automatic updates are on: soon after launch,
 /// then about hourly, right after a wake, and a few minutes after a failed check. A ready update
 /// reaches the window as `update-ready`. This runs here, not in the web view, because the web
-/// view stops its timers while the window is hidden.
-pub fn spawn_checks<R: Runtime>(app: AppHandle<R>, auto: impl Fn() -> bool + Send + 'static) {
+/// view stops its timers while the window is hidden. While `stopped()` it doesn't check, and a
+/// check in progress when the stop lands is cancelled.
+pub fn spawn_checks<R: Runtime>(
+    app: AppHandle<R>,
+    auto: impl Fn() -> bool + Send + 'static,
+    stopped: impl Fn() -> bool + Send + 'static,
+) {
     use tauri::{Emitter, Manager};
     let every = Duration::from_millis(update_schedule().check_ms);
-    std::thread::spawn(move || {
+    crate::stop::spawn("update-checks", move || {
         let mut due = Due::new(every, SystemTime::now());
         loop {
             std::thread::sleep(due.tick);
-            if !due.tick(SystemTime::now()) || !auto() {
+            if !due.tick(SystemTime::now()) || !auto() || stopped() {
                 continue;
             }
-            let outcome =
-                tauri::async_runtime::block_on(check(&app, app.state::<Staged>().inner()));
+            let a = app.clone();
+            let checking = async move { check(&a, a.state::<Staged>().inner()).await };
+            let Some(outcome) = unless_stopped(checking, &stopped) else {
+                continue;
+            };
             due.checked(SystemTime::now(), matches!(outcome, Outcome::Error { .. }));
             if let Outcome::Ready { .. } = outcome {
                 let _ = app.emit("update-ready", outcome);
@@ -186,6 +229,7 @@ pub async fn update_restart<R: Runtime>(
         &update.version,
         update.body.as_deref(),
     );
+    // one-shot: installs the ready update, then restarts
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| e.to_string())?
@@ -199,6 +243,7 @@ async fn fetch<R: Runtime>(
     held: Option<&str>,
 ) -> Result<Option<(Update, Vec<u8>)>, String> {
     let s = |e: &dyn std::fmt::Display| e.to_string();
+    // one-shot: reads this app's own signature
     let own = tauri::async_runtime::spawn_blocking(|| {
         let exe = std::env::current_exe().ok()?;
         team_of(&codesign_info(&bundle_of(&exe)?))
@@ -224,6 +269,7 @@ async fn fetch<R: Runtime>(
     update.timeout = Some(limit);
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| s(&e))?;
     let copy = bytes.clone();
+    // one-shot: checks one download's signature
     tauri::async_runtime::spawn_blocking(move || vet(&copy, &team))
         .await
         .map_err(|e| s(&e))??;
@@ -327,6 +373,55 @@ pub fn notarized(spctl: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_in_progress_is_dropped_within_a_tick_of_the_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let (stopped, dropped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let held = Dropped(Arc::clone(&dropped));
+        let s = Arc::clone(&stopped);
+        let at = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            s.store(true, Ordering::SeqCst);
+        });
+        let never = async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        };
+        assert_eq!(
+            unless_stopped(never, || stopped.load(Ordering::SeqCst)),
+            None
+        );
+        assert!(
+            at.elapsed() < Duration::from_millis(600),
+            "within a tick of the stop"
+        );
+        stopper.join().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the download's future is dropped, not left running"
+        );
+    }
+
+    #[test]
+    fn a_check_that_finishes_gives_its_outcome() {
+        assert_eq!(unless_stopped(async { 7 }, || false), Some(7));
+    }
 
     #[test]
     fn team_comes_from_codesign_and_ad_hoc_has_none() {

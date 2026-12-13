@@ -79,6 +79,9 @@ pub struct Rooms {
     canvas_notify: OnceLock<Notify>,
     /// Held while a room is being made, so two clicks make one room.
     creating: Mutex<()>,
+    /// Set by the global stop: rooms keep their place in `live` (the window still reads
+    /// them) but no connection runs until Resume.
+    halted: AtomicBool,
 }
 
 /// A room as the host's window shows it: no token, no key.
@@ -101,6 +104,7 @@ impl Rooms {
             notify: OnceLock::new(),
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
+            halted: AtomicBool::new(false),
         }
     }
 
@@ -109,6 +113,10 @@ impl Rooms {
     pub fn start_saved(&self, notify: Notify, canvas: Notify) {
         let _ = self.notify.set(notify);
         let _ = self.canvas_notify.set(canvas);
+        self.connect_saved();
+    }
+
+    fn connect_saved(&self) {
         // Read, checked and started under one lock, so a close or resume can't interleave.
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let projects = self.bridge.store().load_projects();
@@ -117,13 +125,14 @@ impl Rooms {
         }
         let (start, close) = saved(&self.dir, projects, &self.relay);
         for h in start {
-            // One `create` resumed meanwhile stays.
-            if self.live(&h.room.project).is_none() {
+            // One `create` resumed meanwhile stays; a halted one starts again.
+            if !self.running(&h.room.project) {
                 self.start(h);
             }
         }
         for h in close {
             let (dir, relay) = (self.dir.clone(), self.relay.clone());
+            // one-shot: finishes closing a removed project's room
             std::thread::spawn(move || {
                 if let Err(e) = shut_saved(&dir, &relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
@@ -159,7 +168,11 @@ impl Rooms {
             Arc::clone(&self.threads),
             self.notify.get().cloned(),
         );
-        std::thread::spawn(move || {
+        let mut all = self.live.lock().unwrap();
+        // Under the lock `halt` takes, so a room starting as the stop lands stays stopped.
+        let halted = self.halted.load(Ordering::SeqCst);
+        live.stop.store(halted, Ordering::Relaxed);
+        let run = move || {
             let sous = AppSous {
                 bridge: &bridge,
                 threads: &threads,
@@ -173,10 +186,20 @@ impl Rooms {
             relay::run(
                 &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
             );
-        });
-        if let Some(old) = self.live.lock().unwrap().insert(key, live) {
+        };
+        if !halted {
+            crate::stop::spawn("room", run);
+        }
+        if let Some(old) = all.insert(key, live) {
             old.stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Whether `project`'s room is connected or connecting (not halted or closed).
+    fn running(&self, project: &str) -> bool {
+        let live = self.live.lock().unwrap();
+        live.get(project)
+            .is_some_and(|l| !l.stop.load(Ordering::Relaxed))
     }
 
     /// Open a room for `project` on the relay and connect it. The thread so far
@@ -362,6 +385,24 @@ fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
     }
 }
 
+impl crate::stop::Halt for Rooms {
+    /// Each room's connection ends within a tick; rooms, keys and members are kept, and guests
+    /// see the host away.
+    fn halt(&self) {
+        let all = self.live.lock().unwrap();
+        self.halted.store(true, Ordering::SeqCst);
+        for l in all.values() {
+            l.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Connect the saved rooms again, as at launch.
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+        self.connect_saved();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +461,42 @@ mod tests {
 
     /// A relay address nothing listens on: every call fails at once.
     const NOWHERE: &str = "http://127.0.0.1:9";
+
+    #[test]
+    fn the_stop_halts_rooms_keeps_them_readable_and_resume_connects_them_again() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let p = r
+            .bridge
+            .store()
+            .add_project(
+                "P",
+                "/f",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        HostRoom::new(d.path(), room::new_room(&p.id, NOWHERE, "r", "t", 0)).unwrap();
+        r.create(&p.id).unwrap();
+        assert!(r.running(&p.id));
+        r.halt();
+        assert!(!r.running(&p.id), "its connection's stop flag is set");
+        let v = r.view(&p.id).expect("the room is kept and still readable");
+        assert!(!v.online);
+        // A launch while stopped, or a start racing the stop, connects nothing.
+        r.connect_saved();
+        assert!(!r.running(&p.id));
+        r.resume();
+        assert!(r.running(&p.id), "Resume connects the saved room again");
+        assert!(
+            room::path(d.path(), &p.id).exists(),
+            "the room was never deleted"
+        );
+        r.halt();
+    }
 
     #[test]
     fn closing_a_room_that_isnt_running_keeps_any_token_it_couldnt_use() {
