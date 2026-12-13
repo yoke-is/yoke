@@ -289,3 +289,17 @@ check could write, then archived and permanently deleted. No real secret was rea
 PR 1 notes: there is no global stop in the app yet (its design is a separate spec), so
 `onepassword.rs` has its own stop gate that the global stop will call. `grok.rs` keeps its own
 `op` lookup for now because a separate change removes that file.
+
+### PR 3 notes (checked with a scratch item, then deleted)
+- `op document create --format json` answers `uuid`, `createdAt`, `updatedAt` and `vaultUuid`; the
+  item id is `uuid`. `op document edit` prints nothing.
+- `op item edit --format json` answers the whole item, `version` included, so the version Yoke
+  records for Undo comes from the same call that stores the hash.
+- `op item list --tags a,b` matches items with either tag, so Yoke checks the project's tag
+  itself. The list carries `tags` and `version` but no fields, so each item is read once with
+  `op item get` for its `yoke_path` and `yoke_sha256`.
+- git is looked for in Homebrew's folders, and `/usr/bin/git` is used only when the developer
+  tools behind it are installed, because the stub opens an install dialog. With no git, a row
+  says Yoke can't tell whether git would commit the file.
+- The "What leaves the Mac" entry in AGENTS.md ships with the backup in this PR rather than in
+  the docs PR, since that list must name everything that leaves.

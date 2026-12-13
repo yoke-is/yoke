@@ -14,6 +14,8 @@ pub mod capture;
 pub mod chat;
 pub mod desktop;
 pub mod devserver;
+pub mod envbackup;
+pub mod envfiles;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
@@ -134,6 +136,10 @@ const HOST_ONLY: &[&str] = &[
     "op_status",
     "op_vaults",
     "op_choose",
+    // A host's own project files and vault.
+    "env_list",
+    "env_backup",
+    "env_undo_backup",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -1035,6 +1041,125 @@ async fn op_choose(
     .await
 }
 
+/// A local project and the vault its `.env` backups go to, for the `env_*` commands.
+fn env_setup(
+    b: &KitchenBridge,
+    id: &str,
+) -> Result<(store::Project, onepassword::Choice), BridgeError> {
+    let p = b.store().get_project(id)?;
+    if !p.is_local() {
+        return Err(BridgeError::Invalid(
+            "Back up from the Mac that runs this project.".into(),
+        ));
+    }
+    let choice = b.config().onepassword.ok_or_else(|| {
+        BridgeError::Invalid("Choose a 1Password vault in Settings first.".into())
+    })?;
+    Ok((p, choice))
+}
+
+fn op_failed(e: onepassword::OpError) -> BridgeError {
+    BridgeError::Failed(e.to_string())
+}
+
+/// A project's `.env` files and their backups, one row per path in the project.
+#[tauri::command]
+async fn env_list(b: State<'_, Bridge>, id: String) -> R<envbackup::EnvList> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let (git, found) = envfiles::scan(root, envfiles::git_path())
+            .map_err(|e| BridgeError::Failed(format!("Couldn't read the project folder: {e}")))?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let saved =
+            envbackup::backups(&|a| op.run(a), &choice.vault.id, &p.id).map_err(op_failed)?;
+        let hash = |rel: &str| {
+            envfiles::inside(root, rel)
+                .and_then(|f| envfiles::sha256_file(&f))
+                .ok()
+        };
+        Ok(envbackup::EnvList {
+            rows: envbackup::rows(git, &found, &hash, &saved),
+            git,
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct EnvBackedUp {
+    path: String,
+    outcome: envbackup::Outcome,
+}
+
+/// Back up `paths` of a project to the chosen vault; one outcome per path, each logged.
+#[tauri::command]
+async fn env_backup(b: State<'_, Bridge>, id: String, paths: Vec<String>) -> R<Vec<EnvBackedUp>> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let (_, found) = envfiles::scan(root, envfiles::git_path())
+            .map_err(|e| BridgeError::Failed(format!("Couldn't read the project folder: {e}")))?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let run = |a| op.run(a);
+        let saved = envbackup::backups(&run, &choice.vault.id, &p.id).map_err(op_failed)?;
+        let t = envbackup::Target {
+            root,
+            project: &p.id,
+            name: &p.name,
+            vault: &choice.vault.id,
+        };
+        Ok(envbackup::once_each(paths)
+            .into_iter()
+            .map(|path| {
+                let outcome = envbackup::back_up(&run, &t, &found, &saved, &path);
+                let what = match &outcome {
+                    envbackup::Outcome::Created { .. } => "backed up (new item)".to_string(),
+                    envbackup::Outcome::Updated => "backed up".to_string(),
+                    envbackup::Outcome::Unfinished { item: Some(id), .. } => {
+                        format!("sent as new item {id}, hash not recorded")
+                    }
+                    envbackup::Outcome::Unfinished { .. } => "sent, hash not recorded".to_string(),
+                    envbackup::Outcome::Failed { message } => format!("not backed up: {message}"),
+                };
+                applog::write(&format!(
+                    "1password: {:?} {path:?} to vault {:?}: {what}",
+                    p.name, choice.vault.name
+                ));
+                EnvBackedUp { path, outcome }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Undo a first backup by archiving its item, while it is still the one Yoke made.
+#[tauri::command]
+async fn env_undo_backup(
+    b: State<'_, Bridge>,
+    id: String,
+    path: String,
+    item: String,
+    version: u64,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let r = envbackup::undo_first(&|a| op.run(a), &choice.vault.id, &p.id, &item, version);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: undo backup: {}",
+            p.name,
+            match &r {
+                Ok(()) => "archived in 1Password".to_string(),
+                Err(e) => format!("left alone: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
     let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
@@ -1828,6 +1953,9 @@ pub fn run() {
             op_status,
             op_vaults,
             op_choose,
+            env_list,
+            env_backup,
+            env_undo_backup,
             memory_read,
             memories_list,
             memory_save,
@@ -1929,6 +2057,30 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn env_commands_refuse_a_remote_project_and_wait_for_a_chosen_vault() {
+        use crate::bridge::tests::Rig;
+        use crate::onepassword::{Choice, Vault};
+        let rig = Rig::new();
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let remote = rig.project("box", "chef", &folder);
+        let local = rig.project(crate::store::LOCAL, "chef", &folder);
+        let refused = |id: &str| super::env_setup(&rig.bridge, id).unwrap_err().to_string();
+        assert!(refused(&remote.id).contains("Back up from the Mac that runs this project"));
+        assert!(refused(&local.id).contains("Choose a 1Password vault in Settings first"));
+        let choice = Choice {
+            account: "AAA".into(),
+            vault: Vault {
+                id: "V1".into(),
+                name: "Backups".into(),
+            },
+        };
+        rig.bridge.set_onepassword(Some(choice.clone())).unwrap();
+        assert!(refused(&remote.id).contains("Back up from the Mac"));
+        let (p, c) = super::env_setup(&rig.bridge, &local.id).unwrap();
+        assert_eq!((p.id, c), (local.id, choice));
+    }
 
     #[test]
     fn sign_in_not_set_up_says_so_plainly_without_the_settings_it_needs() {
