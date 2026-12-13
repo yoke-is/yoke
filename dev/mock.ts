@@ -489,7 +489,7 @@ mockIPC(async (cmd, args) => {
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       if (b && !(b.labels as string[] | undefined)?.includes("canvas")) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
       const rel = `.yoke/canvas/${a.bead}/${canvas}`;
-      const text = `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw). Picture of it: ${rel}.png`;
+      const text = `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at ${rel}.png when Yoke could draw one.`;
       comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text, created_at: new Date().toISOString() }]);
       return "linked";
     }
