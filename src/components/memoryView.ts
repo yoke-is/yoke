@@ -9,7 +9,10 @@ import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
-import { threadTurns } from "../chat";
+import { memoryLinks } from "../memoryLinksLogic";
+import { beadChip } from "./beadChip";
+import { messagePill } from "./messageReference";
+import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
@@ -90,6 +93,7 @@ async function load(p: Project, redraw = true) {
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
+  if (beads.status === "fulfilled") noteBeads(p.id, beads.value);
   if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();
@@ -320,9 +324,18 @@ function credit(it: Item, link = false): HTMLElement {
   const at = link && it.origin === "saved" && it.at ? h("span", { class: "mem-when" }, when(it.at)) : null;
   const key = link ? chatKey(here.turns, it.message, it.origin === "found" ? it.messageAt : undefined) : null;
   const project = here.project;
-  const jump = key ? button("In chat", () => showInChat(project, key), "mem-link") : null;
-  if (jump) jump.title = "Show the message this came from";
-  return h("span", { class: "mem-credit" }, origin, who, at, jump);
+  const jump = key ? messagePill(key, (key) => showInChat(project, key)) : null;
+  jump?.classList.add("mem-link");
+  return h("span", { class: "mem-credit" }, origin, who, at, jump, ...(link ? sourcePills(it, key) : []));
+}
+
+function sourcePills(it: Item, primary: string | null): HTMLElement[] {
+  const project = here.project;
+  const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
+  return [
+    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
+  ];
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -351,7 +364,6 @@ function timeline(items: Item[]): HTMLElement {
           render();
           document.querySelector(`.mem-timeline [data-id="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "nearest" });
         }) : null,
-        ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
         credit(it, true),
       ),
     );
