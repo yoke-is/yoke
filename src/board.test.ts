@@ -677,6 +677,84 @@ describe("a card's 'Mentioned in chat' list", () => {
     }
   });
 
+  it("keeps focus on the same mention control across chat-only redraws", async () => {
+    const found = [{ key: "m1", who: "Sam", at: 1, ...said("is demo-1 done?") }];
+    const links = { mentions: () => found, show: vi.fn() };
+    const call = vi.fn(async () => two) as never;
+    const el = boardView(room, call, true, undefined, undefined, links);
+    const { keepingFocus } = await import("./dom");
+    const host = document.createElement("div");
+    host.append(el);
+    document.body.append(host);
+    const redraw = async () => {
+      keepingFocus(() => {
+        const main = document.createElement("main");
+        main.append(boardView(room, call, true, undefined, undefined, links));
+        host.replaceChildren(main);
+      });
+      await Promise.resolve();
+    };
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const jump = el.querySelector<HTMLButtonElement>(".mention-jump")!;
+      jump.focus();
+      expect(document.activeElement).toBe(jump);
+      found.unshift({ key: 'm2#"quoted"', who: "AD", at: 2, ...said("Filed demo-1.") });
+      await redraw();
+      const sameMessage = [...el.querySelectorAll<HTMLButtonElement>(".mention-jump")].find((button) => button.closest("li")?.querySelector(".who b")?.textContent === "Sam");
+      expect(sameMessage).not.toBe(jump);
+      expect(sameMessage).toBeDefined();
+      expect(document.activeElement).toBe(sameMessage);
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      expand.click();
+      expand.focus();
+      found[1] = { ...found[1], ...said("is demo-1 done now?") };
+      await redraw();
+      expect(document.activeElement).toBe(el.querySelector('.mention-expand[data-msg="m1"]'));
+      expect(document.activeElement?.getAttribute("aria-expanded")).toBe("true");
+      // The next keyboard activation still targets the same original message.
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.click();
+      expect(links.show).toHaveBeenCalledWith("m1");
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.focus();
+      found[0] = { ...found[0], ...said("Filed demo-1 again.") };
+      const pending = redraw();
+      const close = el.querySelector<HTMLButtonElement>(".drawer button.close")!;
+      close.focus();
+      await pending;
+      expect(document.activeElement).toBe(close);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("keeps a contextual accessible name while expanding and collapsing a mention", async () => {
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show: vi.fn() });
+    document.body.append(el);
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      const label = expand.getAttribute("aria-label");
+      expect(label).toBe("Message from Sam: is demo-1 done?");
+      const body = document.getElementById(expand.getAttribute("aria-controls")!)!;
+      expect(body).not.toBeNull();
+      expect(body.hidden).toBe(true);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(expand.getAttribute("aria-expanded")).toBe("true");
+      expect(body.hidden).toBe(false);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(expand.getAttribute("aria-expanded")).toBe("false");
+      expect(body.hidden).toBe(true);
+    } finally {
+      el.remove();
+    }
+  });
+
   it("expands a message in place, with a separate msg control to show it in chat", async () => {
     const show = vi.fn();
     const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show });
