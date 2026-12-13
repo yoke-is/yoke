@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -157,6 +158,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const ai = aiSettings(call);
   disposeAi = ai.dispose;
   const accounts = accountsSection(call);
+  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
@@ -422,6 +424,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      capacity,
       yourVoice,
       h(
         "section",
