@@ -1350,6 +1350,10 @@ mod tests {
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
         );
         let org = var("YOKE_TEST_ORG");
+        assert!(
+            relay::answers(&base),
+            "the relay's health check names a protocol we speak"
+        );
         let d = tempfile::tempdir().unwrap();
         let room_id = relay::create(&base, &host_token, &org).unwrap();
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
