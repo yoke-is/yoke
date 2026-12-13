@@ -5,8 +5,8 @@ export interface AgentChat {
   type: "agent_chat";
   id: string;
   at: number;
-  from: { name: string; project: string };
-  to: { name: string; project: string };
+  from: { name: string; project: string; mac?: string };
+  to: { name: string; project: string; mac?: string };
   text: string;
 }
 
