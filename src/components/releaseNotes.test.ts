@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import release011 from "../../docs/releases/v0.1.11.md?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
@@ -140,5 +141,41 @@ describe("pencil artwork", () => {
     expect(art.querySelector('path[stroke="#3d3b36"]')).not.toBeNull();
     expect(art.innerHTML).toBe(demo(id)!.innerHTML);
     expect(art.querySelector("image, foreignObject, script")).toBeNull();
+  });
+});
+
+
+describe("v0.1.11 feature captures", () => {
+  const notes = release011.split("## What's new\n")[1];
+  it("matches every product feature to its own real capture, leaving notices and fixes plain", () => {
+    const host = document.createElement("div");
+    host.append(...releaseNotes(notes, "0.1.11"));
+    const images = [...host.querySelectorAll<HTMLImageElement>(".demo-capture img")];
+    expect(images).toHaveLength(12);
+    expect(new Set(images.map(i => i.src)).size).toBe(12);
+    expect(images.map(i => i.parentElement?.dataset.feature)).toEqual([
+      "task-epic-pills", "task-details", "keep-reading-place", "visual-whats-new",
+      "epic-mini-board", "start-now", "task-detail-fields", "memory-live-updates",
+      "memory-timeline", "sparkle-key-saved", "settings-navigation", "redacted-sharing",
+    ]);
+    for (const image of images) {
+      expect(image.alt).toBeTruthy();
+      expect(image.closest("li")?.querySelector("strong")?.textContent).toBeTruthy();
+    }
+    expect(host.querySelector('[data-section="fixes"] .demo-open')).toBeNull();
+    expect(host.querySelector('[data-section="rooms-and-privacy"] li:first-child .demo-open')).toBeNull();
+    expect(host.textContent).toContain("without leaving chat");
+  });
+  it("replaces unrelated legacy markers only in the known version", () => {
+    const cached = "### Agents and chat\n- **Read a task without leaving chat:** click a task mention to expand its details in place.\n- **Visual What's new:** enlarge a feature. <!-- demo:agent-row -->";
+    const host = document.createElement("div");
+    host.append(...releaseNotes(cached, "0.1.11"));
+    expect(host.querySelectorAll(".demo-capture")).toHaveLength(2);
+    expect(host.textContent).toContain("without leaving chat");
+    expect(host.querySelector(".demo-agent-row")).toBeNull();
+    const future = document.createElement("div");
+    future.append(...releaseNotes(cached, "9.0.0"));
+    expect(future.querySelector(".demo-capture")).toBeNull();
+    expect(future.querySelector(".demo-agent-row")).not.toBeNull();
   });
 });

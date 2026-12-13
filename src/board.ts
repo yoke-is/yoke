@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -41,9 +42,6 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
-  needsYou,
-  pillDot,
-  pillWords,
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
@@ -103,6 +101,11 @@ function asUiError(e: unknown): UiError {
     return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
   }
   return { kind: "failed", message: String(e) };
+}
+
+export interface DetailPresentation {
+  close(): void;
+  showLabel(label: string): void;
 }
 
 class Board {
@@ -187,13 +190,18 @@ class Board {
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
     private readonly startReason: () => string | null = () => null,
+    readonly presentation?: DetailPresentation,
   ) {
+    if (presentation) {
+      this.el.classList.add("task-panel", "panel");
+      this.el.setAttribute("aria-label", "Task details panel");
+    }
     this.el.dataset.scrollScope = `board:${project.id}`;
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
-    });
+    }, true);
     this.el.addEventListener("keydown", (ev) => {
       if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
@@ -378,6 +386,7 @@ class Board {
     this.detail = null;
     this.draft = "";
     this.render();
+    this.presentation?.close();
     return true;
   }
 
@@ -661,19 +670,20 @@ class Board {
   }
 
   private body(): Node[] {
-    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
-    if (this.error) return [this.errorState(this.error)];
-    if (!this.beads) return [this.state("Loading tasks…")];
-    const model = buildBoard(this.beads, this.filter, this.labelFilter);
+    if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (this.error && !this.presentation) return [this.errorState(this.error)];
+    if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
+    const known = this.beads ?? [];
+    const model = buildBoard(known, this.filter, this.labelFilter);
     this.filter = model.filter;
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
-    const open = epicRankOrder(this.beads);
+    const open = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
-    if (this.labelFilter !== null) nodes.push(this.labelFilterBar(this.labelFilter));
-    const byId = new Map(this.beads.map((b) => [b.id, b]));
-    nodes.push(
+    if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    const byId = new Map(known.map((b) => [b.id, b]));
+    if (!this.presentation) nodes.push(
       h(
         "div",
         { class: "board-main" },
@@ -702,9 +712,10 @@ class Board {
         ),
       ),
     );
-    if (this.beads.length === 0) {
+    if (!this.presentation && known.length === 0) {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
+    if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
@@ -719,6 +730,11 @@ class Board {
       nodes.push(h("div", { class: "board-toast", role: "status" }, n.text, undo));
     }
     return nodes;
+  }
+
+  filterLabel(label: string) {
+    this.labelFilter = label;
+    this.render();
   }
 
   /** Says which label the lanes are narrowed to, with the button that shows every task again. */
@@ -774,6 +790,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
+      this.identityPill(s.epic, byId, { passive: true }),
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -965,14 +982,16 @@ class Board {
     return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      if (run.kind === "bead") {
+        const pill = this.identityPill(byId.get(run.text)!, byId);
+        pill.classList.add("task-reference");
+        return pill;
+      }
+      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (run.kind === "bead") void this.open(run.text);
-        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
     })));
@@ -982,8 +1001,6 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
-    const size = sizeOf(b);
-    const needs = needsYou(b);
     const el = h(
       "article",
       {
@@ -1000,11 +1017,9 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
-        this.pill(b),
+        this.identityPill(b, byId, { priorityControl: this.pill(b) }),
         this.riskPill(b),
         ...this.assignee(b),
-        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1217,18 +1232,27 @@ class Board {
     return panel;
   }
 
-  /** The card's id with the same status dot as its card on the board. */
+  private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
+    const size = sizeOf(b);
+    const { open, ...pillOptions } = options;
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
+    if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
+    return pill;
+  }
+
+  /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
-    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
-    const known = byId.get(data.bead.id) ?? data.bead;
-    if (isEpic(known)) {
-      const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
-    }
-    const column = columnOf(known, byId);
-    const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
+    const focus = () => {
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .drawer > p.muted");
+      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    };
+    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
+    const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
+    const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    return known
+      ? this.identityPill(known, byId, { open: focus, action })
+      : taskIdPill({ id }, focus, { action });
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1263,7 +1287,9 @@ class Board {
   private labelChip(label: string): HTMLElement {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
+      const show = this.presentation?.showLabel;
       if (!(await this.close())) return;
+      if (show) return show(label);
       this.labelFilter = label;
       this.render();
     });
@@ -1312,9 +1338,9 @@ class Board {
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
-  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
   private mentionBody(text: string): HTMLElement[] {
-    const inline = this.snippetPills();
+    const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
@@ -1326,7 +1352,7 @@ class Board {
 
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
    *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
-  private snippetPills(): (xs: Inline[]) => (Node | string)[] {
+  private snippetPills(interactive = false): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
     const known = new Set(byId.keys());
@@ -1335,8 +1361,7 @@ class Board {
         case "text":
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
-            const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
+            return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
           });
         case "code":
           return [h("code", {}, x.text)];
@@ -1483,10 +1508,11 @@ export function boardView(
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
+  presentation?: DetailPresentation,
 ): HTMLElement {
-  if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
+  if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers, startReason);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation);
     current.start();
   } else current.chatChanged();
   return current.el;
@@ -1508,3 +1534,8 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
+
+/** Open the Board at a label selected in a task panel. */
+export function filterBoardLabel(label: string) {
+  current?.filterLabel(label);
+}

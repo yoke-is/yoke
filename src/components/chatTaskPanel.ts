@@ -1,0 +1,48 @@
+// Chat mounts the Board's own task editor in its right-hand panel.
+import { render, setView, state } from "../app";
+import { filterBoardLabel, openBead } from "../board";
+import type { Project } from "../logic";
+import { taskDetailsView } from "./boardView";
+
+interface Request { project: string; id: string; back: HTMLElement | null }
+let requested: Request | null = null;
+let mounted: Request | null = null;
+
+export function openChatTask(project: string, id: string, back: HTMLElement | null) {
+  requested = {project, id, back};
+  render();
+}
+
+/** Leaving Chat or its project disposes its open task; Board owns a fresh view. */
+export function clearChatTask() {
+  requested = null;
+  mounted = null;
+}
+
+function close() {
+  const old = requested;
+  clearChatTask();
+  render();
+  // A thread refresh can replace the original pill while its details are open.
+  const back = old?.back?.isConnected ? old.back : old ? [...document.querySelectorAll<HTMLElement>('.chat .bead-pill')].find(el => el.dataset.beadId === old.id)?.querySelector<HTMLElement>('button') : null;
+  back?.focus({preventScroll:true});
+}
+
+export function chatTaskPanel(p: Project): HTMLElement | null {
+  if (requested?.project !== p.id || state.view !== "chat" || state.selected !== p.id) {
+    clearChatTask();
+    return null;
+  }
+  const request = requested;
+  const el = taskDetailsView(p, close, label => {
+    setView("board");
+    filterBoardLabel(label);
+  });
+  if (mounted !== request) {
+    mounted = request;
+    queueMicrotask(() => {
+      if (requested === request) openBead(request.id);
+    });
+  }
+  return el;
+}

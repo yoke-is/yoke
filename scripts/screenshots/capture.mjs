@@ -1,5 +1,6 @@
 // Capture the app itself and its own demo components; never launch the desktop binary.
 import { chromium } from 'playwright-core';
+import { captureReleaseFeatures } from './release-features.mjs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
@@ -65,6 +66,7 @@ try {
     await scene.screenshot({path:join(out,file)});
     images.push({file,alt,width:Math.round(box.width),height:Math.round(box.height),kind:'demo'});
   }
+  images.push(...await captureReleaseFeatures(page, out));
   await writeFile(join(out,'manifest.json'), JSON.stringify({source,dirty,version,images},null,2)+'\n');
   console.log(`Captured ${images.length} images from ${source} (v${version}) in ${out}`);
   async function settled() {
