@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { messageReferences } from "./components/messageReference";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
@@ -1111,7 +1112,7 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...messageReferences(b.description, (id) => this.links.show(id))) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1119,7 +1120,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, ...messageReferences(c.text, (id) => this.links.show(id)))),
         ),
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
