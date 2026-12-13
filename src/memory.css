@@ -39,7 +39,7 @@
 .memory .mem-row.saved { width: 100%; text-align: left; border-top: 0; }
 .memory .mem-row.saved .mem-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .memory .mem-pri { flex: none; width: 28px; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
-.memory .mem-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 8px 8px; box-shadow: inset 3px 0 0 var(--amber); }
+.memory .mem-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 8px 8px; background: var(--side); }
 .memory .mem-edit textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); resize: vertical; }
 .memory .mem-edit .row { display: flex; align-items: center; gap: 8px; }
 .memory .mem-edit select { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); }
@@ -54,7 +54,7 @@
 .memory .mem-row time { flex: none; width: 64px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .memory .mem-row .mem-kind { align-self: center; }
 .memory .mem-row .mem-text { flex: 1; min-width: 0; }
-.memory .mem-row.on { box-shadow: inset 3px 0 0 var(--amber); padding-left: 8px; }
+.memory .mem-row.on { background: var(--side); padding-left: 8px; }
 
 /* A continuous spine with one card beside each point in time. */
 .memory .mem-timeline { background: linear-gradient(var(--rule), var(--rule)) 30px 0 / 1px 100% no-repeat, var(--white); }
