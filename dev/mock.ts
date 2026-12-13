@@ -588,6 +588,10 @@ mockIPC(async (cmd, args) => {
     }
     case "canvas_picture":
       return null;
+    // The mock writes no files: the save panel's path is all it sees.
+    case "canvas_export":
+      (window as unknown as { exported?: unknown[] }).exported = [...((window as unknown as { exported?: unknown[] }).exported ?? []), a];
+      return null;
     case "canvas_send": {
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
       const dir = `.yoke/canvas/${a.bead}/sends/${stamp}-${a.canvas}`;
@@ -673,7 +677,7 @@ mockIPC(async (cmd, args) => {
       return r;
     }
     case "room_invite":
-      return "https://yoke.is/join#mock-invite";
+      return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":
@@ -925,6 +929,8 @@ mockIPC(async (cmd, args) => {
     case "plugin:dialog|open":
       if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    case "plugin:dialog|save":
+      return `/Users/me/Downloads/${(a.options as { defaultPath?: string } | undefined)?.defaultPath ?? "export"}`;
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
       return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";

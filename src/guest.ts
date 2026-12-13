@@ -16,6 +16,13 @@ import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
 
+/** The card an invite link opens on: its `b=`, if it reads as a task id. */
+export function cardOf(link: string): string | null {
+  const frag = link.trim().split("#")[1] ?? "";
+  const b = frag.split("&").find((kv) => kv.startsWith("b="))?.slice(2) ?? "";
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(b) ? b : null;
+}
+
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };
 }
@@ -86,6 +93,11 @@ export function welcome(start: () => void): HTMLElement {
     render();
     try {
       becomeGuest(await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
+      const card = cardOf(invite);
+      if (card) {
+        (await import("./board")).landOn(card);
+        state.view = "board";
+      }
       start();
     } catch (e) {
       joinError = (e as UiError).message;

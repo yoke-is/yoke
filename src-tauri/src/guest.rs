@@ -1327,6 +1327,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(i.relay, "https://d.test");
+        // A link that opens on a card (`b=`) is the same invite.
+        let on_card = parse_link(
+            &format!("https://relay.test/join/{ROOM}#k={key}&i=abc_-1&b=yoke-7k2.6"),
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            (on_card.secret.as_str(), on_card.key.as_str()),
+            ("abc_-1", key.as_str())
+        );
         assert_eq!(
             parse_link(
                 &format!("http://127.0.0.1:8787/join/{ROOM}#i=x&k={key}"),
