@@ -56,6 +56,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Reject invalid public notes before any build or credential lookup.
+if [ -n "$notes" ]; then
+  node scripts/changelog/release-copy.mjs "$notes"
+fi
 test_build=""
 [ -n "$test_config$update_url" ] && test_build=1 && echo "release-local: TEST BUILD (--test-config / --update-url): not for release" >&2
 
