@@ -14,4 +14,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = [] }
+# Scans the Mac's pairing QR code. The crate is empty off mobile, but it stays a
+# dependency everywhere: the capability that grants it is checked on the Mac too.
+tauri-plugin-barcode-scanner = "2"
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+# The pairing (room id and key) in the Keychain, as a generic password.
+security-framework = "3.7"

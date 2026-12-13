@@ -14,6 +14,14 @@ describe("the phone shell", () => {
     expect(linkLine({ kind: "unpaired" })).toBe("Not paired");
   });
 
+  it("says when it is paired but not yet connected", () => {
+    expect(linkLine({ kind: "paired" })).toBe("Paired with your Mac");
+    const e = emptyState("projects", { kind: "paired" })!;
+    expect(e.title).toBe("Paired with your Mac");
+    expect(e.body).toContain("doesn't connect");
+    expect(emptyState("waiting", { kind: "paired" })).toEqual(e);
+  });
+
   it("names the Mac once paired", () => {
     expect(linkLine({ kind: "connected", mac: "Dan's MacBook" })).toBe("Connected to Dan's MacBook");
     expect(linkLine({ kind: "offline", mac: "imac" })).toBe("Not connected to imac");
