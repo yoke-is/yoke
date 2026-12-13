@@ -1089,6 +1089,7 @@ class Board {
 
   /** An unassigned task starts through the same move path as the board's In progress lane. */
   private assigneeRow(b: Bead): Node | string {
+    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
     const waiting = b.status === "in_progress";
     const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
