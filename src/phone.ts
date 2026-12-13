@@ -41,7 +41,10 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     if (watch) clearInterval(watch);
     watch = null;
   };
+  /** What the section shows from the list; a read that changes none of it redraws nothing. */
+  const shown = () => JSON.stringify([devices, listError, status, !!pairing]);
   const load = async () => {
+    const was = shown();
     const before = new Set(devices.map((d) => d.id));
     try {
       devices = await call<Device[]>("phone_devices");
@@ -49,12 +52,12 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     } catch (e) {
       listError = `Can't list your phones: ${message(e)}`;
     }
-    const added = pairing ? devices.find((d) => !before.has(d.id)) : undefined;
-    if (added) {
+    const added = pairing ? devices.filter((d) => !before.has(d.id)) : [];
+    if (added.length) {
       hide();
-      status = `Paired: ${added.name}.`;
+      status = `Paired: ${added.map((d) => d.name).join(", ")}.`;
     }
-    draw();
+    if (shown() !== was) draw();
   };
   const pair = async () => {
     pairingNow = true;
