@@ -109,7 +109,7 @@ describe("a card's Canvas tab", () => {
 
   it("on the host's Mac with a room open is shared live, and still saved by its tab", async () => {
     hosting = true;
-    scenes["t-1"] = '{"type":"excalidraw","elements":[{"id":"a","version":1,"versionNonce":1}]}';
+    scenes["t-1"] = '{"type":"excalidraw","elements":[{"id":"a","version":1,"versionNonce":1,"type":"rectangle","x":0,"y":0,"width":10,"height":10}]}';
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));

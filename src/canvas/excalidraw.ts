@@ -2,7 +2,7 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { CaptureUpdateAction, Excalidraw, MainMenu, reconcileElements, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, MainMenu, reconcileElements, restore, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
 import { merge, type El } from "./canvasSync";
@@ -32,7 +32,9 @@ export const adapter: CanvasAdapter = {
       const view = api.getSceneElementsIncludingDeleted();
       type Remote = Parameters<typeof reconcileElements>[1];
       // Excalidraw's own merge: the same version rule, plus z-order and the element being edited here.
-      const merged = reconcileElements(view, elements as unknown as Remote, api.getAppState());
+      // Restored first, as a loaded file is, so a field another peer left out gets its default.
+      const restored = restoreElements(elements as Parameters<typeof restoreElements>[0], null) as unknown as Remote;
+      const merged = reconcileElements(view, restored, api.getAppState());
       // Never on this window's undo stack: undo takes back only what was drawn here.
       api.updateScene({ elements: merged, captureUpdate: CaptureUpdateAction.NEVER });
       // What this window holds that beats the document goes back into it, so every peer ends the same.

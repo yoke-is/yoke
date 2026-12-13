@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
-const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, ...extra });
+const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
 /** A host and guests joined by an in-memory relay: the host's parts reach every guest, a guest's reach the host. */
 function room(file: string | null = null) {
@@ -197,7 +197,9 @@ describe("live canvas", () => {
       m.set("n", null);
       m.set("s", "text");
       m.set("x", { id: "x" });
-      m.set("forged", { id: "real", version: 99, versionNonce: 1 });
+      m.set("typeless", { id: "typeless", version: 1, versionNonce: 1, x: 0, y: 0, width: 1, height: 1 });
+      m.set("nowhere", { ...el("nowhere", 1), x: "far" });
+      m.set("forged", el("real", 99));
       m.set("ok", el("ok", 1));
     });
     Y.applyUpdate((await r.host.open("yoke-1")).doc, Y.encodeStateAsUpdate(evil), "remote");
@@ -206,6 +208,19 @@ describe("live canvas", () => {
     expect(c.scene().elements.map((e) => e.id)).toEqual(["ok"]);
     expect(c.empty()).toBe(false);
     expect(() => c.text()).not.toThrow();
+  });
+
+  it("hands the editor copies, so what it changes in place never touches the document", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    let got: El[] = [];
+    c.onRemote((els) => (got = els));
+    (await r.host.open("yoke-1")).edit([el("z", 1, { index: "a0" })], {});
+    await settle();
+    got[0].index = "zz";
+    expect(c.elements.get("z")).toMatchObject({ index: "a0" });
   });
 
   it("says a whole canvas is too big, not a change, when a late joiner can't be sent it", async () => {
@@ -219,7 +234,7 @@ describe("live canvas", () => {
       await settle();
     }
     expect(r.problems).toEqual([]);
-    r.join("m2").open("yoke-1");
+    await r.join("m2").open("yoke-1");
     await settle();
     expect(r.problems).toContain(CANVAS_TOO_BIG);
   });
