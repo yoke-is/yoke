@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, evaluate, parseWaivers, readRange } from "./release-gate.mjs";
+import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange, readRelease } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -7,10 +8,25 @@ const chore = { sha: "c".repeat(40), subject: "CI: cache cargo", files: [".githu
 const bump = { sha: "d".repeat(40), subject: "Release 0.1.7 (#102)", files: ["package.json"] };
 const page = (...shas) => shas.map((s) => `<li class="cl-entry" id="${s.slice(0, 7)}-a-title">`).join("");
 const base = {
-  since: "v0.1.6", commits: [feat, fix, chore], docsCommits: ["1234567 Docs: board"], featuresExists: true,
+  since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.7", commits: [feat, fix, chore], docsCommits: ["1234567 Docs: board"], featuresExists: true,
   featuresCommits: ["7654321 Features: board demo"], changelogHtml: page(feat.sha, fix.sha), changelogStrict: true,
 };
 const keys = (r, state) => r.gaps.filter((g) => !state || g.state === state).map((g) => g.key);
+
+describe("docsRelease", () => {
+  it("reads the release the docs page says it covers", () => {
+    expect(docsRelease(`<p class="lede">Yoke is a Mac app. These docs cover the current release, v0.1.8. Rooms arrive in v0.1.9.</p>`)).toBe("0.1.8");
+    expect(docsRelease("<p>These docs cover the\n  current release, v0.2.10.</p>")).toBe("0.2.10");
+    expect(docsRelease("<p>Docs for Yoke.</p>")).toBe(null);
+    expect(docsRelease("These docs cover the current release, v0.2.0-beta.1.")).toBe("0.2.0-beta.1");
+    expect(docsRelease("These docs cover the current release, v0.2.0-beta-1+build.5.")).toBe("0.2.0-beta-1+build.5");
+  });
+  it("compares it with the version the release builds", () => {
+    const conf = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    expect(readRelease()).toBe(conf.version);
+    expect(docsRelease(`These docs cover the current release, v${readRelease()}.`)).toBe(readRelease());
+  });
+});
 
 describe("evaluate", () => {
   it("passes when docs, Features and every changelog entry caught up", () => {
@@ -27,6 +43,17 @@ describe("evaluate", () => {
     expect(keys(r, "blocking")).toEqual(["docs", "features"]);
     expect(r.report).toMatch(/BLOCKING docs: no docs change on yoke-is\/yoke-site since v0\.1\.6\. Fix it, or rerun with --waive docs="/);
     expect(r.report).toMatch(/RELEASE BLOCKED/);
+  });
+
+  it("blocks when the docs page still names an older release, or names none", () => {
+    const r = evaluate({ ...base, docsRelease: "0.1.3" });
+    expect(keys(r, "blocking")).toEqual(["docs-release"]);
+    expect(r.report).toMatch(/BLOCKING docs-release: yoke\.is\/docs says it covers v0\.1\.3, but this release is v0\.1\.7/);
+    expect(r.report).toMatch(/Docs page: says it covers v0\.1\.3/);
+    const none = evaluate({ ...base, docsRelease: null });
+    expect(keys(none, "blocking")).toEqual(["docs-release"]);
+    expect(none.report).toMatch(/BLOCKING docs-release: yoke\.is\/docs no longer says which release it covers/);
+    expect(evaluate({ ...base, docsRelease: "0.1.3", waivers: parseWaivers(["docs-release=a hotfix; the docs describe it already"]) }).blocked).toBe(false);
   });
 
   it("lists a missing changelog entry per commit, and blocks on it while changelog-sync is green", () => {
@@ -69,6 +96,8 @@ describe("evaluate", () => {
     expect(r.report).toMatch(/User-visible commits \(0\):\n {2}none\n\nNothing for the docs, the Features page or the changelog to catch up with\./);
     expect(r.report).not.toMatch(/NOT CHECKED|WARNING ONLY/);
     expect(evaluate({ since: "v0.1.6", commits: [chore], waivers: parseWaivers(["docs=typo"]) }).report).toMatch(/unused waiver docs/);
+    // A release of chores doesn't read the docs page, so its version line isn't checked.
+    expect(evaluate({ since: "v0.1.6", release: "0.1.7", docsRelease: "0.1.3", commits: [chore] }).blocked).toBe(false);
   });
 });
 

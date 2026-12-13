@@ -13,6 +13,10 @@
 //   features   a yoke-site commit touching the Features page (public/features*), checked only
 //              once the page exists on yoke-site's main
 //   changelog  an entry on yoke.is/changelog for each user-visible commit (key changelog:SHA7)
+// and the docs page's "These docs cover the current release, vX.Y.Z" must name the release being
+// cut (key docs-release): docs can change all release long and still name an old one. Like the
+// others, it is checked only when there is a user-visible commit, so a release of chores never
+// depends on the site answering.
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
 // user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
@@ -22,7 +26,7 @@
 // stdout and to FILE.
 
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { choreReason } from "../changelog/build-changelog.mjs";
 
@@ -30,6 +34,7 @@ const SITE_REPO = "yoke-is/yoke-site";
 const APP_REPO = "yoke-is/yoke";
 const CHANGELOG_URL = "https://yoke.is/changelog";
 export const DOCS_PATHS = ["public/docs"];
+export const DOCS_PAGE = "public/docs.html";
 export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
 
 // An entry is found by an id starting with its commit's short sha. The page as fetched must have
@@ -38,6 +43,16 @@ const entryId = (short) => `id="${short}`;
 export function checkChangelogPage(html) {
   if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
   return html;
+}
+
+// The release the docs page says it covers, or null when it no longer says.
+export function docsRelease(html) {
+  return /current\s+release,\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/.exec(html)?.[1] ?? null;
+}
+
+// The version release-local.sh builds and tags.
+export function readRelease() {
+  return JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version;
 }
 
 // Commits in RANGE (oldest last), with the files each touched.
@@ -63,7 +78,7 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, waivers = new Map() }) {
+export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   if (!visible.length) {
     const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
@@ -73,6 +88,9 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
   }
   const gaps = [];
   if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
+  if (covers !== release) gaps.push({ key: "docs-release", strict: true, what: covers
+    ? `yoke.is/docs says it covers v${covers}, but this release is v${release}`
+    : "yoke.is/docs no longer says which release it covers (\"These docs cover the current release, vX.Y.Z\")" });
   if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
   for (const c of visible) {
     const short = c.sha.slice(0, 7);
@@ -84,6 +102,7 @@ export function evaluate({ since, commits, docsCommits, featuresExists, features
   const lines = [`Release gate: changes since ${since}`, ""];
   lines.push(`User-visible commits (${visible.length}):`, ...(visible.length ? visible.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`) : ["  none"]), "");
   lines.push(`Docs changes on ${SITE_REPO} (${docsCommits.length}):`, ...(docsCommits.length ? docsCommits.map((c) => `  ${c}`) : ["  none"]), "");
+  lines.push(`Docs page: says it covers ${covers ? `v${covers}` : "no release"}; this release is v${release}`, "");
   if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
   else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
@@ -116,6 +135,14 @@ function siteCommits(since, paths) {
     }
   }
   return [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).map((c) => c.text);
+}
+
+// A file on yoke-site's main, or null when it isn't there.
+function siteFile(path) {
+  try { return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${SITE_REPO}/contents/${path}?ref=main`]); } catch (err) {
+    if (/HTTP 404/.test(String(err.stderr))) return null;
+    throw new Error(`could not read ${path} on ${SITE_REPO}: ${String(err.stderr || err.message).trim()}`);
+  }
 }
 
 function featuresOnSite() {
@@ -161,6 +188,9 @@ async function main(argv) {
   const featuresExists = featuresOnSite();
   const result = evaluate({
     since, commits, waivers, featuresExists,
+    release: readRelease(),
+    // A docs page that moved names no release: a gap, not a crash.
+    docsRelease: docsRelease(siteFile(DOCS_PAGE) ?? ""),
     docsCommits: siteCommits(sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
     changelogHtml,
