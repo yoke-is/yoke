@@ -149,7 +149,6 @@
 .board-view .prio:not([style*="--pc"]):not(.outline), .bead-pill .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint, #6b6962); border: 1px dashed #cfccc4; }
 .board-view .prio[role="button"] { cursor: pointer; }
 .board-view .prio[role="button"]:hover { filter: brightness(1.08); }
-.board-view .card .size { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--b-faint); }
 .board-view .prio-menu {
   position: absolute; z-index: 5; display: flex; flex-direction: column; min-width: 140px; padding: 4px;
   background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);

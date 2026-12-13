@@ -117,4 +117,4 @@
 .agent-menu .menu-note { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 
 /* A full task badge gets its own row so the agent’s name stays readable. */
-.agent:has(.task-pill) .acts { grid-row: 2; grid-column: 2 / 4; justify-content: flex-start; }
+.agent .agent-task { grid-column: 2 / 4; }

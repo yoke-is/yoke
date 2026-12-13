@@ -85,7 +85,7 @@ describe("agents panel", () => {
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
       chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
-      const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
+      const pill = row(el, "app").querySelector<HTMLButtonElement>(".agent-task .task-pill")!;
       // The name row keeps the same priority badge as other task pills.
       expect(pill.textContent).toBe("P1task-131");
       expect(pill.querySelector(".prio")?.textContent).toBe("P1");
