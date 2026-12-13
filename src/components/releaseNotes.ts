@@ -27,7 +27,8 @@ function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
   for (const t of texts) {
     const ids = [...t.data.matchAll(DEMO_MARK)].map((m) => m[1]);
     if (!ids.length) continue;
-    t.data = t.data.replace(DEMO_MARK, "").replace(/\s+$/, "");
+    // Only the space that led up to a mark goes with it.
+    t.data = t.data.replace(new RegExp(`\\s*${DEMO_MARK.source}`, "g"), "");
     const li = t.parentElement?.closest("li");
     if (li) found.set(li, ids[ids.length - 1]);
   }

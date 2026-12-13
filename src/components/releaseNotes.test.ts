@@ -91,6 +91,7 @@ describe("What's new with demos", () => {
     const el = shown("### S\n- **A** <!-- demo:agent-row --> and **B** <!-- demo:rename -->");
     expect(el.querySelectorAll(".demo-open").length).toBe(1);
     expect(el.querySelector(".demo-frame .demo-rename")).not.toBeNull();
+    expect(el.querySelector(".demo-words")?.textContent).toBe("A and B");
   });
 
   it("an id that only an Object has (constructor) is no demo", () => {
