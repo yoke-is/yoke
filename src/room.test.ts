@@ -7,7 +7,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const { watchRelay } = await import("./room");
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+vi.mock("./signin", () => auth);
+
+const { watchRelay, prepareInvite } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -46,4 +49,18 @@ describe("room controls and the relay", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(app.call).toHaveBeenCalledTimes(4);
   });
+});
+
+it("opening existing room controls neither signs in nor creates another room", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite({ id: "existing", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
+});
+it("unreadable saved rooms do not trigger sign-in or replacement creation", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear(); app.call.mockRejectedValue(new Error("locked"));
+  await prepareInvite({ id: "unreadable", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
 });

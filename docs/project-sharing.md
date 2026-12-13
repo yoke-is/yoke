@@ -1,6 +1,6 @@
 # Project sharing
 
-A person can share a local project after signing in, even when their Clerk account has no organization. The app requests a project-scoped room. The relay verifies the access token and fetches the current Clerk user profile; that verified person becomes the room owner. No project files or project name are sent during room creation.
+A person can share a local project after signing in, even when their Clerk account has no organization. The app requests a project-scoped room. The relay verifies the access token and fetches the current Clerk user profile; that verified person becomes the room owner. No project files or project name are sent during room creation. Public email sign-up is intentional. Project room creation uses the same per-IP Cloudflare rate limit as legacy rooms: ten requests per sixty seconds per location, best effort. There is no per-account room quota.
 
 The project room records its owner and invited people. An invitation remains single-use and expires after seven days. Redeeming it requires a valid access token and an active Clerk profile; the room atomically consumes the invitation before adding the person. The owner still admits them before they can send shared work. Removing someone removes their room membership and closes their sockets. No Clerk organization membership is created or granted by an invitation.
 

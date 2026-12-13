@@ -1308,6 +1308,14 @@ describe("project-owned sharing without a Clerk organization", () => {
     expect(body.org).toBe("");
     return { room: body.room as string, org: "", host, hostToken };
   }
+  it("applies the existing room creation rate limit to project-scoped requests", async () => {
+    const jwt = await token(user("DROdio"));
+    const limit = vi.fn().mockResolvedValue({ success: false });
+    const request = new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${jwt}`, "cf-connecting-ip": "198.18.4.1" }, body: JSON.stringify({ scope: "project" }) });
+    const response = await worker.fetch(request, { ...(env as unknown as Env), ROOMS_RL: { limit } });
+    expect(response.status).toBe(429);
+    expect(limit).toHaveBeenCalledWith({ key: "198.18.4.1" });
+  });
   it("makes the first signed-in person owner and creates an invite without team setup", async () => {
     const r = await createProject();
     expect(await invite(r)).toBeTypeOf("string");
