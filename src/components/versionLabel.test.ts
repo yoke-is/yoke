@@ -45,6 +45,35 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });
 
+  it("keeps the reader's place in the notes when the window renders again", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const notesEl = (m: HTMLElement) => m.querySelector<HTMLElement>(".notes")!;
+    const first = whatsNewModal()!;
+    document.body.replaceChildren(first);
+    notesEl(first).scrollTop = 40;
+    // A render (every second while voice counts down) builds the window while the dialog is
+    // still in the page, then swaps it in; the browser resets the scroll of a box taken out.
+    const again = whatsNewModal()!;
+    first.remove();
+    notesEl(first).scrollTop = 0;
+    document.body.replaceChildren(again);
+    await Promise.resolve();
+    expect(notesEl(again).scrollTop).toBe(40);
+    document.body.replaceChildren();
+  });
+
+  it("builds the dialog afresh after it was closed", async () => {
+    backend.whats_new = () => ({ ...notes });
+    const { whatsNewModal, versionLabel } = await launch();
+    const first = whatsNewModal()!;
+    first.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    expect(whatsNewModal()).toBeNull();
+    (versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
+    expect(whatsNewModal()).not.toBe(first);
+  });
+
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
