@@ -26,12 +26,31 @@ export function clampWidth(pane: Pane, px: number): number {
 const widths: Record<Pane, number> = { ...DEFAULTS };
 const shown: Record<Pane, number> = { ...DEFAULTS };
 
-/** The sidebar gives up width first (its rows are short), then the agents panel, until the chat between them has READABLE_MAIN. */
+/** Whether the agents panel is on screen; without it the sidebar has the spare width to itself. */
+let panelShown = true;
+/** The pane the person resized last keeps its width; the other gives way first. Until then the sidebar gives way. */
+let lead: Pane = "panel";
+
+/** Narrow the panes, each no further than PANE_FLOOR, until the chat between them has READABLE_MAIN. */
 function fit() {
   const spare = window.innerWidth - READABLE_MAIN;
-  shown.side = Math.max(Math.min(widths.side, PANE_FLOOR), Math.min(widths.side, spare - widths.panel));
-  shown.panel = Math.max(Math.min(widths.panel, PANE_FLOOR), Math.min(widths.panel, spare - shown.side));
+  const floor = (p: Pane) => Math.min(widths[p], PANE_FLOOR);
+  if (!panelShown) {
+    shown.side = Math.max(floor("side"), Math.min(widths.side, spare));
+    shown.panel = widths.panel;
+  } else {
+    const other: Pane = lead === "side" ? "panel" : "side";
+    shown[lead] = Math.max(floor(lead), Math.min(widths[lead], spare - floor(other)));
+    shown[other] = Math.max(floor(other), Math.min(widths[other], spare - shown[lead]));
+  }
   for (const p of ["side", "panel"] as Pane[]) document.documentElement.style.setProperty(`--${p}-w`, `${shown[p]}px`);
+}
+
+/** Tell the panes whether this render shows the agents panel. */
+export function showPanel(on: boolean) {
+  if (on === panelShown) return;
+  panelShown = on;
+  fit();
 }
 let fitting = false;
 
@@ -49,8 +68,10 @@ export function loadPanes() {
   fitting = true;
 }
 
+/** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
 function setWidth(pane: Pane, px: number) {
   widths[pane] = clampWidth(pane, px);
+  lead = pane;
   fit();
 }
 
