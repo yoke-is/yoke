@@ -1,0 +1,23 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+const openLive = vi.fn();
+vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+it("renders agent references in sent and reply prose and rechecks the current project's roster on redraw", async () => {
+ const { chat } = await import("../chat");
+ const { chatView } = await import("./chatView");
+ app.state.projects = [project];
+ app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
+ app.state.status.set("other", { kitchen_id: "other", agents: [{ name: "AP", role: "cook", backend: "claude", state: "idle", active: null }] });
+ chat.threads.set("p", [{ type: "sent", id: "ask-agents", at: 1, text: "Ask **cx-g** and AP", to: "p", label: "AD" }, { type: "reply", id: "ask-agents", at: 2, file: "ask-agents.md", seq: null, is_final: true, text: "- cx-g replied\n- AP is elsewhere" }] as never);
+ const view = chatView(project);
+ const sent = view.querySelector<HTMLButtonElement>('[data-msg="ask-agents"] strong .agent-pill');
+ const reply = view.querySelector<HTMLButtonElement>('[data-msg="ask-agents#0"] li .agent-pill');
+ expect(sent?.textContent).toBe("cx-g"); expect(reply?.textContent).toBe("cx-g");
+ expect(view.querySelectorAll(".agent-pill")).toHaveLength(2);
+ reply!.click(); expect(openLive).toHaveBeenCalledWith(project, "cx-g");
+ app.state.status.set("p", { kitchen_id: "k", agents: [] });
+ expect(chatView(project).querySelector(".agent-pill")).toBeNull();
+});
