@@ -60,8 +60,8 @@ export function toolbar(): HTMLElement {
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
     withStop(),
   );
@@ -69,7 +69,6 @@ export function toolbar(): HTMLElement {
     const label = action.textContent?.trim() ?? "";
     action.title = label;
     action.setAttribute("aria-label", label);
-    withShortcut(action, label === "Add agent" ? "add-agent" : "invite");
   }
   return bar;
 }

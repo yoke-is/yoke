@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { select, selectedProject, setMode, setView, render, state } from "./app";
+import { select, selectedProject, setMode, setView, render, state, type Mode } from "./app";
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
@@ -15,24 +15,41 @@ function sidebarIds(): string[] {
   return state.projects.filter((p) => !isRemoteAgent(p)).map((p) => p.id);
 }
 
-function show(view: View) {
+function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return;
+  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
+  return true;
 }
 
-function focusComposer() {
-  if (!selectedProject()) return;
+function focusComposer(): boolean {
+  if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
-  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  const box = document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea");
+  box?.focus();
+  return !!box;
 }
 
-/** What each shortcut does: the same thing as clicking its control, and nothing where that
- *  control isn't offered (a guest's missing Settings, Invite while the relay is down). */
-const ACTIONS: Record<string, () => void> = {
-  settings: () => state.role !== "guest" && setMode({ kind: "settings" }),
-  swarms: () => state.role !== "guest" && setMode({ kind: "kitchens" }),
+function host(mode: Mode): boolean {
+  if (state.role === "guest") return false;
+  setMode(mode);
+  return true;
+}
+
+function dialog(kind: "bots" | "invite"): boolean {
+  const p = selectedProject();
+  if (!p || state.role === "guest" || (kind === "invite" && !state.relayUp)) return false;
+  openDialog(kind, p.id);
+  return true;
+}
+
+/** What each shortcut does: the same thing as clicking its control. Each says whether it acted;
+ *  where the control isn't offered (a guest's missing Settings, Invite while the relay is down)
+ *  it does nothing and the key goes on to whatever else wants it. */
+const ACTIONS: Record<string, () => boolean> = {
+  settings: () => host({ kind: "settings" }),
+  swarms: () => host({ kind: "kitchens" }),
   "previous-project": () => step(-1),
   "next-project": () => step(1),
   chat: () => show("chat"),
@@ -40,42 +57,53 @@ const ACTIONS: Record<string, () => void> = {
   memory: () => show("memory"),
   deploy: () => show("deploy"),
   "message-box": focusComposer,
-  "new-project": () => state.role !== "guest" && setMode({ kind: "add" }),
-  "add-agent": () => {
-    const p = selectedProject();
-    if (p && state.role !== "guest") openDialog("bots", p.id);
-  },
-  invite: () => {
-    const p = selectedProject();
-    if (p && state.role !== "guest" && state.relayUp) openDialog("invite", p.id);
-  },
+  "new-project": () => host({ kind: "add" }),
+  "add-agent": () => dialog("bots"),
+  invite: () => dialog("invite"),
   "emergency-stop": () => {
-    if (stop.state && !stop.state.stopped) confirmEmergencyStop(() => void stopAll("button"));
+    if (!stop.state || stop.state.stopped) return false;
+    confirmEmergencyStop(() => void stopAll("button"));
+    return true;
   },
   shortcuts: () => {
     sheetOpen = !sheetOpen;
     render();
+    return true;
   },
 };
 for (let n = 1; n <= 9; n++) {
   ACTIONS[`project-${n}`] = () => {
     const id = sidebarIds()[n - 1];
     if (id) select(id);
+    return !!id;
   };
 }
 
-function step(by: 1 | -1) {
+function step(by: 1 | -1): boolean {
   const id = stepProject(sidebarIds(), state.selected, by);
   if (id) select(id);
+  return !!id;
 }
 
-/** A key press and the native menu item it also triggers arrive as two events; run the action once. */
-let last: { id: string; at: number } | null = null;
-function run(id: string) {
+/** Holding these steps through the projects at the key-repeat rate. */
+const REPEATABLE = new Set(["previous-project", "next-project"]);
+/** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
+const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
+const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
+
+/** A key press and the native menu item it also triggers arrive as two events: whichever comes
+ *  second within 400 ms is the same press. Two presses from one source always both count. */
+let last: { id: string; source: "key" | "menu"; at: number } | null = null;
+function run(id: string, source: "key" | "menu"): boolean {
   const now = Date.now();
-  if (last?.id === id && now - last.at < 400) return;
-  last = { id, at: now };
-  ACTIONS[id]?.();
+  if (last && last.id === id && last.source !== source && now - last.at < 400) {
+    last = null;
+    return true;
+  }
+  if (modalOpen() && !OVER_MODALS.has(id)) return false;
+  const ran = ACTIONS[id]?.() ?? false;
+  if (ran) last = { id, source, at: now };
+  return ran;
 }
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
@@ -101,9 +129,10 @@ export function installShortcuts(): () => void {
     if (e.isComposing) return;
     const s = shortcutFor(e);
     if (!s || s.id === "close-panel") return;
+    if (e.repeat && !REPEATABLE.has(s.id)) return void e.preventDefault();
+    if (!run(s.id, "key")) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat || s.id.endsWith("-project")) run(s.id);
   };
   const escape = (e: KeyboardEvent) => {
     if (shortcutFor(e)?.id === "close-panel" && !e.isComposing && closePanel(e)) e.preventDefault();
@@ -116,7 +145,7 @@ export function installShortcuts(): () => void {
     console.error("Menu shortcuts unavailable", error);
     return () => {};
   };
-  const unlisten = [listen("open-settings", () => !disposed && run("settings")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload)).catch(quiet)];
+  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet)];
   return () => {
     if (disposed) return;
     disposed = true;

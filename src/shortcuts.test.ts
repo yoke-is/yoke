@@ -33,7 +33,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 const press = (code: string, mods: KeyboardEventInit = {}, target: EventTarget = window) => {
-  const e = new KeyboardEvent("keydown", { code, key: code, bubbles: true, cancelable: true, ...mods });
+  const key = code.startsWith("Key") ? code.slice(3).toLowerCase() : code;
+  const e = new KeyboardEvent("keydown", { code, key, bubbles: true, cancelable: true, ...mods });
   target.dispatchEvent(e);
   return e;
 };
@@ -68,6 +69,25 @@ it("runs a key and the menu item it also fires only once", () => {
   expect(app.select).toHaveBeenCalledWith("b");
 });
 
+it("counts two quick presses of the same key as two", () => {
+  dispose = installShortcuts();
+  press("BracketRight", { metaKey: true });
+  press("BracketRight", { metaKey: true });
+  expect(app.select).toHaveBeenCalledTimes(2);
+});
+
+it("lets keys through to the page under a modal, except Settings, the stop and the sheet", () => {
+  dispose = installShortcuts();
+  const modal = document.createElement("div");
+  modal.setAttribute("aria-modal", "true");
+  document.body.append(modal);
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("Digit2", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(app.select).not.toHaveBeenCalled();
+  press("Comma", { metaKey: true });
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+});
+
 it.each([
   ["Digit3", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
   ["BracketLeft", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
@@ -83,10 +103,10 @@ it.each([
   check();
 });
 
-it("does nothing where the control isn't offered", () => {
+it("does nothing where the control isn't offered, and leaves the key to others", () => {
   dispose = installShortcuts();
   app.state.relayUp = false;
-  press("KeyI", { metaKey: true, shiftKey: true });
+  expect(press("KeyI", { metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
   app.state.role = "guest";
   press("Comma", { metaKey: true });
   press("KeyD", { metaKey: true, shiftKey: true });

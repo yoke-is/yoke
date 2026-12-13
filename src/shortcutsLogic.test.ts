@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { ariaKeys, glyphs, sheetRows, SHORTCUTS, shortcutFor, stepProject } from "./shortcutsLogic";
 
-const key = (code: string, mods: Partial<Record<"metaKey" | "shiftKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ code, metaKey: false, shiftKey: false, ctrlKey: false, altKey: false, ...mods });
+type Mods = Partial<Record<"metaKey" | "shiftKey" | "ctrlKey" | "altKey", boolean>>;
+/** A US-layout key press: KeyC types "c" (or "C" with Shift). */
+const key = (code: string, mods: Mods = {}, typed?: string) => ({
+  code,
+  key: typed ?? (code.startsWith("Key") ? (mods.shiftKey ? code.slice(3) : code.slice(3).toLowerCase()) : code),
+  metaKey: false, shiftKey: false, ctrlKey: false, altKey: false, ...mods,
+});
 
 describe("shortcut table", () => {
   it("has unique ids and unique keys", () => {
@@ -30,6 +36,12 @@ describe("shortcutFor", () => {
     expect(shortcutFor(key("Digit3", { metaKey: true }))?.id).toBe("project-3");
     expect(shortcutFor(key("BracketRight", { metaKey: true }))?.id).toBe("next-project");
     expect(shortcutFor(key("Escape"))?.id).toBe("close-panel");
+  });
+
+  it("matches letters by the character typed, as the native menu does, on any layout", () => {
+    // Dvorak: the key in QWERTY's I position types C.
+    expect(shortcutFor(key("KeyI", { metaKey: true, shiftKey: true }, "C"))?.id).toBe("chat");
+    expect(shortcutFor(key("KeyC", { metaKey: true, shiftKey: true }, "J"))).toBeUndefined();
   });
 
   it.each([
