@@ -95,6 +95,16 @@ function fakeScreen(cook: string, full: boolean) {
   };
 }
 
+/** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. */
+let promptAnswered = false;
+export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
+const PROMPT = {
+  agent: "sous",
+  question: "Do you want to proceed?",
+  subject: "Bash command\ngit push origin concierge-asks\nPush the branch for review\nDo you want to proceed?",
+  options: ["Yes", "Yes, and don't ask again for git push commands in this project", "No, and tell Claude what to do differently (esc)"],
+};
+
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {
   switch (cmd) {
     case "agent_aliases":
@@ -140,6 +150,14 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       // REFUSEPRESS: kitchen refuses it (final, like real kitchen's --expect).
       if (a.text.includes("REFUSEPRESS")) return { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" };
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
+    case "agent_prompts": {
+      const cooks = a.cooks as unknown as string[];
+      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id }] : [];
+    }
+    case "agent_answer":
+      if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";
+      promptAnswered = true;
+      return "pressed";
     case "agent_press":
       // `?pressfail=timeout|unreachable|failed` (anything else: unreachable): the first
       // Press Enter of the page fails that way; later ones work.
