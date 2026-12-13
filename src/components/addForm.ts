@@ -8,12 +8,10 @@ export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
   const folder = h("input", { name: "folder", placeholder: "/path/to/project" });
   const host = h("input", { name: "host", value: "local", placeholder: "local or ssh host" });
-  const kitchenText = h("input", { name: "kitchenText", placeholder: "swarm name (blank = discover)" });
-  const kitchenLabel = h("label", {}, "Swarm", kitchenText);
-  const ownTeam = h(
+  const swarmInfo = h(
     "p",
     { class: "muted" },
-    "This project gets its own Concierge and agents, started in its folder, and its own beads if the folder has none.",
+    "This project gets its own swarm: lead agent, agents, beads and thread.",
   );
   const errors = h("ul", { class: "errors" });
 
@@ -28,14 +26,12 @@ export function addForm(): HTMLElement {
     controlContext("Pick the new project's folder"),
   );
 
-  const refreshKitchenField = () => {
+  const refreshHostField = () => {
     const remote = isRemote(host.value);
-    kitchenLabel.hidden = !remote;
-    ownTeam.hidden = remote;
     pick.disabled = remote;
   };
-  host.addEventListener("input", refreshKitchenField);
-  refreshKitchenField();
+  host.addEventListener("input", refreshHostField);
+  refreshHostField();
 
   const form = withContext(
     h(
@@ -44,8 +40,7 @@ export function addForm(): HTMLElement {
       h("label", {}, "Name", name),
       h("label", {}, "Host", host),
       h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
-      kitchenLabel,
-      ownTeam,
+      swarmInfo,
       errors,
       h(
         "div",
@@ -54,7 +49,7 @@ export function addForm(): HTMLElement {
         button("Cancel", () => setMode({ kind: "view" }), "btn"),
       ),
     ),
-    controlContext("Form for adding a project: name, ssh host, folder, and a swarm for another Mac"),
+    controlContext("Form for adding a project: name, Mac and folder; its own swarm is prepared automatically"),
   );
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -62,7 +57,7 @@ export function addForm(): HTMLElement {
       name: name.value,
       folder: folder.value,
       host: host.value.trim() || "local",
-      kitchen: isRemote(host.value) ? kitchenText.value : "",
+      kitchen: "",
     };
     const errs = validateNewProject(f);
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));

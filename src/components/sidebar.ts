@@ -83,15 +83,20 @@ function subtitle(p: Project): string {
 export function renameForm(p: Project, withSubtitle = true): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
   const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
+  const status = state.status?.get(p.id);
+  const recoverFolder = !p.folder || (status && typeof status === "object" && "message" in status && status.message.includes("swarm"));
+  const folder = h("input", {value:p.folder, "aria-label":"Project folder", placeholder:"Choose the project's folder"});
   const mono = withSubtitle ? h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)) : null;
-  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, h("button", { type: "submit", hidden: "" }));
+  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, withSubtitle && recoverFolder ? folder : null, h("button", { type: "submit", hidden: "" }));
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
     const name = input.value.trim();
-    if (save && name) renameProject(p.id, name, sub.value.trim());
-    else {
+    if (save && name) {
+      if (withSubtitle && recoverFolder) renameProject(p.id, name, sub.value.trim(), folder.value.trim());
+      else renameProject(p.id, name, sub.value.trim());
+    } else {
       setMode({ kind: "view" });
       loadProjects();
     }

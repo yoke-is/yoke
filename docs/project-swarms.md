@@ -1,0 +1,11 @@
+# Project swarms
+
+Adding a project prepares a swarm in that folder, on its selected Mac. A project cannot choose another project's swarm. The same folder on the same Mac is an idempotent add; the same folder on different Macs remains two projects.
+
+At project load, older shared routing is separated automatically. The project ID, its lead's display name and its thread stay. Beads already in the project's folder stay there; work filed in another project's bead database is not moved because it cannot be safely attributed to this project. A folder without beads is initialized using the existing setup path.
+
+Provisioning is serialized. Healthy projects remain usable during checks. A project whose separation fails cannot route work back to its previous shared swarm; failures are visible and setup retries are limited to once per thirty seconds. Two entries for the same folder cannot have independent bead databases: consolidate the entries or use separate folders. Legacy remote entries recover a single unclaimed swarm when unambiguous. Otherwise edit the project and provide its folder; failed or missing-folder projects expose a folder field for recovery. Missing or conflicting folders must be resolved before migration can finish.
+
+The migration command is refused while stopped and never runs for a guest. Routine status refreshes only read metadata. Existing setup prerequisites still apply: a remote Mac needs its tools, sign-in and first-run setup ready. Remote setup does not modify its global Claude configuration.
+
+The old sharing offer is removed. Automatic separation is logged as a completed, non-undoable repair: it cannot restore shared routing. Adding a project still has Undo, which removes the project entry without stopping its swarm or deleting its folder.
