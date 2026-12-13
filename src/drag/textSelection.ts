@@ -107,9 +107,13 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
           current.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
         } catch { dismiss(); }
       };
-      observer = new MutationObserver(() => restoreHighlight());
-      observer.observe(document.body, { childList: true, subtree: true });
     }
+    observer = new MutationObserver(() => {
+      if (shown !== mine) return;
+      if (anchors) restoreHighlight();
+      else if (!mine.origin.isConnected) dismiss();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
     const gap = 8;
     const b = el.getBoundingClientRect();
     el.style.left = `${Math.max(gap, Math.min(rect.left, window.innerWidth - b.width - gap))}px`;
@@ -122,10 +126,12 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
         await navigator.clipboard.writeText(text);
         if (shown !== mine) return;
         restoreHighlight();
-        if (shown !== mine || !mine.origin.isConnected) return;
+        if (shown !== mine) return;
+        if (!mine.origin.isConnected) return dismiss();
         status.replaceChildren(icon(Check, 14), "Copied");
       } catch {
-        if (shown !== mine || !mine.origin.isConnected) return;
+        if (shown !== mine) return;
+        if (!mine.origin.isConnected) return dismiss();
         status.replaceChildren("Copy failed");
         retry.hidden = false;
       }
@@ -134,6 +140,8 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     void copy();
   }
   const cancel = () => { press = null; dismiss(); };
+  // Native selection autoscroll and redraw scroll restoration must not cancel a drag.
+  const wheel = () => { if (!press) dismiss(); };
   const key = (e: KeyboardEvent) => { if (["Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) cancel(); };
   const changed = () => {
     if (shown && !shown.native) restoreHighlight();
@@ -145,7 +153,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
   window.addEventListener("keydown", key);
   window.addEventListener("blur", cancel);
   window.addEventListener("resize", cancel);
-  document.addEventListener("scroll", cancel, true);
+  window.addEventListener("wheel", wheel, { capture: true, passive: true });
   document.addEventListener("selectionchange", changed);
   return () => {
     cancel();
@@ -155,7 +163,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     window.removeEventListener("keydown", key);
     window.removeEventListener("blur", cancel);
     window.removeEventListener("resize", cancel);
-    document.removeEventListener("scroll", cancel, true);
+    window.removeEventListener("wheel", wheel, true);
     document.removeEventListener("selectionchange", changed);
   };
 }

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
@@ -9,7 +9,9 @@ const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"),
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
 
-it("a text drag copies the highlighted text and asks only after the popup button is clicked", async () => {
+afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
+
+it("a text drag, including Option-drag, copies text and asks only after its popup button is clicked", async () => {
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const { installDragToChat } = await import("./gesture");
@@ -57,5 +59,4 @@ it("a text drag copies the highlighted text and asks only after the popup button
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask.mock.calls[1]?.[2]).toContain("non-text target");
-
 });

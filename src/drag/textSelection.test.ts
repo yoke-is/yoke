@@ -96,7 +96,7 @@ it("leaves editable text alone and dismisses on outside press, scroll, or cancel
   document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
   expect(document.querySelector(".yk-copy")).toBeNull();
   drag();
-  document.dispatchEvent(new Event("scroll"));
+  window.dispatchEvent(new WheelEvent("wheel"));
   expect(document.querySelector(".yk-copy")).toBeNull();
   drag();
   window.dispatchEvent(new Event("pointercancel"));
@@ -131,4 +131,31 @@ it("restores the selected range when a chat poll rebuilds a message with the sam
   message.replaceWith(replacement);
   await vi.waitFor(() => expect(window.getSelection()?.toString()).toBe("chosen words"));
   expect(document.querySelector(".yk-copy")).not.toBeNull();
+});
+
+it("copies after native selection autoscroll and ignores programmatic scroll after a redraw", async () => {
+  const p = document.createElement("p"); p.textContent = "chosen words"; document.body.append(p);
+  p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 20, clientY: 25 }));
+  document.dispatchEvent(new Event("scroll"));
+  const range = document.createRange(); range.selectNodeContents(p);
+  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+  p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 80, clientY: 25 }));
+  await vi.waitFor(() => expect(status()).toBe("Copied"));
+  document.dispatchEvent(new Event("scroll"));
+  expect(document.querySelector(".yk-copy")).not.toBeNull();
+  window.dispatchEvent(new WheelEvent("wheel"));
+  expect(document.querySelector(".yk-copy")).toBeNull();
+});
+
+it("dismisses a removed terminal selection instead of staying on Copying after a late answer", async () => {
+  let finish = () => {};
+  writeText.mockImplementationOnce(() => new Promise<void>((r) => { finish = r; }));
+  const host = document.createElement("div"); document.body.append(host);
+  registerTextSelection(host, () => "terminal output");
+  host.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 10, clientY: 10 }));
+  host.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 80, clientY: 10 }));
+  expect(status()).toBe("Copying…");
+  host.remove();
+  finish();
+  await vi.waitFor(() => expect(document.querySelector(".yk-copy")).toBeNull());
 });
