@@ -4,11 +4,18 @@ import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 
-// Speed checks keep the best of up to three parses, so a busy machine's one-off
-// stall doesn't fail them while a slow parser still fails all three. Retries
-// append a newline or two, which adds no work but misses parseMarkdown's cache.
+// Speed checks time this process's CPU work, not the wall clock: on a shared host
+// the parse can wait behind other processes for far longer than it runs, while a
+// slow parser costs CPU time wherever it runs. They also keep the best of up to
+// three parses, so one stall doesn't fail them while a slow parser still fails
+// all three. Retries append a newline or two, which adds no work but misses
+// parseMarkdown's cache.
 const BUDGET_MS = 1500;
-function fast(src: string, now = () => performance.now()) {
+const workMs = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+function fast(src: string, now = workMs) {
   let best = Infinity;
   for (let i = 0; i < 3 && best >= BUDGET_MS; i++) {
     const t = now();
@@ -198,6 +205,19 @@ describe("bare URLs", () => {
     expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(BUDGET_MS);
     expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(BUDGET_MS);
     expect(fast("https://a[".repeat(19000))).toBeLessThan(BUDGET_MS);
+  });
+
+  it("time the parser's own work, not time the host spends running other processes", () => {
+    const blocked = new Int32Array(new SharedArrayBuffer(4));
+    const t = workMs();
+    // Blocked without using the CPU, as when a busy host runs something else.
+    Atomics.wait(blocked, 0, 0, 300);
+    expect(workMs() - t).toBeLessThan(100);
+    // Work this process does still counts, so a slow parser still fails. The wall-clock
+    // cap only ends the loop if the clock never moves.
+    const busy = workMs();
+    for (const cap = performance.now() + 4000; workMs() - busy < 50 && performance.now() < cap; );
+    expect(workMs() - busy).toBeGreaterThanOrEqual(50);
   });
 
   it("keep the speed check steady through one stalled parse", () => {
