@@ -234,6 +234,51 @@ const GUIDELINES: &str =
   reply; this message's own words win where they differ:
 ";
 
+/// Words from the agent runtime's own vocabulary in `text`, outside code blocks and
+/// inline code (where a real command such as `kitchen status` may appear). The same
+/// list as `src/kitchenWords.test.ts`, which checks the instruction files.
+#[cfg(test)]
+pub(crate) fn kitchen_words(text: &str) -> Vec<String> {
+    const BANNED: &[&str] = &[
+        "kitchen",
+        "kitchens",
+        "cook",
+        "cooks",
+        "sous",
+        "chef",
+        "chefs",
+        "hire",
+        "hires",
+        "hired",
+        "hiring",
+        "clockout",
+        "clockouts",
+    ];
+    const CLOCK: &[&str] = &["clock", "clocks", "clocked", "clocking"];
+    let mut found = Vec::new();
+    for block in text.split("```").step_by(2) {
+        for line in block.lines() {
+            let prose: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+            let words: Vec<String> = prose
+                .to_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(String::from)
+                .collect();
+            for (i, w) in words.iter().enumerate() {
+                if BANNED.contains(&w.as_str()) {
+                    found.push(w.clone());
+                } else if CLOCK.contains(&w.as_str())
+                    && words.get(i + 1).is_some_and(|n| n == "out" || n == "outs")
+                {
+                    found.push(format!("{w} out"));
+                }
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 fn render(id: &str, project: &str, author: &Author, text: &str) -> String {
     render_with(id, &scope(project), author, "", text, 0)
@@ -1067,43 +1112,13 @@ mod tests {
         );
     }
 
-    /// Words from the agent runtime's own vocabulary in `text`, outside code blocks and
-    /// inline code (where a real command such as `kitchen status` may appear).
-    fn kitchen_words(text: &str) -> Vec<String> {
-        let prose: String = text
-            .split("```")
-            .step_by(2)
-            .flat_map(|block| block.split('`').step_by(2))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        let words: Vec<&str> = prose
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let banned = [
-            "kitchen", "kitchens", "cook", "cooks", "sous", "chef", "chefs", "hire", "hires",
-            "hired", "hiring",
-        ];
-        let mut found: Vec<String> = words
-            .iter()
-            .filter(|w| banned.contains(w))
-            .map(|w| w.to_string())
-            .collect();
-        found.extend(
-            words
-                .windows(2)
-                .filter(|p| p[0].starts_with("clock") && p[1] == "out")
-                .map(|p| p.join(" ")),
-        );
-        found
-    }
-
     #[test]
     fn the_preamble_speaks_of_swarms_and_agents() {
         assert_eq!(
-            kitchen_words("Hire a cook; the Sous clocked out. Run `kitchen status`."),
-            ["hire", "cook", "sous", "clocked out"]
+            kitchen_words(
+                "Hire a cook; the Sous clocked out. Run `kitchen status`.\nA Clockout, `odd"
+            ),
+            ["hire", "cook", "sous", "clocked out", "clockout"]
         );
         let mut s = scope("P");
         s.peers = vec![Peer {
