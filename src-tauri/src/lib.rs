@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accounts;
 pub mod agents;
+pub mod ai;
 pub mod applog;
 pub mod asks;
 pub mod attention;
@@ -33,6 +34,7 @@ pub mod quote;
 pub mod relay;
 pub mod replacements;
 pub mod report;
+pub mod risk;
 pub mod room;
 pub mod rooms;
 pub mod said;
@@ -65,6 +67,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -157,6 +160,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_save",
     "set_sparkle",
     "set_sparkle_key",
+    "ai_status",
+    "set_ai_enabled",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -1166,6 +1171,8 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    risk_levels: risk::Definitions,
+    risk_levels_error: Option<String>,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -1186,11 +1193,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
+        let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            risk_levels,
+            risk_levels_error,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
@@ -1209,6 +1219,11 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
+    blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+#[tauri::command]
 async fn set_replacements(
     b: State<'_, Bridge>,
     rows: Vec<replacements::Replacement>,
@@ -1219,6 +1234,25 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn ai_status(b: State<'_, Bridge>) -> R<ai::Status> {
+    blocking(&b, |b| Ok(ai::status(!b.config().no_ai_enabled))).await
+}
+
+#[tauri::command]
+async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let enabled = b.set_ai_enabled(on)?;
+        applog::write(if enabled {
+            "AI Enabled turned on in Settings"
+        } else {
+            "AI Enabled turned off in Settings"
+        });
+        Ok(enabled)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2645,7 +2679,10 @@ pub fn run() {
             open_url,
             open_in_app,
             get_settings,
+            ai_status,
+            set_ai_enabled,
             set_guidelines,
+            set_risk_levels,
             set_replacements,
             set_bot_alias,
             set_sparkle,

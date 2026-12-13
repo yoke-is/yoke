@@ -43,12 +43,12 @@ export function windowLine(w: Window, nowSec: number): string {
 /** What to show in place of a meter. */
 export function meterHint(a: AccountView): string {
   if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
-  return a.provider === "claude" ? "Usage shows once an agent in kitchen on this account has replied." : "Usage shows after a Codex session on this account.";
+  return a.provider === "claude" ? "Usage shows once a swarm agent on this account has replied." : "Usage shows after a Codex session on this account.";
 }
 
 /** Where a meter's reading came from, and how old it is. */
 export function meterSource(m: NonNullable<AccountView["meter"]>, nowSec: number): string {
-  if (m.source === "kitchen") return `Reported by your kitchen agents${m.plan ? ` · plan ${m.plan}` : ""}`;
+  if (m.source === "kitchen") return `Reported by your swarm agents${m.plan ? ` · plan ${m.plan}` : ""}`;
   return `As of ${span(nowSec - m.as_of)} ago${m.plan ? ` · plan ${m.plan}` : ""}`;
 }
 
@@ -90,12 +90,12 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
     a.provider === "claude" && a.logged_in && !a.tap
-      ? h("p", { class: "muted" }, `Agents in kitchen report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
+      ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
       : null,
     h(
       "div",
       { class: "row" },
-      a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside kitchen", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
