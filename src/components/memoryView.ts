@@ -428,7 +428,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
-    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];
 }

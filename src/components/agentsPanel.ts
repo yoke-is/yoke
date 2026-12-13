@@ -123,7 +123,8 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, pill, more?.button),
+    h("span", { class: "acts" }, more?.button),
+    pill,
     more?.menu,
     owner,
     peek,
@@ -134,8 +135,7 @@ function row(p: Project, a: AgentState): HTMLElement {
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
 function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  // The name row is narrow: the pill's dot and id, its priority in the tooltip.
-  const pill = beadChip(bead, project, { priority: false });
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
