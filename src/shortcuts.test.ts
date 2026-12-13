@@ -1,0 +1,151 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const app = vi.hoisted(() => ({
+  state: { role: "host", mode: { kind: "view" }, view: "chat", selected: "a" as string | null, relayUp: true, projects: [{ id: "a" }, { id: "b" }, { id: "c" }] },
+  setMode: vi.fn(),
+  setView: vi.fn(),
+  select: vi.fn(),
+  render: vi.fn(),
+  selectedProject: vi.fn(() => ({ id: "a" })),
+}));
+const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callback: (e: { payload: string }) => void) => vi.fn()) }));
+const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
+const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
+const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
+vi.mock("./app", () => app);
+vi.mock("@tauri-apps/api/event", () => events);
+vi.mock("./components/dialogs", () => dialogs);
+vi.mock("./stop", () => stopMod);
+vi.mock("./components/emergencyStop", () => confirm);
+vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
+import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
+
+let dispose = () => {};
+let now = 0;
+beforeEach(() => {
+  now += 10_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  Object.assign(app.state, { role: "host", mode: { kind: "view" }, view: "chat", selected: "a", relayUp: true });
+});
+afterEach(() => {
+  dispose();
+  vi.clearAllMocks();
+  document.body.replaceChildren();
+});
+const press = (code: string, mods: KeyboardEventInit = {}, target: EventTarget = window) => {
+  const e = new KeyboardEvent("keydown", { code, key: code, bubbles: true, cancelable: true, ...mods });
+  target.dispatchEvent(e);
+  return e;
+};
+const menu = (id: string) => {
+  const call = events.listen.mock.calls.find(([name]) => name === "shortcut")!;
+  (call[1] as (e: { payload: string }) => void)({ payload: id });
+};
+
+it("opens Settings with ⌘, from a focused field that swallows keys", () => {
+  dispose = installShortcuts();
+  const field = document.createElement("textarea");
+  document.body.append(field);
+  field.addEventListener("keydown", (e) => e.stopPropagation());
+  const e = press("Comma", { metaKey: true }, field);
+  expect(e.defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+});
+
+it("routes the native Settings item and every other menu item to the same actions", () => {
+  dispose = installShortcuts();
+  (events.listen.mock.calls.find(([n]) => n === "open-settings")![1] as () => void)();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+  menu("board");
+  expect(app.setView).toHaveBeenCalledWith("board");
+});
+
+it("runs a key and the menu item it also fires only once", () => {
+  dispose = installShortcuts();
+  press("BracketRight", { metaKey: true });
+  menu("next-project");
+  expect(app.select).toHaveBeenCalledTimes(1);
+  expect(app.select).toHaveBeenCalledWith("b");
+});
+
+it.each([
+  ["Digit3", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
+  ["BracketLeft", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
+  ["KeyS", { metaKey: true, shiftKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "kitchens" })],
+  ["KeyN", { metaKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" })],
+  ["KeyM", { metaKey: true, shiftKey: true }, () => expect(app.setView).toHaveBeenCalledWith("memory")],
+  ["KeyA", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("bots", "a")],
+  ["KeyI", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "a")],
+  ["Period", { metaKey: true, shiftKey: true }, () => expect(confirm.confirmEmergencyStop).toHaveBeenCalled()],
+] as const)("%s %j does what its control does", (code, mods, check) => {
+  dispose = installShortcuts();
+  press(code, mods);
+  check();
+});
+
+it("does nothing where the control isn't offered", () => {
+  dispose = installShortcuts();
+  app.state.relayUp = false;
+  press("KeyI", { metaKey: true, shiftKey: true });
+  app.state.role = "guest";
+  press("Comma", { metaKey: true });
+  press("KeyD", { metaKey: true, shiftKey: true });
+  press("KeyA", { metaKey: true, shiftKey: true });
+  expect(dialogs.openDialog).not.toHaveBeenCalled();
+  expect(app.setMode).not.toHaveBeenCalled();
+  expect(app.setView).not.toHaveBeenCalled();
+});
+
+it.each([{ code: "KeyK", ctrlKey: true }, { code: "KeyC", metaKey: true }, { code: "Comma", ctrlKey: true }, { code: "Period", metaKey: true }])("leaves %j to others", ({ code, ...mods }) => {
+  dispose = installShortcuts();
+  expect(press(code, mods).defaultPrevented).toBe(false);
+  expect(app.setMode).not.toHaveBeenCalled();
+});
+
+it("Escape leaves a full-window panel, but not from a field or under a dialog", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  const field = document.createElement("input");
+  document.body.append(field);
+  press("Escape", {}, field);
+  expect(app.setMode).not.toHaveBeenCalled();
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  press("Escape");
+  expect(app.setMode).not.toHaveBeenCalled();
+  dialog.remove();
+  press("Escape");
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
+it("⌘/ opens the sheet and Escape closes it", () => {
+  dispose = installShortcuts();
+  press("Slash", { metaKey: true });
+  expect(shortcutSheet()?.textContent).toContain("⌘⇧B");
+  press("Escape");
+  expect(shortcutSheet()).toBeNull();
+});
+
+it("marks a control with its pill and keys, leaving its text and title alone", () => {
+  const b = document.createElement("button");
+  b.title = b.textContent = "Board";
+  withShortcut(b, "board");
+  expect(b.getAttribute("aria-keyshortcuts")).toBe("Meta+Shift+B");
+  expect(b.dataset.shortcut).toBe("⌘⇧B");
+  expect([b.title, b.textContent]).toEqual(["Board", "Board"]);
+});
+
+it("removes its listeners when disposed", async () => {
+  const unlisten = vi.fn();
+  events.listen.mockResolvedValue(unlisten);
+  dispose = installShortcuts();
+  dispose();
+  press("Comma", { metaKey: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(unlisten).toHaveBeenCalledTimes(2);
+  expect(app.setMode).not.toHaveBeenCalled();
+  events.listen.mockReset();
+  events.listen.mockImplementation(async () => vi.fn());
+});
