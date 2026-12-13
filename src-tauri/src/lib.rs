@@ -255,10 +255,18 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+fn sharing_error_kind(message: &str) -> &'static str {
+    if message == relay::SHARING_THROTTLED {
+        "sharing_throttled"
+    } else {
+        "failed"
+    }
+}
+
 /// A guest's answers come from the joined room, never from tools.
 fn from_room<T>(r: Result<T, String>) -> R<T> {
     r.map_err(|message| UiError {
-        kind: "failed".into(),
+        kind: sharing_error_kind(&message).into(),
         message,
     })
 }
@@ -1892,7 +1900,7 @@ async fn on_rooms<T: Send + 'static>(
             kind: if message == rooms::UNREADABLE || message == rooms::UNTRUSTED {
                 "unreadable_room"
             } else {
-                "failed"
+                sharing_error_kind(&message)
             }
             .into(),
             message,
@@ -2840,6 +2848,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn throttled_sharing_errors_keep_their_retry_kind_for_the_ui() {
+        let error = crate::from_room::<()>(Err(
+            "Sharing is busy right now. Wait a minute, then try again.".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind, "sharing_throttled");
+        assert!(!error.message.contains("429"));
+        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
+    }
 
     #[test]
     fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
