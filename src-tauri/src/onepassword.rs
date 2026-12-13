@@ -7,6 +7,7 @@
 //! `document get` or `item get` can be a secret, and never a home path.
 
 use crate::exec::{self, Spec};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -207,6 +208,135 @@ pub fn vault_list_argv() -> Vec<String> {
     argv(&["vault", "list", "--format", "json"])
 }
 
+/// A 1Password account signed in on this Mac, as `op account list` names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub user_uuid: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Vault {
+    pub id: String,
+    pub name: String,
+}
+
+/// Where backups go: one account and one of its vaults, chosen by the person in Settings.
+/// Kept machine-wide, never per project, so a repository can't redirect it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// The account's `user_uuid`.
+    pub account: String,
+    pub vault: Vault,
+}
+
+/// How far the 1Password setup has got, from one `op account list`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Readiness {
+    CliMissing,
+    /// The CLI answers but sees no account: the desktop app's CLI integration is off.
+    IntegrationOff,
+    /// More than one account is signed in and none is chosen yet.
+    AccountAmbiguous {
+        accounts: Vec<Account>,
+    },
+    Ready {
+        account: Account,
+    },
+    TimedOut,
+    Stopped,
+    /// An answer Yoke doesn't recognise; never guessed into one of the states above.
+    NoAnswer {
+        message: String,
+    },
+}
+
+/// What Settings shows: how far setup got, and where backups go if that is settled.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub readiness: Readiness,
+    /// The saved choice, when its account is the one ready now.
+    pub choice: Option<Choice>,
+    /// A choice is saved but its account isn't signed in on this Mac now.
+    pub chosen_account_missing: bool,
+}
+
+/// Read `op account list`'s answer into a status, given the saved choice.
+pub fn status(listed: Result<OpOutput, OpError>, saved: Option<&Choice>) -> Status {
+    let accounts = match listed {
+        Err(OpError::NotInstalled) => return unsettled(Readiness::CliMissing, false),
+        Err(OpError::TimedOut) => return unsettled(Readiness::TimedOut, false),
+        Err(OpError::Stopped) => return unsettled(Readiness::Stopped, false),
+        Err(e @ OpError::Failed { .. }) => {
+            return unsettled(
+                Readiness::NoAnswer {
+                    message: e.to_string(),
+                },
+                false,
+            )
+        }
+        Ok(out) => match serde_json::from_str::<Vec<Account>>(out.stdout.trim()) {
+            Ok(a) => a,
+            Err(_) => {
+                return unsettled(
+                    Readiness::NoAnswer {
+                        message: "1Password's account list wasn't readable".into(),
+                    },
+                    false,
+                )
+            }
+        },
+    };
+    let missing = saved.is_some_and(|c| !accounts.iter().any(|a| a.user_uuid == c.account));
+    if let Some(c) = saved.filter(|_| !missing) {
+        let account = accounts
+            .iter()
+            .find(|a| a.user_uuid == c.account)
+            .cloned()
+            .expect("found above");
+        return Status {
+            readiness: Readiness::Ready { account },
+            choice: Some(c.clone()),
+            chosen_account_missing: false,
+        };
+    }
+    let readiness = match accounts.len() {
+        0 => Readiness::IntegrationOff,
+        1 => Readiness::Ready {
+            account: accounts[0].clone(),
+        },
+        _ => Readiness::AccountAmbiguous { accounts },
+    };
+    unsettled(readiness, missing)
+}
+
+fn unsettled(readiness: Readiness, missing: bool) -> Status {
+    Status {
+        readiness,
+        choice: None,
+        chosen_account_missing: missing,
+    }
+}
+
+/// The vaults in `op vault list`'s answer.
+pub fn vaults(out: &OpOutput) -> Result<Vec<Vault>, OpError> {
+    serde_json::from_str(out.stdout.trim()).map_err(|_| OpError::Failed {
+        code: None,
+        message: "the vault list wasn't readable".into(),
+    })
+}
+
+/// An account or vault id as `op` writes them: letters and digits only, so one can't be
+/// read as a flag or carry anything else into an argv.
+pub fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +474,95 @@ mod tests {
                 .unwrap_err()
         });
         assert_eq!(err, OpError::Stopped);
+    }
+
+    fn listed(json: &str) -> Result<OpOutput, OpError> {
+        Ok(OpOutput {
+            stdout: json.to_string(),
+        })
+    }
+
+    const TWO: &str = r#"[{"user_uuid":"AAA","email":"a@x.com","url":"x.1password.com","account_uuid":"Q"},
+        {"user_uuid":"BBB","email":"b@y.com","url":"y.1password.com","account_uuid":"R"}]"#;
+
+    fn chosen(account: &str) -> Choice {
+        Choice {
+            account: account.into(),
+            vault: Vault {
+                id: "v1".into(),
+                name: "Backups".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn readiness_follows_the_setup_chain_one_step_at_a_time() {
+        let state = |r: Result<OpOutput, OpError>| status(r, None).readiness;
+        assert_eq!(state(Err(OpError::NotInstalled)), Readiness::CliMissing);
+        assert_eq!(state(listed("[]")), Readiness::IntegrationOff);
+        assert!(
+            matches!(state(listed(TWO)), Readiness::AccountAmbiguous { accounts } if accounts.len() == 2)
+        );
+        let one = r#"[{"user_uuid":"AAA","email":"a@x.com","url":"x"}]"#;
+        assert!(
+            matches!(state(listed(one)), Readiness::Ready { account } if account.user_uuid == "AAA")
+        );
+        assert_eq!(
+            status(listed(one), None).choice,
+            None,
+            "a ready account still has no vault until one is chosen"
+        );
+    }
+
+    #[test]
+    fn waiting_too_long_a_stop_or_an_odd_answer_is_never_shown_as_integration_off() {
+        let state = |r: Result<OpOutput, OpError>| status(r, None).readiness;
+        assert_eq!(state(Err(OpError::TimedOut)), Readiness::TimedOut);
+        assert_eq!(state(Err(OpError::Stopped)), Readiness::Stopped);
+        let failed = Err(OpError::Failed {
+            code: Some(1),
+            message: "[ERROR] something new".into(),
+        });
+        assert_eq!(
+            state(failed),
+            Readiness::NoAnswer {
+                message: "1Password: [ERROR] something new".into()
+            }
+        );
+        assert!(matches!(
+            state(listed("not json")),
+            Readiness::NoAnswer { .. }
+        ));
+    }
+
+    #[test]
+    fn a_saved_choice_settles_two_accounts_until_its_account_signs_out() {
+        let s = status(listed(TWO), Some(&chosen("BBB")));
+        assert!(matches!(&s.readiness, Readiness::Ready { account } if account.user_uuid == "BBB"));
+        assert_eq!(s.choice, Some(chosen("BBB")));
+        assert!(!s.chosen_account_missing);
+
+        let gone = status(listed(TWO), Some(&chosen("ZZZ")));
+        assert!(matches!(gone.readiness, Readiness::AccountAmbiguous { .. }));
+        assert_eq!(gone.choice, None);
+        assert!(gone.chosen_account_missing);
+    }
+
+    #[test]
+    fn the_status_reads_as_one_flat_object_for_the_ui() {
+        let s = status(listed(TWO), Some(&chosen("AAA")));
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["state"], "ready");
+        assert_eq!(v["account"]["email"], "a@x.com");
+        assert_eq!(v["choice"]["vault"]["name"], "Backups");
+    }
+
+    #[test]
+    fn ids_are_letters_and_digits_only() {
+        assert!(is_id("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+        for bad in ["", "--vault", "a b", "x;rm", &"a".repeat(65)] {
+            assert!(!is_id(bad), "{bad}");
+        }
     }
 
     #[test]

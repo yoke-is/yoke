@@ -71,6 +71,20 @@ const AUTO_KEY = "yoke-mock-auto-update";
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const updated = params.has("updated");
+// Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
+// work and personal); the vault chosen is kept in localStorage.
+const opMode = params.get("op") ?? "two";
+const OP_KEY = "yoke-mock-op";
+const opAccounts = [
+  { user_uuid: "MOCKPERSONAL0000000000000A", email: "you@example.com", url: "my.1password.com" },
+  { user_uuid: "MOCKWORK000000000000000000", email: "you@work.example", url: "work.1password.com" },
+].slice(0, opMode === "one" ? 1 : 2);
+const opVaults = [
+  { id: "mockprivate000000000000000", name: "Private" },
+  { id: "mockbackups000000000000000", name: "Yoke backups" },
+  { id: "mockshared0000000000000000", name: "Shared with the team" },
+];
+const opChoice = () => JSON.parse(localStorage.getItem(OP_KEY) ?? "null");
 const updateChecks: string[] = [];
 (window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
@@ -578,6 +592,27 @@ mockIPC(async (cmd, args) => {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
       // Vite answers a missing file with its HTML page.
       return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
+    }
+    case "op_status": {
+      if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
+      const none = { choice: null, chosen_account_missing: false };
+      if (opMode === "missing") return { state: "cli_missing", ...none };
+      if (opMode === "off") return { state: "integration_off", ...none };
+      if (opMode === "odd") return { state: "no_answer", message: "1Password: [ERROR] something new", ...none };
+      const c = opChoice();
+      const account = opAccounts.find((x) => x.user_uuid === c?.account);
+      if (account) return { state: "ready", account, choice: c, chosen_account_missing: false };
+      const missing = !!c;
+      return opAccounts.length === 1 ? { state: "ready", account: opAccounts[0], choice: null, chosen_account_missing: missing } : { state: "account_ambiguous", accounts: opAccounts, choice: null, chosen_account_missing: missing };
+    }
+    case "op_vaults":
+      await new Promise((r) => setTimeout(r, 200));
+      return opVaults;
+    case "op_choose": {
+      const before = opChoice();
+      if (a.choice) localStorage.setItem(OP_KEY, JSON.stringify(a.choice));
+      else localStorage.removeItem(OP_KEY);
+      return before;
     }
     case "set_sparkle": {
       const v = sparkle();

@@ -341,6 +341,21 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Set (or clear) where `.env` backups go; answers the choice it replaced, for Undo.
+    pub fn set_onepassword(
+        &self,
+        choice: Option<crate::onepassword::Choice>,
+    ) -> Result<Option<crate::onepassword::Choice>> {
+        let mut c = self.config.lock().unwrap();
+        let before = c.onepassword.take();
+        c.onepassword = choice;
+        if let Err(e) = self.save_config(&c) {
+            c.onepassword = before;
+            return Err(e.into());
+        }
+        Ok(before)
+    }
+
     /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
     pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
         let mut c = self.config.lock().unwrap();
@@ -2422,6 +2437,32 @@ HOME={home} exec /bin/sh -s
             rig.bridge.ack_replies(&p, ID, &["../../etc/passwd".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn the_1password_choice_persists_and_answers_the_one_it_replaced() {
+        use crate::onepassword::{Choice, Vault};
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let pick = |v: &str| Choice {
+            account: "AAA".into(),
+            vault: Vault {
+                id: v.into(),
+                name: format!("Vault {v}"),
+            },
+        };
+        assert_eq!(b.set_onepassword(Some(pick("v1"))).unwrap(), None);
+        assert_eq!(
+            b.set_onepassword(Some(pick("v2"))).unwrap(),
+            Some(pick("v1"))
+        );
+        // From disk, as after a restart.
+        assert_eq!(
+            b.store().load_config().unwrap().onepassword,
+            Some(pick("v2"))
+        );
+        assert_eq!(b.set_onepassword(None).unwrap(), Some(pick("v2")));
+        assert_eq!(b.store().load_config().unwrap().onepassword, None);
     }
 
     #[test]
