@@ -470,6 +470,33 @@ mod tests {
     }
 
     #[test]
+    fn an_older_kitchen_keeps_the_rest_of_the_hire() {
+        let rig = Rig::with_status(&status());
+        fs::write(rig.dir.path().join("old-kitchen"), "").unwrap();
+        let p = rig.project("box", "chef", "/work/chef");
+        let k = rig.bridge.kitchen_of(&p).unwrap();
+        let rest = ["hire", "--cwd", "/w", "--account", "01acc", "--", "mine"];
+        hire(&rig.bridge, &k, "mine", &rest, "x").unwrap();
+        let role = role_name(&chef(), "mine");
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &[
+                "hire",
+                "--kitchen",
+                "chef",
+                "--role",
+                &role,
+                "--cwd",
+                "/w",
+                "--account",
+                "01acc",
+                "--",
+                "mine"
+            ]
+        );
+    }
+
+    #[test]
     fn an_unreachable_host_says_so() {
         let rig = Rig::with_status(&status());
         let p = rig.project("down", "chef", "/work/chef");

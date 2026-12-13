@@ -937,7 +937,6 @@ mod tests {
         }
     }
 
-    /// [`hire`] with a temp folder for kitchen's root and every Keychain token present.
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.
     fn hired(rig: &Rig) -> Vec<String> {
         let mut a = rig.calls().last().unwrap().clone();
@@ -949,6 +948,7 @@ mod tests {
         a
     }
 
+    /// [`hire`] with a temp folder for kitchen's root and every Keychain token present.
     fn hire_t(
         rig: &Rig,
         p: &Project,
@@ -976,18 +976,12 @@ mod tests {
             let seen =
                 || std::fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
             // The temporary file's path is the one argument that changes.
-            let args = |rig: &Rig| {
-                let mut a = rig.calls().last().unwrap().clone();
-                assert_eq!(a[3], "--instructions", "{a:?}");
-                a[4] = "FILE".into();
-                a
-            };
             assert_eq!(
                 hire_t(&rig, &p, "codex-1", &folder, "codex", None).unwrap(),
                 Hire::Hired
             );
             assert_eq!(
-                args(&rig),
+                hired(&rig),
                 [
                     "hire",
                     "--kitchen",
@@ -1010,7 +1004,7 @@ mod tests {
                 Hire::Hired
             );
             assert_eq!(
-                args(&rig),
+                hired(&rig),
                 [
                     "hire",
                     "--kitchen",
