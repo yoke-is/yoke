@@ -90,6 +90,20 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "8", "6", "5", "3", "1"]);
   });
 
+  it("credits what an agent said in its terminal session to the agent and its owner, under Agents", () => {
+    const ms: Moment[] = [
+      { ...moment("s1", "decision", "Keep 20 s slots for yoke-di9", "agent:eng1", "eng1", 60), human: "DROdio", message: null, session: true },
+      { ...moment("s2", "memory", "Builds share one cache", "agent:eng2", "eng2", 70), human: null, message: null, session: true },
+    ];
+    const known = new Set(["yoke-di9"]);
+    expect(memoryItems(ms, known, "people")).toEqual([]);
+    const items = memoryItems(ms, known, "agents");
+    expect(items.map((i) => [i.id, creditLine(i), i.message, i.beads])).toEqual([
+      ["s2", "eng2, in its session", null, []],
+      ["s1", "eng1, DROdio's agent, in its session", null, ["yoke-di9"]],
+    ]);
+  });
+
   it("links an item back to the line it came from in the chat, or to nothing once the thread has lost it", () => {
     const turn = (id: string, at: number, replies: number[], posted = false) =>
       ({ id, at, text: "", to: "p", label: "", answered: true, posted, author: { name: "", role: "host" }, replies: replies.map((r) => ({ at: r, text: "x", isFinal: true })) }) as never;

@@ -180,13 +180,13 @@ export function memoryView(p: Project): HTMLElement {
     h("section", { class: "mem-map", "aria-label": "Memory map", "aria-hidden": "true" }),
     h("div", { class: "mem-lists" }, savedList(p, got, saved), found.length ? timeline(found) : h("p", { class: "mem-note" }, emptyNote(m))),
   );
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat or opted-in agent sessions are sent to Sparkle, secret-looking strings are hidden. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading"): string {
   if (m === "loading") return "Reading the chat…";
-  if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
+  if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked or in sessions yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided, remembered or assigned yet.";
 }

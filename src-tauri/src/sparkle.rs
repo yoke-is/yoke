@@ -29,17 +29,17 @@ const MAX_TEXT: usize = 8000;
 /// what comes later is collected by the next read.
 pub const WAIT: Duration = Duration::from_secs(30);
 /// How long a read with nothing new to send follows the conversation for moments found since.
-const CATCH_UP: Duration = Duration::from_secs(3);
+pub(crate) const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
 /// One read per project at a time, so two views or a retry never send the same line twice.
 static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+pub(crate) struct Reading<'a>(&'a str);
 
 impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+    pub(crate) fn take(project: &'a str) -> Reading<'a> {
         loop {
             let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
             if !busy.iter().any(|p| p == project) {
@@ -183,6 +183,10 @@ pub struct Moment {
     /// The Yoke message its first line belongs to, to show it in the chat.
     #[serde(default)]
     pub message: Option<String>,
+    /// Found in an agent's terminal session (`sessions.rs`), not the chat: `human` is the
+    /// agent's owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -422,6 +426,7 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
                 turn_ids: m.turn_ids,
                 human: first.and_then(|o| o.human.clone()),
                 message: first.map(|o| o.message.clone()),
+                session: false,
             }
         })
         .collect()

@@ -13,6 +13,8 @@ import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { stopNote } from "./stopLogic";
+import { lastTick } from "./sessionsTick";
+import { sessionsLine } from "./sessionsLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -38,7 +40,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; has_key: boolean; managed?: boolean };
+  sparkle?: { projects: string[]; sessions?: string[]; has_key: boolean; managed?: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -301,6 +303,25 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       });
       return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
     });
+    const sessionBoxes = state.projects.map((p) => {
+      const box = h("input", { type: "checkbox", name: `sessions_${p.id}` });
+      box.checked = d?.sparkle?.sessions?.includes(p.id) ?? false;
+      box.addEventListener("change", () => {
+        const on = box.checked;
+        save(
+          () => call("set_sessions", { id: p.id, on }),
+          on ? `What ${p.name}'s agents say in their terminals will go to Sparkle.` : `${p.name}'s agent sessions no longer go to Sparkle.`,
+        );
+      });
+      const t = lastTick.get(p.id);
+      const line = t ? sessionsLine(t) : "";
+      return h(
+        "span",
+        {},
+        h("label", { class: "check" }, box, `Send ${p.name}'s agent sessions to Sparkle`),
+        box.checked && line ? h("span", { class: "help" }, line) : null,
+      );
+    });
     sparkleKey.placeholder = "spk_live_…";
     const saveKey = async (key: string, done: string) => {
       // WebKit may blur to the body before a clicked button's handler runs.
@@ -395,6 +416,12 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           ? "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Signed-in Memory is set up automatically for your projects; untick a project here to stop sending its chat. Sparkle keeps what it's sent, in your Sparkle account."
           : "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
         ...sendBoxes,
+        h(
+          "p",
+          { class: "help" },
+          "Agent sessions are separate and off by default. While Yoke is open, new terminal screen lines are checked every minute and sent live in batches of up to 100 reads, at most 600 reads per project per UTC day. Terminal-marked tool lines are left out; unmarked tool output and secrets wrapped across lines may get through. Moments name the agent and its owner. Unticking deletes the local session log; Sparkle keeps what it received.",
+        ),
+        ...sessionBoxes,
         keyControl,
       ),
       onePassword,
