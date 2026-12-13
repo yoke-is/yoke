@@ -1,8 +1,9 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
-import { SignJWT, generateKeyPair, importPKCS8 } from "jose";
+import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
+import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
+import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -19,12 +20,24 @@ const clerk = {
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
 };
+// A mocked APNs: every request it got, and what it answers per device token (default 200).
+const apns = {
+  sent: [] as { url: URL; headers: Headers; body: Msg }[],
+  answer: new Map<string, { status: number; reason?: string }>(),
+};
 const realFetch = globalThis.fetch;
 beforeEach(() => {
   clerk.down = clerk.garbled = false;
   clerk.gate = null;
+  apns.sent = [];
+  apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin === "https://api.push.apple.com" || url.origin === "https://api.sandbox.push.apple.com") {
+      apns.sent.push({ url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+      const a = apns.answer.get(url.pathname.split("/").pop()!) ?? { status: 200 };
+      return new Response(a.reason ? JSON.stringify({ reason: a.reason }) : null, { status: a.status });
+    }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
     if (clerk.gate) await clerk.gate;
@@ -631,8 +644,8 @@ describe("sockets", () => {
     expect(await host.next()).toEqual({ v: 1, seq: 2, from: g.member, type: "send", body: "c2VhbGVk" });
     await gc.quiet();
 
-    host.send({ v: 1, type: "event", from: g.member, body: "ZXZlbnQ=" });
-    expect(await gc.next()).toEqual({ v: 1, seq: 3, from: r.host, type: "event", body: "ZXZlbnQ=" });
+    host.send({ v: 1, type: "event", from: g.member, device: "remote", body: "ZXZlbnQ=" });
+    expect(await gc.next()).toEqual({ v: 1, seq: 3, from: r.host, device: "host", type: "event", body: "ZXZlbnQ=" });
     await host.quiet();
   });
 
@@ -940,5 +953,319 @@ describe("sockets", () => {
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
+  });
+});
+
+async function createControlRoom(org = newOrg(), host = seat(org, "Hal", "org:admin")) {
+  const hostToken = await token(host);
+  const res = await SELF.fetch(`${BASE}/api/rooms`, {
+    method: "POST",
+    headers: { "cf-connecting-ip": `198.51.100.${++ip % 250}`, authorization: `Bearer ${hostToken}` },
+    body: JSON.stringify({ org, kind: "control" }),
+  });
+  expect(res.status).toBe(201);
+  const body = (await res.json()) as Msg;
+  expect(body.kind).toBe("control");
+  return { room: body.room as string, org, host, hostToken };
+}
+
+/** The owner's phone: the same Clerk user as the host, on a `remote` device. */
+async function remote(room: string, tok: string, since?: number): Promise<Client & { hello: Msg }> {
+  const c = await connect(room);
+  c.send({ type: "auth", token: tok, device: "remote", since });
+  const hello = await c.next();
+  expect(hello.type).toBe("hello");
+  return { ...c, hello };
+}
+
+const APNS = "a".repeat(64);
+
+describe("control rooms", () => {
+  it("is created with kind control; an unknown kind is refused", async () => {
+    await createControlRoom();
+    const org = newOrg();
+    const res = await SELF.fetch(`${BASE}/api/rooms`, {
+      method: "POST",
+      headers: { "cf-connecting-ip": `198.51.100.${++ip % 250}`, authorization: `Bearer ${await token(seat(org))}` },
+      body: JSON.stringify({ org, kind: "lobby" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_kind" });
+  });
+
+  it("refuses an unknown device", async () => {
+    const r = await createControlRoom();
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: r.hostToken, device: "ipad" });
+    expect(await c.closed).toBe(4001);
+  });
+
+  it("refuses anyone but its creator at auth, even with a member row", async () => {
+    const r = await createControlRoom();
+    const eve = seat(r.org, "Eve");
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, admitted, created) VALUES (?, 1, ?)", eve, Date.now());
+    });
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: await token(eve) });
+    expect(await c.closed).toBe(4001);
+  });
+
+  it("has no invites, and no one but its creator gets in, not even an org admin", async () => {
+    const r = await createControlRoom();
+    const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "control_room" });
+    for (const role of ["org:member", "org:admin"]) {
+      const c = await connect(r.room);
+      c.send({ type: "auth", token: await token(seat(r.org, "Eve", role)), device: "remote" });
+      expect(await c.closed).toBe(4001);
+    }
+  });
+
+  it("the creator's phone joins as `remote`; host and phone see each other's frames, stamped with their device", async () => {
+    const r = await createControlRoom();
+    const mac = await authed(r.room, r.hostToken);
+    expect(mac.hello).toMatchObject({ member: r.host, role: "host", admitted: true });
+    const phone = await remote(r.room, r.hostToken);
+    expect(phone.hello).toMatchObject({ member: r.host, role: "remote", admitted: true });
+
+    mac.send({ type: "agents", body: "c2VhbGVk", device: "remote" });
+    expect(await phone.next()).toEqual({ v: 1, seq: 1, from: r.host, device: "host", type: "agents", body: "c2VhbGVk" });
+    await mac.quiet();
+
+    phone.send({ type: "control", body: "bW92ZQ==", device: "host", from: "user_forged" });
+    expect(await mac.next()).toEqual({ v: 1, seq: 2, from: r.host, device: "remote", type: "control", body: "bW92ZQ==" });
+    await phone.quiet();
+  });
+
+  it("a phone may send only `control` and `presence`; the host may not send `control`", async () => {
+    const r = await createControlRoom();
+    const mac = await authed(r.room, r.hostToken);
+    const phone = await remote(r.room, r.hostToken);
+    for (const type of ["event", "beads", "agents", "ack", "ask", "notify", "send", "yjs"]) {
+      phone.send({ type, body: "x" });
+      expect(await phone.next()).toEqual({ v: 1, type: "error", error: "host_only" });
+    }
+    mac.send({ type: "control", body: "x" });
+    expect(await mac.next()).toEqual({ v: 1, type: "error", error: "remote_only" });
+    phone.send({ type: "presence", body: "here" });
+    expect(await mac.next()).toMatchObject({ type: "presence", device: "remote" });
+    for (const type of ["ask", "notify"]) {
+      mac.send({ type, body: "x" });
+      expect(await phone.next()).toMatchObject({ type, device: "host" });
+    }
+    await mac.quiet();
+  });
+
+  it("a reconnecting phone catches up on the host's frames, and the host on the phone's", async () => {
+    const r = await createControlRoom();
+    const mac = await authed(r.room, r.hostToken);
+    const phone = await remote(r.room, r.hostToken);
+    phone.send({ type: "control", body: "answer" });
+    expect((await mac.next()).body).toBe("answer");
+    phone.ws.close();
+    mac.send({ type: "ask", body: "q1" });
+    // The phone is offline for the ask; the Mac stays connected so the frame is stored before anyone leaves.
+    await mac.quiet();
+    const phone2 = await remote(r.room, r.hostToken, 1);
+    expect(await phone2.next()).toMatchObject({ seq: 2, type: "ask", body: "q1" });
+    await phone2.quiet();
+    // A second Mac session (a relaunch) replays the phone's frames but not its own.
+    const mac2 = await authed(r.room, r.hostToken, 0);
+    expect(await mac2.next()).toMatchObject({ seq: 1, type: "control", body: "answer" });
+    await mac2.quiet();
+  });
+
+  it("guests of a project room never receive `control`, `ask` or `notify`", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    const mac = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    for (const type of ["ask", "notify"]) mac.send({ type, body: "x" });
+    // Joins after the member announcement (1), the ask (2) and the notify (3).
+    const phone = await remote(r.room, r.hostToken, 3);
+    phone.send({ type: "control", body: "x" });
+    expect((await mac.next()).type).toBe("control");
+    mac.send({ type: "event", body: "e" });
+    expect(await gc.next()).toMatchObject({ type: "event", body: "e" });
+    expect(await phone.next()).toMatchObject({ type: "event", body: "e" });
+    await gc.quiet();
+  });
+});
+
+describe("devices", () => {
+  it("registers, lists without the push token, renames on re-register, and deletes", async () => {
+    const r = await createControlRoom();
+    const path = `/api/rooms/${r.room}/devices`;
+    let res = await call(path, { token: r.hostToken, body: { token: APNS, name: "Hal's\niPhone [x]", env: "sandbox" } });
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as Msg;
+    res = await call(path, { token: r.hostToken, body: { token: APNS, name: "Work phone", env: "production" } });
+    expect(((await res.json()) as Msg).id).toBe(id);
+    res = await call(path, { method: "GET", token: r.hostToken });
+    const { devices } = (await res.json()) as Msg;
+    expect(devices).toEqual([{ id, name: "Work phone", env: "production", created: expect.any(Number) }]);
+    expect(JSON.stringify(devices)).not.toContain(APNS);
+    expect((await call(`${path}/${id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await call(`${path}/${id}`, { method: "DELETE", token: r.hostToken })).status).toBe(404);
+    res = await call(path, { method: "GET", token: r.hostToken });
+    expect(((await res.json()) as Msg).devices).toEqual([]);
+  });
+
+  it("cleans the device name", async () => {
+    const r = await createControlRoom();
+    const path = `/api/rooms/${r.room}/devices`;
+    await call(path, { token: r.hostToken, body: { token: APNS, name: `Hal's\niPhone\u202e\u200b [x] <b>${"y".repeat(60)}`, env: "sandbox" } });
+    const { devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(devices[0].name).toBe(`Hal's iPhone x b${"y".repeat(60)}`.slice(0, 40));
+  });
+
+  it("refuses a bad token, name or env, and every caller but the room's creator", async () => {
+    const r = await createControlRoom();
+    const path = `/api/rooms/${r.room}/devices`;
+    for (const body of [
+      { token: "not-hex", name: "a", env: "sandbox" },
+      { token: APNS, name: "a", env: "staging" },
+      { token: APNS, name: 7, env: "sandbox" },
+    ]) {
+      expect((await call(path, { token: r.hostToken, body })).status).toBe(400);
+    }
+    const other = await token(seat(r.org, "Eve", "org:admin"));
+    expect((await call(path, { token: other, body: { token: APNS, name: "a", env: "sandbox" } })).status).toBe(403);
+    expect((await call(path, { method: "GET", token: other })).status).toBe(403);
+    expect((await call(path, { token: "garbage", body: { token: APNS, name: "a", env: "sandbox" } })).status).toBe(401);
+  });
+
+  it(`keeps the newest ${DEVICES_MAX} registrations`, async () => {
+    const r = await createControlRoom();
+    const path = `/api/rooms/${r.room}/devices`;
+    const ids: string[] = [];
+    for (let i = 0; i <= DEVICES_MAX; i++) {
+      const res = await call(path, { token: r.hostToken, body: { token: i.toString(16).padStart(64, "0"), name: `p${i}`, env: "sandbox" } });
+      ids.push(((await res.json()) as Msg).id);
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    let { devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(devices.map((d: Msg) => d.id)).toEqual(ids.slice(1));
+    // The oldest survivor registers again at launch, so the next newcomer evicts the one after it.
+    await call(path, { token: r.hostToken, body: { token: (1).toString(16).padStart(64, "0"), name: "p1", env: "sandbox" } });
+    await new Promise((r) => setTimeout(r, 2));
+    await call(path, { token: r.hostToken, body: { token: "f".repeat(64), name: "new", env: "sandbox" } });
+    ({ devices } = (await (await call(path, { method: "GET", token: r.hostToken })).json()) as Msg);
+    expect(devices.map((d: Msg) => d.id)).toContain(ids[1]);
+    expect(devices.map((d: Msg) => d.id)).not.toContain(ids[2]);
+  });
+
+  it("belong only to control rooms", async () => {
+    const r = await createRoom();
+    const res = await call(`/api/rooms/${r.room}/devices`, { token: r.hostToken, body: { token: APNS, name: "a", env: "sandbox" } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "not_control_room" });
+  });
+});
+
+describe("push", () => {
+  async function paired(devices: { token: string; env: string }[]) {
+    const r = await createControlRoom();
+    const ids: string[] = [];
+    for (const d of devices) {
+      const res = await call(`/api/rooms/${r.room}/devices`, { token: r.hostToken, body: { ...d, name: "p" } });
+      ids.push(((await res.json()) as Msg).id);
+    }
+    return { ...r, ids, mac: await authed(r.room, r.hostToken) };
+  }
+  const listed = async (r: Room_) =>
+    ((await (await call(`/api/rooms/${r.room}/devices`, { method: "GET", token: r.hostToken })).json()) as Msg).devices.map((d: Msg) => d.id);
+
+  it("a host's notify alerts every device through its APNs environment, carrying only the room and seq", async () => {
+    const prod = "b".repeat(64);
+    const r = await paired([{ token: APNS, env: "sandbox" }, { token: prod, env: "production" }]);
+    r.mac.send({ type: "notify", body: "c2VhbGVk" });
+    await until(() => apns.sent.length === 2);
+    const byHost = Object.fromEntries(apns.sent.map((s) => [s.url.origin, s]));
+    expect(byHost["https://api.sandbox.push.apple.com"].url.pathname).toBe(`/3/device/${APNS}`);
+    expect(byHost["https://api.push.apple.com"].url.pathname).toBe(`/3/device/${prod}`);
+    for (const s of apns.sent) {
+      expect(s.body).toEqual({ aps: { alert: ALERT, sound: "default" }, room: r.room, seq: 1 });
+      expect(JSON.stringify(s.body)).not.toContain("c2VhbGVk");
+      expect(s.headers.get("apns-topic")).toBe("is.yoke.ios");
+      expect(s.headers.get("apns-push-type")).toBe("alert");
+      expect(s.headers.get("apns-collapse-id")).toBe(r.room);
+      const expiry = Number(s.headers.get("apns-expiration")) - Date.now() / 1000;
+      expect(expiry).toBeGreaterThan(EXPIRY_S - 60);
+      expect(expiry).toBeLessThanOrEqual(EXPIRY_S);
+      const jwt = s.headers.get("authorization")!.replace(/^bearer /, "");
+      const { payload, protectedHeader } = await jwtVerify(jwt, await importSPKI(env.TEST_APNS_PUBLIC, "ES256"));
+      expect(protectedHeader).toMatchObject({ alg: "ES256", kid: "KEYID12345" });
+      expect(payload.iss).toBe("TEAMID1234");
+    }
+  });
+
+  it("no other frame type pushes, and a project room's notify pushes nothing", async () => {
+    const r = await paired([{ token: APNS, env: "sandbox" }]);
+    const phone = await remote(r.room, r.hostToken);
+    for (const type of ["event", "beads", "agents", "ack", "ask", "presence", "yjs", "send"]) r.mac.send({ type, body: "x" });
+    phone.send({ type: "control", body: "x" });
+    const p = await createRoom();
+    const pm = await authed(p.room, p.hostToken);
+    pm.send({ type: "notify", body: "x" });
+    // A notify after all of them: once its push lands, anything the others caused would have too.
+    await pm.quiet();
+    r.mac.send({ type: "notify", body: "last" });
+    await until(() => apns.sent.length > 0);
+    // Seven stored host frames and the phone's control come first (presence is not stored).
+    expect(apns.sent.map((s) => s.body.seq)).toEqual([9]);
+  });
+
+  it("forgets a device APNs says is gone (410, or 400 BadDeviceToken) and keeps one with any other error", async () => {
+    const [gone, bad, busy, big] = ["c", "d", "e", "9"].map((x) => x.repeat(64));
+    apns.answer.set(gone, { status: 410, reason: "Unregistered" });
+    apns.answer.set(bad, { status: 400, reason: "BadDeviceToken" });
+    apns.answer.set(busy, { status: 429, reason: "TooManyRequests" });
+    apns.answer.set(big, { status: 400, reason: "PayloadTooLarge" });
+    const r = await paired([gone, bad, busy, big].map((token) => ({ token, env: "sandbox" })));
+    r.mac.send({ type: "notify", body: "x" });
+    await until(() => apns.sent.length === 4);
+    let left: string[] = [];
+    for (let i = 0; i < 50 && left.length !== 2; i++) {
+      await new Promise((ok) => setTimeout(ok, 20));
+      left = await listed(r);
+    }
+    expect(left).toEqual([r.ids[2], r.ids[3]]);
+  });
+
+  it(`reuses the provider token for ${JWT_TTL_MS / 60000} minutes, then makes a new one`, async () => {
+    const t0 = Date.now() + 365 * 24 * 3600 * 1000;
+    const a = await providerToken(env, t0);
+    expect(await providerToken(env, t0 + JWT_TTL_MS - 1)).toBe(a);
+    expect(await providerToken(env, t0 + JWT_TTL_MS)).not.toBe(a);
+  });
+
+  it("makes a new provider token when the config changes", async () => {
+    const t0 = Date.now() + 2 * 365 * 24 * 3600 * 1000;
+    const a = await providerToken(env, t0);
+    expect(await providerToken({ ...env, APNS_TEAM_ID: "OTHERTEAM1" }, t0 + 1)).not.toBe(a);
+  });
+
+  it("replaces a provider token APNs refuses, but not one younger than Apple's 20-minute floor", async () => {
+    const t0 = Date.now() + 3 * 365 * 24 * 3600 * 1000;
+    const d = [{ id: "0123456789abcdef", token: APNS, env: "sandbox" }];
+    apns.answer.set(APNS, { status: 403, reason: "ExpiredProviderToken" });
+    await pushAll(env, d, "r", 1, t0);
+    await pushAll(env, d, "r", 2, t0 + JWT_MIN_MS - 1);
+    expect(apns.sent[1].headers.get("authorization")).toBe(apns.sent[0].headers.get("authorization"));
+    await pushAll(env, d, "r", 3, t0 + JWT_MIN_MS);
+    await pushAll(env, d, "r", 4, t0 + JWT_MIN_MS + 1);
+    expect(apns.sent[3].headers.get("authorization")).not.toBe(apns.sent[0].headers.get("authorization"));
+  });
+
+  it("sends nothing while any APNs setting is unset, or to a device with an unknown env", async () => {
+    const d = { id: "0123456789abcdef", token: APNS, env: "sandbox" };
+    for (const k of ["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC"] as const) {
+      expect(await pushAll({ ...env, [k]: undefined }, [d], "r", 1)).toEqual([]);
+    }
+    await pushAll(env, [{ ...d, env: "staging" }], "r", 1);
+    expect(apns.sent).toEqual([]);
   });
 });

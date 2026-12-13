@@ -3,6 +3,7 @@
 
 import type { Bead, Column } from "./boardLogic";
 import type { AgentState, Project } from "./logic";
+import { waitingWhy } from "./promptLogic";
 
 /** The sous's name everywhere in Yoke: what the human calls it, else "Concierge". */
 export function conciergeName(p: Pick<Project, "chief">): string {
@@ -299,6 +300,8 @@ export interface Light {
 
 /** What a project's light knows besides its kitchen's agents. */
 export interface LightFacts {
+  /** Agents stopped at a choice on their screen that only the person can make, by shown name. */
+  waiting?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Open beads labelled `needs-you`: waiting on the project's person. Unknown until its beads are read. */
@@ -315,8 +318,9 @@ export interface LightFacts {
 const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one}` : `${n} tasks ${many}`);
 
 /**
- * A project's light, red > amber > green > gray. Red: its kitchen can't be reached, its board
- * has blocked tasks, or an agent in its kitchen is blocked. Amber: a bead or an agent's question
+ * A project's light, red > amber > green > gray. Red: its kitchen can't be reached, an agent
+ * waits at a prompt only the person can answer (said first), its board has blocked tasks, or
+ * an agent in its kitchen is blocked. Amber: a bead or an agent's question
  * waits on the person.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
@@ -324,6 +328,7 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  */
 export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | null, unreachable: string | null, facts: LightFacts = {}): Light | null {
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
+  if (facts.waiting?.length) return { color: "red", why: waitingWhy(facts.waiting) };
   const blockedTasks = facts.blockedTasks ? tasks(facts.blockedTasks, "is blocked", "are blocked") : null;
   // Any open bead counts, epics too, so these are items rather than tasks.
   const items = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;

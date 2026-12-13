@@ -36,6 +36,20 @@ export function statusLine(screen: string[]): string | null {
   return null;
 }
 
+/** Kitchen's tmux status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state
+ *  word), "yoke | cooks 13/17 | unread 0". */
+const STATUS = [/^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/, /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/];
+
+/** A full screen without the blank rows at its end or the tmux status line under them. */
+export function withoutStatusLine(lines: string[]): string[] {
+  let n = lines.length;
+  const blank = () => n > 0 && !lines[n - 1].trim();
+  while (blank()) n--;
+  if (n > 0 && STATUS.some((re) => re.test(lines[n - 1].trim()))) n--;
+  while (blank()) n--;
+  return lines.slice(0, n);
+}
+
 const HIDDEN = "•••";
 
 /** Strings shaped like credentials, replaced so a preview never shows one. */

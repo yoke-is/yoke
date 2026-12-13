@@ -23,7 +23,7 @@ export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[] };
+  | { state: "ready"; moments: Moment[]; missing?: string[] };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
@@ -111,11 +111,35 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     // A read the core couldn't trace has no message; one it could has a human or none on purpose.
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
     const source: Source = human ? "person" : m.message ? "agent" : "unknown";
-    if (!passes(source, filter)) continue;
     const via = said === "agent" ? m.speaker.name : null;
     items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
-  return items.sort((a, b) => b.at - a.at);
+  return withoutEchoes(items)
+    .filter((it) => passes(it.source, filter))
+    .sort((a, b) => b.at - a.at);
+}
+
+/** Kinds an agent's reply only confirms ("Saved as mem:…", "Noted: …") when the person's own line
+ *  in that message already said it. An action isn't one: the reply can add work. */
+const ECHOED: Category[] = ["memory", "decision"];
+
+/** The words of 4 letters or more in `text`, lower-cased: "mem:staging-resets-sunday" has three. */
+const wordsOf = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4));
+
+/** `items` without an agent's memory or decision that repeats the person's own of that kind from the
+ *  same message: two or more words in common. One that says something else is the agent's to show. */
+function withoutEchoes(items: Item[]): Item[] {
+  const key = (it: Item) => `${it.category}\u0000${it.message}`;
+  const said = new Map<string, Set<string>[]>();
+  for (const it of items) {
+    if (!it.message || it.via || !ECHOED.includes(it.category)) continue;
+    said.set(key(it), [...(said.get(key(it)) ?? []), wordsOf(it.text)]);
+  }
+  const echoes = (it: Item) => {
+    const words = wordsOf(it.text);
+    return (said.get(key(it)) ?? []).some((own) => [...words].filter((w) => own.has(w)).length >= 2);
+  };
+  return items.filter((it) => !(it.message && it.via && ECHOED.includes(it.category) && echoes(it)));
 }
 
 export interface Topic {
@@ -214,4 +238,15 @@ export function splitMemoryKeys(text: string): { text: string; key?: string }[] 
   }
   if (last < text.length) out.push({ text: text.slice(last) });
   return out;
+}
+
+/**
+ * What to say when the Sparkle organization defines no live moment for a kind Yoke asks for,
+ * so the view can't find it however the chat goes; null when nothing is missing.
+ */
+export function missingNote(missing: string[] | undefined): string | null {
+  if (!missing?.length) return null;
+  const names = missing.map((k) => `"${k}"`).join(" and ");
+  const what = missing.length === 1 && missing[0] === "memory" ? "memories" : "those";
+  return `Sparkle can't find ${what} for this project: your Sparkle organization has no live custom moment named ${names}. Whoever manages your Sparkle organization can add one; until then, Sparkle finds only decisions and actions here.`;
 }
