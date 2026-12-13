@@ -57,6 +57,7 @@ const HOST_ONLY: &[&str] = &[
     // Attaching reads the host's files and screen.
     "chat_attach",
     "screenshot_access",
+    "screenshot_request_access",
     "screenshot_take",
     "screenshot_open_settings",
     "chat_cancel",
@@ -1394,6 +1395,14 @@ fn screenshot_access() -> &'static str {
     capture::screen_access()
 }
 
+/// Ask macOS for Screen Recording, which lists Yoke in System Settings; the same three words.
+#[tauri::command]
+async fn screenshot_request_access() -> &'static str {
+    tauri::async_runtime::spawn_blocking(capture::request_screen_access)
+        .await
+        .unwrap_or("unavailable")
+}
+
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
 /// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
 #[tauri::command]
@@ -1661,6 +1670,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             screenshot_access,
+            screenshot_request_access,
             screenshot_take,
             screenshot_open_settings,
         ]);
