@@ -1648,6 +1648,33 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_presses_only_while_the_prompts_own_command_is_on_screen() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(
+            "\
+╭──────────────────────────────╮
+│ Bash command                 │
+│                              │
+│   git push origin main       │
+│ Do you want to proceed?      │
+│ ❯ 1. Yes                     │
+│   2. No                      │
+╰──────────────────────────────╯",
+        );
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "g1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["press P eng1 1 expect=git push origin main"]);
+    }
+
+    #[test]
     fn an_option_that_isnt_offered_is_refused_and_the_ask_stays_open() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
