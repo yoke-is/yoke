@@ -1033,6 +1033,12 @@ function saveSignin(label: string) {
 
 await import("../src/main");
 
+// Opt-in design review only: the ordinary dev mock and production Memory view stay unchanged.
+if (params.has("memory-prototype")) {
+  const { installMemoryPrototype } = await import("./memoryPrototype");
+  installMemoryPrototype();
+}
+
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(): string {
   const c = document.createElement("canvas");
