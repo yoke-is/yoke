@@ -61,6 +61,13 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("explains the import's redaction and its limits", async () => {
+    memory = { state: "ready", moments: [] };
+    const el = await drawn();
+    expect(el.textContent).toContain("Secret-looking strings are replaced");
+    expect(el.textContent).toContain("may miss secrets");
+  });
+
   it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
     memory = { state: "off" };
     const el = await drawn();

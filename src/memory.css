@@ -90,3 +90,5 @@
 .memory .mem-row.saved .mem-open { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; padding: 0; border: 0; background: none; }
 .memory .mem-row.saved > .mem-credit { padding-left: 36px; }
 .memory .mem-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.memory .mem-redaction { margin: 0; padding: 8px 22px; color: var(--muted); border-bottom: 1px solid var(--rule); }
