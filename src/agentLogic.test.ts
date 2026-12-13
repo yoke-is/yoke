@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -165,7 +165,7 @@ describe("statusLight", () => {
     const css = readFileSync(new URL("./agents.css", import.meta.url), "utf8");
     const fill = (re: RegExp) => css.match(re)?.[1];
     for (const tone of ["ok", "idle", "blocked", "problem"] as const) {
-      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.${tone}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
+      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
       const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--\\w+\\))`));
       expect([tone, square]).toEqual([tone, mark]);
       expect(mark).toBeTruthy();
@@ -328,5 +328,35 @@ describe("an agent's task bead", () => {
       b("a-12", "in_progress", "odd", "2026-01-01T00:00:00Z"),
     ]);
     expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
+  });
+});
+
+describe("an agent's mark colour", () => {
+  const busy = { name: "app", role: "eng", state: "busy", active: "t1" };
+  const idle = { name: "app", role: "eng", state: "idle", active: null };
+  const held = { ...idle, blocked: "login" };
+  const stalled = { ...idle, blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } };
+
+  it("takes the project square's four colours, red over amber over green over gray", () => {
+    expect(agentColor(busy)).toBe("green");
+    expect(agentColor(idle)).toBe("gray");
+    expect(agentColor(held)).toBe("red");
+    // Kitchen can't run it: a person must act.
+    expect(agentColor(stalled)).toBe("amber");
+    // Its task bead: blocked on the board is red; labelled needs-you is amber.
+    expect(agentColor(busy, { column: "blocked" })).toBe("red");
+    expect(agentColor(idle, { column: "blocked" })).toBe("red");
+    expect(agentColor(busy, { column: "in_progress", needsYou: true })).toBe("amber");
+    expect(agentColor(idle, { needsYou: true })).toBe("amber");
+    expect(agentColor(held, { needsYou: true })).toBe("red");
+    expect(agentColor(stalled, { column: "blocked" })).toBe("red");
+    expect(agentColor(busy, { column: "in_progress" })).toBe("green");
+  });
+
+  it("says in the tooltip when the task, not the agent, gives the colour", () => {
+    expect(colorWhy(busy as never, { column: "blocked" })).toBe("working, its task is blocked");
+    expect(colorWhy(idle as never, { needsYou: true })).toBe("idle, its task needs you");
+    expect(colorWhy(held as never, { column: "blocked", needsYou: true })).toBe("blocked");
+    expect(colorWhy(busy as never)).toBe("working");
   });
 });

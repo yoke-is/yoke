@@ -1,0 +1,20 @@
+// An agent's mark colour in the agents panel and its live view's header, from its kitchen
+// state and its task bead (the one its ticket starts with, else the one claimed under its name).
+
+import { agents } from "../agents";
+import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
+import { chat } from "../chat";
+import type { LightColor } from "../agentLogic";
+import type { AgentState } from "../logic";
+
+/** The bead an agent works on, and what the board says of it. */
+export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
+  const bead = taskBead(a, agents.briefs.get(project)?.tickets, chat.beadIds.get(project) ?? new Set(), chat.beadClaims.get(project));
+  if (!bead) return { bead };
+  return { bead, column: chat.beadColumns.get(project)?.get(bead) ?? null, needsYou: chat.beadNeedsYou.get(project)?.has(bead) ?? false };
+}
+
+export function markColor(project: string, a: AgentState): { color: LightColor; why: string } {
+  const task = taskFacts(project, a);
+  return { color: agentColor(a, task), why: colorWhy(a, task) };
+}
