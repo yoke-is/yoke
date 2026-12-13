@@ -8,6 +8,8 @@ on:
   pull_request:
     paths:
       - "src-tauri-ios/**"
+      # The phone opens frames with the Mac's own seal code.
+      - "src-tauri/src/seal.rs"
       - "src/mobile/**"
       - "src/dom.ts"
       - "mobile.html"

@@ -8,16 +8,20 @@ export const TABS: { id: Tab; label: string }[] = [
   { id: "settings", label: "Settings" },
 ];
 
-/** How far the phone is from its Mac. */
+/** How far the phone is from its Mac: the app core's link state, as it sends it. */
 export type Link =
   | { kind: "unpaired" }
-  /** Paired by its code, with no connection to the Mac yet. */
-  | { kind: "paired"; mac: string | null }
+  /** Paired, but no one is signed in on the phone. */
+  | { kind: "signed_out"; mac: string }
   | { kind: "connecting"; mac: string }
   | { kind: "connected"; mac: string }
   /** Signed in as someone other than the Mac's owner: the relay won't let this phone in. */
   | { kind: "mismatch"; mac: string }
-  | { kind: "offline"; mac: string };
+  | { kind: "offline"; mac: string }
+  /** The relay no longer recognizes the account signed in on the phone. */
+  | { kind: "removed"; mac: string }
+  /** The Mac unpaired its phones, so this pairing opens nothing. */
+  | { kind: "retired"; mac: string };
 
 export interface Empty {
   title: string;
@@ -33,10 +37,20 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
         title: "Pair with your Mac",
         body: "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone.",
       };
-    case "paired":
+    case "signed_out":
       return {
-        title: `Paired with ${link.mac ?? "your Mac"}`,
-        body: `This version of Yoke for iPhone doesn't connect to ${link.mac ?? "your Mac"} yet.`,
+        title: `Sign in to reach ${link.mac}`,
+        body: "In Settings, sign in as the person who paired this phone.",
+      };
+    case "removed":
+      return {
+        title: `This account can't reach ${link.mac}`,
+        body: "Yoke no longer counts the account signed in here as a member. Ask the Mac's owner to add you back, then open Yoke again.",
+      };
+    case "retired":
+      return {
+        title: `${link.mac} unpaired this phone`,
+        body: "In Settings, unpair, then scan the new code on your Mac.",
       };
     case "mismatch":
       return {
@@ -48,9 +62,11 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
     case "offline":
       return { title: `Can't reach ${link.mac}`, body: "Check that the Mac is awake, online and has Yoke open." };
     case "connected":
-      return tab === "waiting"
-        ? { title: "Nothing is waiting on you", body: "When an agent needs your answer, it shows here." }
-        : { title: "No projects yet", body: `${link.mac} has no projects to show.` };
+      // The connection is up; showing what the Mac sends comes in a later version.
+      return {
+        title: `Connected to ${link.mac}`,
+        body: tab === "waiting" ? "What waits on you will show here." : "Its projects will show here.",
+      };
   }
 }
 
@@ -59,8 +75,12 @@ export function linkLine(link: Link): string {
   switch (link.kind) {
     case "unpaired":
       return "Not paired";
-    case "paired":
-      return `Paired with ${link.mac ?? "your Mac"}`;
+    case "signed_out":
+      return `Signed out, paired with ${link.mac}`;
+    case "retired":
+      return `Unpaired by ${link.mac}`;
+    case "removed":
+      return `Can't reach ${link.mac}`;
     case "connecting":
       return `Connecting to ${link.mac}`;
     case "connected":

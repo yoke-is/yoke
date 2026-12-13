@@ -14,23 +14,42 @@ describe("the phone shell", () => {
     expect(linkLine({ kind: "unpaired" })).toBe("Not paired");
   });
 
-  it("says when it is paired but not yet connected", () => {
-    expect(linkLine({ kind: "paired", mac: null })).toBe("Paired with your Mac");
-    const e = emptyState("projects", { kind: "paired", mac: null })!;
-    expect(e.title).toBe("Paired with your Mac");
-    expect(e.body).toContain("doesn't connect");
-    expect(emptyState("waiting", { kind: "paired", mac: null })).toEqual(e);
-    expect(linkLine({ kind: "paired", mac: "Dan’s MacBook" })).toBe("Paired with Dan’s MacBook");
-    expect(emptyState("projects", { kind: "paired", mac: "Dan’s MacBook" })!.body).toBe(
-      "This version of Yoke for iPhone doesn't connect to Dan’s MacBook yet.",
-    );
+  it("asks for a sign-in when paired but signed out", () => {
+    const link = { kind: "signed_out", mac: "Dan’s MacBook" } as const;
+    expect(linkLine(link)).toBe("Signed out, paired with Dan’s MacBook");
+    const e = emptyState("projects", link)!;
+    expect(e.title).toBe("Sign in to reach Dan’s MacBook");
+    expect(e.body).toContain("sign in as the person who paired");
+    expect(emptyState("waiting", link)).toEqual(e);
+  });
+
+  it("tells an account the relay no longer knows apart from someone else's", () => {
+    const link = { kind: "removed", mac: "imac" } as const;
+    expect(linkLine(link)).toBe("Can't reach imac");
+    const e = emptyState("projects", link)!;
+    expect(e.title).toBe("This account can't reach imac");
+    expect(e.body).toContain("Ask the Mac's owner to add you back");
+    expect(e.title).not.toBe(emptyState("projects", { kind: "mismatch", mac: "imac" })!.title);
+  });
+
+  it("says when the Mac unpaired this phone, and what to do", () => {
+    const link = { kind: "retired", mac: "imac" } as const;
+    expect(linkLine(link)).toBe("Unpaired by imac");
+    expect(emptyState("projects", link)).toEqual({
+      title: "imac unpaired this phone",
+      body: "In Settings, unpair, then scan the new code on your Mac.",
+    });
   });
 
   it("names the Mac once paired", () => {
     expect(linkLine({ kind: "connected", mac: "Dan's MacBook" })).toBe("Connected to Dan's MacBook");
     expect(linkLine({ kind: "offline", mac: "imac" })).toBe("Not connected to imac");
-    expect(emptyState("waiting", { kind: "connected", mac: "imac" })!.title).toBe("Nothing is waiting on you");
-    expect(emptyState("projects", { kind: "connected", mac: "imac" })!.title).toBe("No projects yet");
+    // Connected, but nothing the Mac sends is shown yet: no claim that there is nothing.
+    expect(emptyState("waiting", { kind: "connected", mac: "imac" })).toEqual({
+      title: "Connected to imac",
+      body: "What waits on you will show here.",
+    });
+    expect(emptyState("projects", { kind: "connected", mac: "imac" })!.body).toBe("Its projects will show here.");
   });
 
   it("says plainly when the phone is signed in as someone else", () => {

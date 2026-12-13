@@ -1,0 +1,789 @@
+//! The phone's connection to its Mac: the control room on the relay, joined as
+//! the owner's `remote` device. Frames are opened here with the room key, which
+//! never reaches the page. A launch catches up from the start of the relay's
+//! backlog; within a run, each new connection (on coming back to the foreground,
+//! say) catches up from the last seq this run saw.
+
+use crate::auth::AuthError;
+use crate::seal::RoomKey;
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::Message;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_EVERY: Duration = Duration::from_millis(250);
+const PING_EVERY: Duration = Duration::from_secs(20);
+const DEAD_AFTER: Duration = Duration::from_secs(60);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// What the link connects to: the saved pairing.
+#[derive(Clone)]
+pub struct Target {
+    pub relay: String,
+    pub room: String,
+    pub key: String,
+    pub mac: Option<String>,
+}
+
+impl Target {
+    fn name(&self) -> String {
+        self.mac.clone().unwrap_or_else(|| "your Mac".into())
+    }
+
+    fn url(&self) -> String {
+        let base = self
+            .relay
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        format!("{base}/api/rooms/{}/ws", self.room)
+    }
+}
+
+/// Where the phone stands with its Mac, as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum View {
+    Unpaired,
+    /// Paired, but no one is signed in on the phone.
+    SignedOut {
+        mac: String,
+    },
+    Connecting {
+        mac: String,
+    },
+    Connected {
+        mac: String,
+    },
+    /// The relay refused the person signed in here: the Mac belongs to someone else.
+    Mismatch {
+        mac: String,
+    },
+    /// The relay no longer recognizes the account signed in here (4004).
+    Removed {
+        mac: String,
+    },
+    /// The Mac unpaired its phones: this pairing no longer opens anything.
+    Retired {
+        mac: String,
+    },
+    Offline {
+        mac: String,
+    },
+}
+
+/// A frame from the Mac, opened.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Opened {
+    pub seq: u64,
+    pub kind: String,
+    pub body: serde_json::Value,
+}
+
+pub enum Update {
+    View(View),
+    Frame(Opened),
+}
+
+/// How a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Woken (foreground, a new pairing or sign-in): connect again now.
+    Woken,
+    Stopped,
+    /// The relay refused the token (4001) or said it expired (4002).
+    Token(u16),
+    /// The person isn't in the Mac owner's organization any more.
+    NotMember,
+    Retired,
+    /// Dropped or refused for a reason that may pass: try again later.
+    Retry,
+}
+
+fn ended(code: Option<u16>) -> End {
+    match code {
+        Some(c @ (4001 | 4002)) => End::Token(c),
+        Some(4003) => End::Retired,
+        Some(4004) => End::NotMember,
+        _ => End::Retry,
+    }
+}
+
+/// A relay frame as the phone reads it.
+#[derive(Deserialize)]
+struct RelayFrame {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+enum Incoming {
+    Hello,
+    /// The relay counts from below our place: it started again, so catch up from its start.
+    Restarted,
+    Frame(Opened),
+}
+
+/// Reads one connection's frames: only the Mac's (`host`), each seq once.
+struct Reader {
+    room: String,
+    key: RoomKey,
+    last_seq: u64,
+}
+
+impl Reader {
+    fn on_text(&mut self, text: &str) -> Option<Incoming> {
+        let w: RelayFrame = serde_json::from_str(text).ok()?;
+        if w.kind == "hello" {
+            if w.seq.is_some_and(|s| s < self.last_seq) {
+                self.last_seq = 0;
+                return Some(Incoming::Restarted);
+            }
+            return Some(Incoming::Hello);
+        }
+        let seq = w.seq.filter(|s| *s > self.last_seq)?;
+        self.last_seq = seq;
+        if w.device.as_deref() != Some("host") {
+            return None;
+        }
+        // A frame that doesn't open is skipped for good: it never will.
+        let (_, plain) = self
+            .key
+            .open(&w.kind, &self.room, w.body.as_deref()?)
+            .ok()?;
+        Some(Incoming::Frame(Opened {
+            seq,
+            kind: w.kind,
+            body: serde_json::from_slice(&plain).ok()?,
+        }))
+    }
+}
+
+/// An access token for the relay; `fresh` skips any cached one.
+pub trait Tokens {
+    fn token(&self, fresh: bool) -> Result<String, AuthError>;
+}
+
+/// The link's controls, shared with the app's commands.
+#[derive(Default)]
+pub struct Link {
+    woken: Mutex<bool>,
+    bell: Condvar,
+    stop: AtomicBool,
+    view: Mutex<Option<View>>,
+}
+
+impl Link {
+    /// Connect again now: the app came to the foreground, or the pairing or sign-in changed.
+    pub fn wake(&self) {
+        *self.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.bell.notify_all();
+    }
+
+    #[cfg(test)]
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn view(&self) -> Option<View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn take_wake(&self) -> bool {
+        std::mem::take(&mut *self.woken.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Wait for a wake, or `until` passes.
+    fn park(&self, until: Option<Duration>) {
+        let mut woken = self.woken.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = until.map(|d| Instant::now() + d);
+        while !*woken && !self.stopped() {
+            match deadline {
+                None => woken = self.bell.wait(woken).unwrap_or_else(|e| e.into_inner()),
+                Some(d) => {
+                    let left = d.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    woken = self
+                        .bell
+                        .wait_timeout(woken, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            }
+        }
+        *woken = false;
+    }
+}
+
+/// Keep the phone connected to its Mac until `link.stop()`.
+pub fn run(
+    link: &Link,
+    target: &dyn Fn() -> Result<Option<Target>, String>,
+    tokens: &dyn Tokens,
+    emit: &dyn Fn(Update),
+) {
+    let show = |v: View| {
+        let mut cur = link.view.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.as_ref() != Some(&v) {
+            *cur = Some(v.clone());
+            drop(cur);
+            emit(Update::View(v));
+        }
+    };
+    let mut backoff = Duration::from_secs(1);
+    let mut keychain_failed = false;
+    // The name the page last showed, for when the pairing can't be read to say it.
+    let mut last_mac = String::from("your Mac");
+    // The token was just refreshed: a second refusal is about who, not the token.
+    let mut fresh = false;
+    // This run's place on the relay: (room, last seq seen).
+    let mut place = (String::new(), 0u64);
+    while !link.stopped() {
+        let t = match target() {
+            Ok(Some(t)) => {
+                // The Keychain's backoff isn't the relay's: start the relay's afresh.
+                if std::mem::take(&mut keychain_failed) {
+                    backoff = Duration::from_secs(1);
+                }
+                t
+            }
+            Ok(None) => {
+                last_mac = String::from("your Mac");
+                show(View::Unpaired);
+                link.park(None);
+                continue;
+            }
+            // The Keychain couldn't be read (the phone is locked, say): not "unpaired".
+            Err(e) => {
+                eprintln!("yoke: reading the pairing: {e}");
+                show(View::Offline {
+                    mac: last_mac.clone(),
+                });
+                keychain_failed = true;
+                link.park(Some(backoff));
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+        };
+        if place.0 != t.room {
+            place = (t.room.clone(), 0);
+        }
+        let mac = t.name();
+        last_mac.clone_from(&mac);
+        let token = match tokens.token(fresh) {
+            Ok(tok) => tok,
+            Err(AuthError::SignedOut | AuthError::NotConfigured) => {
+                show(View::SignedOut { mac });
+                link.park(None);
+                continue;
+            }
+            Err(_) => {
+                show(View::Offline { mac });
+                link.park(Some(backoff));
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+        };
+        show(View::Connecting { mac: mac.clone() });
+        let mut greeted = false;
+        let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
+            Incoming::Hello => {
+                greeted = true;
+                show(View::Connected { mac: mac.clone() });
+            }
+            // `session` ends the connection on this one before it gets here.
+            Incoming::Restarted => {}
+            Incoming::Frame(f) => emit(Update::Frame(f)),
+        })
+        .unwrap_or(End::Retry);
+        if greeted {
+            backoff = Duration::from_secs(1);
+        }
+        let was_fresh = std::mem::take(&mut fresh);
+        match end {
+            End::Woken => {}
+            End::Stopped => return,
+            End::Token(4001) if was_fresh => {
+                show(View::Mismatch { mac });
+                link.park(None);
+            }
+            End::Token(_) if !was_fresh => fresh = true,
+            End::NotMember => {
+                show(View::Removed { mac });
+                link.park(None);
+            }
+            End::Retired => {
+                show(View::Retired { mac });
+                link.park(None);
+            }
+            End::Token(_) | End::Retry => {
+                show(View::Offline { mac });
+                link.park(Some(backoff));
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+            }
+        }
+    }
+}
+
+type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+fn connect(url: &str) -> Result<Socket, String> {
+    let uri: tungstenite::http::Uri = url.parse().map_err(|_| "bad relay address")?;
+    let host = uri.host().ok_or("bad relay address")?;
+    let port = uri
+        .port_u16()
+        .unwrap_or(if uri.scheme_str() == Some("wss") {
+            443
+        } else {
+            80
+        });
+    let mut last = String::from("the relay's address didn't resolve");
+    let mut tcp = None;
+    for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    let tcp = tcp.ok_or(last)?;
+    tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
+        .and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT)))
+        .map_err(|e| e.to_string())?;
+    let (mut ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    match ws.get_mut() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(READ_EVERY)),
+        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(Some(READ_EVERY)),
+        _ => Ok(()),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+/// One connection, from the auth frame to its end.
+fn session(
+    link: &Link,
+    t: &Target,
+    token: &str,
+    last_seq: &mut u64,
+    on: &mut dyn FnMut(Incoming),
+) -> Result<End, String> {
+    let key = RoomKey::decode(&t.key).ok_or("the saved room key is damaged")?;
+    let mut reader = Reader {
+        room: t.room.clone(),
+        key,
+        last_seq: *last_seq,
+    };
+    let mut ws = connect(&t.url())?;
+    let auth = serde_json::json!({"type": "auth", "token": token, "device": "remote", "since": reader.last_seq});
+    ws.send(Message::text(auth.to_string()))
+        .map_err(|e| e.to_string())?;
+    let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+    loop {
+        if link.stopped() || link.take_wake() {
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(if link.stopped() {
+                End::Stopped
+            } else {
+                End::Woken
+            });
+        }
+        if heard.elapsed() >= DEAD_AFTER {
+            return Ok(End::Retry);
+        }
+        if pinged.elapsed() >= PING_EVERY {
+            pinged = Instant::now();
+            ws.send(Message::Ping(Vec::new()))
+                .map_err(|e| e.to_string())?;
+        }
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                heard = Instant::now();
+                let got = reader.on_text(&text);
+                *last_seq = reader.last_seq;
+                // The relay replays from the `since` this connection sent: ask again from 0.
+                if matches!(got, Some(Incoming::Restarted)) {
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    return Ok(End::Woken);
+                }
+                if let Some(i) = got {
+                    on(i);
+                }
+            }
+            Ok(Message::Close(c)) => return Ok(ended(c.map(|c| u16::from(c.code)))),
+            Ok(_) => heard = Instant::now(),
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return Ok(End::Retry),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::sync::Arc;
+
+    const ROOM: &str = "0123456789abcdef0123456789abcdef";
+
+    /// One accepted connection: its auth frame, and the socket to script.
+    type Conn = (serde_json::Value, tungstenite::WebSocket<TcpStream>);
+
+    /// A relay on 127.0.0.1 that hands each connection, after its auth frame, to the test.
+    fn relay() -> (String, mpsc::Receiver<Conn>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut ws = tungstenite::accept(s).unwrap();
+                let Ok(Message::Text(t)) = ws.read() else {
+                    continue;
+                };
+                if tx.send((serde_json::from_str(&t).unwrap(), ws)).is_err() {
+                    return;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    struct FakeTokens(Mutex<Vec<bool>>, Result<String, AuthError>);
+
+    impl Tokens for FakeTokens {
+        fn token(&self, fresh: bool) -> Result<String, AuthError> {
+            self.0.lock().unwrap().push(fresh);
+            self.1.clone()
+        }
+    }
+
+    struct Phone {
+        link: Arc<Link>,
+        views: mpsc::Receiver<View>,
+        frames: mpsc::Receiver<Opened>,
+        tokens: Arc<FakeTokens>,
+        key: RoomKey,
+    }
+
+    impl Phone {
+        fn start(relay: &str, signed_in: bool) -> Phone {
+            let key = RoomKey::decode("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+            let link = Arc::new(Link::default());
+            let tokens = Arc::new(FakeTokens(
+                Mutex::new(Vec::new()),
+                if signed_in {
+                    Ok("tok".into())
+                } else {
+                    Err(AuthError::SignedOut)
+                },
+            ));
+            let (vt, views) = mpsc::channel();
+            let (ft, frames) = mpsc::channel();
+            let target = Target {
+                relay: relay.into(),
+                room: ROOM.into(),
+                key: key.encode(),
+                mac: Some("imac".into()),
+            };
+            let (l, tk) = (Arc::clone(&link), Arc::clone(&tokens));
+            std::thread::spawn(move || {
+                run(
+                    &l,
+                    &|| Ok(Some(target.clone())),
+                    tk.as_ref(),
+                    &|u| match u {
+                        Update::View(v) => {
+                            let _ = vt.send(v);
+                        }
+                        Update::Frame(f) => {
+                            let _ = ft.send(f);
+                        }
+                    },
+                )
+            });
+            Phone {
+                link,
+                views,
+                frames,
+                tokens,
+                key,
+            }
+        }
+
+        fn view(&self) -> View {
+            self.views.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+
+        fn sealed(&self, seq: u64, device: &str, kind: &str, v: serde_json::Value) -> Message {
+            let body = self.key.seal(kind, ROOM, "id1", v.to_string().as_bytes());
+            Message::text(
+                serde_json::json!({"v": 1, "seq": seq, "from": "user_me", "device": device, "type": kind, "body": body})
+                    .to_string(),
+            )
+        }
+    }
+
+    fn mac() -> String {
+        "imac".into()
+    }
+
+    fn hello(ws: &mut tungstenite::WebSocket<TcpStream>) {
+        ws.send(Message::text(
+            r#"{"v":1,"type":"hello","role":"remote","host":"user_me","seq":9}"#,
+        ))
+        .unwrap();
+    }
+
+    fn close(ws: &mut tungstenite::WebSocket<TcpStream>, code: u16) {
+        use tungstenite::protocol::frame::{coding::CloseCode, CloseFrame};
+        ws.close(Some(CloseFrame {
+            code: CloseCode::from(code),
+            reason: "".into(),
+        }))
+        .unwrap();
+        let _ = ws.flush();
+    }
+
+    #[test]
+    fn it_joins_as_the_remote_opens_the_macs_frames_and_catches_up_from_its_place() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        assert_eq!(p.view(), View::Connecting { mac: mac() });
+        let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            auth,
+            serde_json::json!({"type": "auth", "token": "tok", "device": "remote", "since": 0})
+        );
+        hello(&mut ws);
+        assert_eq!(p.view(), View::Connected { mac: mac() });
+        ws.send(p.sealed(3, "host", "agents", serde_json::json!({"projects": []})))
+            .unwrap();
+        // The phone's own frame, an old seq, and a frame sealed for another kind are skipped.
+        ws.send(p.sealed(4, "remote", "control", serde_json::json!({})))
+            .unwrap();
+        ws.send(p.sealed(2, "host", "beads", serde_json::json!({})))
+            .unwrap();
+        let mut forged = p.sealed(5, "host", "ask", serde_json::json!({}));
+        if let Message::Text(t) = &mut forged {
+            *t = t.replace("\"type\":\"ask\"", "\"type\":\"notify\"");
+        }
+        ws.send(forged).unwrap();
+        ws.send(p.sealed(
+            6,
+            "host",
+            "ask",
+            serde_json::json!({"id": "a1", "open": true}),
+        ))
+        .unwrap();
+        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((f.seq, f.kind.as_str()), (3, "agents"));
+        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            (f.seq, f.kind.as_str(), f.body["id"].as_str()),
+            (6, "ask", Some("a1"))
+        );
+        // Coming back to the foreground connects again, from where it got to.
+        p.link.wake();
+        let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(auth["since"], 6);
+        // A relay that started counting again: catch up on all it holds, from 0.
+        ws.send(Message::text(r#"{"v":1,"type":"hello","seq":2}"#))
+            .unwrap();
+        let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(auth["since"], 0);
+        hello(&mut ws);
+        ws.send(p.sealed(1, "host", "beads", serde_json::json!({"n": 1})))
+            .unwrap();
+        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((f.seq, f.kind.as_str()), (1, "beads"));
+        p.link.stop();
+    }
+
+    #[test]
+    fn a_refusal_that_survives_a_fresh_token_is_someone_else_signed_in() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4001);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4001);
+        let views: Vec<View> =
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .take_while(|v| *v != View::Mismatch { mac: mac() })
+                .collect();
+        assert!(!views.contains(&View::Connected { mac: mac() }));
+        assert_eq!(
+            *p.tokens.0.lock().unwrap(),
+            [false, true],
+            "retried once, with a fresh token"
+        );
+        // Signing in again (a wake) tries again.
+        p.link.wake();
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Connected { mac: mac() })
+        );
+        p.link.stop();
+    }
+
+    #[test]
+    fn an_expired_token_is_fetched_fresh_once_then_it_is_offline_not_someone_else() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4002);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4002);
+        let views: Vec<View> =
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .take_while(|v| *v != View::Offline { mac: mac() })
+                .collect();
+        assert!(!views.contains(&View::Mismatch { mac: mac() }));
+        assert_eq!(*p.tokens.0.lock().unwrap(), [false, true]);
+        p.link.stop();
+    }
+
+    #[test]
+    fn someone_no_longer_in_the_owners_organization_is_not_let_in() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4004);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Removed { mac: mac() })
+        );
+        assert_eq!(*p.tokens.0.lock().unwrap(), [false], "no retry");
+        p.link.stop();
+    }
+
+    #[test]
+    fn a_retired_room_and_a_signed_out_phone_wait_for_the_person() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4003);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Retired { mac: mac() })
+        );
+        assert!(
+            conns.recv_timeout(Duration::from_millis(500)).is_err(),
+            "no retry on its own"
+        );
+        p.link.stop();
+
+        let out = Phone::start(&url, false);
+        assert_eq!(out.view(), View::SignedOut { mac: mac() });
+        assert!(conns.recv_timeout(Duration::from_millis(500)).is_err());
+        out.link.stop();
+    }
+
+    #[test]
+    fn a_keychain_that_cant_be_read_is_offline_not_unpaired_and_recovers() {
+        let (url, conns) = relay();
+        let link = Arc::new(Link::default());
+        let (vt, views) = mpsc::channel();
+        let tokens = FakeTokens(Mutex::new(Vec::new()), Ok("tok".into()));
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let l = Arc::clone(&link);
+        std::thread::spawn(move || {
+            // Locked, paired, locked, unpaired, locked, ...
+            let target = || match reads.fetch_add(1, Ordering::Relaxed) {
+                1 => Ok(Some(Target {
+                    relay: url.clone(),
+                    room: ROOM.into(),
+                    key: RoomKey::random().encode(),
+                    mac: Some("imac".into()),
+                })),
+                3 => Ok(None),
+                _ => Err("The Keychain couldn't be read.".to_string()),
+            };
+            run(&l, &target, &tokens, &|u| {
+                if let Update::View(v) = u {
+                    let _ = vt.send(v);
+                }
+            })
+        });
+        let first = views.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            first,
+            View::Offline {
+                mac: "your Mac".into()
+            }
+        );
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        let mut later = Vec::new();
+        while later.last() != Some(&View::Connected { mac: mac() }) {
+            later.push(
+                views
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("it reconnects"),
+            );
+        }
+        assert!(!later.contains(&View::Unpaired));
+        // Locked again: the page keeps the Mac's name it already showed.
+        link.wake();
+        let offline = View::Offline { mac: mac() };
+        assert_eq!(views.recv_timeout(Duration::from_secs(5)).unwrap(), offline);
+        // Unpaired, then locked: no Mac's name survives the unpairing.
+        assert_eq!(
+            views.recv_timeout(Duration::from_secs(5)).unwrap(),
+            View::Unpaired
+        );
+        link.wake();
+        let unnamed = View::Offline {
+            mac: "your Mac".into(),
+        };
+        assert_eq!(views.recv_timeout(Duration::from_secs(5)).unwrap(), unnamed);
+        link.stop();
+    }
+
+    #[test]
+    fn a_dropped_connection_shows_offline_and_tries_again() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        drop(ws);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Offline { mac: mac() })
+        );
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Connected { mac: mac() })
+        );
+        p.link.stop();
+    }
+}
