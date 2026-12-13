@@ -46,7 +46,7 @@ time. They miss very short-lived processes.
 | WindowServer | 0.46 | 0.73 | 0.3 | 1 |
 | cargo / rustc | 0.39 | 3.37 | 0.8 | 4 |
 | Claude Code CLIs (10 processes, 5 agents plus helpers) | 0.19 | 0.56 | 3.2 | 10 |
-| a macOS system daemon | 0.15 | 1.00 | 0.0 | 1 |
+| `searchpartyd` (macOS system daemon) | 0.15 | 1.00 | 0.0 | 1 |
 | Codex CLIs and app server | 0.09 | 0.18 | 1.1 | 14 |
 | bd / dolt | 0.04 | 0.56 | 0.1 | 1 |
 | git | 0.03 | 0.37 | 0.1 | 13 |
@@ -55,15 +55,16 @@ time. They miss very short-lived processes.
 | headless Chrome (agents' screenshots) | 0.01 | 0.30 | 0.7 | 5 |
 | roborev | 0.01 | 0.17 | 0.1 | 1 |
 
-In "everything else", one item stands out: a macOS media-analysis daemon used **1.6 cores**
-over a 167-second CPU-time window. The kitchen did not cause it.
+In "everything else", one item stands out: `mediaanalysisd`, a macOS daemon, used **1.6 cores**
+over a 167-second CPU-time window. `lsof` showed it reading the person's photo library, not
+the agents' files.
 
 ### CPU time per agent
 
 Over 167 seconds, measured from the CPU time each process had used: each Claude agent's own
 process tree used 3–4 CPU-seconds (about 0.02 cores). The sous used 13 (0.07 cores). Each
 Codex agent used about 3 (0.02 cores). Over the same window Spotlight used 137 CPU-seconds,
-desktop Chrome 109 and the media-analysis daemon 275.
+desktop Chrome 109 and `mediaanalysisd` 275.
 
 This misses CPU used by processes that started and ended between the two readings: an
 agent's short-lived children, such as a test run, and most `mdworker` processes, which live
@@ -219,7 +220,7 @@ runs and indexing.
 | 5 | **Delete stale build output**: the 53 old per-worktree `src-tauri/target/` folders (101 GB), and the `node_modules` of worktrees idle for more than 2 days. Remove worktrees when their PR merges. | Disk (100+ GB), and 1 M or more fewer items for Spotlight to keep indexed | S: a cleanup script run by the sous. Never delete a live agent's worktree | Medium if it touches a worktree in use. Check that no agent's process has it as its working folder |
 | 6 | **Stop dev servers after UI checks** (kill the `vite` started for the dev mock once the screenshot is taken) | About 240 MB and a file watcher per server (5 were left running) | S: a house rule, or a helper that runs vite only for the check | Low |
 | 7 | **Raise roborev workers to 8** when the kitchen passes about 40 agents | Keeps review queue wait near today's 1 s | S: `max_workers` (the owner's config: theirs to change) | Low; reviews are network-bound |
-| 8 | **Outside the kitchen:** desktop Chrome (65 GB physical memory), a media-analysis daemon (1.6 cores) and another system daemon (up to 1 core) | Chrome's 65 GB is the largest block of memory that 100 agents could use | the owner's choice | n/a |
+| 8 | **Outside the kitchen:** desktop Chrome (65 GB physical memory), `mediaanalysisd` (1.6 cores) and `searchpartyd` (up to 1 core) | Chrome's 65 GB is the largest block of memory that 100 agents could use | the owner's choice | n/a |
 | 9 | **Stuck `git for-each-ref` probes** (36 processes, up to 34 h old) | Small (memory and process count only) | Report upstream; reaping them is the owning agent's job | Low |
 
 ### Memory budget for 100 agents (estimate)
