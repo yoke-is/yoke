@@ -7,6 +7,7 @@ import "./board.css";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
+import { beadPill } from "./components/beadPill";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
@@ -23,6 +24,7 @@ import {
   columnOf,
   columnTitle,
   commentTicket,
+  newestComments,
   moveComment,
   moveTicket,
   moveTo,
@@ -1194,16 +1196,19 @@ class Board {
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
-        // An epic's tasks as a mini board, a bar per task that opens it.
-        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
+        // Each child opens from its status column with the shared chat pill.
+        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
+          const child = byId.get(id)!;
+          return beadPill(id, open, { taskTitle: child.title, mark: beadMark(child, this.beads ?? [], byId), priority: child.priority, size: sizeOf(child) });
+        }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
-        ...data.comments.map((c) =>
+        this.room ? null : this.commentBox(b),
+        ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
-        this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.

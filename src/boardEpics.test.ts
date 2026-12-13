@@ -91,8 +91,8 @@ describe("the board's layout", () => {
     expect(el.querySelector(".epic.on")).toBeNull();
   });
 
-  it("draws the epic's mini board in its panel between the details and the comments; a bar opens its task", async () => {
-    const all = [epic, ...kids];
+  it("draws the epic's mini board in its panel between the details and the comments; a pill opens its task", async () => {
+    const all = [epic, ...kids.map((b) => ({ ...b, labels: [...b.labels, "size:S"] }))];
     const call = vi.fn(async (cmd: string, args?: { bead?: string }) =>
       cmd === "beads_list" ? all : cmd === "bead_show" ? { bead: all.find((b) => b.id === args!.bead), comments: [] } : null,
     );
@@ -107,8 +107,15 @@ describe("the board's layout", () => {
     const order = [...panel().children].map((c) => c.className || c.tagName);
     expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
     expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
-    const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
-    expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
+    const bar = board.querySelector<HTMLButtonElement>(".col-done button.bead-pill")!;
+    expect(board.querySelectorAll(".bead-pill")).toHaveLength(3);
+    expect(bar.textContent).toContain("task-1.1");
+    expect(bar.title).toContain("Make the button blue");
+    expect(bar.querySelector(".size-pill")?.textContent).toBe("S");
+    expect(bar.querySelector(".dot")).not.toBeNull();
+    expect(bar.querySelector(".prio")).not.toBeNull();
+    expect(bar.getAttribute("aria-label")).toContain("Open task-1.1: Make the button blue");
+    expect(bar.getAttribute("aria-label")).toContain("Done");
     bar.click();
     await vi.waitFor(() => expect(panel().querySelector(".chip")?.textContent).toBe("task-1.1"));
     // A task's panel has no mini board.
