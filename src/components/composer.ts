@@ -268,7 +268,7 @@ function build(): Built {
       const mentions = taskMentions.get(p.id);
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      const outgoing = messageFor(p.id, withRef(references.join(", ") || undefined, text));
+      const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
       try {
         ok = await sendMessage(p, outgoing.message);
       } catch (error) {
