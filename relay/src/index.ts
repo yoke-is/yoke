@@ -14,6 +14,9 @@ export interface Env extends ClerkEnv {
   AUTH_TIMEOUT_MS?: string;
 }
 
+/** The room protocol: the HTTP routes, socket frames and close codes in README.md. */
+const PROTOCOL = 1;
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
@@ -45,6 +48,11 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+
+    // The app shows room controls only when this names a protocol it speaks.
+    if (pathname === "/api/health") {
+      return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
+    }
 
     if (pathname === "/api/rooms") {
       return request.method === "POST" ? createRoom(request, env) : json({ error: "method_not_allowed" }, 405);
