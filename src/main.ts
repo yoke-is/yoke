@@ -33,24 +33,27 @@ const root = document.getElementById("app")!;
 let inSettings = false;
 
 function render() {
-  root.classList.remove("is-stopped");
+  // On every screen: whatever the window shows, a stop and its Resume are on it.
+  const bar = stopBar();
+  root.classList.toggle("is-stopped", bar !== null);
+  const top = bar ? [bar] : [];
   if (state.role === "fresh") {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    keepingFocus(() => root.replaceChildren(...[welcome(start), signInOverlay()].filter((x) => x !== null)));
+    keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
   }
   if (state.setup) {
-    root.replaceChildren(h("main", { class: "form-view welcome" }, setupView()));
+    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
-  keepingFocus(draw);
+  keepingFocus(() => draw(top));
   noteSeen(chat.threads.keys());
   composerShown();
 }
 
-function draw() {
+function draw(top: HTMLElement[]) {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   let main: HTMLElement;
@@ -87,10 +90,8 @@ function draw() {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
-  const bar = stopBar();
-  root.classList.toggle("is-stopped", bar !== null);
   root.replaceChildren(
-    ...(bar ? [bar] : []),
+    ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
 }

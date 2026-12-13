@@ -39,14 +39,17 @@ pub struct StopState {
     pub by: Option<String>,
     /// What keeps running while stopped.
     pub running: Vec<String>,
+    /// False when the stop couldn't be saved, so a relaunch won't stay stopped.
+    pub saved: bool,
 }
 
-type Listener = Box<dyn Fn(bool) + Send + Sync>;
+type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 
 pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
 }
 
@@ -59,7 +62,12 @@ impl Stop {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("stop: {e}; counted as stopped");
-                let _ = std::fs::rename(&path, dir.join(format!("{FILE}.unreadable")));
+                // An earlier unreadable copy is kept too.
+                let mut keep = dir.join(format!("{FILE}.unreadable"));
+                if keep.exists() {
+                    keep = dir.join(format!("{FILE}.{}.unreadable", now()));
+                }
+                let _ = std::fs::rename(&path, keep);
                 let s = Stopped {
                     at: now(),
                     by: "unreadable".into(),
@@ -73,6 +81,7 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            unsaved: AtomicBool::new(false),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
         }
@@ -89,12 +98,13 @@ impl Stop {
             at: saved.as_ref().map(|s| s.at),
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
+            saved: !self.unsaved.load(Ordering::SeqCst),
         }
     }
 
     /// `f(true)` on each stop, `f(false)` on each resume.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(Box::new(f));
+        self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
     }
 
     /// Stop everything. Stopping while stopped changes nothing: the first stop's time and cause
@@ -112,6 +122,7 @@ impl Stop {
             };
             if let Err(e) = crate::store::write_json(&self.dir.join(FILE), &s) {
                 eprintln!("stop: couldn't save {FILE}, so a relaunch won't stay stopped: {e}");
+                self.unsaved.store(true, Ordering::SeqCst);
             }
             *saved = Some(s);
             self.flag.store(true, Ordering::SeqCst);
@@ -130,13 +141,20 @@ impl Stop {
                 drop(saved);
                 return Ok(self.state());
             }
-            match std::fs::remove_file(self.dir.join(FILE)) {
+            // A stop that was never saved has no file to remove.
+            let removed = if self.unsaved.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                std::fs::remove_file(self.dir.join(FILE))
+            };
+            match removed {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("Couldn't resume: {e}")),
             }
             *saved = None;
             self.flag.store(false, Ordering::SeqCst);
+            self.unsaved.store(false, Ordering::SeqCst);
         }
         eprintln!("stop: resumed");
         self.tell(false);
@@ -144,14 +162,17 @@ impl Stop {
     }
 
     fn tell(&self, stopped: bool) {
-        for f in self.listeners.lock().unwrap().iter() {
+        // Called outside the lock, so a listener may subscribe.
+        let listeners: Vec<Listener> = self.listeners.lock().unwrap().clone();
+        for f in listeners {
             f(stopped);
         }
     }
 }
 
-/// Commands that start work, each with what it would start, for "Everything is stopped.
-/// Resume to …". Anything not listed (reading, settings, Resume itself) still runs.
+/// Commands that start work or open a connection, each with what it would start, for
+/// "Everything is stopped. Resume to …". Every command is in this list or in
+/// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
@@ -161,10 +182,138 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
+    ("agent_retire", "retire an agent"),
     ("add_project", "add a project"),
+    ("give_own_team", "give a project its own team"),
     ("room_create", "create a room"),
+    ("room_invite", "invite someone"),
     ("guest_join", "join a room"),
     ("voice_start", "use voice"),
+    ("voice_prepare", "use voice"),
+    ("voice_enroll", "use voice"),
+    ("env_backup", "back up to 1Password"),
+    ("memory_read", "update Memory"),
+    ("update_check", "check for updates"),
+];
+
+/// What still runs while stopped: reading, settings, sign-ins, the person's own terminals and
+/// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
+pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    "stop_state",
+    "stop_all",
+    "resume_all",
+    "relay_up",
+    "auth_person",
+    "auth_available",
+    "auth_sign_in",
+    "auth_sign_out",
+    "auth_cancel_sign_in",
+    "auth_manage_team",
+    "set_badge",
+    "notify",
+    "list_projects",
+    "rename_project",
+    "set_chief",
+    "set_remote_agent",
+    "remove_project",
+    "list_kitchens",
+    "kitchen_status",
+    "has_beads",
+    "bd_init",
+    "kitchens_overview",
+    "team_offer",
+    "last_project_action",
+    "undo_project_action",
+    "dismiss_project_action",
+    "chat_history",
+    "chat_poll",
+    "chat_outbox",
+    "chat_record",
+    "chat_cancel",
+    "beads_list",
+    "bead_show",
+    "bead_set_priority",
+    "bead_write",
+    "canvas_load",
+    "canvas_save",
+    "canvas_picture",
+    "open_url",
+    "open_in_app",
+    "get_settings",
+    "set_guidelines",
+    "set_replacements",
+    "set_bot_alias",
+    "set_sparkle",
+    "set_sparkle_key",
+    "op_status",
+    "op_vaults",
+    "op_choose",
+    "env_list",
+    "env_undo_backup",
+    "memories_list",
+    "memory_save",
+    "remove_bot_alias",
+    "rename_bot_alias",
+    "list_plow_chats",
+    "set_plow_home",
+    "set_tool_path",
+    "accounts_list",
+    "account_add",
+    "account_remove",
+    "account_meter_on",
+    "account_accept",
+    "account_signin_start",
+    "account_signin_poll",
+    "account_signin_code",
+    "account_signin_name",
+    "account_signin_cancel",
+    "set_auto_update",
+    "app_version",
+    "report_preview",
+    "report_send",
+    "log_ui",
+    "update_schedule",
+    "update_restart",
+    "whats_new",
+    "whats_new_seen",
+    "bot_poll",
+    "agent_aliases",
+    "set_agent_alias",
+    "agent_peek",
+    "agent_brief",
+    "agent_prompts",
+    "agent_instructions",
+    "agent_instructions_set",
+    "agent_instructions_reset",
+    "set_default_instructions",
+    "agent_attach_command",
+    "room_view",
+    "room_act",
+    "app_mode",
+    "choose_host",
+    "setup_status",
+    "setup_install",
+    "setup_open",
+    "guest_view",
+    "guest_leave",
+    "guest_dismiss",
+    "take_join_link",
+    "terminal_open",
+    "terminal_write",
+    "terminal_resize",
+    "terminal_close",
+    "chat_attach",
+    "screenshot_access",
+    "screenshot_request_access",
+    "screenshot_take",
+    "drawing_save",
+    "screenshot_open_settings",
+    "voice_status",
+    "voice_stop",
+    "voice_open_settings",
+    "voice_log",
+    "voice_voiceprint",
+    "voice_forget",
 ];
 
 pub fn refused(cmd: &str) -> Option<&'static str> {
@@ -253,6 +402,49 @@ mod tests {
         // Resuming while running is a no-op.
         s.resume().unwrap();
         assert_eq!(*told.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn resume_is_refused_while_the_saved_stop_cant_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let s = Stop::load(d.path());
+        s.stop("key");
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = s.resume();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.unwrap_err().starts_with("Couldn't resume"));
+        assert!(s.is_stopped());
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_be_saved_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Stop::load(&d.path().join("missing").join("deeper"));
+        std::fs::write(
+            d.path().join("missing"),
+            "a file where the folder should be",
+        )
+        .unwrap();
+        let st = s.stop("key");
+        assert!(st.stopped && !st.saved);
+        assert!(s.resume().unwrap().saved);
+    }
+
+    #[test]
+    fn a_second_unreadable_file_doesnt_replace_the_first() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE), "first").unwrap();
+        Stop::load(d.path());
+        std::fs::write(d.path().join(FILE), "second").unwrap();
+        Stop::load(d.path());
+        let mut kept: Vec<String> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .filter(|t| t == "first" || t == "second")
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["first", "second"]);
     }
 
     #[test]

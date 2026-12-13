@@ -7,6 +7,8 @@ export interface StopState {
   by?: string;
   /** What keeps running while stopped. */
   running: string[];
+  /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
+  saved: boolean;
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs. */
@@ -24,7 +26,8 @@ export function stopSince(at: number | undefined): string {
 export function stopLine(s: StopState): string {
   const why = s.by === "unreadable" ? "Yoke couldn't read its saved stop, so it stays stopped. " : "";
   const running = s.running.length ? ` Still running: ${listed(s.running)}.` : "";
-  return `${why}Nothing new starts.${running}`;
+  const unsaved = s.saved ? "" : " The stop couldn't be saved, so restarting Yoke won't keep it.";
+  return `${why}Nothing new starts.${running}${unsaved}`;
 }
 
 function listed(xs: string[]): string {

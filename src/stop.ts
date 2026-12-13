@@ -10,7 +10,11 @@ import { isStopKey, stopLine, stopSince, stopTitle, type StopState } from "./sto
 export const stop = { state: null as StopState | null, error: "" };
 
 async function load() {
-  stop.state = await call<StopState>("stop_state");
+  try {
+    stop.state = await call<StopState>("stop_state");
+  } catch (e) {
+    stop.error = (e as UiError).message;
+  }
   render();
 }
 
@@ -32,8 +36,12 @@ export function watchStop() {
 }
 
 export async function stopAll(by: "key" | "button") {
-  stop.state = await call<StopState>("stop_all", { by });
-  stop.error = "";
+  try {
+    stop.state = await call<StopState>("stop_all", { by });
+    stop.error = "";
+  } catch (e) {
+    stop.error = `Couldn't stop: ${(e as UiError).message}`;
+  }
   render();
 }
 
@@ -47,10 +55,11 @@ async function resumeAll() {
   render();
 }
 
-/** The red bar across the window while stopped, with Resume; null while running. */
+/** The red bar across the window while stopped, with Resume; null while running. A stop that
+ *  failed shows here too, so pressing Stop never does nothing. */
 export function stopBar(): HTMLElement | null {
   const s = stop.state;
-  if (!s?.stopped) return null;
+  if (!s?.stopped) return stop.error ? h("div", { class: "stop-bar", role: "alert" }, h("strong", {}, stop.error)) : null;
   return h(
     "div",
     { class: "stop-bar", role: "alert" },
