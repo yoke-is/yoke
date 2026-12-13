@@ -96,7 +96,7 @@ pub fn scan(root: &Path, git: Option<&str>) -> io::Result<(GitState, Vec<Found>)
     let Some(git) = git else {
         return Ok((GitState::Missing, untracked(paths)));
     };
-    if !is_repo(root, git)? {
+    if !is_repo(root, git, git_redirected())? {
         return Ok((GitState::NotRepo, untracked(paths)));
     }
     let tracked = git_set(root, git, &["ls-files", "-z", "--"], &paths, false)?;
@@ -169,14 +169,10 @@ fn git_run(
 /// and git isn't asked. With one, git must say yes: any other answer (a timeout, a folder git
 /// won't trust) is an error, because reading it as "not a repository" would let a tracked file
 /// through as if nothing tracked it. No git message text is read, so a translated git works too.
-fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
+fn is_repo(root: &Path, git: &str, redirected: bool) -> io::Result<bool> {
     // git looks from the real folder, so the walk does too (a project folder may be a symlink
     // into a repository). Only a sure "no .git anywhere above" skips git; a folder or `.git`
     // that can't be looked at leaves the answer to git.
-    // GIT_DIR and GIT_WORK_TREE reach git unscrubbed and point it elsewhere; then only git knows.
-    let redirected = ["GIT_DIR", "GIT_WORK_TREE"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
     let no_git_above = !redirected
         && root.canonicalize().is_ok_and(|real| {
             real.ancestors()
@@ -193,6 +189,14 @@ fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
     Err(io::Error::other(
         "git couldn't tell whether this is a repository",
     ))
+}
+
+/// GIT_DIR or GIT_WORK_TREE is set for Yoke, and so for git: git may then find a repository
+/// the `.git` walk can't see, so only git can say.
+fn git_redirected() -> bool {
+    ["GIT_DIR", "GIT_WORK_TREE"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
 }
 
 /// Which of `paths` a git command names back. `on_stdin` sends them NUL-separated on stdin;
@@ -428,6 +432,24 @@ mod tests {
         write(plain.path(), ".env", "A=1\n");
         let (state, _) = scan(plain.path(), Some(broken.to_str().unwrap())).unwrap();
         assert_eq!(state, GitState::NotRepo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_git_pointed_elsewhere_only_git_can_say_there_is_no_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        let plain = tempfile::tempdir().unwrap();
+        let real = plain.path().canonicalize().unwrap();
+        if real.ancestors().any(|a| a.join(".git").exists()) {
+            return; // The temp folder sits inside a checkout here.
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let broken = bin.path().join("git");
+        fs::write(&broken, "#!/bin/sh\nexit 128\n").unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+        let git = broken.to_str().unwrap();
+        assert!(!is_repo(plain.path(), git, false).unwrap());
+        assert!(is_repo(plain.path(), git, true).is_err());
     }
 
     #[cfg(unix)]
