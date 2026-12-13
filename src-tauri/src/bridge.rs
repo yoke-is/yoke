@@ -194,8 +194,9 @@ pub struct KitchenBridge {
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
-    /// Held across each canvas write: the SHA-256 of the scene this app last saved
-    /// to each canvas, so a late picture of an older scene isn't written.
+    /// The SHA-256 of the scene this app last saved to each canvas, so a late
+    /// picture of an older scene isn't written. Held across every canvas write,
+    /// which serializes them all; each is one file copy with the call timeout.
     canvas_scenes: Mutex<std::collections::HashMap<String, String>>,
 }
 

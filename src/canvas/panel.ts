@@ -196,9 +196,10 @@ export class CanvasPanel {
     this.pictures = this.pictures.then(async () => {
       if (empty || turn !== this.saved) return;
       const png = await this.png(scene);
+      if (!png || turn !== this.saved) return;
       // `of` names the scene drawn, so a picture that lands after a newer save is dropped.
-      if (png && turn === this.saved) await this.call("canvas_picture", { ...this.key(), png, of: await sha256(scene) }).catch(() => {});
-    });
+      await this.call("canvas_picture", { ...this.key(), png, of: await sha256(scene) });
+    }).catch(() => {});
   }
 
   private key() {
