@@ -3,8 +3,10 @@
 //! labelled `needs-you` on a project's board. The phone shows each as an ask
 //! and answers it in one tap; the host checks the ask is still there first.
 
+use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
@@ -53,14 +55,21 @@ pub struct Prompt {
     pub subject: String,
 }
 
-/// A status line that changes while a prompt waits, whatever the agent: one
-/// offering its interrupt key ("esc to interrupt", "esc to cancel"), or a
-/// spinner frame (`·` and `*` among them) followed by an ellipsis.
+/// A status line that changes while a prompt waits, by its shape: one ending
+/// in a parenthesised note that offers the interrupt key ("Working (3s • esc
+/// to interrupt)", "… (esc to cancel, 5s)"), or a spinner frame and one word
+/// with an ellipsis ("✻ Thinking…", "· Thinking… (12s)"). Content that
+/// merely mentions these ("grep 'esc to'", "* Update the handler…") stays.
+/// A status line with neither shape ("Working (3s)") is not recognised.
 fn ticking(line: &str) -> bool {
-    line.contains("esc to")
-        || (line.starts_with([
-            '·', '*', '✻', '✶', '✳', '✢', '✽', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
-        ]) && line.contains('…'))
+    static SHAPES: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [hint, spinner] = SHAPES.get_or_init(|| {
+        [
+            Regex::new(r"\((?:[^()]*[\s,·•])?esc to [a-z]+[^()]*\)\s*$").expect("valid"),
+            Regex::new(r"^[·*✻✶✳✢✽⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \S+…(?:\s*\(.*\))?$").expect("valid"),
+        ]
+    });
+    hint.is_match(line) || spinner.is_match(line)
 }
 
 fn border(line: &str) -> bool {
@@ -279,12 +288,24 @@ mod tests {
             "· Thinking… (13s · ↓ 1.2k tokens · esc to interrupt)",
             "* Thinking…",
             "· Thinking…",
+            "⠋ Working…",
             "Working (3s • esc to interrupt)",
             "… (esc to cancel, 5s)",
         ] {
             assert_eq!(id(line), plain, "{line}");
         }
         assert_ne!(id("$ sleep 30s"), id("$ sleep 60s"));
+        assert_ne!(id("$ grep \"desc to\" x"), id("$ grep \"desc to\" y"));
+        assert_ne!(id("$ grep 'esc to' x"), id("$ grep 'esc to' y"));
+        assert_ne!(
+            id("Add a field (desc to struct)"),
+            id("Add a field (desc to enum)")
+        );
+        assert_ne!(
+            id("* Update the handler to cover…"),
+            id("* Delete the handler to cover…")
+        );
+        assert_ne!(id("· Remaining steps…"), id("· Remaining tasks…"));
     }
 
     #[test]
