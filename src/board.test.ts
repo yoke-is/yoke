@@ -1020,3 +1020,18 @@ describe("whose agent has a card", () => {
     expect(el.querySelector(".worker")).toBeNull();
   });
 });
+
+describe("an epic's detail header", () => {
+  it("uses the epic mark and epic alias instead of a status dot", async () => {
+    const epic = { ...beads[0], id: "yoke-kuok", issue_type: "epic" };
+    const call = vi.fn(async () => [epic]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    await openBead(epic.id);
+    const pill = el.querySelector<HTMLElement>(".drawer-head .chip")!;
+    expect(pill.textContent).toBe("epic-kuok");
+    expect(pill.querySelector("svg.epic-mark")).not.toBeNull();
+    expect(pill.hasAttribute("data-epic-pill")).toBe(true);
+    expect(pill.title).toContain("Epic");
+  });
+});
