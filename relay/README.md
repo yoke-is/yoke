@@ -77,6 +77,11 @@ reaches a Mac that was offline. The host must therefore act on each one at most
 once: it keeps the last `seq` it handled, and dedupes on the command id inside
 the sealed body.
 
+`presence` is how the phone knows the Mac itself is there, not just the relay:
+the host beats a sealed `{"host":"online"}` every 5 seconds while it is in the
+room, and answers the phone's own beat (sent once the phone is let in) at once.
+The phone counts the Mac gone after 20 seconds without a beat.
+
 ## Push
 
 When the host sends a `notify` frame in a control room, the relay sends an APNs

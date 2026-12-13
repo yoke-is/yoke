@@ -2,6 +2,7 @@
 
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
+import { askLine, projectLine, type Mirror } from "./controlLogic";
 import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
 import { stopView, type Stop, type StopAction } from "./stopLogic";
 
@@ -21,6 +22,8 @@ export interface ShellState {
   accountError: string | null;
   /** The phone's Stop for the paired Mac. */
   stop: Stop;
+  /** What the Mac has said; null until the app core has been read. */
+  control: Mirror | null;
 }
 
 export interface ShellActions {
@@ -92,8 +95,29 @@ function scanView(act: ShellActions): HTMLElement {
 }
 
 function page(s: ShellState, act: ShellActions): HTMLElement {
-  const empty = emptyState(s.tab, s.link);
+  const empty = emptyState(s.tab, s.link, s.control);
   if (empty) return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body));
+  if (s.tab === "projects") {
+    return h(
+      "ul",
+      { class: "rows", "aria-label": "Projects" },
+      ...(s.control?.projects ?? []).map((p) => {
+        const l = projectLine(p);
+        return h("li", {}, h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail));
+      }),
+    );
+  }
+  if (s.tab === "waiting") {
+    const projects = s.control?.projects ?? null;
+    return h(
+      "ul",
+      { class: "rows", "aria-label": "Waiting on you" },
+      ...(s.control?.asks ?? []).map((a) => {
+        const l = askLine(a, projects);
+        return h("li", {}, h("span", { class: "row-title" }, l.question), h("span", { class: "row-detail" }, l.where));
+      }),
+    );
+  }
   const unpaired = s.link.kind === "unpaired";
   return h(
     "section",

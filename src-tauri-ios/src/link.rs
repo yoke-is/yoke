@@ -2,9 +2,13 @@
 //! the owner's `remote` device. Frames are opened here with the room key, which
 //! never reaches the page. A launch catches up from the start of the relay's
 //! backlog; within a run, each new connection (on coming back to the foreground,
-//! say) catches up from the last seq this run saw.
+//! say) catches up from the last seq this run saw. The Mac's frames are folded
+//! into a [`Mirror`] the page reads whole. "Connected" means the Mac itself is
+//! there: it beats a `presence` frame every few seconds while its control room is
+//! up, and answers the phone's own at once.
 
 use crate::auth::AuthError;
+use crate::mirror::Mirror;
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -20,6 +24,18 @@ const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// The Mac beats every 5 s: four missed beats and it is gone.
+#[cfg(not(test))]
+const HOST_GONE_AFTER: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const HOST_GONE_AFTER: Duration = Duration::from_millis(1500);
+/// How long after the relay lets the phone in it waits to hear the Mac before saying it isn't there.
+#[cfg(not(test))]
+const AWAY_AFTER: Duration = Duration::from_secs(8);
+#[cfg(test)]
+const AWAY_AFTER: Duration = Duration::from_millis(1000);
+/// The page hears about a burst of frames at most this often.
+const PUBLISH_EVERY: Duration = Duration::from_millis(250);
 
 /// What the link connects to: the saved pairing.
 #[derive(Clone)]
@@ -56,7 +72,12 @@ pub enum View {
     Connecting {
         mac: String,
     },
+    /// In the Mac's control room, and the Mac is there.
     Connected {
+        mac: String,
+    },
+    /// In the control room, but the Mac isn't: Yoke is closed there, or the Mac is asleep or offline.
+    Away {
         mac: String,
     },
     /// The relay refused the person signed in here: the Mac belongs to someone else.
@@ -86,7 +107,8 @@ pub struct Opened {
 
 pub enum Update {
     View(View),
-    Frame(Opened),
+    /// What the Mac has said changed.
+    Mirror(Mirror),
     /// One of this phone's commands moved on: it left the phone, or the Mac answered.
     Command {
         id: String,
@@ -163,10 +185,16 @@ struct RelayFrame {
 
 enum Incoming {
     Hello,
+    /// The Mac is there (`true`), or stopped beating (`false`): sent on each change.
+    Mac(bool),
+    /// No frame came in for a moment.
+    Idle,
     /// A command moved on during this connection: its write began, or finished.
     Out(String, CommandState),
     /// The relay counts from below our place: it started again, so catch up from its start.
     Restarted,
+    /// The Mac's beat: never stored by the relay, so it has no seq.
+    Present,
     Frame(Opened),
 }
 
@@ -186,6 +214,11 @@ impl Reader {
                 return Some(Incoming::Restarted);
             }
             return Some(Incoming::Hello);
+        }
+        if w.kind == "presence" {
+            let from_mac = w.device.as_deref() == Some("host");
+            let opens = |b: &str| self.key.open("presence", &self.room, b).is_ok();
+            return (from_mac && opens(w.body.as_deref()?)).then_some(Incoming::Present);
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
         self.last_seq = seq;
@@ -219,6 +252,7 @@ pub struct Link {
     view: Mutex<Option<View>>,
     commands: Mutex<Vec<Command>>,
     settled: Mutex<std::collections::VecDeque<(String, serde_json::Value)>>,
+    mirror: Mutex<Mirror>,
 }
 
 impl Link {
@@ -338,6 +372,15 @@ impl Link {
         true
     }
 
+    /// What the Mac has said, for a page that just opened or missed events.
+    pub fn mirror(&self) -> Mirror {
+        self.mirrored().clone()
+    }
+
+    fn mirrored(&self) -> std::sync::MutexGuard<'_, Mirror> {
+        self.mirror.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn view(&self) -> Option<View> {
         self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -397,6 +440,20 @@ pub fn run(
     let mut fresh = false;
     // This run's place on the relay: (room, last seq seen).
     let mut place = (String::new(), 0u64);
+    // What another Mac said, or one no longer paired, isn't shown.
+    let forget_mirror = || {
+        let mut m = link.mirrored();
+        if *m
+            != (Mirror {
+                version: m.version,
+                ..Mirror::default()
+            })
+        {
+            m.clear();
+            let m = m.clone();
+            emit(Update::Mirror(m));
+        }
+    };
     while !link.stopped() {
         let t = match target() {
             Ok(Some(t)) => {
@@ -408,6 +465,9 @@ pub fn run(
             }
             Ok(None) => {
                 link.forget_commands();
+                forget_mirror();
+                // Pairing the same Mac again catches up from the start.
+                place = (String::new(), 0);
                 last_mac = String::from("your Mac");
                 show(View::Unpaired);
                 link.park(None);
@@ -427,6 +487,7 @@ pub fn run(
         };
         if place.0 != t.room {
             place = (t.room.clone(), 0);
+            forget_mirror();
         }
         // Commands for a Mac this phone is no longer paired with go nowhere.
         link.commands().retain(|c| c.room == t.room);
@@ -448,13 +509,22 @@ pub fn run(
         };
         show(View::Connecting { mac: mac.clone() });
         let mut greeted = false;
-        let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
-            Incoming::Hello => {
-                greeted = true;
-                show(View::Connected { mac: mac.clone() });
+        // Frames folded in since the page last heard, and when it last did.
+        let (mut unsaid, mut said) = (false, Instant::now());
+        let publish = |unsaid: &mut bool, said: &mut Instant| {
+            if std::mem::take(unsaid) {
+                *said = Instant::now();
+                emit(Update::Mirror(link.mirror()));
             }
-            // `session` ends the connection on this one before it gets here.
-            Incoming::Restarted => {}
+        };
+        let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
+            // In the room; "connected" waits until the Mac itself is heard.
+            Incoming::Hello => greeted = true,
+            Incoming::Mac(true) => show(View::Connected { mac: mac.clone() }),
+            Incoming::Mac(false) => show(View::Away { mac: mac.clone() }),
+            Incoming::Idle => publish(&mut unsaid, &mut said),
+            // `session` ends the connection on these before they get here.
+            Incoming::Restarted | Incoming::Present => {}
             Incoming::Frame(f) if f.kind == "ack" => {
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
@@ -467,9 +537,15 @@ pub fn run(
                 }
             }
             Incoming::Out(id, state) => emit(Update::Command { id, state }),
-            Incoming::Frame(f) => emit(Update::Frame(f)),
+            Incoming::Frame(f) => {
+                unsaid |= link.mirrored().apply(&f);
+                if said.elapsed() >= PUBLISH_EVERY {
+                    publish(&mut unsaid, &mut said);
+                }
+            }
         })
         .unwrap_or(End::Retry);
+        publish(&mut unsaid, &mut said);
         if greeted {
             backoff = Duration::from_secs(1);
         }
@@ -557,7 +633,16 @@ fn session(
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     // Commands go out once the relay has let this connection in, each once per connection.
     let (mut greeted, mut sent) = (false, Vec::new());
+    // When the relay let this connection in, when the Mac last beat, and what the page was told.
+    let (mut let_in, mut mac_beat, mut mac_here) = (None::<Instant>, None::<Instant>, None);
     loop {
+        if let Some(at) = let_in {
+            let here = mac_beat.is_some_and(|b| b.elapsed() < HOST_GONE_AFTER);
+            if (here || at.elapsed() >= AWAY_AFTER) && mac_here != Some(here) {
+                mac_here = Some(here);
+                on(Incoming::Mac(here));
+            }
+        }
         if greeted {
             for id in link.unsent(&t.room, &sent) {
                 let Some((frame, first)) = link.take_out(&id, &t.room, &reader.key) else {
@@ -601,7 +686,22 @@ fn session(
                     let _ = ws.flush();
                     return Ok(End::Woken);
                 }
-                greeted |= matches!(got, Some(Incoming::Hello));
+                if matches!(got, Some(Incoming::Present)) {
+                    mac_beat = Some(Instant::now());
+                    continue;
+                }
+                if matches!(got, Some(Incoming::Hello)) && !greeted {
+                    greeted = true;
+                    let_in = Some(Instant::now());
+                    // The Mac answers the phone's beat with its own, so it is known at once.
+                    let beat =
+                        reader
+                            .key
+                            .seal("presence", &t.room, "remote", br#"{"remote":"online"}"#);
+                    let beat = serde_json::json!({"type": "presence", "body": beat});
+                    ws.send(Message::text(beat.to_string()))
+                        .map_err(|e| e.to_string())?;
+                }
                 if let Some(i) = got {
                     on(i);
                 }
@@ -612,7 +712,10 @@ fn session(
                 if matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                on(Incoming::Idle)
+            }
             Err(_) => return Ok(End::Retry),
         }
     }
@@ -661,7 +764,7 @@ mod tests {
     struct Phone {
         link: Arc<Link>,
         views: mpsc::Receiver<View>,
-        frames: mpsc::Receiver<Opened>,
+        mirrors: mpsc::Receiver<Mirror>,
         acks: mpsc::Receiver<(String, CommandState)>,
         tokens: Arc<FakeTokens>,
         key: RoomKey,
@@ -680,7 +783,7 @@ mod tests {
                 },
             ));
             let (vt, views) = mpsc::channel();
-            let (ft, frames) = mpsc::channel();
+            let (mt, mirrors) = mpsc::channel();
             let (at, acks) = mpsc::channel();
             let target = Target {
                 relay: relay.into(),
@@ -698,8 +801,8 @@ mod tests {
                         Update::View(v) => {
                             let _ = vt.send(v);
                         }
-                        Update::Frame(f) => {
-                            let _ = ft.send(f);
+                        Update::Mirror(m) => {
+                            let _ = mt.send(m);
                         }
                         Update::Command { id, state } => {
                             let _ = at.send((id, state));
@@ -711,7 +814,7 @@ mod tests {
                 link,
                 acks,
                 views,
-                frames,
+                mirrors,
                 tokens,
                 key,
             }
@@ -719,6 +822,16 @@ mod tests {
 
         fn view(&self) -> View {
             self.views.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+
+        /// The next copy of the mirror the page is sent.
+        fn mirror(&self) -> Mirror {
+            self.mirrors.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+
+        /// The Mac's beat, as the relay passes it on: no seq.
+        fn beat(&self) -> Message {
+            beat(&self.key)
         }
 
         fn sealed(&self, seq: u64, device: &str, kind: &str, v: serde_json::Value) -> Message {
@@ -732,6 +845,42 @@ mod tests {
 
     fn mac() -> String {
         "imac".into()
+    }
+
+    fn beat(key: &RoomKey) -> Message {
+        let body = key.seal("presence", ROOM, "host", br#"{"host":"online"}"#);
+        Message::text(
+            serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
+                .to_string(),
+        )
+    }
+
+    /// The phone's next text frame, opened: (type, plain body).
+    fn next_frame(
+        key: &RoomKey,
+        ws: &mut tungstenite::WebSocket<TcpStream>,
+    ) -> (String, serde_json::Value) {
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                let kind = f["type"].as_str().unwrap().to_string();
+                let (_, plain) = key.open(&kind, ROOM, f["body"].as_str().unwrap()).unwrap();
+                return (kind, serde_json::from_slice(&plain).unwrap());
+            }
+        }
+    }
+
+    /// Nothing but the phone's own beat comes within `wait`.
+    fn nothing_but_its_beat(ws: &mut tungstenite::WebSocket<TcpStream>, wait: u64) {
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(wait)))
+            .unwrap();
+        while let Ok(m) = ws.read() {
+            if let Message::Text(t) = m {
+                let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                assert_eq!(f["type"], "presence", "only its beat was sent: {t}");
+            }
+        }
     }
 
     fn hello(ws: &mut tungstenite::WebSocket<TcpStream>) {
@@ -762,13 +911,24 @@ mod tests {
             serde_json::json!({"type": "auth", "token": "tok", "device": "remote", "since": 0})
         );
         hello(&mut ws);
+        // In the room, but the Mac isn't heard yet: the phone says it's here and waits.
+        assert_eq!(
+            next_frame(&p.key, &mut ws),
+            ("presence".into(), serde_json::json!({"remote": "online"}))
+        );
+        ws.send(p.beat()).unwrap();
         assert_eq!(p.view(), View::Connected { mac: mac() });
-        ws.send(p.sealed(3, "host", "agents", serde_json::json!({"projects": []})))
-            .unwrap();
+        ws.send(p.sealed(
+            3,
+            "host",
+            "agents",
+            serde_json::json!({"projects": [{"id": "p1"}]}),
+        ))
+        .unwrap();
         // The phone's own frame, an old seq, and a frame sealed for another kind are skipped.
         ws.send(p.sealed(4, "remote", "control", serde_json::json!({})))
             .unwrap();
-        ws.send(p.sealed(2, "host", "beads", serde_json::json!({})))
+        ws.send(p.sealed(2, "host", "beads", serde_json::json!({"project": "p1"})))
             .unwrap();
         let mut forged = p.sealed(5, "host", "ask", serde_json::json!({}));
         if let Message::Text(t) = &mut forged {
@@ -779,16 +939,21 @@ mod tests {
             6,
             "host",
             "ask",
-            serde_json::json!({"id": "a1", "open": true}),
+            serde_json::json!({"ask": {"id": "a1"}, "open": true}),
         ))
         .unwrap();
-        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!((f.seq, f.kind.as_str()), (3, "agents"));
-        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(
-            (f.seq, f.kind.as_str(), f.body["id"].as_str()),
-            (6, "ask", Some("a1"))
+        let mut m = p.mirror();
+        while m.asks.is_empty() {
+            m = p.mirror();
+        }
+        assert_eq!(m.projects, Some(serde_json::json!([{"id": "p1"}])));
+        assert_eq!(m.asks, [serde_json::json!({"id": "a1"})]);
+        assert!(
+            m.boards.is_empty(),
+            "the old seq and the phone's own frame were skipped"
         );
+        // A page that missed the events reads the same.
+        assert_eq!(p.link.mirror(), m);
         // Coming back to the foreground connects again, from where it got to.
         p.link.wake();
         let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -799,11 +964,99 @@ mod tests {
         let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(auth["since"], 0);
         hello(&mut ws);
-        ws.send(p.sealed(1, "host", "beads", serde_json::json!({"n": 1})))
-            .unwrap();
-        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!((f.seq, f.kind.as_str()), (1, "beads"));
+        ws.send(p.sealed(
+            1,
+            "host",
+            "beads",
+            serde_json::json!({"project": "p1", "n": 1}),
+        ))
+        .unwrap();
+        let m = p.mirror();
+        assert_eq!(m.boards["p1"], serde_json::json!({"project": "p1", "n": 1}));
+        assert_eq!(m.asks.len(), 1, "what it had heard before stays");
         p.link.stop();
+    }
+
+    #[test]
+    fn connected_means_the_mac_is_there_and_it_turns_away_when_its_beat_stops() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        assert_eq!(p.view(), View::Connecting { mac: mac() });
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        // Neither another device's beat nor one that doesn't open is the Mac's.
+        let mut theirs = p.beat();
+        if let Message::Text(t) = &mut theirs {
+            *t = t.replace("\"device\":\"host\"", "\"device\":\"remote\"");
+        }
+        ws.send(theirs).unwrap();
+        ws.send(beat(&RoomKey::random())).unwrap();
+        let started = Instant::now();
+        assert_eq!(p.view(), View::Away { mac: mac() }, "not heard: not there");
+        assert!(
+            started.elapsed() >= AWAY_AFTER / 2,
+            "it waited for the Mac first"
+        );
+        ws.send(p.beat()).unwrap();
+        assert_eq!(p.view(), View::Connected { mac: mac() });
+        // The Mac quit: the relay is still there, its beat isn't.
+        let quiet = Instant::now();
+        assert_eq!(p.view(), View::Away { mac: mac() });
+        assert!(quiet.elapsed() >= HOST_GONE_AFTER / 2);
+        ws.send(p.beat()).unwrap();
+        assert_eq!(p.view(), View::Connected { mac: mac() });
+        p.link.stop();
+    }
+
+    #[test]
+    fn unpairing_forgets_what_the_mac_said_and_pairing_again_catches_up_from_the_start() {
+        let (url, conns) = relay();
+        let paired = Arc::new(AtomicBool::new(true));
+        let link = Arc::new(Link::default());
+        let key = RoomKey::random();
+        let k = key.encode();
+        let (mt, mirrors) = mpsc::channel();
+        let (l, pd, u) = (Arc::clone(&link), Arc::clone(&paired), url.clone());
+        std::thread::spawn(move || {
+            let tokens = FakeTokens(Mutex::new(Vec::new()), Ok("tok".into()));
+            let target = || {
+                Ok(pd.load(Ordering::Relaxed).then(|| Target {
+                    relay: u.clone(),
+                    room: ROOM.into(),
+                    key: k.clone(),
+                    mac: None,
+                }))
+            };
+            run(&l, &target, &tokens, &|up| {
+                if let Update::Mirror(m) = up {
+                    let _ = mt.send(m);
+                }
+            })
+        });
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        let ask = key.seal("ask", ROOM, "id1", br#"{"ask":{"id":"a1"},"open":true}"#);
+        ws.send(Message::text(
+            serde_json::json!({"v": 1, "seq": 4, "device": "host", "type": "ask", "body": ask})
+                .to_string(),
+        ))
+        .unwrap();
+        let heard = mirrors.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(heard.asks.len(), 1);
+        paired.store(false, Ordering::Relaxed);
+        link.wake();
+        let cleared = mirrors.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(cleared.asks.is_empty());
+        assert!(
+            cleared.version > heard.version,
+            "a newer copy, so the page takes it"
+        );
+        assert_eq!(link.mirror(), cleared);
+        paired.store(true, Ordering::Relaxed);
+        link.wake();
+        let (auth, _ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(auth["since"], 0);
+        link.stop();
     }
 
     /// The next control frame the phone sent, opened: (id, op).
@@ -814,6 +1067,9 @@ mod tests {
         loop {
             if let Message::Text(t) = ws.read().unwrap() {
                 let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if f["type"] == "presence" {
+                    continue;
+                }
                 assert_eq!(f["type"], "control");
                 let (id, plain) = p
                     .key
@@ -878,10 +1134,7 @@ mod tests {
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(600)))
-            .unwrap();
-        assert!(ws.read().is_err(), "nothing more was sent");
+        nothing_but_its_beat(&mut ws, 600);
         p.link.stop();
     }
 
@@ -911,10 +1164,7 @@ mod tests {
         link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(600)))
-            .unwrap();
-        assert!(ws.read().is_err(), "the old stop was not sent");
+        nothing_but_its_beat(&mut ws, 600);
         link.stop();
     }
 
@@ -967,10 +1217,7 @@ mod tests {
             .command("another-room", serde_json::json!({"op": "stop"}));
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(600)))
-            .unwrap();
-        assert!(ws.read().is_err(), "nothing was sent");
+        nothing_but_its_beat(&mut ws, 600);
         // The next pass (a pairing change wakes the link) forgets it.
         p.link.wake();
         let (_, _ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1000,6 +1247,7 @@ mod tests {
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
+        ws.send(p.beat()).unwrap();
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|v| v == View::Connected { mac: mac() })
@@ -1068,13 +1316,15 @@ mod tests {
         let tokens = FakeTokens(Mutex::new(Vec::new()), Ok("tok".into()));
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let l = Arc::clone(&link);
+        let key = RoomKey::random();
+        let k = RoomKey::decode(&key.encode()).unwrap();
         std::thread::spawn(move || {
             // Locked, paired, locked, unpaired, locked, ...
             let target = || match reads.fetch_add(1, Ordering::Relaxed) {
                 1 => Ok(Some(Target {
                     relay: url.clone(),
                     room: ROOM.into(),
-                    key: RoomKey::random().encode(),
+                    key: k.encode(),
                     mac: Some("imac".into()),
                 })),
                 3 => Ok(None),
@@ -1095,6 +1345,7 @@ mod tests {
         );
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
+        ws.send(beat(&key)).unwrap();
         let mut later = Vec::new();
         while later.last() != Some(&View::Connected { mac: mac() }) {
             later.push(
@@ -1127,6 +1378,7 @@ mod tests {
         let p = Phone::start(&url, true);
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
+        ws.send(p.beat()).unwrap();
         drop(ws);
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
@@ -1134,6 +1386,7 @@ mod tests {
         );
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
+        ws.send(p.beat()).unwrap();
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|v| v == View::Connected { mac: mac() })

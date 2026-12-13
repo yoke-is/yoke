@@ -10,7 +10,7 @@ const acked = (status: string) => ({ state: "acked" as const, ack: { status } })
 
 describe("the phone's Stop", () => {
   it("is offered only when paired and signed in as the Mac's owner", () => {
-    for (const kind of ["connected", "connecting", "offline"] as const) {
+    for (const kind of ["connected", "away", "connecting", "offline"] as const) {
       expect(stopView({ kind: "idle" }, { kind, mac: "imac" })!.actions).toEqual([{ label: "Stop", does: "ask" }]);
     }
     for (const link of [
