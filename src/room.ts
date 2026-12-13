@@ -35,6 +35,12 @@ const loading = new Set<string>();
 const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
 const unreadable = new Set<string>();
+const failedReads = new Set<string>();
+function readFailed(id: string, error: unknown) {
+  failedReads.add(id);
+  notes.set(id, "Could not read this project's sharing state. Try again.");
+  if ((error as UiError)?.kind === "unreadable_room") unreadable.add(id);
+}
 
 async function run(p: Project, f: () => Promise<RoomView | null | void>) {
   notes.delete(p.id);
@@ -56,6 +62,8 @@ async function load(id: string) {
   loading.add(id);
   try {
     rooms.set(id, await call<RoomView | null>("room_view", { id }));
+  } catch (e) {
+    readFailed(id, e);
   } finally {
     loading.delete(id);
   }
@@ -113,10 +121,10 @@ export async function prepareInvite(p: Project) {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
       if (!rooms.has(p.id)) rooms.set(p.id, view);
+      if (failedReads.delete(p.id)) { notes.delete(p.id); unreadable.delete(p.id); }
     }
   } catch (e) {
-    notes.set(p.id, (e as UiError).message || "Could not read this project's sharing state. Try again.");
-    if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
+    readFailed(p.id, e);
     render();
     return;
   }
@@ -132,7 +140,7 @@ export async function prepareInvite(p: Project) {
  *  the invite link opens on that card. */
 export function roomFacts(p: Project, bead?: string): HTMLElement {
   const r = rooms.get(p.id);
-  if (r === undefined) void load(p.id);
+  if (r === undefined && !failedReads.has(p.id)) void load(p.id);
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
@@ -150,7 +158,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
