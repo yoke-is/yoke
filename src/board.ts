@@ -26,6 +26,7 @@ import {
   undoRankWrites,
   priorityLabel,
   sameBeads,
+  plainLabels,
   sizeOf,
   toggleFilter,
   type Bead,
@@ -109,6 +110,8 @@ class Board {
   private beads: Bead[] | undefined;
   private error: UiError | null = null;
   private filter: string | null = null;
+  /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
+  private labelFilter: string | null = null;
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
@@ -335,11 +338,13 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
-  private async close() {
-    if (!(await this.closeCanvas())) return;
+  /** False when the canvas couldn't save, so the panel stays open. */
+  private async close(): Promise<boolean> {
+    if (!(await this.closeCanvas())) return false;
     this.detail = null;
     this.draft = "";
     this.render();
+    return true;
   }
 
   /** Open one of the card's canvases over the board's right side: `canvas`, one
@@ -550,13 +555,14 @@ class Board {
     if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
-    const model = buildBoard(this.beads, this.filter);
+    const model = buildBoard(this.beads, this.filter, this.labelFilter);
     this.filter = model.filter;
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
     const open = epicRankOrder(this.beads);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
+    if (this.labelFilter !== null) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
     nodes.push(
       h(
@@ -604,6 +610,16 @@ class Board {
       nodes.push(h("div", { class: "board-toast", role: "status" }, n.text, undo));
     }
     return nodes;
+  }
+
+  /** Says which label the lanes are narrowed to, with the button that shows every task again. */
+  private labelFilterBar(label: string): HTMLElement {
+    const clear = h("button", { type: "button", class: "clear", title: "Show every task" }, icon(X, 13), "Clear");
+    clear.addEventListener("click", () => {
+      this.labelFilter = null;
+      this.render();
+    });
+    return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
@@ -986,6 +1002,8 @@ class Board {
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
+      const size = sizeOf(b);
+      const labels = plainLabels(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
         h(
@@ -995,14 +1013,16 @@ class Board {
           h("dd", {}, `${lane} (${b.status})`),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
+          size ? h("dt", {}, "Size") : null,
+          size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
           h("dt", {}, "Assignee"),
           h("dd", {}, b.assignee || "nobody yet"),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
-          b.labels.length ? h("dt", {}, "Labels") : null,
-          b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
+          labels.length ? h("dt", {}, "Labels") : null,
+          labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
@@ -1023,6 +1043,17 @@ class Board {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
+  private labelChip(label: string): HTMLElement {
+    const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
+    chip.addEventListener("click", async () => {
+      if (!(await this.close())) return;
+      this.labelFilter = label;
+      this.render();
+    });
+    return chip;
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */

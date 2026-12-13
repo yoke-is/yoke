@@ -79,13 +79,13 @@ export function welcome(start: () => void): HTMLElement {
     h("div", { class: "actions" }, join),
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
-  const joinRoom = async () => {
+  const joinRoom = async (invite: string) => {
     if (busy) return;
     busy = true;
     joinError = null;
     render();
     try {
-      becomeGuest(await call<GuestView>("guest_join", { link: link.value, name: shownName(signedInPerson()) }));
+      becomeGuest(await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
       start();
     } catch (e) {
       joinError = (e as UiError).message;
@@ -96,7 +96,9 @@ export function welcome(start: () => void): HTMLElement {
   };
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    signedIn("join this room", () => void joinRoom());
+    // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
+    const invite = link.value;
+    signedIn("join this room", () => void joinRoom(invite));
   });
   const host = async () => {
     if (hosting) return;

@@ -44,17 +44,22 @@ describe("the words for the chat list's states", () => {
       listProblem({ state: "error", message: "timed out" }),
     ];
     for (const s of said) {
-      expect(s).toMatch(/^[^.]+\.$/);
-      expect(s).toMatch(/Try again|manually/);
-      expect(s).not.toMatch(/uid|chat list/i);
+      expect(s!.text).toMatch(/^[^.]+\.$/);
+      expect(s!.text).toMatch(/Try again|manually/);
+      expect(s!.text).not.toMatch(/uid|chat list|`/i);
     }
-    expect(said[0]).toContain("isn't in any chats yet");
-    expect(said[1]).toContain("None of your Plow chats has another agent in it yet");
-    expect(said[2]).toContain("isn't installed");
-    expect(said[3]).toContain("isn't signed in");
-    expect(said[4]).toContain("timed out");
-    // A backend message's backquotes don't become code.
-    expect(listProblem({ state: "error", message: "can't run `plow`" })).toContain("(can't run 'plow')");
+    expect(said[0]!.text).toContain("isn't in any chats yet");
+    expect(said[1]!.text).toContain("None of your Plow chats has another agent in it yet");
+    expect(said[2]!.text).toContain("isn't installed");
+    expect(said[3]!.text).toContain("isn't signed in");
+    expect(said[4]!.text).toContain("timed out");
+  });
+
+  it("puts a command to run in Terminal beside the sentence, never inside it", () => {
+    expect(listProblem({ state: "no_plow" })).toEqual({ text: expect.stringContaining("run this in Terminal"), command: "plow setup" });
+    expect(listProblem({ state: "signed_out", detail: "" })!.command).toBe("plow setup");
+    expect(listProblem({ state: "ready", chats: [] })!.command).toBeNull();
+    expect(listProblem({ state: "error", message: "can't run `plow`" })).toEqual({ text: expect.stringContaining("(can't run `plow`)"), command: null });
   });
 
   it("gives the exact command that lists chat IDs, with the configured Plow home", () => {
