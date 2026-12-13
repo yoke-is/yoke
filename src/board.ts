@@ -957,7 +957,7 @@ class Board {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? `${mark.epic ? "epic" : "task"}-${run.text.slice(run.text.lastIndexOf("-") + 1)}` : run.text;
+      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
       const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
