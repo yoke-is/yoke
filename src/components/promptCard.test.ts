@@ -129,6 +129,20 @@ describe("a prompt just answered", () => {
   });
 });
 
+describe("holds per project", () => {
+  it("another project's read leaves this project's hold alone", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : "pressed"));
+    await answerPrompt(p as never, ask, 1);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [] : null));
+    await readPrompts({ ...p, id: "q" } as never, busySous as never);
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? [ask] : null));
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.has("p")).toBe(false);
+  });
+});
+
 describe("a prompt asked again", () => {
   it("shows once a read has seen it gone, even inside the hold", async () => {
     const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
