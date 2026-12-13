@@ -50,7 +50,9 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   }
   if (seq.get(p.id) !== mine) return;
   const now = Date.now();
-  for (const [id, at] of prompts.answered) if (now - at > ANSWERED_MS) prompts.answered.delete(id);
+  // A hold ends after its time, or once a read no longer shows that prompt: if the
+  // same prompt comes back after that, it is asking again.
+  for (const [id, at] of prompts.answered) if (now - at > ANSWERED_MS || !found.some((x) => x.id === id)) prompts.answered.delete(id);
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
   if (found.length) prompts.open.set(p.id, found);

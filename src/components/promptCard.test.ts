@@ -128,3 +128,17 @@ describe("a prompt just answered", () => {
     }
   });
 });
+
+describe("a prompt asked again", () => {
+  it("shows once a read has seen it gone, even inside the hold", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    let screen: unknown[] = [];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : "pressed"));
+    await answerPrompt(p as never, ask, 1);
+    await readPrompts(p as never, busySous as never);
+    screen = [ask];
+    await readPrompts(p as never, busySous as never);
+    expect(prompts.open.get("p")).toEqual([ask]);
+  });
+});
