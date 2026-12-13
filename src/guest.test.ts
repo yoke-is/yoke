@@ -89,3 +89,42 @@ describe("choosing to host", () => {
     expect(setup.roleAtSetup).toBe("host"); // its first render is the checklist, not the welcome screen
   });
 });
+
+describe("an invite link Yoke was opened with", () => {
+  it("fills the Join form on a first launch and joins only on the person's click", async () => {
+    const { takeJoinLink } = await import("./guest");
+    app.state.role = "fresh";
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+    await takeJoinLink();
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+    const form = welcome(() => {});
+    expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
+  });
+
+  it("tells a host or a guest why it can't join, and leaves the form alone", async () => {
+    const { takeJoinLink } = await import("./guest");
+    welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "typed";
+    for (const [role, words] of [
+      ["host", "This Yoke hosts projects"],
+      ["guest", "Leave this room before joining another"],
+    ]) {
+      app.state.role = role;
+      app.call.mockReset();
+      app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+      await takeJoinLink();
+      expect(document.querySelector(".toast")?.textContent).toContain(words);
+    }
+    expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
+  });
+
+  it("does nothing when Yoke wasn't opened with one", async () => {
+    const { takeJoinLink } = await import("./guest");
+    app.state.role = "fresh";
+    app.render.mockReset();
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce(null);
+    await takeJoinLink();
+    expect(app.render).not.toHaveBeenCalled();
+  });
+});

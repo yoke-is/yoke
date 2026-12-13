@@ -150,6 +150,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -382,6 +383,28 @@ async fn guest_join(
 ) -> R<guest::GuestView> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.join(&link, &name))).await
+}
+
+/// An invite link macOS opened Yoke with, kept until the window takes it.
+#[derive(Default)]
+struct JoinLink(std::sync::Mutex<Option<String>>);
+
+/// The invite link Yoke was opened with, once; the window puts it in the Join form.
+#[tauri::command]
+fn take_join_link(j: State<'_, JoinLink>) -> Option<String> {
+    j.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Keep an opened `yoke://join/…` link for the window, and tell it one came.
+fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    use tauri::{Emitter, Manager};
+    if let Some(link) = guest::join_link_in(urls.iter().map(tauri::Url::as_str)) {
+        *app.state::<JoinLink>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(link);
+        drop(app.emit("join-link", ""));
+    }
 }
 
 #[tauri::command]
@@ -1520,6 +1543,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(JoinLink::default())
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
@@ -1528,6 +1553,14 @@ pub fn run() {
         .manage(Arc::clone(&terminals))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
+            use tauri_plugin_deep_link::DeepLinkExt;
+            // An invite opened Yoke, or reached it while it runs.
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                keep_join_link(app.handle(), &urls);
+            }
+            let opened = app.handle().clone();
+            app.deep_link()
+                .on_open_url(move |e| keep_join_link(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             #[cfg(all(feature = "voice", target_os = "macos"))]
@@ -1655,6 +1688,7 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            take_join_link,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,
