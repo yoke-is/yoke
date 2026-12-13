@@ -9,6 +9,7 @@ import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
+import { blobToBase64 } from "../base64";
 import { h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
@@ -267,7 +268,7 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
     void act(async () => {
       say("Saving the image…");
       try {
-        const path = await call<string>("agent_paste_image", { id: p.id, cook, base64: await base64Of(file), ext: file.type.slice(6).replace("jpeg", "jpg") });
+        const path = await call<string>("agent_paste_image", { id: p.id, cook, base64: await blobToBase64(file), ext: file.type.slice(6).replace("jpeg", "jpg") });
         insertAtCaret(input, path);
         say();
       } catch (e) {
@@ -304,13 +305,6 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
     }),
   );
   return h("footer", {}, note, form);
-}
-
-async function base64Of(file: Blob): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
 }
 
 /** Put `text` at the caret, with a space on each side where it meets other words. */

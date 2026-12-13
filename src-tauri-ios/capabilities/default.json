@@ -2,6 +2,14 @@
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "default",
   "description": "The phone app's window",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "barcode-scanner:allow-scan",
+    "barcode-scanner:allow-cancel",
+    "barcode-scanner:allow-check-permissions",
+    "barcode-scanner:allow-request-permissions"
+  ]
 }
