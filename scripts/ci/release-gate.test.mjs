@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange, readRelease } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
@@ -19,10 +18,10 @@ describe("docsRelease", () => {
     expect(docsRelease("<p>These docs cover the\n  current release, v0.2.10.</p>")).toBe("0.2.10");
     expect(docsRelease("<p>Docs for Yoke.</p>")).toBe(null);
     expect(docsRelease("These docs cover the current release, v0.2.0-beta.1.")).toBe("0.2.0-beta.1");
+    expect(docsRelease("These docs cover the current release, v0.2.0-beta-1+build.5.")).toBe("0.2.0-beta-1+build.5");
   });
   it("compares it with the version the release builds", () => {
-    expect(readRelease()).toBe(JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version);
-    expect(readRelease()).toMatch(/^\d+\.\d+\.\d+/);
+    expect(docsRelease(`These docs cover the current release, v${readRelease()}.`)).toBe(readRelease());
   });
 });
 

@@ -47,7 +47,7 @@ export function checkChangelogPage(html) {
 
 // The release the docs page says it covers, or null when it no longer says.
 export function docsRelease(html) {
-  return /current\s+release,\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)/.exec(html)?.[1] ?? null;
+  return /current\s+release,\s+v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/.exec(html)?.[1] ?? null;
 }
 
 // The version release-local.sh builds and tags.
