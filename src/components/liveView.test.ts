@@ -139,9 +139,14 @@ describe("live view", () => {
       agents.briefs.set("p", { tickets: {}, last_reports: { app: "Unsafe [link](javascript:alert(1)) <img src=x onerror=alert(1)>" } });
       lv.liveOverlay();
       expect(el.querySelector(".live-line a, .live-line img")).toBeNull();
+      app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "busy", active: "ticket" }] });
+      agents.briefs.set("p", { tickets: { ticket: "fix *.rs globbing and snake_case_name [build](https://example.com/build)" }, last_reports: {} });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line")!.textContent).toContain("fix *.rs globbing and snake_case_name build");
+      expect(el.querySelector(".live-line em")).toBeNull();
+      expect(el.querySelector<HTMLElement>(".live-line a")!.dataset.href).toBe("https://example.com/build");
     } finally { lv.closeLive(); }
   });
-
 
   it("opens at the end of the screen and stays there when a render moves it", async () => {
     const { lv, el, screen } = await open();

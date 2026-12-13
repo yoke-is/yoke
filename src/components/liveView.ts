@@ -12,7 +12,7 @@ import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
 import { h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
-import { markdownInline } from "./markdownView";
+import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -73,7 +73,7 @@ export function openLive(p: Project, cook: string) {
     live.follow = shouldFollow(screen.scrollTop, screen.clientHeight, screen.scrollHeight);
   });
   screen.textContent = "Reading the screen…";
-  const header = h("p", { class: "live-line" });
+  const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
@@ -171,10 +171,11 @@ function paint() {
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
   live.clock = live.fresh ? tickClock(live.clock, a?.active ?? null, a?.active_seconds, Date.now()) : null;
   const seconds = busy && live.clock ? clockSeconds(live.clock, Date.now()) : null;
+  // Both fields summarize kitchen messages, so use the same Markdown renderer as chat.
   const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null });
   if (line !== live.headerText) {
     const header = live.header;
-    const next = markdownInline(line);
+    const next = h("div", {}, ...markdown(line));
     // Clock updates keep an unchanged link's element and keyboard focus.
     const links = [...header.querySelectorAll<HTMLElement>("a[data-href]")];
     keepingFocus(() => {

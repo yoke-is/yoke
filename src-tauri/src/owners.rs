@@ -69,6 +69,7 @@ pub struct Past {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnerView {
     pub name: String,
+    /// Host-window identity comparison only; room snapshots remove this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     /// True when the name is this Mac's account, not a Yoke sign-in.

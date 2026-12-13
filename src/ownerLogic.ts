@@ -30,6 +30,7 @@ const place = (host: string, guest: boolean) => host === "local" ? guest ? "the 
 export function rowOwnerLine(o: AgentOwner | null | undefined, host: string, viewer: string | null, guest = false): string | null {
   const name = o?.name.trim();
   if (!o || !name) return null;
+  // A Mac-account name alone does not identify the person who later signs in.
   const own = o.user_id ? o.user_id === viewer : o.this_mac && !viewer;
   if (host === "local" && !guest && own) return null;
   return `${name}'s agent · ${place(host, guest)}`;
