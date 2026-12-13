@@ -32,25 +32,25 @@ const INLINE = /`([^`\n]+)`/g;
 
 /** Plain text with its code drawn as chat draws it: a ```fenced``` block as a code block,
  *  `inline` code as a chip, each with its copy button; the rest stays text. */
-export function codeRuns(raw: string): (HTMLElement | string)[] {
+export function codeRuns(raw: string, decorate: (text: string) => (HTMLElement | string)[] = (text) => [text]): (HTMLElement | string)[] {
   const text = raw.replace(/\r\n?/g, "\n");
   const out: (HTMLElement | string)[] = [];
   let at = 0;
   for (const m of text.matchAll(FENCE)) {
-    out.push(...inlineRuns(text.slice(at, m.index)), codeBlock(m[1]));
+    out.push(...inlineRuns(text.slice(at, m.index), decorate), codeBlock(m[1]));
     at = m.index + m[0].length;
   }
-  out.push(...inlineRuns(text.slice(at)));
+  out.push(...inlineRuns(text.slice(at), decorate));
   return out.filter((x) => x !== "");
 }
 
-function inlineRuns(text: string): (HTMLElement | string)[] {
+function inlineRuns(text: string, decorate: (text: string) => (HTMLElement | string)[]): (HTMLElement | string)[] {
   const out: (HTMLElement | string)[] = [];
   let at = 0;
   for (const m of text.matchAll(INLINE)) {
-    out.push(text.slice(at, m.index), codeChip(m[1]));
+    out.push(...decorate(text.slice(at, m.index)), codeChip(m[1]));
     at = m.index + m[0].length;
   }
-  out.push(text.slice(at));
+  out.push(...decorate(text.slice(at)));
   return out;
 }

@@ -73,3 +73,12 @@ describe("codeRuns", () => {
     expect(codeRuns("```sh\nnever closed")).toEqual(["```sh\nnever closed"]);
   });
 });
+
+it("decorates only prose while preserving inline and fenced code controls", async () => {
+  const { codeRuns } = await import("./codeSnippet");
+  const root = document.createElement("div");
+  root.append(...codeRuns("demo-2 beside `demo-2`\n```sh\ndemo-2\n```", (text) => [text.replaceAll("demo-2", "task-2")]));
+  expect(root.firstChild!.textContent).toContain("task-2");
+  expect(root.querySelector(".code-chip code")!.textContent).toBe("demo-2");
+  expect(root.querySelector(".code-block pre")!.textContent).toBe("demo-2");
+});

@@ -507,7 +507,7 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
-    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish yoke-5si.7 first");
+    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 first");
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("task-5si.7"));
@@ -727,6 +727,86 @@ describe("a card's 'Mentioned in chat' list", () => {
     } finally {
       vi.useRealTimers();
       document.body.replaceChildren();
+    }
+  });
+
+  it("keeps focus on the same mention control across chat-only redraws", async () => {
+    const found = [{ key: "m1", who: "Sam", at: 1, ...said("is demo-1 done?") }];
+    const links = { mentions: () => found, show: vi.fn() };
+    const call = vi.fn(async () => two) as never;
+    const el = boardView(room, call, true, undefined, undefined, links);
+    const { keepingFocus } = await import("./dom");
+    const host = document.createElement("div");
+    host.append(el);
+    document.body.append(host);
+    const redraw = async () => {
+      keepingFocus(() => {
+        const main = document.createElement("main");
+        main.append(boardView(room, call, true, undefined, undefined, links));
+        host.replaceChildren(main);
+      });
+      await Promise.resolve();
+    };
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const jump = el.querySelector<HTMLButtonElement>(".mention-jump")!;
+      jump.focus();
+      expect(document.activeElement).toBe(jump);
+      found.unshift({ key: 'm2#"quoted"', who: "AD", at: 2, ...said("Filed demo-1.") });
+      await redraw();
+      const sameMessage = [...el.querySelectorAll<HTMLButtonElement>(".mention-jump")].find((button) => button.closest("li")?.querySelector(".who b")?.textContent === "Sam");
+      expect(sameMessage).not.toBe(jump);
+      expect(sameMessage).toBeDefined();
+      expect(document.activeElement).toBe(sameMessage);
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      expand.click();
+      expand.focus();
+      found[1] = { ...found[1], ...said("is demo-1 done now?") };
+      await redraw();
+      expect(document.activeElement).toBe(el.querySelector('.mention-expand[data-msg="m1"]'));
+      expect(document.activeElement?.getAttribute("aria-expanded")).toBe("true");
+      // The next keyboard activation still targets the same original message.
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.click();
+      expect(links.show).toHaveBeenCalledWith("m1");
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.focus();
+      found[0] = { ...found[0], ...said("Filed demo-1 again.") };
+      const pending = redraw();
+      const close = el.querySelector<HTMLButtonElement>(".drawer button.close")!;
+      close.focus();
+      await pending;
+      expect(document.activeElement).toBe(close);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("keeps a contextual accessible name while expanding and collapsing a mention", async () => {
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show: vi.fn() });
+    document.body.append(el);
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      const label = expand.getAttribute("aria-label");
+      expect(label).toBe(`Message from Sam: ${expand.textContent}`);
+      expect(label).toContain(expand.textContent);
+      const body = document.getElementById(expand.getAttribute("aria-controls")!)!;
+      expect(body).not.toBeNull();
+      expect(body.hidden).toBe(true);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(label).toContain(expand.textContent);
+      expect(expand.getAttribute("aria-expanded")).toBe("true");
+      expect(body.hidden).toBe(false);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(expand.getAttribute("aria-expanded")).toBe("false");
+      expect(body.hidden).toBe(true);
+    } finally {
+      el.remove();
     }
   });
 
@@ -993,6 +1073,60 @@ describe("epic rank", () => {
     expect(el.querySelector('[data-epic="e-a"]')!.hasAttribute("data-drag")).toBe(false);
     badge.click();
     expect(el.querySelector(".rank-menu")).toBeNull();
+  });
+});
+
+describe("plain references in task text", () => {
+  const target = { ...beads[0], id: "demo-2", title: "Finish setup" };
+  const subject = { ...beads[0], description: "Waiting for demo-2; review yoke-is/yoke#48. Set YOKE_CLERK_ISSUER in clerk.json.", dependencies: [{ depends_on_id: "demo-2", type: "blocks" }] };
+  async function draw() {
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? [subject, target] : cmd === "bead_show" ? { bead: args!.bead === target.id ? target : subject, comments: [{ author: "AD", text: "See demo-2 and yoke-is/yoke#49; copy YOKE_CLERK_ISSUER.", created_at: null }] } : null);
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+    return { el, call };
+  }
+
+  it("opens a dependency pill on a Board card without opening the containing card", async () => {
+    const { el, call } = await draw();
+    const card = el.querySelector<HTMLElement>('[data-bead-id="demo-1"]')!;
+    const pill = card.querySelector<HTMLElement>(".why .bead-pill")!;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toBe("task-2");
+    expect(pill.title).toContain("demo-2");
+    expect(card.tagName).toBe("ARTICLE");
+    expect(card.getAttribute("role")).toBeNull();
+    pill.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-2" }));
+    expect(call).not.toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-1" });
+    expect(card.querySelector("button.t")?.getAttribute("type")).toBe("button");
+    card.querySelector<HTMLButtonElement>("button.t")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-1" }));
+  });
+
+  it("renders bead and PR references in descriptions and comments without backticks", async () => {
+    const { el, call } = await draw();
+    await openBead("demo-1");
+    for (const selector of [".drawer .desc", ".drawer .comment"]) {
+      const text = el.querySelector(selector)!;
+      expect(text.querySelector(".bead-pill")).not.toBeNull();
+      const pr = text.querySelector<HTMLButtonElement>(".pr-pill")!;
+      expect(pr).not.toBeNull();
+      expect(pr.querySelector("svg")).not.toBeNull();
+      pr.click();
+    }
+    expect(call).toHaveBeenCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/48" });
+    expect(call).toHaveBeenCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/49" });
+  });
+
+  it("styles bare identifiers and filenames as code and copies exactly the identifier", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const { el } = await draw();
+    await openBead("demo-1");
+    const chips = [...el.querySelectorAll<HTMLElement>(".desc .code-chip")];
+    expect(chips.map((c) => c.querySelector("code")!.textContent)).toEqual(["YOKE_CLERK_ISSUER", "clerk.json"]);
+    chips[0].querySelector<HTMLButtonElement>(".copy")!.click();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith("YOKE_CLERK_ISSUER"));
+    write.mockRestore();
   });
 });
 
