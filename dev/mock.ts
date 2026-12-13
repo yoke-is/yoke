@@ -768,9 +768,14 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    case "drawing_save":
+      drawn = String(a.png);
+      return `/tmp/yoke-shots/Drawing-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
-      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb: mockThumb() } : {}) };
+      // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
+      const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
+      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb } : {}) };
     }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
@@ -786,6 +791,9 @@ function saveSignin(label: string) {
 }
 
 await import("../src/main");
+
+/** The last drawing the Canvas saved, as base64 PNG. */
+let drawn: string | null = null;
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(): string {

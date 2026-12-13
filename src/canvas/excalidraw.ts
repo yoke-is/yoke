@@ -2,12 +2,18 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { Excalidraw, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { Excalidraw, MainMenu, exportToBlob, restore, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
+type ExcalidrawAPI = {
+  refresh(): void;
+  getSceneElements(): Elements;
+  getAppState(): Parameters<typeof serializeAsJSON>[1];
+  getFiles(): Files;
+};
 
 /** What a save would change: element versions, image ids and the background. Cursor moves and selection leave it alone. */
 function editKey(elements: Elements, files: Files, background: string): string {
@@ -19,7 +25,7 @@ export const adapter: CanvasAdapter = {
     const data = initial ? restore(JSON.parse(initial), null, null) : null;
     let last = data ? editKey(data.elements, data.files, data.appState.viewBackgroundColor) : editKey([], {}, "#ffffff");
     // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
-    let api: { refresh(): void } | null = null;
+    let api: ExcalidrawAPI | null = null;
     const refresh = () => api?.refresh();
     const resized = new ResizeObserver(refresh);
     resized.observe(host);
@@ -29,7 +35,7 @@ export const adapter: CanvasAdapter = {
       createElement(
         Excalidraw,
         {
-          excalidrawAPI: (a) => (api = a),
+          excalidrawAPI: (a) => (api = a as unknown as ExcalidrawAPI),
           initialData: data
             ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files, scrollToContent: data.elements.length > 0 }
             : null,
@@ -56,6 +62,10 @@ export const adapter: CanvasAdapter = {
     // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
+      toPng: () => {
+        if (!api) return Promise.reject(new Error("The canvas isn't ready yet."));
+        return exportToBlob({ elements: api.getSceneElements(), appState: { ...api.getAppState(), exportBackground: true }, files: api.getFiles(), mimeType: "image/png" });
+      },
       destroy: () => {
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);

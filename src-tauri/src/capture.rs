@@ -238,6 +238,29 @@ pub fn take_screenshot() -> Result<Shot> {
     Ok(judge(shot, screen_access()))
 }
 
+/// The most a drawing from the composer's canvas may be.
+const MAX_DRAWING: usize = 20 << 20;
+
+/// Keep a drawing from the composer's canvas (PNG bytes) beside the screenshots, and give back its path.
+pub fn save_drawing(png: &[u8]) -> Result<PathBuf> {
+    save_drawing_in(png, &shots_dir()?)
+}
+
+fn save_drawing_in(png: &[u8], dir: &Path) -> Result<PathBuf> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(BridgeError::Invalid("A drawing must be a PNG.".into()));
+    }
+    if png.len() > MAX_DRAWING {
+        return Err(BridgeError::Invalid(format!(
+            "That drawing is too big to attach: at most {} MB.",
+            MAX_DRAWING >> 20
+        )));
+    }
+    let path = dir.join(format!("Drawing-{}.png", ulid::Ulid::new()));
+    fs::write(&path, png)?;
+    Ok(path)
+}
+
 /// What a capture amounts to, given whether Yoke may capture the screen once it's done.
 fn judge(shot: Option<PathBuf>, access: &str) -> Shot {
     match shot {
@@ -463,6 +486,25 @@ mod tests {
         assert!(thumbnail_in(&png, own.path()).is_some());
         assert!(thumbnail_in(&fake, own.path()).is_none());
         assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_drawing_is_kept_as_a_png_and_anything_else_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let path = save_drawing_in(png, d.path()).unwrap();
+        assert!(path.starts_with(d.path()));
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("Drawing-") && name.ends_with(".png"),
+            "{name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), png);
+        assert!(save_drawing_in(b"<svg/>", d.path()).is_err());
+        let mut big = png.to_vec();
+        big.resize(MAX_DRAWING + 1, 0);
+        assert!(save_drawing_in(&big, d.path()).is_err());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]
