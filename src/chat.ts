@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
+import { beadMark, citedMessages, columnOf, lightCounts, NEEDS_YOU, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { grokMessages, isGrok, runGrokExchange } from "./grok";
@@ -27,10 +27,21 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's chat messages that its beads cite, with the citing beads' ids. */
+  filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
+  /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
+  needsYou: new Map<string, number>(),
+  /** Each project's open beads labelled needs-you, for an agent's mark. */
+  beadNeedsYou: new Map<string, Set<string>>(),
+  /** Each project's bead priorities, for its pills' chiclets. */
+  beadPriority: new Map<string, Map<string, number | null>>(),
+  /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
+  beadMarks: new Map<string, Map<string, BeadMark>>(),
+  inProgress: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
 };
@@ -81,8 +92,8 @@ export async function loadBeadIds(projectId: string) {
   try {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    // No beads (yet): replies show plain ids. A blocked count that can't be read again isn't shown.
-    if (chat.blocked.delete(projectId)) render();
+    // No beads (yet): replies show plain ids. Counts that can't be read again aren't shown.
+    if (forgetLightFacts(projectId)) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);
@@ -90,25 +101,60 @@ export async function loadBeadIds(projectId: string) {
 }
 
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
- *  (which ids are beads, their columns, the blocked count, who has which in progress). */
+ *  (which ids are beads, their columns, the counts its status light reads, who has which in
+ *  progress, which messages they cite). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
-  const blocked = blockedCount(beads);
+  const counts = lightCounts(beads);
+  const filed = citedMessages(beads);
   const old = chat.beadColumns.get(projectId);
+  const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
+  const needs = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).map((b) => b.id));
+  const oldNeeds = chat.beadNeedsYou.get(projectId);
+  const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
+  const oldPriority = chat.beadPriority.get(projectId);
+  const marks = new Map(beads.map((b) => [b.id, beadMark(b, beads, byId)]));
+  const oldMarks = chat.beadMarks.get(projectId);
   const same =
-    chat.blocked.get(projectId) === blocked &&
+    !lightFactsChange(projectId, counts) &&
     old?.size === columns.size &&
     [...columns].every(([id, c]) => old.get(id) === c) &&
+    oldFiled?.size === filed.size &&
+    [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
-    [...claims].every(([who, id]) => oldClaims.get(who) === id);
+    [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    oldNeeds?.size === needs.size &&
+    [...needs].every((id) => oldNeeds.has(id)) &&
+    oldPriority?.size === priority.size &&
+    [...priority].every(([id, p]) => oldPriority.get(id) === p) &&
+    oldMarks?.size === marks.size &&
+    [...marks].every(([id, m]) => JSON.stringify(oldMarks.get(id)) === JSON.stringify(m));
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
+  chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
-  chat.blocked.set(projectId, blocked);
+  chat.beadNeedsYou.set(projectId, needs);
+  chat.beadPriority.set(projectId, priority);
+  chat.beadMarks.set(projectId, marks);
+  chat.blocked.set(projectId, counts.blocked);
+  chat.needsYou.set(projectId, counts.needsYou);
+  chat.inProgress.set(projectId, counts.inProgress);
   return !same;
+}
+
+/** Drop the counts the project's status light reads; true if there were any. */
+function forgetLightFacts(projectId: string): boolean {
+  let had = false;
+  for (const m of [chat.blocked, chat.needsYou, chat.inProgress]) had = m.delete(projectId) || had;
+  return had;
+}
+
+/** Whether these counts differ from what the project's status light last read. */
+export function lightFactsChange(projectId: string, c: { blocked: number; needsYou: number; inProgress: number }): boolean {
+  return chat.blocked.get(projectId) !== c.blocked || chat.needsYou.get(projectId) !== c.needsYou || chat.inProgress.get(projectId) !== c.inProgress;
 }
 
 export async function loadThreads(projects: Project[]) {

@@ -89,6 +89,17 @@ describe("startPolling", () => {
   });
 });
 
+describe("noteBeads", () => {
+  it("reports a change when only what the status light reads changes", async () => {
+    const { chat, noteBeads } = await import("./chat");
+    const b = (labels: string[]) => ({ id: "x-1", title: "t", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    expect(noteBeads("lc", [b([])])).toBe(true);
+    expect(noteBeads("lc", [b(["needs-you"])])).toBe(true);
+    expect(chat.needsYou.get("lc")).toBe(1);
+    expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
+  });
+});
+
 describe("sendMessage to Grok", () => {
   it("asks xAI with the thread's earlier turns and shows the answer from Grok, never touching Plow", async () => {
     const { chat, sendMessage } = await import("./chat");

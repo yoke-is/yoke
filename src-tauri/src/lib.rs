@@ -1,3 +1,5 @@
+pub mod account_launch;
+pub mod account_signin;
 pub mod accounts;
 pub mod agents;
 pub mod applog;
@@ -9,11 +11,15 @@ pub mod bridge;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod desktop;
 pub mod devserver;
 pub mod exec;
 pub mod grok;
 pub mod guest;
+pub mod instructions;
+pub mod kitchens;
 pub mod links;
+pub mod owners;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
@@ -23,6 +29,7 @@ pub mod room;
 pub mod rooms;
 pub mod seal;
 pub mod setup;
+pub mod sparkle;
 pub mod store;
 pub mod team;
 pub mod terminal;
@@ -64,10 +71,12 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "list_kitchens",
     "bd_init",
+    "kitchens_overview",
     "team_offer",
     "give_own_team",
     "last_project_action",
     "undo_project_action",
+    "dismiss_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
@@ -93,6 +102,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_retire",
     "agent_hire",
+    "agent_instructions",
+    "agent_instructions_set",
+    "agent_instructions_reset",
+    "set_default_instructions",
     "agent_paste_image",
     "room_view",
     "room_create",
@@ -106,6 +119,17 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    // Sending a chat to Sparkle and its key are the host's choice.
+    "memory_read",
+    "memories_list",
+    "memory_save",
+    "set_sparkle",
+    "set_sparkle_key",
+    "account_signin_start",
+    "account_signin_poll",
+    "account_signin_code",
+    "account_signin_name",
+    "account_signin_cancel",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -140,6 +164,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "open_in_app",
     "get_settings",
     "set_guidelines",
     "set_replacements",
@@ -438,8 +463,14 @@ async fn remove_project(
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
+        // Its chat stops going to Sparkle, and what was kept from it goes too.
+        let _ = b.set_sparkle(&id, false);
+        sparkle::forget(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = owners::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
+        }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -471,10 +502,9 @@ async fn kitchen_status(
         );
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(b.status(&b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let mut st = b.status(&b.store().get_project(&id)?)?;
+        owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
+        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
     })
     .await
 }
@@ -502,6 +532,12 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
     .await
 }
 
+/// One card per kitchen, for the Kitchens view.
+#[tauri::command]
+async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
+    blocking(&b, move |b| Ok(kitchens::overview(b)?)).await
+}
+
 /// Whether project `id` shares its kitchen, so "give this project its own team" is offered.
 #[tauri::command]
 async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
@@ -523,6 +559,12 @@ async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store
 #[tauri::command]
 async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
     blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
+}
+
+/// Close an action's Undo for good; the action stays in the log.
+#[tauri::command]
+async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
+    blocking(&b, move |b| Ok(team::dismiss(b, &action)?)).await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -683,6 +725,20 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
     .await
 }
 
+/// Open the Grok or Codex desktop app, with `text` in its composer when its deep link carries it.
+#[tauri::command]
+async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop::open_in(app, text.as_deref(), desktop::system_open)
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(Into::into)
+}
+
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
@@ -776,6 +832,16 @@ struct SettingsView {
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
+    /// What new agents start with.
+    instructions: String,
+    sparkle: SparkleView,
+}
+
+/// Which projects send their chat to Sparkle, and whether a key is saved (never the key).
+#[derive(Serialize)]
+struct SparkleView {
+    projects: Vec<String>,
+    has_key: bool,
 }
 
 #[tauri::command]
@@ -790,6 +856,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             guidelines: b.store().guidelines_or_empty(),
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
+            instructions: instructions::default_text(b.store())?,
+            sparkle: SparkleView {
+                projects: c.sparkle_projects,
+                has_key: sparkle::has_key(),
+            },
         })
     })
     .await
@@ -811,6 +882,98 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        let projects = b.set_sparkle(&id, on)?;
+        if !on {
+            sparkle::forget(b.store().dir(), &id);
+        }
+        Ok(projects)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_sparkle_key(key: String) -> R<()> {
+    let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    from_room(r)
+}
+
+/// The project's saved memories (`bd memories`).
+#[tauri::command]
+async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
+    blocking(&b, move |b| {
+        Ok(beads::memories(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Save a memory's text and priority in the project's beads, under the host's name.
+#[tauri::command]
+async fn memory_save(
+    b: State<'_, Bridge>,
+    id: String,
+    key: String,
+    text: String,
+    priority: Option<u8>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::remember(
+            b,
+            &b.store().get_project(&id)?,
+            &key,
+            &text,
+            priority,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
+#[tauri::command]
+async fn memory_read(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        if !b.config().sparkle_projects.contains(&id) {
+            return Ok(sparkle::MemoryState::Off);
+        }
+        let key = match sparkle::key() {
+            Ok(Some(k)) => k,
+            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        };
+        let p = b.store().get_project(&id)?;
+        let events = t.load(&id)?;
+        let host = b.host_author().name;
+        Ok(
+            match sparkle::read(
+                &sparkle::Http::new(key),
+                b.store().dir(),
+                &id,
+                &p.name,
+                &events,
+                &host,
+                sparkle::WAIT,
+                &|| b.config().sparkle_projects.contains(&id),
+            ) {
+                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Err(message) => sparkle::MemoryState::Error { message },
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -897,6 +1060,42 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
 #[tauri::command]
 async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
+}
+
+/// Add agent: sign in to a new Claude or Codex subscription, with the CLI's own sign-in.
+#[tauri::command]
+async fn account_signin_start(b: State<'_, Bridge>, provider: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| {
+        let path = b.local_search_path()?;
+        Ok(account_signin::start(b.store(), &provider, &path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_signin_poll(b: State<'_, Bridge>) -> R<account_signin::Signin> {
+    blocking(&b, |b| Ok(account_signin::poll(b.store())?)).await
+}
+
+/// The code a sign-in page showed, for Claude's sign-in to finish.
+#[tauri::command]
+async fn account_signin_code(b: State<'_, Bridge>, code: String) -> R<()> {
+    blocking(&b, move |_| Ok(account_signin::code(&code)?)).await
+}
+
+/// The name of a signed-in account whose email Yoke couldn't read.
+#[tauri::command]
+async fn account_signin_name(b: State<'_, Bridge>, label: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| Ok(account_signin::name(b.store(), &label)?)).await
+}
+
+#[tauri::command]
+async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |_| {
+        account_signin::cancel();
+        Ok(())
+    })
+    .await
 }
 
 /// Take the email an account's folder logs in as now as the expected one.
@@ -993,7 +1192,8 @@ async fn on_rooms<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: if message == rooms::UNREADABLE {
+            // Both block a new room until the host forgets the saved one.
+            kind: if message == rooms::UNREADABLE || message == rooms::UNTRUSTED {
                 "unreadable_room"
             } else {
                 "failed"
@@ -1084,12 +1284,12 @@ async fn agent_type(
 #[tauri::command]
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
-        Ok(agents::clock_out(
-            b,
-            &b.store().get_project(&id)?,
-            &cook,
-            warned,
-        )?)
+        agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
+        // The cook is gone either way: a failed owner write mustn't say it isn't.
+        if let Err(e) = owners::retired(b.store(), &id, &cook) {
+            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
+        }
+        Ok(())
     })
     .await
 }
@@ -1102,15 +1302,72 @@ async fn agent_hire(
     name: String,
     folder: String,
     backend: String,
+    account: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
-        Ok(agents::hire(
+        let hire = agents::hire(
             b,
             &b.store().get_project(&id)?,
             &name,
             &folder,
             &backend,
+            account.as_deref(),
+        )?;
+        // The cook is hired either way: a failed owner write mustn't say it wasn't.
+        if hire == agents::Hire::Hired {
+            if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
+                eprintln!("yoke: couldn't record {name}'s owner: {e}");
+            }
+        }
+        Ok(hire)
+    })
+    .await
+}
+
+/// The instructions new agents start with.
+#[tauri::command]
+async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set_default(b.store(), &text)?)
+    })
+    .await
+}
+
+/// An agent's own instructions, or the default to start from (its ⋯ menu).
+#[tauri::command]
+async fn agent_instructions(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+) -> R<instructions::AgentInstructions> {
+    blocking(&b, move |b| {
+        Ok(instructions::get(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    text: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &text,
         )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::reset(b, &b.store().get_project(&id)?, &cook)?)
     })
     .await
 }
@@ -1308,10 +1565,12 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
+            kitchens_overview,
             team_offer,
             give_own_team,
             last_project_action,
             undo_project_action,
+            dismiss_project_action,
             chat_history,
             chat_send,
             chat_poll,
@@ -1325,10 +1584,16 @@ pub fn run() {
             canvas_load,
             canvas_save,
             open_url,
+            open_in_app,
             get_settings,
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            set_sparkle,
+            set_sparkle_key,
+            memory_read,
+            memories_list,
+            memory_save,
             grok_status,
             grok_save_key,
             grok_add,
@@ -1344,6 +1609,11 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_signin_start,
+            account_signin_poll,
+            account_signin_code,
+            account_signin_name,
+            account_signin_cancel,
             set_auto_update,
             updater::app_version,
             report::report_preview,
@@ -1364,6 +1634,10 @@ pub fn run() {
             agent_press,
             agent_retire,
             agent_hire,
+            agent_instructions,
+            agent_instructions_set,
+            agent_instructions_reset,
+            set_default_instructions,
             agent_paste_image,
             room_view,
             room_create,

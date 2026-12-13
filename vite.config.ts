@@ -1,6 +1,8 @@
+/// <reference types="vitest/config" />
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+import { configDefaults } from "vitest/config";
 import type { Plugin as EsbuildPlugin } from "esbuild";
 
 /** The canvas editor's fonts, which it would otherwise fetch from a CDN. */
@@ -74,4 +76,6 @@ export default defineConfig({
   build: { target: "safari16", outDir: "dist" },
   plugins: [canvasFonts()],
   optimizeDeps: { esbuildOptions: { plugins: [noCdnPrebundle] } },
+  // relay/ is a Cloudflare Worker with its own package and test runner.
+  test: { exclude: [...configDefaults.exclude, "relay/**"] },
 });

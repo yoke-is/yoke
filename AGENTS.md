@@ -18,7 +18,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
 
-CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed.
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` job (build and UI tests) always runs; the macOS `build-and-test` legs (Rust, release scripts) run only when `scripts/ci/needs-macos.sh` says the PR touches what they check, and always on main and in the merge queue. `ci-gate` passes when every leg that should run passed.
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
@@ -34,7 +34,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - One agent per worktree. One file, one owner: don't edit a file claimed by another active issue; add a bd dependency instead.
 - Review in a fresh context, preferably from a different vendor (Codex or Gemini reviewing Claude's diff, or the reverse). Fix High findings, then land. Don't loop on Lows. Where roborev runs, triage every finding: fix it, or close it with a written reason.
 - Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).
-- Land through the merge queue: `gh pr merge N --squash --auto --match-head-commit SHA`, using the PR number gh printed when you created it and the head SHA you tested. The queue tests your PR on top of main and the PRs ahead of it, and merges it only when both CI jobs (`build-and-test (default features)` and `build-and-test (voice)`) pass there, so two PRs that pass alone can't break main together. If the queue drops your PR, read the failed run, fix it on your branch, and queue it again. Never skip the queue (`--admin`).
+- Land through the merge queue: `gh pr merge N --squash --auto --match-head-commit SHA`, using the PR number gh printed when you created it and the head SHA you tested. The queue tests your PR on top of main and the PRs ahead of it, and merges it only when the one required check, `ci-gate`, passes there, so two PRs that pass alone can't break main together. If the queue drops your PR, read the failed run, fix it on your branch, and queue it again. Never skip the queue (`--admin`).
 
 ## Before you ask a person (Yoke's ladder applies to you too)
 1. Look it up: this file, README.md, REVIEW.md, docs/, `bd show`, `bd search`, git log. A question the repo could answer costs a person a round trip.
@@ -55,6 +55,7 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - **Sign-in:** Clerk, via OAuth with PKCE in the system browser (`src-tauri/src/auth.rs`). The refresh token lives in the macOS Keychain, the access token only in memory. Nothing prints a token, and no error carries one.
 - **Rooms:** the relay is a Cloudflare Worker with one Durable Object per room (`relay-staging.yoke.is` until it is reviewed for yoke.is; `YOKE_RELAY` overrides). It carries sealed frames only (`src-tauri/src/seal.rs`): the room key travels in the invite link's fragment and never reaches the relay. The relay never talks to kitchen.
 - **Report a problem:** a ticket to yoke.is/support, with diagnostics the person sees before sending.
+- **Memory:** a project's chat (its latest 300 lines, with who said each) goes to Sparkle's API (`api.sparkle.ai`) only for projects the host ticks in Settings, with the host's own Sparkle key from the Keychain (`src-tauri/src/sparkle.rs`). What comes back is kept in `memory/<project>.json`; unticking deletes that file. Sparkle keeps what it was sent.
 - **Updates:** the app checks this repo's GitHub releases (`latest.json`). The changelog is built in CI, not in the app.
 - No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
 
@@ -83,6 +84,13 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
+
+## Releasing
+A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` from a fresh clone of main, after a version-bump PR. Publishing it is irreversible, so it asks first. Every release also updates the docs, the yoke.is Features page and the changelog:
+- Before publishing, list which features changed, which docs pages and Features sections changed with them, and which changelog entries cover them. `release-local.sh` runs the release gate (`scripts/ci/release-gate.mjs`) before building; it prints that list and stops the release when user-visible changes have no docs change, no Features page change, or no changelog entry.
+- Fix a gap in yoke-is/yoke-site, or let it through with `--waive KEY=REASON` (`docs`, `features`, `changelog:SHA7`) and a reason a reader would accept. The reason is kept in the gate's report (`release-gate.log` next to the bundle).
+- Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, so it needs a `changelog:SHA7` waiver.
+- The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
 
 ## Ending a task: the report
 Every task ends with a report in this shape:

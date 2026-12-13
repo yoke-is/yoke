@@ -83,6 +83,54 @@ export const STATUS_COLOR: Record<Column, string> = {
   done: "var(--ink, #15140f)",
 };
 
+/**
+ * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
+ * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
+ * started. Done isn't one of the four: its dot is the board's done colour.
+ */
+export function pillDot(column: Column, needsYou = false): string {
+  if (column === "blocked") return STATUS_COLOR.blocked;
+  if (column === "done") return STATUS_COLOR.done;
+  if (needsYou) return NEEDS_YOU_COLOR;
+  return STATUS_COLOR[column];
+}
+
+/** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
+export const NEEDS_YOU_COLOR = "var(--warn, #e07b00)";
+
+/** A bead's mark, as its pills and cards draw it: a task's dot or an epic's layered icon. */
+export interface BeadMark {
+  epic: boolean;
+  color: string;
+  /** The status in words, for its tooltip. */
+  words: string;
+}
+
+/**
+ * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
+ * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
+ * you, green on track (it or a task is under way, or some are done), gray not started, and the
+ * board's done colour once it's closed or all its tasks are.
+ */
+export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
+  const needs = (x: Bead) => x.status !== "closed" && x.labels.includes(NEEDS_YOU);
+  const column = columnOf(b, byId);
+  if (!isEpic(b)) return { epic: false, color: pillDot(column, needs(b)), words: pillWords(column, needs(b)) };
+  const s = summarizeEpic(b, all, byId);
+  const kids = all.filter((k) => k.parent === b.id);
+  const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
+  if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
+  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  if (needs(b) || kids.some(needs)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
+  return mark(STATUS_COLOR.backlog, "not started");
+}
+
+/** The pill's tooltip words for its status. */
+export function pillWords(column: Column, needsYou = false): string {
+  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+}
+
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;
@@ -211,9 +259,15 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   return { epics, columns, filter };
 }
 
-/** How many tasks the board's Blocked column holds, with no epic filter. */
-export function blockedCount(all: Bead[]): number {
-  return buildBoard(all, null).columns.blocked.length;
+/** The label for a bead only its project's person can move: a login, a token, a decision. */
+export const NEEDS_YOU = "needs-you";
+
+/** What a project's status light reads from its beads: blocked and in-progress tasks as the
+ *  board shows them, and open beads (epics too) labelled `needs-you`. */
+export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
+  const { columns } = buildBoard(all, null);
+  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
+  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -278,6 +332,28 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
     if (ids.has(t) && !found.includes(t)) found.push(t);
   }
   return found;
+}
+
+// A chat message id is a ULID: 26 Crockford base-32 characters.
+const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+
+/**
+ * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
+ * A Concierge that files an ask records the message's id in the bead's description ("Yoke msg
+ * <id>"), so the chat can tie the ask to its beads even when the reply doesn't name them. Any
+ * message-id-shaped token counts, with or without that prefix ("Yoke msg A and B" cites both);
+ * the map is only ever read by real message ids.
+ */
+export function citedMessages(beads: Bead[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const b of beads) {
+    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+      const ids = out.get(m);
+      if (ids) ids.push(b.id);
+      else out.set(m, [b.id]);
+    }
+  }
+  return out;
 }
 
 /** The bead status a drop on each column sets. */
