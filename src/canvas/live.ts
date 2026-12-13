@@ -9,6 +9,16 @@ import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
+import { canvasBrief, hasDrawing } from "./brief";
+
+/** A guest's Send to agents, for the host's window to snapshot. */
+export interface CanvasAsk {
+  member: string;
+  name: string;
+  id: string;
+  bead: string;
+  canvas: string;
+}
 
 /** How long the host trusts what a bead's comments said about its canvases. */
 const ADDED_MS = 5000;
@@ -111,12 +121,47 @@ export function hostClosed(id: string) {
   hostCursors.delete(id);
 }
 
-/** Take in the parts and cursors guests sent for project `id`'s canvases. */
+/** Take in the parts, cursors and Sends to agents guests sent for project `id`'s canvases. */
 export async function hostTake(id: string, call: Call) {
-  const { parts, cursors } = await call<{ parts: Incoming[]; cursors: Seen[] }>("room_canvas_take", { id });
-  if (cursors.length) hostPresence(id, call).receive(cursors);
-  if (parts.length) await hostRoom(id, call).receive(parts);
+  const { parts, cursors, asks = [] } = await call<{ parts: Incoming[]; cursors: Seen[]; asks?: CanvasAsk[] }>("room_canvas_take", { id });
+  try {
+    if (cursors.length) hostPresence(id, call).receive(cursors);
+    if (parts.length) await hostRoom(id, call).receive(parts);
+  } finally {
+    // Each ask is answered, so none waits on parts that couldn't be taken in.
+    for (const a of asks) await answerAsk(id, call, a);
+  }
 }
+
+const why = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
+
+/** Snapshot the canvas a guest asked to send from this Mac's live copy (parts that came
+ *  with the ask are already in it), and hand it to Rust to freeze and ticket as the guest. */
+export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
+  const ask = { id, member: a.member, ask: a.id };
+  // Offered again while a slow snapshot of it is still being taken: one is enough.
+  const key = `${id}/${a.member}/${a.id}`;
+  if (answering.has(key)) return;
+  answering.add(key);
+  try {
+    const scene = (await hostRoom(id, call).open(`${a.bead}/${a.canvas}`)).text();
+    if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
+    const brief = canvasBrief(scene, a.bead, a.canvas);
+    if (!brief) throw new Error("the canvas couldn't be put into words for agents");
+    const png = await loadAdapter()
+      .then((lib) => picture(lib, scene))
+      .catch(() => null);
+    await call("room_canvas_send_for", { ...ask, scene, png, brief });
+  } catch (e) {
+    // Rust already told the guest when it got as far as freezing it; this covers the rest.
+    await call("room_canvas_refuse", { ...ask, error: `the host's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
+  } finally {
+    answering.delete(key);
+  }
+}
+
+/** Guests' Sends this window is snapshotting now. */
+const answering = new Set<string>();
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(call: Call) {
@@ -162,6 +207,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean)
         },
       },
     },
+    flush: () => room.flushNow(doc),
     problems(f) {
       listeners.add(f);
       return () => listeners.delete(f);

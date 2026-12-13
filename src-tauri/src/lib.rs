@@ -66,6 +66,8 @@ const HOST_ONLY: &[&str] = &[
     // The host's window keeps the room's canvases and their files.
     "room_canvas_take",
     "room_canvas_send",
+    "room_canvas_send_for",
+    "room_canvas_refuse",
     "room_canvas_cursor",
     // Attaching reads the host's files and screen.
     "chat_attach",
@@ -190,6 +192,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_dismiss",
     "guest_canvas_take",
     "guest_canvas_send",
+    "guest_canvas_ask",
     "guest_canvas_cursor",
     "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
@@ -544,6 +547,19 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
 #[tauri::command]
 fn guest_canvas_take(g: GuestState<'_>) -> guest::CanvasTake {
     g.take_canvas()
+}
+
+/// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest.
+#[tauri::command]
+async fn guest_canvas_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    bead: String,
+    canvas: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.ask_canvas(&id, &bead, &canvas))).await
 }
 
 /// Send canvas parts to the host.
@@ -1765,6 +1781,70 @@ async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
     .await
 }
 
+/// The host's window took the snapshot for a guest's Send to agents: freeze it as that
+/// guest, then ticket it to the Concierge as them, with the guest preamble.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn room_canvas_send_for(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    ask: String,
+    scene: String,
+    png: Option<String>,
+    brief: String,
+) -> R<()> {
+    let rooms = Arc::clone(r.inner());
+    let asked = from_room(rooms.with(&id, |h, _, _| (h.asked(&member, &ask), Vec::new())))?;
+    let project = id.clone();
+    // Any failure is the guest's answer too, so their Send never waits on nothing.
+    let sent = blocking(&b, move |b| {
+        let freeze = || {
+            let png = decode_png(png)?;
+            canvas::send(
+                b,
+                &b.store().get_project(&project)?,
+                &asked.bead,
+                &asked.canvas,
+                &scene,
+                png.as_deref(),
+                &brief,
+                &asked.name,
+                chat::now_ms(),
+            )
+            .map(|dir| (dir, png.is_some()))
+        };
+        Ok(freeze().map_err(|e: BridgeError| e.to_string()))
+    })
+    .await?;
+    on_rooms(r, move |r| {
+        r.with(&id, |h, sous, _| {
+            let (frames, result) = h.canvas_answered(&member, &ask, sent, sous);
+            (result, frames)
+        })
+    })
+    .await
+}
+
+/// The host's window couldn't take the snapshot for a guest's Send to agents: tell them why.
+#[tauri::command]
+async fn room_canvas_refuse(
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    ask: String,
+    error: String,
+) -> R<()> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, sous, _| {
+            let (frames, _) = h.canvas_answered(&member, &ask, Err(error), sous);
+            (Ok(()), frames)
+        })
+    })
+    .await
+}
+
 /// Send canvas parts from the host's window to every guest.
 #[tauri::command]
 async fn room_canvas_send(r: RoomsState<'_>, id: String, parts: Vec<canvas_room::Part>) -> R<()> {
@@ -2457,6 +2537,8 @@ pub fn run() {
             room_view,
             room_canvas_take,
             room_canvas_send,
+            room_canvas_send_for,
+            room_canvas_refuse,
             room_canvas_cursor,
             room_create,
             room_invite,
@@ -2472,6 +2554,7 @@ pub fn run() {
             guest_dismiss,
             guest_canvas_take,
             guest_canvas_send,
+            guest_canvas_ask,
             guest_canvas_cursor,
             take_join_link,
             terminal::terminal_open,

@@ -68,6 +68,37 @@ pub struct Held {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    /// A guest's Send to agents: the canvas the host's window snapshots, in place of a ticket of `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<CanvasRef>,
+}
+
+/// One canvas of one bead, as a guest's Send to agents names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanvasRef {
+    pub bead: String,
+    pub canvas: String,
+}
+
+/// A guest's Send to agents waiting for the host's window to take the snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CanvasAsk {
+    pub member: String,
+    pub name: String,
+    pub id: String,
+    pub bead: String,
+    pub canvas: String,
+}
+
+/// The ticket that hands a canvas frozen in `dir` to the Concierge.
+pub fn canvas_ticket(bead: &str, dir: &str, picture: bool) -> String {
+    let layout = if picture {
+        ", canvas.png for layout"
+    } else {
+        ""
+    };
+    format!("{bead}: work from the canvas at {dir}/ (brief.md first{layout}). It's a snapshot: read it, not the live canvas.")
 }
 
 /// What the host tells a guest about one of its messages.
@@ -133,6 +164,9 @@ pub struct Room {
     shown: usize,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
+    /// Guests' Sends to agents released to the host's window, until it answers each.
+    #[serde(default)]
+    asking: Vec<Held>,
 }
 
 /// What a room needs from the app: the room project's sous and its state.
@@ -162,6 +196,8 @@ struct GuestSend {
     text: String,
     #[serde(default)]
     context: Option<String>,
+    #[serde(default)]
+    canvas: Option<CanvasRef>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -188,7 +224,12 @@ pub struct HostRoom {
     cursors: Vec<Seen>,
     /// When each guest's last cursor was taken in, and whether it was on a canvas.
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
+    /// The Sends to agents handed to the window, by member and message id, and when.
+    offered: std::collections::HashMap<(String, String), std::time::Instant>,
 }
+
+/// How long the window has to answer a guest's Send to agents before it is offered again.
+const OFFER_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The longest sealed body a cursor that left every canvas can have (it is about 110).
 pub(crate) const LEFT_MAX: usize = 200;
@@ -199,6 +240,8 @@ pub struct HostTake {
     pub parts: Vec<Incoming>,
     /// Each guest's newest cursor.
     pub cursors: Vec<Seen>,
+    /// Guests' Sends to agents for the window to snapshot: each once, and again if unanswered for a while.
+    pub asks: Vec<CanvasAsk>,
 }
 
 /// Wakes the host's window to take canvas parts in.
@@ -228,6 +271,7 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
+            offered: std::collections::HashMap::new(),
         })
     }
 
@@ -409,6 +453,15 @@ impl HostRoom {
             let waiting = !self.member(&h.member).is_some_and(|m| m.admitted);
             return vec![self.ack(&id, if waiting { &Ack::Waiting } else { &Ack::Held })];
         }
+        // A Send to agents the window is still snapshotting: its ack comes when it answers.
+        if self
+            .room
+            .asking
+            .iter()
+            .any(|h| h.member == member && h.id == id)
+        {
+            return Vec::new();
+        }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
             Ok(m) if !m.text.trim().is_empty() => m,
             Ok(_) => {
@@ -430,11 +483,25 @@ impl HostRoom {
                 )]
             }
         };
+        if let Some(c) = &msg.canvas {
+            let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
+                && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
+            if !known {
+                return vec![self.finish(
+                    member,
+                    &id,
+                    Ack::Refused {
+                        error: "that canvas isn't on this project's board".into(),
+                    },
+                )];
+            }
+        }
         let held = Held {
             member: member.into(),
             id: id.clone(),
             text: msg.text,
             context: msg.context,
+            canvas: msg.canvas,
         };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -459,7 +526,7 @@ impl HostRoom {
             )];
         }
         match self.deliver(&m, &held, sous) {
-            Ok(f) => vec![f],
+            Ok(f) => f.into_iter().collect(),
             Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
         }
     }
@@ -560,10 +627,106 @@ impl HostRoom {
 
     /// Canvas parts and the newest cursors from guests since the last call.
     pub fn take_canvas(&mut self) -> HostTake {
+        self.take_canvas_at(std::time::Instant::now())
+    }
+
+    fn take_canvas_at(&mut self, now: std::time::Instant) -> HostTake {
+        // One the window took but never answered (it reloaded, say) is offered again.
+        let due = |at: Option<&std::time::Instant>| {
+            at.is_none_or(|t| now.duration_since(*t) >= OFFER_AGAIN)
+        };
+        let asks: Vec<CanvasAsk> = self
+            .room
+            .asking
+            .iter()
+            .filter(|h| due(self.offered.get(&(h.member.clone(), h.id.clone()))))
+            .filter_map(|h| self.asked(&h.member, &h.id).ok())
+            .collect();
+        for a in &asks {
+            self.offered.insert((a.member.clone(), a.id.clone()), now);
+        }
         HostTake {
             parts: std::mem::take(&mut self.canvas),
             cursors: std::mem::take(&mut self.cursors),
+            asks,
         }
+    }
+
+    /// A guest's Send to agents still waiting for the window: who asked, and for which canvas.
+    pub fn asked(&self, member: &str, id: &str) -> Result<CanvasAsk, String> {
+        self.room
+            .asking
+            .iter()
+            .find(|h| h.member == member && h.id == id)
+            .and_then(|h| {
+                let (c, m) = (h.canvas.as_ref()?, self.member(&h.member)?);
+                Some(CanvasAsk {
+                    member: h.member.clone(),
+                    name: m.name.clone(),
+                    id: h.id.clone(),
+                    bead: c.bead.clone(),
+                    canvas: c.canvas.clone(),
+                })
+            })
+            .ok_or_else(|| "that Send to agents was already answered".into())
+    }
+
+    /// The window's answer to a guest's Send to agents: the snapshot's folder (and whether it
+    /// has a picture), which is ticketed as the guest, or why there is none.
+    pub fn canvas_answered(
+        &mut self,
+        member: &str,
+        id: &str,
+        answer: Result<(String, bool), String>,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<(), String>) {
+        let Some(at) = self
+            .room
+            .asking
+            .iter()
+            .position(|h| h.member == member && h.id == id)
+        else {
+            return (
+                Vec::new(),
+                Err("that Send to agents was already answered".into()),
+            );
+        };
+        let h = self.room.asking.remove(at);
+        self.offered.remove(&(h.member.clone(), h.id.clone()));
+        let (frames, result) = match (answer, self.member(member).cloned()) {
+            (Err(error), _) => (
+                vec![self.finish(
+                    member,
+                    id,
+                    Ack::Refused {
+                        error: error.clone(),
+                    },
+                )],
+                Err(error),
+            ),
+            (Ok(_), None) => (Vec::new(), Err("they're no longer in the room".into())),
+            (Ok((dir, picture)), Some(m)) => {
+                let bead = h.canvas.as_ref().map_or("", |c| c.bead.as_str());
+                let ticket = Held {
+                    text: canvas_ticket(bead, &dir, picture),
+                    context: None,
+                    canvas: None,
+                    ..h
+                };
+                match self.deliver(&m, &ticket, sous) {
+                    Ok(f) => (f.into_iter().collect(), Ok(())),
+                    Err(e) => (
+                        vec![self.finish(member, id, Ack::Failed { error: e.clone() })],
+                        Err(format!(
+                            "{}'s canvas was saved in {dir}/, but the Concierge wasn't told ({e})",
+                            m.name
+                        )),
+                    ),
+                }
+            }
+        };
+        self.persist();
+        (frames, result)
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -629,14 +792,31 @@ impl HostRoom {
         }
     }
 
-    /// Ticket a message as its member; the `Sent` ack, or why it failed.
-    fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Frame, String> {
+    /// Ticket a message as its member; the `Sent` ack, or why it failed. A Send to agents
+    /// goes to the window to snapshot instead, and is acked when it answers.
+    fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Option<Frame>, String> {
+        if h.canvas.is_some() {
+            if !self
+                .room
+                .asking
+                .iter()
+                .any(|a| a.member == h.member && a.id == h.id)
+            {
+                self.room.asking.push(h.clone());
+            }
+            if let Some(n) = &self.on_canvas {
+                n();
+            }
+            return Ok(None);
+        }
         match sous.send(
             &h.text,
             h.context.as_deref(),
             &Author::guest(&m.id, &m.name),
         )? {
-            Event::Sent { id, .. } => Ok(self.finish(&m.id, &h.id, Ack::Sent { message: id })),
+            Event::Sent { id, .. } => {
+                Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
+            }
             _ => Err("unexpected thread event".into()),
         }
     }
@@ -714,7 +894,7 @@ impl HostRoom {
                 .held
                 .retain(|x| !(x.member == h.member && x.id == h.id));
             match self.deliver(&m, &h, sous) {
-                Ok(f) => frames.push(f),
+                Ok(f) => frames.extend(f),
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
                     if result.is_ok() {
@@ -775,6 +955,7 @@ impl HostRoom {
         self.room.revoked.push(member.into());
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
+        self.room.asking.retain(|h| h.member != member);
         self.persist();
         Ok(())
     }
@@ -1081,6 +1262,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         done: Vec::new(),
         shown,
         snapshots: BTreeMap::new(),
+        asking: Vec::new(),
     }
 }
 
@@ -1912,6 +2094,188 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec!["event", "beads"]
         );
+    }
+
+    /// A room whose admitted guest Sam can see bead b-1.
+    fn with_board(dir: &Path, sous: &FakeSous) -> HostRoom {
+        let mut h = admitted(dir, sous);
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}]);
+        h.tick(sous, true);
+        h
+    }
+
+    fn ask(h: &HostRoom, seq: u64, id: &str, bead: &str) -> Frame {
+        send(
+            h,
+            seq,
+            "m1",
+            id,
+            serde_json::json!({"text": "Send the canvas on it to agents", "canvas": {"bead": bead, "canvas": "c1"}}),
+        )
+    }
+
+    #[test]
+    fn a_guests_canvas_send_waits_for_the_window_then_is_ticketed_once_as_the_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        let woke = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = woke.clone();
+        h.set_canvas_notify(std::sync::Arc::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        assert!(h
+            .on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam())
+            .is_empty());
+        assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            sous.sent.borrow().is_empty(),
+            "nothing is ticketed before the snapshot"
+        );
+        // The relay replaying it adds nothing.
+        assert!(h
+            .on_frame(ask(&h, 2, "a1", "b-1"), &sous, &sam())
+            .is_empty());
+        let take = h.take_canvas();
+        assert_eq!(
+            take.asks,
+            [CanvasAsk {
+                member: "m1".into(),
+                name: "Sam".into(),
+                id: "a1".into(),
+                bead: "b-1".into(),
+                canvas: "c1".into()
+            }]
+        );
+        assert!(h.take_canvas().asks.is_empty(), "offered once");
+        let (out, r) = h.canvas_answered(
+            "m1",
+            "a1",
+            Ok((".yoke/canvas/b-1/sends/S-c1".into(), true)),
+            &sous,
+        );
+        r.unwrap();
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let sent = sous.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].0,
+            "b-1: work from the canvas at .yoke/canvas/b-1/sends/S-c1/ (brief.md first, canvas.png for layout). It's a snapshot: read it, not the live canvas."
+        );
+        assert_eq!((sent[0].1.id.as_str(), sent[0].1.role), ("m1", Role::Guest));
+        drop(sent);
+        assert!(h
+            .canvas_answered("m1", "a1", Ok(("x".into(), false)), &sous)
+            .1
+            .is_err());
+        assert_eq!(sous.sent.borrow().len(), 1, "never ticketed twice");
+        // Asked again after it was answered: the same ack, nothing new.
+        let again = h.on_frame(ask(&h, 3, "a1", "b-1"), &sous, &sam());
+        assert!(matches!(&acks(&h, &again)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_canvas_send_naming_a_bead_outside_the_project_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        for (seq, id, bead) in [(1, "a1", "b-9"), (2, "a2", "../b-1"), (3, "a3", "")] {
+            let out = h.on_frame(ask(&h, seq, id, bead), &sous, &sam());
+            assert!(
+                matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error.contains("isn't on this project's board")),
+                "{bead}"
+            );
+        }
+        assert!(h.take_canvas().asks.is_empty());
+        assert!(sous.sent.borrow().is_empty());
+        // Unknown fields in the canvas are refused like any other.
+        let odd = send(
+            &h,
+            4,
+            "m1",
+            "a4",
+            serde_json::json!({"text": "t", "canvas": {"bead": "b-1", "canvas": "c1", "path": "/etc"}}),
+        );
+        let out = h.on_frame(odd, &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+    }
+
+    #[test]
+    fn hold_keeps_a_canvas_send_until_approved_and_a_failed_snapshot_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.set_hold(true);
+        let out = h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Held]));
+        assert!(
+            h.take_canvas().asks.is_empty(),
+            "nothing reaches the window while held"
+        );
+        let (frames, r) = h.approve("m1", "a1", &sous);
+        r.unwrap();
+        assert!(frames.is_empty());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        let (out, r) = h.canvas_answered("m1", "a1", Err("there's nothing on it".into()), &sous);
+        assert!(r.is_err());
+        assert!(
+            matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == "there's nothing on it")
+        );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_canvas_send_the_window_never_answered_is_offered_again_after_a_while() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        let t0 = std::time::Instant::now();
+        assert_eq!(h.take_canvas_at(t0).asks.len(), 1);
+        assert!(h.take_canvas_at(t0 + OFFER_AGAIN / 2).asks.is_empty());
+        assert_eq!(h.take_canvas_at(t0 + OFFER_AGAIN).asks.len(), 1);
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(h.take_canvas_at(t0 + OFFER_AGAIN * 3).asks.is_empty());
+    }
+
+    #[test]
+    fn a_canvas_ticket_that_fails_after_the_snapshot_says_where_it_was_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        *sous.fail.borrow_mut() = Some("kitchen is down".into());
+        let (out, r) = h.canvas_answered("m1", "a1", Ok(("snap/dir".into(), false)), &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
+        let e = r.unwrap_err();
+        assert!(
+            e.contains("saved in snap/dir/") && e.contains("kitchen is down"),
+            "{e}"
+        );
+        assert!(
+            h.take_canvas().asks.is_empty(),
+            "answered: not offered again"
+        );
+    }
+
+    #[test]
+    fn a_canvas_send_waiting_for_the_window_survives_a_restart_and_goes_with_a_removed_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        let room = h.room.clone();
+        let mut again = HostRoom::open(d.path(), room).unwrap();
+        assert_eq!(
+            again.take_canvas().asks.len(),
+            1,
+            "offered again after a restart"
+        );
+        again.revoke("m1", &sam()).unwrap();
+        assert!(again.asked("m1", "a1").is_err());
     }
 
     #[test]

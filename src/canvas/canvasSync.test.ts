@@ -346,3 +346,57 @@ describe("merge", () => {
     expect(merge([{ ...el("a", 2), versionNonce: 9 }], [{ ...el("a", 2), versionNonce: 3 }]).elements[0].versionNonce).toBe(3);
   });
 });
+
+describe("flushing a canvas now", () => {
+  it("sends waiting edits at once, waits for a batch already on its way, and refuses while the host is away", async () => {
+    const sent: Part[][] = [];
+    let land: () => void = () => {};
+    const g = new CanvasRoom({ send: (parts) => (sent.push(parts), new Promise<void>((r) => (land = r))) }, "guest");
+    const c = await g.open("b-1/c1");
+    sent.length = 0;
+    c.edit([el("a", 1)], {});
+    let done = false;
+    const flushed = g.flushNow("b-1/c1").then(() => (done = true));
+    await Promise.resolve();
+    expect(sent.map((p) => p[0].op)).toEqual(["update"]);
+    expect(done).toBe(false);
+    land();
+    await flushed;
+    g.setHostOnline(false);
+    c.edit([el("b", 1)], {});
+    await expect(g.flushNow("b-1/c1")).rejects.toThrow("the host is away");
+  });
+
+  it("waits for a batch the timer already sent, and a failed one doesn't fail the next flush", async () => {
+    vi.useFakeTimers();
+    try {
+      const lands: (() => void)[] = [];
+      let fail = false;
+      const g = new CanvasRoom(
+        { send: () => (fail ? Promise.reject(new Error("dropped")) : new Promise<void>((r) => lands.push(r))) },
+        "guest",
+        undefined,
+        undefined,
+        () => {},
+      );
+      const c = await g.open("b-1/c2");
+      lands.splice(0).forEach((f) => f());
+      c.edit([el("a", 1)], {});
+      await vi.advanceTimersByTimeAsync(BATCH_MS);
+      expect(lands).toHaveLength(1);
+      let done = false;
+      const flushed = g.flushNow("b-1/c2").then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      lands[0]();
+      await flushed;
+      fail = true;
+      c.edit([el("b", 1)], {});
+      await vi.advanceTimersByTimeAsync(BATCH_MS);
+      fail = false;
+      await expect(g.flushNow("b-1/c2")).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
