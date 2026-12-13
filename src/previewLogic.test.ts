@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { previewLines, redact } from "./previewLogic";
+import { previewLines, redact, withoutStatusLine } from "./previewLogic";
 
 describe("an agent's preview lines", () => {
   it("keeps the last three lines of work, without Claude Code's frame, prompt and footer", () => {
@@ -76,5 +76,21 @@ describe("redacting a preview line", () => {
 
   it("redacts what previewLines returns", () => {
     expect(previewLines(["$ echo $TOKEN", "  ⎿ ghp_abcdefghijklmnopqrstuvwxyz0123"])).toEqual(["$ echo $TOKEN", "⎿ •••"]);
+  });
+});
+
+describe("the live view's screen", () => {
+  it("drops kitchen's tmux status line at the bottom, and the blank rows after the agent's own lines", () => {
+    const tail = ["⏺ Done.", "", "──── app ─", "❯ "];
+    expect(withoutStatusLine([...tail, "  yoke/app | eng | 424d9c61", ""])).toEqual(tail);
+    expect(withoutStatusLine([...tail, "yoke/app | eng | idle"])).toEqual(tail);
+    expect(withoutStatusLine(["⏺ Hi.", "yoke | cooks 13/17 | unread 0", "", ""])).toEqual(["⏺ Hi."]);
+  });
+
+  it("keeps a line like it anywhere but the bottom, and a screen without one whole", () => {
+    const lines = ["yoke/app | eng | idle", "⏺ Working on it."];
+    expect(withoutStatusLine(lines)).toEqual(lines);
+    expect(withoutStatusLine(["one", "", "two"])).toEqual(["one", "", "two"]);
+    expect(withoutStatusLine([])).toEqual([]);
   });
 });

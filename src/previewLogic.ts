@@ -7,6 +7,20 @@ export const PREVIEW_LINES = 3;
 /** Box-drawing, block and rule characters a TUI frames its screen with. */
 const FRAME = /[─-▟]/g;
 
+/** Kitchen's tmux status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state
+ *  word), "yoke | cooks 13/17 | unread 0". */
+const STATUS = [/^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/, /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/];
+
+/** A full screen without the blank rows at its end or the tmux status line under them. */
+export function withoutStatusLine(lines: string[]): string[] {
+  let n = lines.length;
+  const blank = () => n > 0 && !lines[n - 1].trim();
+  while (blank()) n--;
+  if (n > 0 && STATUS.some((re) => re.test(lines[n - 1].trim()))) n--;
+  while (blank()) n--;
+  return lines.slice(0, n);
+}
+
 /** Footer and input-box lines of the agent TUIs, not the agent's own work. */
 const CHROME = [
   /^[❯›>]\s*$/u, // the empty input prompt
@@ -17,9 +31,7 @@ const CHROME = [
   /\bctrl\+[a-z] /i,
   /⏎ send/u,
   /\d+% context left/i,
-  // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state word), "yoke | cooks 13/17 | unread 0".
-  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/,
-  /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/,
+  ...STATUS,
   /\bupdate installed\b|\brestart to update\b/i,
   /^(?:⎿\s*)?Tip: /u,
 ];
