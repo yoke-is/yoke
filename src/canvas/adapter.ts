@@ -11,9 +11,18 @@ export interface CanvasEditor {
   destroy(): void;
 }
 
+/** A canvas shared live with a room: this window's edits go out, others' come in. */
+export interface CanvasLink {
+  /** The elements and files of this window's edit. */
+  edit(elements: readonly unknown[], files: Record<string, unknown>): void;
+  /** `f` gets elements and files someone else changed; returns a function that stops it. */
+  onRemote(f: (elements: unknown[], files: Record<string, unknown>) => void): () => void;
+}
+
 export interface CanvasAdapter {
-  /** Draw `initial` (null for a blank canvas) in `host`; `onChange` gets each edit, not cursor moves or selection. */
-  mount(host: HTMLElement, initial: string | null, onChange: (scene: CanvasScene) => void): CanvasEditor;
+  /** Draw `initial` (null for a blank canvas) in `host`; `onChange` gets each edit, not cursor moves or selection.
+   *  With `link`, edits are also shared and others' edits are drawn. */
+  mount(host: HTMLElement, initial: string | null, onChange: (scene: CanvasScene) => void, link?: CanvasLink): CanvasEditor;
 }
 
 /** Fonts and other files the editor fetches, served from the app itself (see vite.config.ts). */

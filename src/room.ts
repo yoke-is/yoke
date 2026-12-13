@@ -64,6 +64,9 @@ async function load(id: string) {
 
 /** A guest's message or a room change: show the thread and room as they are now. */
 export function watchRooms() {
+  // A guest's canvas edit: only the canvas code takes it in, loaded with the first.
+  // A take that fails leaves the parts in Rust for the next one.
+  void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
     replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));

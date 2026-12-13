@@ -2,9 +2,10 @@
 // loaded only when a canvas opens.
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { Excalidraw, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, MainMenu, restore, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { CanvasAdapter } from "./adapter";
+import { merge, type El } from "./canvasSync";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
@@ -15,12 +16,26 @@ function editKey(elements: Elements, files: Files, background: string): string {
 }
 
 export const adapter: CanvasAdapter = {
-  mount(host, initial, onChange) {
+  mount(host, initial, onChange, link) {
     const data = initial ? restore(JSON.parse(initial), null, null) : null;
     let last = data ? editKey(data.elements, data.files, data.appState.viewBackgroundColor) : editKey([], {}, "#ffffff");
     // The editor measures where it sits only on mount and window resizes; the board's panes move it without either.
-    let api: { refresh(): void } | null = null;
+    type Api = Parameters<NonNullable<Parameters<typeof Excalidraw>[0]["excalidrawAPI"]>>[0];
+    let api: Api | null = null;
     const refresh = () => api?.refresh();
+    // Others' edits that came before the editor had loaded its first scene, which would draw over them.
+    let early: { elements: unknown[]; files: Record<string, unknown> }[] = [];
+    let loaded = false;
+    const remote = (elements: unknown[], files: Record<string, unknown>) => {
+      if (!api || !loaded) return void early.push({ elements, files });
+      if (Object.keys(files).length) api.addFiles(Object.values(files) as Parameters<Api["addFiles"]>[0]);
+      const view = api.getSceneElementsIncludingDeleted() as unknown as El[];
+      const m = merge(view, elements as El[]);
+      // Never on this window's undo stack: undo takes back only what was drawn here.
+      api.updateScene({ elements: m.elements as unknown as Elements, captureUpdate: CaptureUpdateAction.NEVER });
+      if (m.writeBack.length) link?.edit(m.writeBack, {});
+    };
+    const stopRemote = link?.onRemote(remote);
     const resized = new ResizeObserver(refresh);
     resized.observe(host);
     host.addEventListener("pointerenter", refresh);
@@ -35,11 +50,16 @@ export const adapter: CanvasAdapter = {
             : null,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
+            if (!loaded && !appState.isLoading) {
+              loaded = true;
+              for (const r of early.splice(0)) remote(r.elements, r.files);
+            }
             const key = editKey(elements, files, appState.viewBackgroundColor);
             if (key === last) return;
             last = key;
             const text = serializeAsJSON(elements, appState, files, "local");
             onChange({ text, empty: !elements.some((e) => !e.isDeleted) });
+            link?.edit(elements, files);
           },
         },
         createElement(
@@ -55,6 +75,7 @@ export const adapter: CanvasAdapter = {
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
       destroy: () => {
+        stopRemote?.();
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);
         root.unmount();
