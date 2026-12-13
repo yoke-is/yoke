@@ -37,6 +37,7 @@ pub mod room;
 pub mod rooms;
 pub mod said;
 pub mod seal;
+mod secrets;
 pub mod setup;
 pub mod sparkle;
 pub mod stop;

@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { markdown } from "./markdownView";
+import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
 import { helpLink } from "./helpCard";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
@@ -55,7 +55,8 @@ export async function startUpdates() {
   }
   render();
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && updates.whatsNew) closeWhatsNew();
+    // Escape closes an enlarged demo first, then the dialog.
+    if (e.key === "Escape" && updates.whatsNew && !closeDemo()) closeWhatsNew();
   });
   void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
@@ -77,6 +78,7 @@ async function showWhatsNew(again: boolean) {
 function closeWhatsNew() {
   const shown = updates.whatsNew;
   if (!shown) return;
+  closeDemo();
   updates.whatsNew = null;
   render();
   void call("whats_new_seen", { version: shown.version }).catch(() => {});
@@ -104,10 +106,10 @@ export function whatsNewModal(): HTMLElement | null {
     { class: "whats-new-scrim" },
     h(
       "div",
-      { class: "whats-new", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
+      { class: "whats-new release-notes", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
       closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
-      h("div", { class: "notes" }, ...markdown(w.notes)),
+      h("div", { class: "notes" }, ...releaseNotes(w.notes)),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());

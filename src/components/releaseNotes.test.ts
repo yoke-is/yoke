@@ -1,0 +1,116 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
+import { DEMO_MARK, notesParts } from "../whatsNewLogic";
+import { closeDemo, releaseNotes } from "./releaseNotes";
+import { DEMO_IDS, demo } from "./whatsNewDemos";
+
+vi.mock("../app", () => ({ call: vi.fn() }));
+
+const NOTES = [
+  "Intro.",
+  "### Agents and chat",
+  "- **One line per agent:** a row. <!-- demo:agent-row -->",
+  "- **Tabs** say their names.",
+  "- **Newer:** a demo this version doesn't have. <!-- demo:from-the-future -->",
+  "### Fixes",
+  "- A fix.",
+].join("\n");
+
+function shown(notes = NOTES) {
+  const scrim = document.createElement("div");
+  scrim.className = "whats-new-scrim";
+  scrim.append(...releaseNotes(notes));
+  document.body.replaceChildren(scrim);
+  return scrim;
+}
+
+describe("What's new with demos", () => {
+  afterEach(() => {
+    closeDemo();
+    document.body.replaceChildren();
+  });
+
+  it("puts each ### section in its own block, with a slot for its banner", () => {
+    const el = shown();
+    const sections = [...el.querySelectorAll<HTMLElement>(".notes-section")];
+    expect(sections.map((s) => [s.dataset.section, s.querySelector("h3")?.textContent])).toEqual([
+      ["agents-and-chat", "Agents and chat"],
+      ["fixes", "Fixes"],
+    ]);
+    for (const s of sections) expect(s.firstElementChild?.className).toBe("section-banner");
+    expect(el.textContent).not.toContain("<!--");
+    expect(el.textContent).toContain("Intro.");
+  });
+
+  it("gives a thumbnail to the bullets with a demo this version has, and none to the others", () => {
+    const el = shown();
+    const items = [...el.querySelectorAll(".notes-section > ul > li")];
+    expect(items.map((li) => li.querySelector(".demo-open")?.getAttribute("aria-label") ?? null)).toEqual([
+      "Show how it works: One line per agent",
+      null,
+      null,
+      null,
+    ]);
+    expect(items[0].querySelector(".demo-words")?.textContent).toBe("One line per agent: a row.");
+    expect(items[2].textContent).toBe("Newer: a demo this version doesn't have.");
+  });
+
+  it("a click enlarges the demo with the bullet's words, and closing it gives focus back", () => {
+    const el = shown();
+    const open = el.querySelector<HTMLElement>(".demo-open")!;
+    open.click();
+    const zoom = el.querySelector(".demo-zoom")!;
+    expect(zoom.querySelector(".demo-stage .demo-agent-row")).not.toBeNull();
+    expect(zoom.querySelector("figcaption")?.textContent).toBe("One line per agent: a row.");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
+    expect(closeDemo()).toBe(true);
+    expect(el.querySelector(".demo-zoom")).toBeNull();
+    expect(document.activeElement).toBe(open);
+    expect(closeDemo()).toBe(false);
+  });
+
+  it("a click outside the enlarged demo closes it", () => {
+    const el = shown();
+    el.querySelector<HTMLElement>(".demo-open")!.click();
+    el.querySelector<HTMLElement>(".demo-zoom")!.click();
+    expect(el.querySelector(".demo-zoom")).not.toBeNull();
+    el.querySelector<HTMLElement>(".demo-zoom-scrim")!.click();
+    expect(el.querySelector(".demo-zoom")).toBeNull();
+  });
+
+  it("a demo goes with the bullet its comment ends, whatever comes before it", () => {
+    const el = shown("### S\n- - -\n```\n- not a bullet\n```\n1986. A year.\n- **Rows:** one line. <!-- demo:agent-row -->");
+    const withDemo = el.querySelector(".has-demo");
+    expect(withDemo?.querySelector(".demo-words")?.textContent).toBe("Rows: one line.");
+    expect(el.querySelectorAll(".demo-open").length).toBe(1);
+    expect(el.textContent).not.toMatch(/[\uE000\uE001]/);
+  });
+
+  it("a bullet with two demo comments gets one thumbnail, its last", () => {
+    const el = shown("### S\n- **A** <!-- demo:agent-row --> and **B** <!-- demo:rename -->");
+    expect(el.querySelectorAll(".demo-open").length).toBe(1);
+    expect(el.querySelector(".demo-frame .demo-rename")).not.toBeNull();
+    expect(el.querySelector(".demo-words")?.textContent).toBe("A and B");
+  });
+
+  it("an id that only an Object has (constructor) is no demo", () => {
+    expect(demo("constructor")).toBeNull();
+    expect(demo("to-string")).toBeNull();
+  });
+
+  it("a demo left behind by a dialog that went away doesn't take the next Escape", () => {
+    const el = shown();
+    el.querySelector<HTMLElement>(".demo-open")!.click();
+    el.remove();
+    expect(closeDemo()).toBe(false);
+  });
+
+  it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
+    for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
+    const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
+    expect(named.length).toBe(13);
+    for (const id of named) expect(DEMO_IDS).toContain(id);
+    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
+  });
+});

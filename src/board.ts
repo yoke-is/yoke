@@ -52,7 +52,7 @@ import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
-import type { Inline } from "./markdown";
+import { parseMarkdown, type Inline } from "./markdown";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -140,6 +140,7 @@ class Board {
   private flash: string | null = null;
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
+  private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions = "";
   /** The panel's half-typed comment, kept across re-renders. */
@@ -214,6 +215,7 @@ class Board {
       // An agent moving between cards redraws them too, not only a change in bd.
       const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey;
       this.beads = beads;
+      for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       this.land(beads);
@@ -241,7 +243,10 @@ class Board {
   async open(id: string) {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
-    if (this.detail?.id !== id) this.mentionsOpen = false;
+    if (this.detail?.id !== id) {
+      this.mentionsOpen = false;
+      this.expandedMentions.clear();
+    }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
     // A picture that couldn't be drawn last time is tried again.
@@ -288,27 +293,28 @@ class Board {
   async move(b: Bead, to: Column, reason = "") {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
-    if (from === to) return;
+    if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
     if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
-      return;
+      return false;
     }
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
-    if (actor === null) return;
+    if (actor === null) return false;
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
     this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
-    this.reread();
+    await this.reread();
+    return true;
   }
 
   /** Poll now, dropping a poll that started before the write. */
   private reread() {
     this.generation += 1;
     this.inflight = null;
-    void this.refresh();
+    return this.refresh();
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1070,6 +1076,29 @@ class Board {
     this.reread();
   }
 
+  private readonly starting = new Set<string>();
+
+  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  private assigneeRow(b: Bead): Node | string {
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
+    const waiting = b.status === "in_progress";
+    const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
+    if (waiting && !this.room) return h("span", { class: "muted" }, why);
+    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
+    start.disabled = !!why || this.starting.has(b.id);
+    start.addEventListener("click", async () => {
+      if (this.starting.has(b.id)) return;
+      this.starting.add(b.id);
+      start.disabled = true;
+      try {
+        if (!(await this.move(b, "in_progress"))) this.starting.delete(b.id);
+      } finally {
+        this.render();
+      }
+    });
+    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+  }
+
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
@@ -1096,9 +1125,9 @@ class Board {
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
-          size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
+          size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, b.assignee || "nobody yet"),
+          h("dd", {}, this.assigneeRow({ ...known, assignee: b.assignee || known.assignee })),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
@@ -1185,7 +1214,7 @@ class Board {
     return chip;
   }
 
-  /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */
+  /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
     this.drawnMentions = mentionKeys(found);
@@ -1203,17 +1232,43 @@ class Board {
           "ul",
           { class: "mentions-list" },
           ...found.map((m) => {
-            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, ...pills(m.parts)));
-            item.addEventListener("click", () => this.links.show(m.key));
-            return h("li", {}, item);
+            const expanded = this.expandedMentions.has(m.key);
+            const jump = h("button", { type: "button", class: "mention-jump", title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
+            jump.addEventListener("click", () => this.links.show(m.key));
+            const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
+            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded) }, expanded ? "Collapse message" : snippet);
+            const full = h("div", { class: "mention-full" });
+            full.hidden = !expanded;
+            if (expanded) full.append(...this.mentionBody(m.text));
+            item.addEventListener("click", () => {
+              const open = item.getAttribute("aria-expanded") !== "true";
+              if (open) this.expandedMentions.add(m.key);
+              else this.expandedMentions.delete(m.key);
+              item.setAttribute("aria-expanded", String(open));
+              item.replaceChildren(open ? "Collapse message" : snippet);
+              full.hidden = !open;
+              if (open) full.replaceChildren(...this.mentionBody(m.text));
+            });
+            return h("li", {}, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
       : null;
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
+  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  private mentionBody(text: string): HTMLElement[] {
+    const inline = this.snippetPills();
+    return parseMarkdown(text).map((block) => {
+      if (block.kind === "p") return h("p", {}, ...inline(block.inline));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      const items = block.items.map((item) => h("li", {}, ...inline(item)));
+      return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
+    });
+  }
+
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
-   *  bead ids as pills. Nothing in it is a control of its own: the whole row shows the message. */
+   *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
   private snippetPills(): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
@@ -1346,7 +1401,7 @@ export function landOn(bead: string) {
 }
 
 function mentionKeys(found: BeadMention[]): string {
-  return JSON.stringify(found.map((m) => [m.key, m.snippet]));
+  return JSON.stringify(found.map((m) => [m.key, m.text, m.who, m.at]));
 }
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */

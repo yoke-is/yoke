@@ -74,6 +74,21 @@ describe("what's new", () => {
     expect(whatsNewModal()).not.toBe(first);
   });
 
+  it("Escape closes an enlarged demo first, then the dialog", async () => {
+    backend.whats_new = () => ({ version: "0.2.0", notes: "### Agents\n- **Rows:** one line. <!-- demo:agent-row -->" });
+    const { whatsNewModal } = await launch();
+    const modal = whatsNewModal()!;
+    document.body.replaceChildren(modal);
+    modal.querySelector<HTMLElement>(".demo-open")!.click();
+    expect(modal.querySelector(".demo-zoom")).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(modal.querySelector(".demo-zoom")).toBeNull();
+    expect(whatsNewModal()).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(whatsNewModal()).toBeNull();
+    document.body.replaceChildren();
+  });
+
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
