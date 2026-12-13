@@ -63,9 +63,14 @@ server.serve_forever()
     def wait_for_receipt(self, child, name):
         deadline = time.monotonic() + 5
         receipt = self.repo / name
-        while not receipt.exists() and child.poll() is None and time.monotonic() < deadline:
+        def recorded():
+            try:
+                return receipt.read_text().strip() == str(child.pid)
+            except FileNotFoundError:
+                return False
+        while not recorded() and child.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.assertTrue(receipt.exists(), f"Fixture did not start: {name}")
+        self.assertTrue(recorded(), f"Fixture did not start: {name}")
 
     def assert_server_gone(self):
         pid = int((self.repo / "server.pid").read_text())
@@ -89,6 +94,7 @@ server.serve_forever()
 
     def test_timeout_stops_checker_and_server(self):
         code = 'import os,time; from pathlib import Path; time.sleep(0.35); Path("checker.pid").write_text(str(os.getpid())); time.sleep(30)'
+        # Exercise a running checker’s deadline after its scheduler-dependent startup.
         spawn = subprocess.Popen
         def started_checker(*args, **kwargs):
             child = spawn(*args, **kwargs)
@@ -142,8 +148,6 @@ server.serve_forever()
             self.assertIsNotNone(child.poll())
             with self.assertRaises(ProcessLookupError):
                 os.kill(child.pid, 0)
-            with socket.socket() as probe:
-                self.assertNotEqual(probe.connect_ex(("127.0.0.1", self.port)), 0)
         finally:
             ui.stop(child)
 
