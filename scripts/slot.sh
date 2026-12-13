@@ -133,7 +133,7 @@ if [ -n "${YOKE_SLOT_HELD:-}" ] && alive "$YOKE_SLOT_HELD"; then skip=1; fi
 # The work runs in the foreground, so Ctrl-C reaches it and its children as usual. A trap runs
 # once the work has ended, so the slot is held exactly as long as the work runs.
 reader=""
-finish() { [ -z "$reader" ] || kill "$reader" 2>/dev/null; release; }
+finish() { [ -z "$reader" ] || kill "$reader" 2>/dev/null; reader=""; release; }
 trap finish EXIT
 trap 'finish; exit 130' INT
 trap 'finish; exit 143' TERM
