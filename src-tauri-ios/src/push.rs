@@ -6,6 +6,7 @@ use crate::{pairing::Paired, store::Secret};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tauri_plugin_yoke_push::Registration;
 
@@ -23,6 +24,11 @@ pub struct Push {
     operations: Mutex<()>,
     receipt: Arc<dyn Secret>,
     revokes: Arc<dyn Secret>,
+    /// Guards every read-modify-write of the removal queue. Holds the removals the
+    /// Keychain couldn't keep, so they are still tried while the app runs.
+    unsaved: Mutex<Vec<Receipt>>,
+    running: AtomicBool,
+    again: AtomicBool,
 }
 impl Push {
     pub fn new(receipt: Arc<dyn Secret>, revokes: Arc<dyn Secret>) -> Self {
@@ -31,6 +37,9 @@ impl Push {
             operations: Mutex::new(()),
             receipt,
             revokes,
+            unsaved: Mutex::new(vec![]),
+            running: AtomicBool::new(false),
+            again: AtomicBool::new(false),
         }
     }
     pub fn begin(&self) -> u64 {
@@ -41,7 +50,6 @@ impl Push {
         Ok(self.invalidate())
     }
     /// Ends the current registration locally and queues its server-side delete.
-    /// Returns it too, so a revoke can still be tried if the queue couldn't be written.
     pub fn invalidate(&self) -> Option<Receipt> {
         let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *turn = turn.wrapping_add(1);
@@ -52,10 +60,13 @@ impl Push {
             .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(old) = &old {
+            let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
             let mut queue = self.queued();
             if !queue.contains(old) {
                 queue.push(old.clone());
-                let _ = self.keep(&queue);
+                if self.keep(&queue).is_err() && !unsaved.contains(old) {
+                    unsaved.push(old.clone());
+                }
             }
         }
         let _ = self.receipt.delete();
@@ -98,33 +109,68 @@ impl Push {
     }
     /// Whether any registration still waits to be deleted from its relay.
     pub fn pending(&self) -> bool {
-        !self.queued().is_empty()
+        !self.snapshot().is_empty()
     }
-    /// Deletes every queued registration that belongs to `jwt`'s account, plus
-    /// `unqueued` (one `invalidate` couldn't queue). What fails for a reason that may
-    /// pass stays queued; other accounts' registrations wait for their own sign-in.
-    pub fn retry(&self, jwt: &str, unqueued: Option<Receipt>) -> Result<(), String> {
-        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
-        let mut queue = self.queued();
-        if let Some(r) = unqueued {
-            if !queue.contains(&r) {
-                queue.push(r);
+    /// Asks for a retry run. True when the caller should start one; false when one is
+    /// already running, which then runs once more so it sees the latest queue.
+    pub fn claim(&self) -> bool {
+        self.again.store(true, SeqCst);
+        !self.running.swap(true, SeqCst)
+    }
+    /// The body of a claimed run: repeats `work` while more runs were asked for.
+    pub fn drain(&self, mut work: impl FnMut()) {
+        loop {
+            while self.again.swap(false, SeqCst) {
+                work();
+            }
+            self.running.store(false, SeqCst);
+            // A claim that arrived between the last check and the release saw a run
+            // still going; take it over rather than leave it unserved.
+            if !self.again.load(SeqCst) || self.running.swap(true, SeqCst) {
+                return;
             }
         }
+    }
+    /// Deletes every queued registration that belongs to `jwt`'s account. What fails
+    /// for a reason that may pass stays queued; other accounts' registrations wait for
+    /// their own sign-in. Holding `operations` keeps a renewal from landing mid-run.
+    pub fn retry(&self, jwt: &str) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
         // Re-pairing the same room renews the same device id: that registration is
         // current again and must not be deleted by its old Unpair.
         let current = self.saved();
-        let mut left = vec![];
-        for r in queue {
-            if Some(&r) == current.as_ref() {
-                continue;
-            }
-            if r.account != account || removal(&r, jwt) == Removal::Failed {
-                left.push(r);
+        let mut settled = vec![];
+        for r in self.snapshot() {
+            if Some(&r) == current.as_ref()
+                || (r.account == account && removal(&r, jwt) != Removal::Failed)
+            {
+                settled.push(r);
             }
         }
-        self.keep(&left)
+        // Removals queued while the requests were out stay queued.
+        let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = self.queued();
+        queue.retain(|r| !settled.contains(r));
+        unsaved.retain(|r| !settled.contains(r));
+        for r in unsaved.iter() {
+            if !queue.contains(r) {
+                queue.push(r.clone());
+            }
+        }
+        self.keep(&queue)?;
+        unsaved.clear();
+        Ok(())
+    }
+    fn snapshot(&self) -> Vec<Receipt> {
+        let unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = self.queued();
+        for r in unsaved.iter() {
+            if !queue.contains(r) {
+                queue.push(r.clone());
+            }
+        }
+        queue
     }
     fn saved(&self) -> Option<Receipt> {
         self.receipt
@@ -250,7 +296,7 @@ fn removal(r: &Receipt, jwt: &str) -> Removal {
         .set("Authorization", &format!("Bearer {jwt}"))
         .call()
     {
-        Ok(response) if response.status() == 200 || response.status() == 204 => Removal::Done,
+        Ok(response) if (200..300).contains(&response.status()) => Removal::Done,
         Err(ureq::Error::Status(404, _)) => Removal::Done,
         Err(ureq::Error::Status(401 | 408 | 429, _)) => Removal::Failed,
         Err(ureq::Error::Status(400..=499, _)) => Removal::Refused,
@@ -539,12 +585,12 @@ mod tests {
             account: USER.into(),
         };
         memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
-        let old = push.invalidate().unwrap();
+        push.invalidate().unwrap();
         assert!(push.pending());
         // Re-pairing the same room registers the same APNs token, renewing this id.
         memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
         assert!(
-            push.retry(&jwt(USER), Some(old)).is_ok(),
+            push.retry(&jwt(USER)).is_ok(),
             "must return before contacting an absent server"
         );
         assert!(memory.get().unwrap().is_some());
@@ -583,12 +629,12 @@ mod tests {
             }
         });
         let (push, receipt, revokes) = queued_at(url);
-        assert!(push.retry(&jwt(USER), None).is_ok());
+        assert!(push.retry(&jwt(USER)).is_ok());
         assert!(push.pending(), "a failed delete stays queued");
         drop(push);
         let restarted = Push::new(receipt, revokes.clone());
         assert!(restarted.pending());
-        restarted.retry(&jwt(USER), None).unwrap();
+        restarted.retry(&jwt(USER)).unwrap();
         assert!(!restarted.pending());
         assert!(revokes.get().unwrap().is_none());
         let log = server.join().unwrap();
@@ -603,12 +649,12 @@ mod tests {
     fn a_queued_removal_waits_for_the_account_that_registered_it() {
         let (url, server) = fake(1, |_, _| (204, String::new()));
         let (push, _, _) = queued_at(url);
-        push.retry(&jwt("user_2"), None).unwrap();
+        push.retry(&jwt("user_2")).unwrap();
         assert!(
             push.pending(),
             "another account's sign-in must not drop or send it"
         );
-        push.retry(&jwt(USER), None).unwrap();
+        push.retry(&jwt(USER)).unwrap();
         assert!(!push.pending());
         let log = server.join().unwrap();
         assert_eq!(log.len(), 1);
@@ -619,9 +665,9 @@ mod tests {
     fn a_definite_refusal_is_dropped_and_an_expired_token_is_retried() {
         let (url, server) = fake(2, |i, _| (if i == 0 { 401 } else { 403 }, String::new()));
         let (push, _, _) = queued_at(url);
-        push.retry(&jwt(USER), None).unwrap();
+        push.retry(&jwt(USER)).unwrap();
         assert!(push.pending(), "401 may pass with a fresh token");
-        push.retry(&jwt(USER), None).unwrap();
+        push.retry(&jwt(USER)).unwrap();
         assert!(!push.pending(), "403 will never pass");
         server.join().unwrap();
     }
@@ -654,10 +700,84 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let old = push.invalidate();
+        push.invalidate().unwrap();
+        assert!(
+            push.pending(),
+            "kept in memory when the Keychain refuses it"
+        );
+        assert!(push.retry(&jwt("not a token")).is_err());
+        assert!(push.pending(), "an unreadable sign-in must not drop it");
+        push.retry(&jwt(USER)).unwrap();
         assert!(!push.pending());
-        push.retry(&jwt(USER), old).unwrap();
         assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unpair_during_a_retry_keeps_its_new_removal_queued() {
+        let receipt = Arc::new(Memory::default());
+        let revokes = Arc::new(Memory::default());
+        let push = Arc::new(Push::new(receipt.clone(), revokes.clone()));
+        let (url, server) = {
+            let (push, receipt) = (push.clone(), receipt.clone());
+            fake(1, move |_, _| {
+                // While the first DELETE is out, another registration is unpaired.
+                receipt
+                    .set(
+                        &serde_json::to_vec(&Receipt {
+                            relay: "https://yoke.is".into(),
+                            room: "room-2".into(),
+                            id: "fedcba9876543210".into(),
+                            account: USER.into(),
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                push.invalidate().unwrap();
+                (204, String::new())
+            })
+        };
+        receipt
+            .set(
+                &serde_json::to_vec(&Receipt {
+                    relay: url,
+                    room: "room-1".into(),
+                    id: ID.into(),
+                    account: USER.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        push.invalidate().unwrap();
+        push.retry(&jwt(USER)).unwrap();
+        server.join().unwrap();
+        let left: Vec<Receipt> = serde_json::from_slice(&revokes.get().unwrap().unwrap()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].room, "room-2");
+    }
+
+    #[test]
+    fn retry_runs_coalesce_and_a_claim_during_a_run_repeats_it() {
+        let push = Push::new(Arc::new(Memory::default()), Arc::new(Memory::default()));
+        assert!(push.claim());
+        assert!(!push.claim(), "only one run at a time");
+        let mut runs = 0;
+        push.drain(|| {
+            runs += 1;
+            if runs == 1 {
+                assert!(!push.claim());
+            }
+        });
+        assert_eq!(runs, 2);
+        assert!(push.claim(), "a finished run releases its claim");
+    }
+
+    #[test]
+    fn any_success_status_completes_a_removal() {
+        let (url, server) = fake(1, |_, _| (202, String::new()));
+        let (push, _, _) = queued_at(url);
+        push.retry(&jwt(USER)).unwrap();
+        assert!(!push.pending());
+        server.join().unwrap();
     }
 
     #[test]
