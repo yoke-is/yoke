@@ -15,11 +15,15 @@ describe("the phone shell", () => {
   });
 
   it("says when it is paired but not yet connected", () => {
-    expect(linkLine({ kind: "paired" })).toBe("Paired with your Mac");
-    const e = emptyState("projects", { kind: "paired" })!;
+    expect(linkLine({ kind: "paired", mac: null })).toBe("Paired with your Mac");
+    const e = emptyState("projects", { kind: "paired", mac: null })!;
     expect(e.title).toBe("Paired with your Mac");
     expect(e.body).toContain("doesn't connect");
-    expect(emptyState("waiting", { kind: "paired" })).toEqual(e);
+    expect(emptyState("waiting", { kind: "paired", mac: null })).toEqual(e);
+    expect(linkLine({ kind: "paired", mac: "Dan’s MacBook" })).toBe("Paired with Dan’s MacBook");
+    expect(emptyState("projects", { kind: "paired", mac: "Dan’s MacBook" })!.body).toBe(
+      "This version of Yoke for iPhone doesn't connect to Dan’s MacBook yet.",
+    );
   });
 
   it("names the Mac once paired", () => {

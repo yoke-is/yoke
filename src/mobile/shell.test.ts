@@ -45,8 +45,8 @@ describe("pairing in Settings", () => {
 
   it("says it is paired and offers Unpair", () => {
     const act = actions();
-    const el = shellView(state({ link: { kind: "paired" } }), act);
-    expect(el.querySelector(".settings")!.textContent).toContain("Paired with your Mac");
+    const el = shellView(state({ link: { kind: "paired", mac: "imac" } }), act);
+    expect(el.querySelector(".settings")!.textContent).toContain("Paired with imac");
     tap(el, "Unpair");
     expect(act.unpair).toHaveBeenCalled();
     expect(el.textContent).not.toContain("Scan the code");
