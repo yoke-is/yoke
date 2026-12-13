@@ -1136,6 +1136,17 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
+    if let Event::Sent { text, .. }
+    | Event::Reply { text, .. }
+    | Event::Posted { text, .. }
+    | Event::Bot { text, .. } = &mut e
+    {
+        *text = crate::chat::text_only(text)
+            .replace("[Image attached]", "[Image available on the host Mac]");
+    }
+    if size(&e) <= MAX_PLAIN {
+        return Some(e);
+    }
     let mut notes = String::new();
     if let Event::Sent {
         context: context @ Some(_),
@@ -1986,6 +1997,24 @@ pub(crate) mod tests {
         );
         // Both too long: both notes survive the cut.
         assert!(texts[2].0.contains("Cut here") && texts[2].0.contains("context was too long"));
+    }
+
+    #[test]
+    fn oversized_room_images_become_notices_instead_of_partial_base64() {
+        let event = Event::Posted {
+            id: "M".into(),
+            at: 1,
+            file: "M.md".into(),
+            text: format!(
+                "Choose A\n\n![A](data:image/png;base64,{})",
+                "a".repeat(MAX_PLAIN)
+            ),
+        };
+        let Event::Posted { text, .. } = fit_event(event).unwrap() else {
+            panic!("posted event");
+        };
+        assert!(text.contains("[Image available on the host Mac]"));
+        assert!(!text.contains("base64,"));
     }
 
     #[test]

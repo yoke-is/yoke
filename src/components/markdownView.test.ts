@@ -20,7 +20,6 @@ describe("links in chat messages", () => {
   });
 });
 
-
 describe("images in persisted chat Markdown", () => {
   it("shows embedded reply images and enlarges them without opening a URL", async () => {
     const { markdown } = await import("./markdownView");
