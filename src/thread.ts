@@ -1,6 +1,7 @@
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { conciergeName } from "./agentLogic";
+import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn, beadTokens } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -17,6 +18,7 @@ export interface Author {
 export const HOST: Author = { name: "", role: "host" };
 
 export type ChatEvent =
+  | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
@@ -280,6 +282,7 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
 }
 
 function eventKey(e: ChatEvent): string {
+  if (e.type === "agent_chat") return `agent_chat|${e.id}`;
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
