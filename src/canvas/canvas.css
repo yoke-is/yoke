@@ -18,3 +18,13 @@
   padding: 2px 8px; font: 12px system-ui, sans-serif; color: var(--ink);
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
 }
+
+/* Editor controls that can't work inside the app: the library browser opens excalidraw.com in a new
+   window, publishing sends the library to Excalidraw's server, and a web embed is an iframe the CSP
+   refuses. The Web Embed item is matched as the one after Frame: the Mermaid item shares its test id.
+   The empty library's hint points at the hidden browser, so it gets the hint without it. */
+.canvas-panel .excalidraw .library-menu-browse-button,
+.canvas-panel .excalidraw [data-testid="lib-dropdown--remove"],
+.canvas-panel .excalidraw [data-testid="toolbar-frame"] + [data-testid="toolbar-embeddable"] { display: none; }
+.canvas-panel .excalidraw .library-menu-items__no-items__hint { font-size: 0; }
+.canvas-panel .excalidraw .library-menu-items__no-items__hint::after { content: "Select an item on canvas to add it here."; font-size: 14px; }
