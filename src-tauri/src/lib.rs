@@ -473,7 +473,9 @@ async fn remove_project(
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
-        let _ = hired_on::forget_project(b.store(), &id);
+        if let Err(e) = hired_on::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -1330,10 +1332,12 @@ async fn agent_hire(
             if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
                 eprintln!("yoke: couldn't record {name}'s owner: {e}");
             }
-            let on = account
-                .as_deref()
-                .filter(|id| !id.is_empty() && !id.ends_with("-default"));
-            if let Err(e) = hired_on::hired(b.store(), &id, &name, on) {
+            if let Err(e) = hired_on::hired(
+                b.store(),
+                &id,
+                &name,
+                accounts::saved_id(account.as_deref()),
+            ) {
                 eprintln!("yoke: couldn't record {name}'s account: {e}");
             }
         }

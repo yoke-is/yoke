@@ -168,7 +168,7 @@ fn load(store: &Store) -> io::Result<Accounts> {
                 if p == "claude" { "Claude" } else { "Codex" }
             );
             a.accounts.push(Account {
-                id: format!("{p}-default"),
+                id: default_id(p),
                 provider: p.into(),
                 label,
                 dir: String::new(),
@@ -443,6 +443,17 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
     Ok(views)
 }
 
+/// The id of this Mac's own login for `provider`, listed among the accounts.
+fn default_id(provider: &str) -> String {
+    format!("{provider}-default")
+}
+
+/// A hire's `account` as a saved account's id: none when it names no account or
+/// this Mac's own login.
+pub fn saved_id(account: Option<&str>) -> Option<&str> {
+    account.filter(|id| !id.is_empty() && !["claude", "codex"].iter().any(|p| *id == default_id(p)))
+}
+
 /// Make a folder for a new account and return the login command to run in Terminal.
 #[cfg(test)]
 pub fn add(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
@@ -657,6 +668,15 @@ pub fn open_terminal(cmd: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_id_is_none_for_no_account_or_this_macs_login() {
+        assert_eq!(saved_id(None), None);
+        assert_eq!(saved_id(Some("")), None);
+        assert_eq!(saved_id(Some("claude-default")), None);
+        assert_eq!(saved_id(Some("codex-default")), None);
+        assert_eq!(saved_id(Some("01jwork")), Some("01jwork"));
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
