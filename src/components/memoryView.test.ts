@@ -199,7 +199,13 @@ describe("the Memory view", () => {
       await flush();
       const after = memoryView(p);
       expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
-      expect(after.querySelector(".mem-saved")!.textContent).toContain("Couldn't save mem:crawl-cap: bd is locked");
+      expect(after.querySelector(".mem-saved")!.textContent).toContain(`Couldn't save mem:crawl-cap ("Cap srch-44 at 4x"): bd is locked`);
+      // Saving another memory doesn't clear it: only crawl-cap saving does.
+      saveFails = false;
+      holdSave = null;
+      [...after.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      expect(memoryView(p).querySelector(".mem-saved")!.textContent).toContain("Couldn't save mem:crawl-cap");
     } finally {
       holdSave = null;
       saveFails = false;

@@ -25,9 +25,10 @@ interface Loaded {
   memory: MemoryState | "loading";
   beads: Bead[];
   saved: SavedMemory[] | UiError | "loading";
-  /** What the person must know about the list that no editor can show: a save that failed after
-   *  they moved on, or one that landed while the list couldn't be read again. */
-  note?: string;
+  /** A save that landed while the list couldn't be read again: the list shown is from before it. */
+  stale?: string;
+  /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
+  failed?: Map<string, string>;
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
@@ -68,7 +69,7 @@ export function leaveMemory() {
 
 async function load(p: Project, redraw = true) {
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading" });
+  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed });
   if (redraw) render();
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>("memory_read", { id: p.id }),
@@ -76,6 +77,7 @@ async function load(p: Project, redraw = true) {
     call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   loaded.set(p.id, {
+    failed: loaded.get(p.id)?.failed,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
@@ -93,23 +95,24 @@ async function save(p: Project, key: string, text: string, priority: number | nu
     if (session === mine) saveError = (e as UiError).message;
     else {
       const got = loaded.get(p.id);
-      if (got) got.note = `Couldn't save mem:${key}: ${(e as UiError).message}`;
+      if (got) (got.failed ??= new Map()).set(key, `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
     }
     render();
     return;
   }
   // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
   if (session === mine) edit(null);
+  loaded.get(p.id)?.failed?.delete(key);
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
     if (got) {
       got.saved = saved;
-      delete got.note;
+      delete got.stale;
     }
   } catch (e) {
     const got = loaded.get(p.id);
-    if (got) got.note = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
+    if (got) got.stale = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
   }
   render();
 }
@@ -171,7 +174,8 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
   else if (filter !== "all") list.append(h("li", { class: "mem-empty" }, "Saved memories show under All."));
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, "None yet."));
-  if (got.note) list.append(h("li", { class: "mem-empty" }, got.note));
+  if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
+  for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;
