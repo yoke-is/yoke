@@ -116,5 +116,9 @@
 }
 .agent-menu button { padding: 6px 10px; border-radius: 4px; text-align: left; white-space: nowrap; }
 .agent-menu button:hover, .agent-menu button:focus-visible { background: rgba(21, 20, 15, 0.06); }
+/* Hints wrap rather than push the menu past the panel's edge. */
+.agent-menu:has(.menu-hint) { max-width: 100%; }
+.agent-menu button:has(.menu-hint) { display: flex; flex-direction: column; gap: 1px; white-space: normal; }
+.agent-menu .menu-hint { font-size: 11px; color: var(--muted); }
 /* The time an idle agent has left, above its actions. */
 .agent-menu .menu-note { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
