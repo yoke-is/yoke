@@ -1551,6 +1551,8 @@ mod tests {
             let mut events = vec![chat_event("bad", "Rejected")];
             let error = chat_read(&history, &live, &dir, &events).unwrap_err();
             assert!(error.contains("held aside"));
+            assert!(!error.contains("Other turns remain queued"));
+            assert!(!error.contains("Sparkle answered"));
             events.push(chat_event("good", "Later valid turn"));
             chat_read(&history, &live, &dir, &events).unwrap();
             let requests = log.lock().unwrap();
@@ -1612,7 +1614,7 @@ mod tests {
         ];
         assert!(chat_read(&history, &live, &dir, &events)
             .unwrap_err()
-            .contains("rejected 1 chat turn"));
+            .contains("could not read 1 chat turn"));
         let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
             .unwrap()
             .unwrap();
@@ -1676,7 +1678,7 @@ mod tests {
         events.push(chat_event("bad", "Rejected"));
         assert!(chat_read(&history, &live, &dir, &events)
             .unwrap_err()
-            .contains("rejected 1 chat turn"));
+            .contains("could not read 1 chat turn"));
         let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
             .unwrap()
             .unwrap();
@@ -1786,6 +1788,47 @@ mod tests {
         assert_eq!(adds.len(), 4);
         assert!(!adds[3].body.contains("sent-bad"));
         assert!(adds[3].body.contains("sent-flaky"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_acknowledgement_clears_a_held_turn_after_restart() {
+        let (live, _) = fake(|request| {
+            if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else if request.body.contains("sent-500") {
+                (500, JSON, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let events: Vec<_> = (0..501)
+            .map(|i| chat_event(&i.to_string(), "Valid"))
+            .collect();
+        let turns: Vec<_> = (0..501)
+            .map(|i| {
+                let mut t = turn(i);
+                t.id = format!("sent-{i}");
+                t
+            })
+            .collect();
+        crate::store::write_json(&dir.join("memory/p.live.json"), &serde_json::json!({
+            "sent":[],"moments":[],"conversation":{"id":"cnv_2","started_at":"2026-12-13T06:00:00Z","after":null},
+            "opening":null,"pending":{"key":"retry","turns":turns},
+            "held":{"sent-0":{"status":422,"conversation":"cnv_1"}}
+        })).unwrap();
+        let history = History(std::cell::Cell::new(0));
+        assert!(chat_read(&history, &live, &dir, &events).is_err());
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        assert!(state["held"].as_object().unwrap().is_empty());
+        assert!(state["sent"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("sent-0")));
+        assert_eq!(state["pending"]["turns"].as_array().unwrap().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
