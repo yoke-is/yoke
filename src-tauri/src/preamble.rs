@@ -326,6 +326,14 @@ mod tests {
         assert!(preamble.contains("Custom {{id}}"));
         assert!(preamble.contains("risk:very-high"));
         assert!(preamble.contains(&definitions.high));
+        assert!(preamble.contains("Ask the host before merging: Medium, High, Very high."));
+        let preferred = crate::risk::Definitions {
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..definitions
+        };
+        let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hello", 0, &preferred);
+        assert!(t.contains("Ask the host before merging: Very high."));
+        assert!(!t.contains("Ask the host before merging: Medium,"));
     }
 
     fn host(name: &str) -> Author {

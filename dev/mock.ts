@@ -892,12 +892,16 @@ mockIPC(async (cmd, args) => {
     case "account_signin_cancel":
       signin = null;
       return null;
-    case "set_risk_levels":
-      if (Object.values(a.definitions).some((value) => typeof value !== "string" || !value.trim() || [...value].length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
-      localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(a.definitions));
+    case "set_risk_levels": {
+      const definitions = a.definitions as unknown as Record<string, string>;
+      if (!["low", "medium", "high", "very-high"].includes(definitions.ask_before_merging_at ?? "medium")) throw { kind: "invalid", message: "Choose a risk level." };
+      if (["low", "medium", "high", "very_high"].some((key) => typeof definitions[key] !== "string" || !definitions[key].trim() || [...definitions[key]].length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
+      localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
+        ask_before_merging_at: "medium",
         low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
