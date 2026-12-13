@@ -557,8 +557,25 @@ fn with_memory<T>(
     })
 }
 
+/// Local settings and cancellation checks do not need the provisioning token.
+fn with_memory_local<T>(
+    b: &KitchenBridge,
+    f: impl FnOnce(&memory_account::Account<'_>) -> Result<T, String>,
+) -> Result<T, auth::AuthError> {
+    auth::with_local_person(|p| {
+        let relay = memory_account::Http::new(relay::base(), String::new());
+        let account = memory_account::Account::new(
+            b.store().dir(),
+            &p.user_id,
+            &memory_account::Keychain,
+            &relay,
+        )?;
+        f(&account)
+    })
+}
+
 fn memory_person() -> Result<Option<auth::Person>, auth::AuthError> {
-    match auth::person() {
+    match auth::local_person() {
         Err(auth::AuthError::NotConfigured(_)) | Err(auth::AuthError::SignedOut) => Ok(None),
         other => other,
     }
@@ -1315,7 +1332,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         let c = b.config();
         let managed = memory_managed(b)?;
         let sparkle = if managed {
-            with_memory(b, |a| {
+            with_memory_local(b, |a| {
                 let projects = b
                     .store()
                     .load_projects()
@@ -1833,7 +1850,8 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| {
                     if let Some(user) = &user {
-                        with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?)).unwrap_or(false)
+                        with_memory_local(b, |a| Ok(a.user == user && a.enabled(&id)?))
+                            .unwrap_or(false)
                     } else {
                         matches!(memory_managed(b), Ok(false))
                             && b.config().sparkle_projects.contains(&id)
