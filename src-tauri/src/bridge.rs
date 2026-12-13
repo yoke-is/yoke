@@ -81,7 +81,7 @@ pub struct KitchenInfo {
     pub running: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentState {
     pub name: String,
     #[serde(default)]
@@ -103,6 +103,10 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
+    /// read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::owners::OwnerView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -325,6 +329,17 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
+    pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
+        let mut c = self.config.lock().unwrap();
+        c.sparkle_projects.retain(|p| p != project);
+        if on {
+            c.sparkle_projects.push(project.to_string());
+        }
+        self.save_config(&c)?;
+        Ok(c.sparkle_projects.clone())
+    }
+
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
     /// looked up again. The path must be an executable file.
     pub fn set_tool(&self, name: &str, path: Option<&str>) -> Result<ToolPaths> {
@@ -518,6 +533,11 @@ impl KitchenBridge {
             )));
         }
         Ok(out.stdout)
+    }
+
+    /// The PATH Yoke gives the CLIs it runs on this Mac.
+    pub fn local_search_path(&self) -> Result<String> {
+        Ok(local_path(&self.tools(LOCAL)?))
     }
 
     pub fn list_kitchens(&self, host: &str) -> Result<Vec<KitchenInfo>> {
@@ -1593,9 +1613,26 @@ pub(crate) mod tests {
                     r#"#!/bin/sh
 for a; do printf '%s\0' "$a"; done >> {log}
 printf '\036' >> {log}
+# An `old-kitchen` file makes it one that predates per-cook instructions.
+if [ -e {dir}/old-kitchen ]; then
+  case " $* " in
+    " instructions "*) echo "error: unrecognized subcommand 'instructions'" >&2; exit 2 ;;
+    *" --instructions "*) echo "error: unexpected argument '--instructions' found" >&2; exit 2 ;;
+  esac
+fi
+prev=
+for a; do
+  case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
+  prev=$a
+done
 case "$1" in
+  instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo {status} ;;
+  hire) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
+      *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   peek) case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
@@ -1612,7 +1649,8 @@ case "$1" in
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap()),
-                    status = sh_quote(status)
+                    status = sh_quote(status),
+                    dir = sh_quote(d.to_str().unwrap())
                 ),
             );
             let ssh = write(

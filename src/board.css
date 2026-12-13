@@ -58,6 +58,8 @@
    Each item (id, priority, agent, size) is short, so it stays on one line. */
 .board-view .card .s { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); }
 .board-view .card .s > * { white-space: nowrap; }
+/* A long owner's name ends in an ellipsis; the tooltip has it whole. */
+.board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .board-view .chip, .board-view .drawer .chip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -87,6 +89,16 @@
 .board-view .drawer dt { color: var(--b-faint); }
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
+.board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
+.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
+.board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
+.board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.board-view .drawer .mentions-list button { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+.board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
+.board-view .drawer .mentions-list .who { display: block; color: var(--b-faint); font-size: 11.5px; }
+.board-view .drawer .mentions-list .who b { color: var(--ink); }
+.board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
@@ -94,12 +106,12 @@
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
-.board-view .prio {
+.board-view .prio, .bead-pill .prio {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc);
 }
-.board-view .prio.outline { background: #fff; color: var(--b-muted); border: 1px solid #cfccc4; }
-.board-view .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint); border: 1px dashed #cfccc4; }
+.board-view .prio.outline, .bead-pill .prio.outline { background: #fff; color: var(--b-muted, #55534b); border: 1px solid #cfccc4; }
+.board-view .prio:not([style*="--pc"]):not(.outline), .bead-pill .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint, #6b6962); border: 1px dashed #cfccc4; }
 .board-view .prio[role="button"] { cursor: pointer; }
 .board-view .prio[role="button"]:hover { filter: brightness(1.08); }
 .board-view .card .size { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--b-faint); }

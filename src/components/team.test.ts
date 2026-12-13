@@ -1,0 +1,91 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const action = {
+  id: "A1",
+  at: 1,
+  project: "d",
+  kind: "own_team",
+  summary: "Gave DROdio its own Concierge, started in /d. Before, it shared Yoke's.",
+  before: { host: "local", name: "yoke" },
+  after: { host: "local", name: "d" },
+  undone: false,
+};
+const backend = async (cmd: string) => (cmd === "last_project_action" ? action : cmd === "team_offer" ? false : null);
+const app = {
+  call: vi.fn(backend),
+  render: vi.fn(),
+  loadProjects: vi.fn(async () => undefined),
+  state: { role: "host", projects: [] as unknown[] },
+};
+vi.mock("../app", () => app);
+
+const yoke = { id: "y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const d = { id: "d", name: "DROdio", folder: "/d", kitchen: { host: "local", name: "d" } };
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+// Each test uses its own project id, since the line keeps per-project state for the session.
+afterEach(() => app.call.mockImplementation(backend));
+
+describe("the own-team line", () => {
+  it("shows Undo for an action on disk with nothing in memory, as after a restart, until Done dismisses it for good", async () => {
+    const { teamLine } = await import("./team");
+    app.state.projects = [yoke, d];
+    teamLine(d as never);
+    await settle();
+    const line = teamLine(d as never)!;
+    expect(line.textContent).toContain("Undo");
+    expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "d" });
+
+    [...line.querySelectorAll("button")].find((b) => b.textContent === "Done")!.click();
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("dismiss_project_action", { action: "A1" });
+    expect(teamLine(d as never)).toBeNull();
+  });
+
+  it("never brings back an Undo closed while an older read was on its way", async () => {
+    const { teamLine, noteLatest } = await import("./team");
+    const e = { ...d, id: "e", name: "Eve" };
+    app.state.projects = [yoke, e];
+    let release: (a: unknown) => void = () => undefined;
+    const eAction = { ...action, id: "A2", project: "e" };
+    app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? eAction : cmd === "team_offer" ? false : null)) as never);
+    teamLine(e as never);
+    await settle();
+    // A second read starts and is held, then the person closes the Undo.
+    app.call.mockImplementation(((cmd: string) =>
+      cmd === "last_project_action" ? new Promise((r) => (release = r)) : Promise.resolve(cmd === "team_offer" ? false : null)) as never);
+    const late = noteLatest("e");
+    [...teamLine(e as never)!.querySelectorAll("button")].find((b) => b.textContent === "Done")!.click();
+    await settle();
+    release(eAction);
+    await late;
+    expect(teamLine(e as never)).toBeNull();
+  });
+
+  it("reads the log again after a failed read", async () => {
+    vi.useFakeTimers();
+    try {
+      const { teamLine } = await import("./team");
+      const f = { ...d, id: "f", name: "Fay" };
+      app.state.projects = [yoke, f];
+      let reads = 0;
+      app.call.mockImplementation((async (cmd: string) => {
+        if (cmd !== "last_project_action") return cmd === "team_offer" ? false : null;
+        reads++;
+        if (reads === 1) throw { kind: "failed", message: "busy" };
+        return { ...action, id: "A3", project: "f" };
+      }) as never);
+      teamLine(f as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(teamLine(f as never)).toBeNull();
+      await vi.advanceTimersByTimeAsync(30_000);
+      teamLine(f as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(2);
+      expect(teamLine(f as never)!.textContent).toContain("Undo");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

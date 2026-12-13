@@ -1,4 +1,5 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
+import type { AgentOwner } from "./ownerLogic";
 
 export interface KitchenRef {
   host: string;
@@ -31,6 +32,8 @@ export interface AgentState {
   queued?: number | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
+  /** The human it belongs to, as Yoke recorded it; absent until known. */
+  owner?: AgentOwner | null;
 }
 
 export interface KitchenStatus {

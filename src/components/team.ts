@@ -8,8 +8,10 @@ import { confirmText, offerText, projectsKey, undoHint, type ProjectAction } fro
 
 const offers = new Map<string, boolean>();
 const asked = new Set<string>();
-/** The action just taken on each project, shown with Undo until it is undone. */
+/** Each project's latest undoable action, from the log on disk, shown with Undo. */
 const done = new Map<string, ProjectAction>();
+/** Projects whose latest action has been read from the log this session. */
+const read = new Set<string>();
 let asking: string | null = null;
 let working: string | null = null;
 let problem: { id: string; message: string } | null = null;
@@ -52,13 +54,25 @@ function recheckWhenProjectsChange() {
   for (const [id, gen] of generation) generation.set(id, gen + 1);
 }
 
-/** Show the latest undoable action on `id` (after Yoke added it, say). */
+/** Bumped whenever a project's Undo changes here, so an older read can't put it back. */
+const changed = new Map<string, number>();
+const touch = (id: string) => changed.set(id, (changed.get(id) ?? 0) + 1);
+
+/** Show the latest undoable action on `id`, from the log (after Yoke added it, say). */
 export async function noteLatest(id: string) {
+  const at = changed.get(id) ?? 0;
   try {
     const a = await call<ProjectAction | null>("last_project_action", { id });
+    if ((changed.get(id) ?? 0) !== at) return;
     if (a) done.set(id, a);
+    else done.delete(id);
   } catch {
-    /* nothing to offer */
+    // Read again later, as the offer is.
+    setTimeout(() => {
+      read.delete(id);
+      render();
+    }, RETRY_MS);
+    return;
   }
   render();
 }
@@ -70,6 +84,7 @@ async function give(p: Project) {
   render();
   try {
     done.set(p.id, await call<ProjectAction>("give_own_team", { id: p.id }));
+    touch(p.id);
     offers.set(p.id, false);
     await loadProjects();
   } catch (e) {
@@ -80,6 +95,18 @@ async function give(p: Project) {
   }
 }
 
+async function dismiss(p: Project, a: ProjectAction) {
+  problem = null;
+  try {
+    await call("dismiss_project_action", { action: a.id });
+    done.delete(p.id);
+    touch(p.id);
+  } catch (e) {
+    problem = { id: p.id, message: (e as UiError).message };
+  }
+  render();
+}
+
 async function undo(p: Project, a: ProjectAction) {
   working = p.id;
   problem = null;
@@ -87,6 +114,7 @@ async function undo(p: Project, a: ProjectAction) {
   try {
     await call("undo_project_action", { action: a.id });
     done.delete(p.id);
+    touch(p.id);
     asked.delete(p.id);
     await loadProjects();
   } catch (e) {
@@ -101,6 +129,11 @@ async function undo(p: Project, a: ProjectAction) {
 export function teamLine(p: Project): HTMLElement | null {
   if (state.role === "guest") return null;
   const err = problem?.id === p.id ? h("p", { class: "error" }, problem.message) : null;
+  // The log outlives the app: after a restart, Undo comes back from it.
+  if (!read.has(p.id)) {
+    read.add(p.id);
+    queueMicrotask(() => void noteLatest(p.id));
+  }
   const a = done.get(p.id);
   if (a) {
     return h(
@@ -108,7 +141,7 @@ export function teamLine(p: Project): HTMLElement | null {
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
       withContext(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), controlContext(`Undo: ${a.summary}`, p)),
-      button("Done", () => (done.delete(p.id), render()), "link"),
+      withContext(button("Done", () => void dismiss(p, a), "link"), controlContext(`Close this Undo: ${a.summary}`, p)),
       err,
     );
   }

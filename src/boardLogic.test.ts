@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, epicRankOrder, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -218,6 +218,23 @@ describe("epicLine", () => {
   });
 });
 
+describe("citedMessages", () => {
+  it("maps each chat message id a bead's description cites to the beads that cite it", () => {
+    const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const b = "01M9KKYA542DYAGQNWESGE13D7";
+    const cited = citedMessages([
+      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
+      bead("yoke-none", { description: null as unknown as string }),
+    ]);
+    expect([...cited]).toEqual([
+      [a, ["yoke-715", "yoke-tqi"]],
+      [b, ["yoke-tqi"]],
+    ]);
+  });
+});
+
 describe("helpers", () => {
   it("toggles the epic filter", () => {
     expect(toggleFilter(null, "e-1")).toBe("e-1");
@@ -238,5 +255,75 @@ describe("helpers", () => {
   it("recognises bd's missing-database error", () => {
     expect(isNoBeads("command failed: bd list: Error: no beads database found")).toBe(true);
     expect(isNoBeads("can't reach imac")).toBe(false);
+  });
+});
+
+describe("lightCounts", () => {
+  it("counts blocked and in-progress tasks as the board shows them, and open beads that need the person", () => {
+    const beads = [
+      bead("a", { status: "in_progress" }),
+      bead("b", { status: "in_progress", dependencies: [blocks("c")] }),
+      bead("c"),
+      bead("e", { issue_type: "epic", status: "in_progress", labels: ["needs-you"] }),
+      bead("f", { labels: ["needs-you"] }),
+      bead("g", { status: "closed", labels: ["needs-you"] }),
+    ];
+    // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
+    expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
+    expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
+  });
+});
+
+describe("a bead pill's dot", () => {
+  it("takes the four status colours: red blocked, amber needs you, green in progress, gray not started", () => {
+    expect(pillDot("blocked")).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("in_progress")).toBe(STATUS_COLOR.in_progress);
+    expect(pillDot("backlog")).toBe(STATUS_COLOR.backlog);
+    expect(pillDot("backlog", true)).toBe("var(--warn, #e07b00)");
+    expect(pillDot("in_progress", true)).toBe("var(--warn, #e07b00)");
+    // Blocked outranks needs-you; a done bead needs no one.
+    expect(pillDot("blocked", true)).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("done", true)).toBe(STATUS_COLOR.done);
+  });
+
+  it("says so in words", () => {
+    expect(pillWords("in_progress", true)).toBe("In progress, needs you");
+    expect(pillWords("blocked", true)).toBe("Blocked");
+    expect(pillWords("backlog")).toBe("Backlog");
+  });
+});
+
+describe("a bead's mark", () => {
+  const mark = (b: Bead, kids: Bead[] = []) => {
+    const all = [b, ...kids];
+    const m = beadMark(b, all, new Map(all.map((x) => [x.id, x])));
+    return [m.epic, m.color, m.words];
+  };
+  const epic = bead("e", { issue_type: "epic" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
+  const AMBER = "var(--warn, #e07b00)";
+
+  it("is a task's dot in its own status colour", () => {
+    expect(mark(bead("t", { status: "in_progress" }))).toEqual([false, STATUS_COLOR.in_progress, "In progress"]);
+    expect(mark(bead("t", { labels: ["needs-you"] }))).toEqual([false, AMBER, "Backlog, needs you"]);
+  });
+
+  it("is an epic's icon coloured by it and its tasks: red > amber > green > gray, done apart", () => {
+    expect(mark(epic)).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
+    expect(mark(epic, [kid("a")])).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
+    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark({ ...epic, status: "in_progress" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, AMBER, "Epic, needs you"]);
+    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, AMBER, "Epic, needs you"]);
+    // A closed task's label waits on no one.
+    expect(mark(epic, [kid("a", { status: "closed", labels: ["needs-you"] }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "blocked" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    expect(mark({ ...epic, status: "blocked" })).toEqual([true, STATUS_COLOR.blocked, "Epic, blocked"]);
+    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    // Every task done: done, even if the epic itself still reads blocked.
+    expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
   });
 });

@@ -8,7 +8,7 @@ import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, stripRoomMarker, type Turn } from "../thread";
+import { chiefLabel, elapsed, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -134,7 +134,7 @@ function turnEl(t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
-        ...markdown(withoutTicket(stripRoomMarker(r.text))),
+        ...markdown(withoutTicket(stripMarkers(r.text))),
       ),
     );
   }
