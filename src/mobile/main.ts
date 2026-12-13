@@ -10,7 +10,7 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import { shellView, type ShellState } from "./shell";
-import { scanAndPair } from "./pairingLogic";
+import { scanAndPair, type PairedView } from "./pairingLogic";
 import type { Tab } from "./shellLogic";
 import "./mobile.css";
 
@@ -64,10 +64,10 @@ async function pairByScanning() {
         render();
       }
     },
-    pair: (link) => invoke("pair", { link }),
+    pair: (link) => invoke<PairedView>("pair", { link }),
   });
   if (r.kind === "paired") {
-    state.link = { kind: "paired" };
+    state.link = { kind: "paired", mac: r.mac };
     changed = true;
   }
   if (r.kind === "error") state.pairError = r.message;
@@ -102,9 +102,9 @@ getVersion().then(
   },
   () => {},
 );
-invoke<{ relay: string } | null>("paired").then(
+invoke<PairedView | null>("paired").then(
   (p) => {
-    if (p && !changed) state.link = { kind: "paired" };
+    if (p && !changed) state.link = { kind: "paired", mac: p.mac };
     render();
   },
   (e) => {

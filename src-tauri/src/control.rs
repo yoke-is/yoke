@@ -277,6 +277,30 @@ fn digest(v: &serde_json::Value) -> u64 {
     h.finish()
 }
 
+/// Every byte but the URL's unreserved ones as `%XX`, so a name can't end
+/// or split the fragment.
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// This Mac's name as its owner set it (System Settings, General, About).
+fn computer_name() -> String {
+    std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 fn fresh_id() -> String {
     ulid::Ulid::new().to_string()
 }
@@ -339,12 +363,18 @@ impl Control {
         }
     }
 
-    /// The link the QR code carries: the room, its relay, and the key (in the fragment).
-    pub fn pair_link(&self) -> String {
-        format!(
+    /// The link the QR code carries: the room, and in the fragment its key,
+    /// its relay and this Mac's name (for the phone to show).
+    pub fn pair_link(&self, mac: &str) -> String {
+        let mut link = format!(
             "yoke://pair/{}#k={}&r={}",
             self.rec.room, self.rec.key, self.rec.relay
-        )
+        );
+        if !mac.trim().is_empty() {
+            link.push_str("&n=");
+            link.push_str(&percent_encode(mac.trim()));
+        }
+        link
     }
 
     /// The first frame on a socket: the host's app, and where to resume.
@@ -1194,7 +1224,10 @@ impl Controls {
                 }
             },
         };
-        let link = ctl.lock().unwrap_or_else(|e| e.into_inner()).pair_link();
+        let link = ctl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pair_link(&computer_name());
         Ok(Pairing {
             svg: qr_svg(&link)?,
             link,
@@ -2312,13 +2345,24 @@ mod tests {
     }
 
     #[test]
+    fn the_pair_link_names_the_mac_so_no_character_can_end_the_fragment() {
+        let d = tempfile::tempdir().unwrap();
+        let c = control(d.path());
+        let link = c.pair_link(" Dan\u{2019}s MacBook & Co #2=~ ");
+        assert!(
+            link.ends_with("&n=Dan%E2%80%99s%20MacBook%20%26%20Co%20%232%3D~"),
+            "{link}"
+        );
+    }
+
+    #[test]
     fn the_pair_link_carries_the_room_key_only_in_its_fragment() {
         let d = tempfile::tempdir().unwrap();
         let c = control(d.path());
-        let link = c.pair_link();
+        let link = c.pair_link("");
         let (before, frag) = link.split_once('#').unwrap();
         assert_eq!(before, "yoke://pair/r1");
-        assert!(frag.starts_with(&format!("k={}&r=", c.rec.key)));
+        assert_eq!(frag, format!("k={}&r=https://relay.test", c.rec.key));
         assert!(qr_svg(&link).unwrap().starts_with("<?xml"));
         use std::os::unix::fs::PermissionsExt;
         c.save().unwrap();
