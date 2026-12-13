@@ -24,6 +24,11 @@ class FakeTerminal {
   constructor() {
     FakeTerminal.made.push(this);
   }
+  selection = "";
+  keyHandler: ((e: KeyboardEvent) => boolean) | undefined;
+  attachCustomKeyEventHandler(handler: (e: KeyboardEvent) => boolean) { this.keyHandler = handler; }
+  getSelection() { return this.selection; }
+  hasSelection() { return this.selection.length > 0; }
   loadAddon() {}
   open() {}
   write(s: string) {
@@ -102,6 +107,24 @@ describe("terminal drawer", () => {
     expect(icon.getAttribute("aria-pressed")).toBe("true");
     // Typing goes straight to the shell.
     expect(FakeTerminal.made[0].focused).toBeGreaterThan(0);
+  });
+
+  it("copies selected terminal text with Cmd-C without sending an interrupt to the shell", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    td.toggleTerminal(here as never);
+    await flush();
+    const term = FakeTerminal.made[0];
+    term.selection = "selected output";
+    const copy = new KeyboardEvent("keydown", { key: "c", metaKey: true, cancelable: true });
+    expect(term.keyHandler?.(copy)).toBe(false);
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("selected output");
+    expect(copy.defaultPrevented).toBe(true);
+    expect(writes()).toEqual([]);
+    expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true);
+    term.selection = "";
+    expect(term.keyHandler?.(new KeyboardEvent("keydown", { key: "c", metaKey: true }))).toBe(true);
   });
 
   it("keeps the keyboard in the shell when the window is drawn again", async () => {
