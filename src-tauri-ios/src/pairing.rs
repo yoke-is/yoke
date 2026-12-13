@@ -62,7 +62,10 @@ fn mac_name(v: &str) -> Option<String> {
     }
     let name = String::from_utf8(bytes).ok()?;
     let name = name.trim();
-    (!name.is_empty() && !name.chars().any(hidden) && name.chars().count() <= NAME_MAX)
+    let seen = |c: char| {
+        !c.is_whitespace() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}')
+    };
+    (name.chars().any(seen) && !name.chars().any(hidden) && name.chars().count() <= NAME_MAX)
         .then(|| name.to_string())
 }
 
@@ -157,11 +160,17 @@ mod tests {
         assert_eq!(p.mac.as_deref(), Some("Dan\u{2019}s MacBook & Co #2=~"));
         assert!(format!("{p:?}").contains("MacBook"));
         // A ZWJ emoji and a Persian name with a ZWNJ are names like any other.
-        for ok in [
-            "%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB%20Mac",
-            "%D9%85%DB%8C%E2%80%8C%D8%B1%D9%88%D9%85",
+        for (ok, name) in [
+            (
+                "%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB%20Mac",
+                "\u{1F469}\u{200D}\u{1F4BB} Mac",
+            ),
+            (
+                "%D9%85%DB%8C%E2%80%8C%D8%B1%D9%88%D9%85",
+                "\u{645}\u{6CC}\u{200C}\u{631}\u{648}\u{645}",
+            ),
         ] {
-            assert!(parse(&link(ok)).unwrap().mac.is_some(), "{ok}");
+            assert_eq!(parse(&link(ok)).unwrap().mac.as_deref(), Some(name), "{ok}");
         }
         let long = "a".repeat(NAME_MAX + 1);
         for bad in [
@@ -174,6 +183,12 @@ mod tests {
             "a%0Ab",
             "a%E2%80%AEb",
             "a%E2%81%A6b",
+            "a%E2%80%A8b",
+            "a%E2%80%A9b",
+            "a%E2%80%AAb",
+            "a%E2%81%A9b",
+            "%E2%80%8B",
+            "%E2%80%8D%E2%80%8D",
             &long,
         ] {
             assert_eq!(parse(&link(bad)).unwrap().mac, None, "{bad:?}");
