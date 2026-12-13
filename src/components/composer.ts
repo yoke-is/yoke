@@ -2,7 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
-import { render, setMode, state } from "../app";
+import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { chat, projectCooks, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
@@ -145,6 +145,24 @@ export function composerShown() {
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
   dropAttachments(keep);
+}
+
+/**
+ * Write about a task: `p`'s draft starts "re: <id> " (once; a draft already
+ * starting so is kept), then the chat shows with the caret right after it.
+ */
+export function referTo(p: Project, id: string) {
+  const words = `re: ${id} `;
+  const live = built && current?.id === p.id ? built : null;
+  const before = live ? live.text.value : (drafts.get(p.id) ?? "");
+  const text = before.startsWith(words) ? before : words + before.trimStart();
+  if (live) setDraft(live, text);
+  else drafts.set(p.id, text);
+  setView("chat");
+  const box = built?.text;
+  if (!box?.isConnected) return;
+  box.focus();
+  box.setSelectionRange(words.length, words.length);
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
