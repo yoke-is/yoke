@@ -173,7 +173,7 @@ export function memoryView(p: Project): HTMLElement {
       : h("p", { class: "mem-note" }, emptyNote(m, saved.length > 0)),
     h("div", { class: "mem-lists" }, savedList(p, got, saved), timeline(found)),
   );
-  return h("main", { class: "memory" }, head(), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is imported to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
 /** What the empty graph says: what is happening, or what would fill it. */
