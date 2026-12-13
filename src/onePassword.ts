@@ -30,44 +30,70 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   const el = h("section", { class: "onepassword", "aria-label": "1Password" });
   let status: OpStatus | null = null;
   let checking = false;
-  let waiting = false;
+  /** Calls running longer than WAITING_MS, perhaps on a Touch ID prompt. */
+  let slowCalls = 0;
+  /** Bumped by each check, so an older answer arriving late is dropped. */
+  let checks = 0;
   let picked: string | null = null;
   let changing = false;
-  let vaults: { account: string; list: OpVault[] | string } | null = null;
+  /** The vaults listed for an account: loading, the list, or a failure kept until Try again. */
+  let vaults: { account: string; list: OpVault[] | "loading" | "failed" } | null = null;
   let note = "";
   /** The choice the last save replaced, offered back as Undo. */
   let undo: { before: OpChoice | null } | null = null;
+  const accountSelect = h("select", { name: "op_account", "aria-label": "1Password account" });
   const vaultSelect = h("select", { name: "op_vault", "aria-label": "Vault" });
 
-  async function check() {
-    checking = true;
-    waiting = false;
+  /** `p`, saying to approve the request in 1Password while it takes longer than WAITING_MS. */
+  async function watched<T>(p: Promise<T>): Promise<T> {
+    let slow = false;
     const timer = setTimeout(() => {
-      waiting = true;
+      slow = true;
+      slowCalls++;
       draw();
     }, WAITING_MS);
-    draw();
     try {
-      status = await call<OpStatus>("op_status");
-    } catch (e) {
-      status = { state: "no_answer", message: msg(e), choice: null, chosen_account_missing: false };
+      return await p;
     } finally {
       clearTimeout(timer);
-      checking = false;
-      waiting = false;
+      if (slow) slowCalls--;
     }
+  }
+
+  async function check() {
+    const mine = ++checks;
+    checking = true;
+    draw();
+    let got: OpStatus;
+    try {
+      got = await watched(call<OpStatus>("op_status"));
+    } catch (e) {
+      got = { state: "no_answer", message: msg(e), choice: null, accounts: [], chosen_account_missing: false };
+    }
+    if (mine !== checks) return;
+    status = got;
+    checking = false;
     draw();
   }
 
   async function loadVaults(account: string) {
     if (vaults?.account === account) return;
-    vaults = { account, list: [] };
+    vaults = { account, list: "loading" };
+    let list: OpVault[] | "failed";
     try {
-      vaults = { account, list: await call<OpVault[]>("op_vaults", { account }) };
-    } catch (e) {
-      vaults = { account, list: msg(e) };
+      list = await watched(call<OpVault[]>("op_vaults", { account }));
+    } catch {
+      list = "failed";
     }
+    if (vaults?.account === account) vaults = { account, list };
     draw();
+  }
+
+  /** Leave the vault step: the next visit lists the vaults afresh. */
+  function leaveVaults() {
+    vaults = null;
+    picked = null;
+    changing = false;
   }
 
   async function choose(choice: OpChoice | null, done: string) {
@@ -75,8 +101,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       const before = await call<OpChoice | null>("op_choose", { choice });
       undo = { before };
       note = done;
-      changing = false;
-      picked = null;
+      leaveVaults();
     } catch (e) {
       note = msg(e);
     }
@@ -90,7 +115,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       await call("op_choose", { choice: was.before });
       note = was.before ? `Backups go to ${was.before.vault.name} again.` : "No vault is chosen now.";
       undo = null;
-      changing = false;
+      leaveVaults();
     } catch (e) {
       note = msg(e);
     }
@@ -114,18 +139,29 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       case "retry":
         return [h("p", {}, step.text), h("div", { class: "row" }, again)];
       case "account": {
-        const pick = h("select", { name: "op_account", "aria-label": "1Password account" }, ...step.accounts.map((a) => h("option", { value: a.user_uuid }, accountLabel(a))));
+        const keep = accountSelect.value;
+        accountSelect.replaceChildren(...step.accounts.map((a) => h("option", { value: a.user_uuid }, accountLabel(a))));
+        if (step.accounts.some((a) => a.user_uuid === keep)) accountSelect.value = keep;
         return [
           h("p", {}, "More than one 1Password account is signed in. Which one should keep the backups?"),
-          h("div", { class: "row" }, pick, btn("Use this account", () => {
-            picked = pick.value;
-            draw();
-          })),
+          h(
+            "div",
+            { class: "row" },
+            accountSelect,
+            btn("Use this account", () => {
+              picked = accountSelect.value;
+              draw();
+            }),
+            changing ? btn("Back", () => {
+              leaveVaults();
+              draw();
+            }) : null,
+          ),
         ];
       }
       case "vault": {
         void loadVaults(step.account.user_uuid);
-        const list = vaults?.account === step.account.user_uuid ? vaults.list : [];
+        const list = vaults?.account === step.account.user_uuid ? vaults.list : "loading";
         const keep = vaultSelect.value;
         vaultSelect.replaceChildren(...(Array.isArray(list) ? list : []).map((v) => h("option", { value: v.id }, v.name)));
         if (Array.isArray(list) && list.some((v) => v.id === keep)) vaultSelect.value = keep;
@@ -135,14 +171,19 @@ export function onePasswordSection(call: Call): HTMLElement | null {
         });
         use.disabled = !Array.isArray(list) || list.length === 0;
         const back = step.accounts.length > 1 || changing ? btn("Back", () => {
-          picked = null;
-          changing = false;
+          leaveVaults();
           draw();
         }) : null;
+        const again = btn("Try again", () => {
+          vaults = null;
+          draw();
+        });
         return [
           h("p", {}, `Which vault in ${accountLabel(step.account)} should keep the backups?`),
-          typeof list === "string" ? h("p", { class: "notice" }, `Couldn't list the vaults: ${list}`) : list.length === 0 ? h("p", { class: "help" }, "Listing the vaults…") : null,
-          h("div", { class: "row" }, vaultSelect, use, back),
+          list === "loading" ? h("p", { class: "help" }, "Listing the vaults…") : null,
+          list === "failed" ? h("p", { class: "notice" }, "1Password didn't list the vaults.") : null,
+          Array.isArray(list) && list.length === 0 ? h("p", { class: "notice" }, "This account has no vaults Yoke can see.") : null,
+          h("div", { class: "row" }, vaultSelect, use, list === "failed" ? again : null, back),
         ];
       }
       case "ready":
@@ -167,7 +208,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       ),
       note ? h("p", { class: "notice" }, note, undo ? " " : null, undo ? btn("Undo", () => void putBack()) : null) : null,
       status?.chosen_account_missing ? h("p", { class: "notice" }, "The account you chose before isn't signed in on this Mac now. Choose again, or sign it in and check again.") : null,
-      waiting ? h("p", { class: "help", "aria-live": "polite" }, "Approve the request in 1Password, if it asks.") : null,
+      slowCalls > 0 ? h("p", { class: "help", "aria-live": "polite" }, "Approve the request in 1Password, if it asks.") : null,
       ...(step ? stepView(step) : [h("p", { class: "help" }, "Checking 1Password…")]),
     ];
     el.replaceChildren(...parts.filter((n): n is Node => n !== null));

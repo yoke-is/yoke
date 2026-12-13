@@ -972,11 +972,7 @@ async fn op_choose(
 ) -> R<Option<onepassword::Choice>> {
     blocking(&b, move |b| {
         if let Some(c) = &choice {
-            if !onepassword::is_id(&c.account) || !onepassword::is_id(&c.vault.id) {
-                return Err(
-                    BridgeError::Invalid("that isn't a 1Password account or vault".into()).into(),
-                );
-            }
+            onepassword::check_choice(c).map_err(|e| BridgeError::Invalid(e.into()))?;
         }
         let line = match &choice {
             Some(c) => format!("1password: .env backups go to vault {:?}", c.vault.name),

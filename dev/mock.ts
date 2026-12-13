@@ -595,15 +595,16 @@ mockIPC(async (cmd, args) => {
     }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
-      const none = { choice: null, chosen_account_missing: false };
+      const none = { choice: null, accounts: [], chosen_account_missing: false };
       if (opMode === "missing") return { state: "cli_missing", ...none };
       if (opMode === "off") return { state: "integration_off", ...none };
       if (opMode === "odd") return { state: "no_answer", message: "1Password: [ERROR] something new", ...none };
       const c = opChoice();
       const account = opAccounts.find((x) => x.user_uuid === c?.account);
-      if (account) return { state: "ready", account, choice: c, chosen_account_missing: false };
+      if (account) return { state: "ready", account, choice: c, accounts: opAccounts, chosen_account_missing: false };
       const missing = !!c;
-      return opAccounts.length === 1 ? { state: "ready", account: opAccounts[0], choice: null, chosen_account_missing: missing } : { state: "account_ambiguous", accounts: opAccounts, choice: null, chosen_account_missing: missing };
+      const rest = { choice: null, accounts: opAccounts, chosen_account_missing: missing };
+      return opAccounts.length === 1 ? { state: "ready", account: opAccounts[0], ...rest } : { state: "account_ambiguous", ...rest };
     }
     case "op_vaults":
       await new Promise((r) => setTimeout(r, 200));

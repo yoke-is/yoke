@@ -16,7 +16,8 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-let saved: { account: string; vault: { id: string; name: string } } | null = null;
+type Saved = { account: string; vault: { id: string; name: string } } | null;
+let saved: Saved = null;
 let statusDelay = 0;
 let vaultsFail = false;
 const calls: [string, unknown][] = [];
@@ -24,7 +25,7 @@ const call = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<
   calls.push([cmd, args]);
   if (cmd === "op_status") {
     if (statusDelay) await new Promise((r) => setTimeout(r, statusDelay));
-    if (saved) return { state: "ready", account: [a, b].find((x) => x.user_uuid === saved!.account), choice: saved, chosen_account_missing: false };
+    if (saved) return { state: "ready", account: [a, b].find((x) => x.user_uuid === saved!.account), choice: saved, accounts: [a, b], chosen_account_missing: false };
     return { state: "account_ambiguous", accounts: [a, b], choice: null, chosen_account_missing: false };
   }
   if (cmd === "op_vaults") {
@@ -39,6 +40,7 @@ const call = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<
   throw new Error(cmd);
 });
 
+const base = call.getMockImplementation()!;
 const button = (el: HTMLElement, label: string) => [...el.querySelectorAll("button")].find((x) => x.textContent === label)!;
 
 describe("Settings > 1Password", () => {
@@ -50,6 +52,7 @@ describe("Settings > 1Password", () => {
     app.state.role = "host";
   });
   afterEach(() => {
+    call.mockImplementation(base);
     vi.useRealTimers();
     document.body.replaceChildren();
   });
@@ -95,6 +98,10 @@ describe("Settings > 1Password", () => {
     await flush();
     button(el, "Change").click();
     await flush();
+    const accounts = el.querySelector<HTMLSelectElement>('select[name="op_account"]')!;
+    expect(accounts.value).toBe("AAA");
+    button(el, "Use this account").click();
+    await flush();
     el.querySelector<HTMLSelectElement>('select[name="op_vault"]')!.value = "v2";
     button(el, "Use this vault").click();
     await flush();
@@ -120,7 +127,7 @@ describe("Settings > 1Password", () => {
 
   it("opens the CLI's install page in the browser when the CLI is missing", async () => {
     const open = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
-      if (cmd === "op_status") return { state: "cli_missing", choice: null, chosen_account_missing: false };
+      if (cmd === "op_status") return { state: "cli_missing", choice: null, accounts: [], chosen_account_missing: false };
       return args;
     });
     const el = onePasswordSection(open as never)!;
@@ -138,8 +145,63 @@ describe("Settings > 1Password", () => {
     el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value = "AAA";
     button(el, "Use this account").click();
     await flush();
-    expect(el.textContent).toContain("Couldn't list the vaults: 1Password didn't answer in time");
+    expect(el.textContent).toContain("1Password didn't list the vaults.");
+    expect(el.textContent).not.toContain("in time");
     expect(button(el, "Use this vault").disabled).toBe(true);
     expect(calls.some(([c]) => c === "op_choose")).toBe(false);
+
+    vaultsFail = false;
+    button(el, "Try again").click();
+    await flush();
+    expect(calls.filter(([c]) => c === "op_vaults")).toHaveLength(2);
+    expect(button(el, "Use this vault").disabled).toBe(false);
+  });
+
+  it("moves a saved choice to the other signed-in account", async () => {
+    saved = { account: "AAA", vault: { id: "v1", name: "Private" } };
+    const el = onePasswordSection(call as never)!;
+    await flush();
+    button(el, "Change").click();
+    await flush();
+    el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value = "BBB";
+    button(el, "Use this account").click();
+    await flush();
+    el.querySelector<HTMLSelectElement>('select[name="op_vault"]')!.value = "v2";
+    button(el, "Use this vault").click();
+    await flush();
+    expect(saved).toEqual({ account: "BBB", vault: { id: "v2", name: "Backups" } });
+  });
+
+  it("drops an older check's answer that arrives after a newer one", async () => {
+    saved = { account: "AAA", vault: { id: "v1", name: "Private" } };
+    const el = onePasswordSection(call as never)!;
+    await flush();
+    button(el, "Change").click();
+    await flush();
+    button(el, "Use this account").click();
+    await flush();
+    el.querySelector<HTMLSelectElement>('select[name="op_vault"]')!.value = "v2";
+    // From here each status check waits until it's let go, so two can be running at once.
+    const held: { snapshot: Saved; go: () => void }[] = [];
+    call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "op_status") {
+        const snapshot: Saved = saved;
+        await new Promise<void>((go) => held.push({ snapshot, go }));
+        return { state: "ready", account: [a, b].find((x) => x.user_uuid === snapshot!.account), choice: snapshot, accounts: [a, b], chosen_account_missing: false };
+      }
+      const before = saved;
+      saved = (args!.choice as typeof saved) ?? null;
+      return before;
+    });
+    button(el, "Use this vault").click();
+    await flush();
+    button(el, "Undo").click();
+    await flush();
+    expect(held.map((x) => x.snapshot?.vault.name)).toEqual(["Backups", "Private"]);
+    held[1].go();
+    await flush();
+    held[0].go();
+    await flush();
+    expect(el.querySelector(".op-ready")!.textContent).toContain("Private");
   });
 });
