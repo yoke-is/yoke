@@ -116,6 +116,23 @@ pub fn send(
         )));
     }
     check_scene(scene)?;
+    let drawn = serde_json::from_str::<serde_json::Value>(scene)
+        .ok()
+        .and_then(|v| {
+            v.get("elements")?.as_array().map(|els| {
+                els.iter().any(|e| {
+                    !e.get("isDeleted")
+                        .and_then(|d| d.as_bool())
+                        .unwrap_or(false)
+                })
+            })
+        })
+        .unwrap_or(false);
+    if !drawn {
+        return Err(BridgeError::Invalid(
+            "there's nothing on the canvas to send".into(),
+        ));
+    }
     if let Some(png) = png {
         check_png(png)?;
     }
@@ -147,9 +164,9 @@ pub fn send(
     let text = format!(
         "Sent to agents: {dir}/ (brief.md first{picture}). A snapshot: later edits to the canvas don't change it."
     );
-    beads::write(b, project, bead, &Write::Comment { text }, actor).map_err(|e| {
+    beads::write(b, project, bead, &Write::Comment { text }, actor).map_err(|_| {
         BridgeError::Invalid(format!(
-            "it was saved for agents in {dir}/, but the card's comment failed ({e}), so no one was told"
+            "it was saved for agents in {dir}/, but the comment on the card failed, so no one was told"
         ))
     })?;
     Ok(dir)
@@ -400,7 +417,8 @@ json() { printf '['; sep=; while IFS= read -r l; do printf '%s"%s"' "$sep" "$l";
 case "$1" in
   show) printf '[{"id":"%s","labels":%s}]' "$2" "$(json "$d/labels")" ;;
   comments) printf '['; sep=; while IFS= read -r l; do printf '%s{"text":"%s"}' "$sep" "$l"; sep=,; done < "$d/comments"; printf ']' ;;
-  comment) shift 5; printf '%s\n' "$1" >> "$d/comments" ;;
+  comment) if [ -f "$d/fail-comment" ]; then echo "database is locked" >&2; exit 1; fi
+    shift 5; printf '%s\n' "$1" >> "$d/comments" ;;
   update) if [ -f "$d/fail-label" ]; then rm "$d/fail-label"; echo "database is locked" >&2; exit 1; fi
     printf '%s\n' "$4" >> "$d/labels" ;;
 esac
@@ -845,11 +863,31 @@ esac
             8_000
         )
         .is_err());
+        let blank = r#"{"type":"excalidraw","elements":[{"id":"x","isDeleted":true}]}"#;
+        let refused = send(&rig.bridge, &p, "b-1", "c1", blank, None, "b", "Pat", 9_000);
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("nothing on the canvas"));
         // None of the refused sends left a folder.
         let sends = fs::read_dir(format!("{folder}/.yoke/canvas/b-1/sends"))
             .unwrap()
             .count();
         assert_eq!(sends, 1);
+    }
+
+    #[test]
+    fn a_send_whose_comment_fails_says_where_it_was_saved_and_that_no_one_was_told() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        fs::write(rig.dir.path().join("bd/fail-comment"), "").unwrap();
+        let e = send(&rig.bridge, &p, "b-1", "c1", SCENE, None, "# B\n", "Pat", 0).unwrap_err();
+        let dir = ".yoke/canvas/b-1/sends/19700101T000000Z-c1";
+        assert_eq!(
+            e.to_string(),
+            format!("it was saved for agents in {dir}/, but the comment on the card failed, so no one was told")
+        );
+        assert!(std::path::Path::new(&format!("{folder}/{dir}/brief.md")).exists());
     }
 
     #[test]
