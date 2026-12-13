@@ -712,12 +712,37 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
+        self.send_ticket_id_with(project, agent, &store::new_id(), text, context, author)
+    }
+
+    /// A scheduled review has a durable reply id and is never recorded as a human ask.
+    pub fn send_background_review(&self, project: &Project, id: &str, text: &str) -> Result<()> {
+        let (_, agent) = chief_of_staff(project);
+        let author = Author {
+            id: preamble::AUTOMATIC_REVIEW_AUTHOR.into(),
+            name: "Yoke automatic review".into(),
+            ..Author::default()
+        };
+        self.send_ticket_id_with(project, agent, id, text, None, &author)
+            .map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_ticket_id_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Sent> {
+        check_id(id)?;
         let k = self.kitchen_of(project)?;
-        let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
-            &id,
+            id,
             &scope,
             author,
             &guidelines,
@@ -727,7 +752,7 @@ impl KitchenBridge {
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
-            message_id: id,
+            message_id: id.to_string(),
             ticket: out.trim().to_string(),
         })
     }
