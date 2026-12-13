@@ -33,6 +33,14 @@ class_name = "Room"
 name = "CREDITS"
 class_name = "CreditAccount"
 
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
+[[durable_objects.bindings]]
+name = "MAILBOX"
+class_name = "Mailbox"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -40,6 +48,10 @@ new_sqlite_classes = ["Room"]
 [[migrations]]
 tag = "v2-credits"
 new_sqlite_classes = ["CreditAccount"]
+
+[[migrations]]
+tag = "v3-mail"
+new_sqlite_classes = ["Directory", "Mailbox"]
 
 # POST /api/rooms, per client IP (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -58,5 +70,10 @@ routes = [
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/credits", zone_name = "yoke.is" },
 ]
-durable_objects.bindings = [{ name = "ROOMS", class_name = "Room" }, { name = "CREDITS", class_name = "CreditAccount" }]
+durable_objects.bindings = [
+  { name = "ROOMS", class_name = "Room" },
+  { name = "CREDITS", class_name = "CreditAccount" },
+  { name = "DIRECTORY", class_name = "Directory" },
+  { name = "MAILBOX", class_name = "Mailbox" },
+]
 ratelimits = [{ name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } }]

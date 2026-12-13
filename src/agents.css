@@ -67,19 +67,22 @@
 @keyframes live-in { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .live-view.entering { animation: none; } }
 .live-view header { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--rule); }
-.live-view .live-name { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.live-view .live-name { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; flex-wrap: wrap; }
+.live-view .live-owner { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .live-view .live-name .kind { width: 16px; height: 16px; display: inline-flex; }
 .live-view .live-close { font-size: 18px; line-height: 1; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); }
 .live-view .live-close:hover { background: rgba(21, 20, 15, 0.06); }
 .live-view .live-popout { display: inline-flex; align-items: center; justify-content: center; }
 .live-view .live-line { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; }
+.live-view .live-line p { margin: 0; }
+.live-view .live-line a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .live-view .screen { flex: 1; min-height: 0; margin: 0; padding: 12px 16px 20px; overflow: auto; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; tab-size: 8; }
 .live-view .live-error { margin: 0; padding: 0 16px; color: var(--danger); font-size: 12px; }
 .live-view .live-error:empty { display: none; }
 .live-view footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
 .live-view .live-type { flex: 1; display: flex; gap: 8px; }
 @media (prefers-color-scheme: dark) { .live-view .screen { background: #1f2124; color: #e3e4e6; } }
-.live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 7px; }
+.live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
 
 /* Sidebar: the initial's square carries the project's status, in the colours of the agent marks
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
