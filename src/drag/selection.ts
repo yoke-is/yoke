@@ -2,6 +2,7 @@
 // draws, which stamped elements it covers, and the context block that goes to
 // the chief of staff ahead of the message.
 
+import { redactSecrets } from "../secretRedaction";
 import type { YokeContext } from "../context";
 
 export interface Point {
@@ -108,7 +109,7 @@ export function textUnder(runs: { text: string; rects: Rect[] }[], sel: Rect, ma
     .map((r) => r.text.replace(/\s+/g, " ").trim())
     .filter(Boolean)
     .join(" ");
-  return clip(words, max);
+  return clip(redactSecrets(words), max);
 }
 
 /**
@@ -130,9 +131,9 @@ const CLOSE = "[End of selection]";
 export function contextBlock(items: YokeContext[], where: string): string {
   return [
     OPEN,
-    `${where}: the user dragged a box over part of the Yoke window and is asking about what it covers.`,
+    `${redactSecrets(where)}: the user dragged a box over part of the Yoke window and is asking about what it covers.`,
     "Each line below is one element under the box, as Yoke describes it (no screenshot):",
-    ...items.map((c) => JSON.stringify(c)),
+    ...items.map((c) => JSON.stringify(c, (_key, value) => typeof value === "string" ? redactSecrets(value) : value)),
     CLOSE,
   ].join("\n");
 }
