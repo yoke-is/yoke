@@ -344,12 +344,12 @@ function bareOk(text: string): boolean {
 }
 
 /**
- * Whether an answered message to a Concierge looks like an ask that was never filed: none of
- * its replies names a bead, known or new. Questions, short messages and bare approvals don't
- * count, nor do room conversation and replies still coming.
+ * Whether an answered message to a Concierge looks like an ask that was never filed: no bead
+ * cites it (`filed`) and none of its replies names a bead, known or new. Questions, short
+ * messages and bare approvals don't count, nor do room conversation and replies still coming.
  */
-export function notFiled(t: Turn, known: Iterable<string>): boolean {
-  if (!t.answered || t.bot) return false;
+export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
+  if (!t.answered || t.bot || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
   if (words < MIN_ASK_WORDS || text.endsWith("?") || bareOk(text)) return false;
