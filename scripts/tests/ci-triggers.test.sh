@@ -4,12 +4,22 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-# The event names under the top-level `on:` key, one per line.
+# The event names under the top-level `on:` key, one per line, read at the indent of its first
+# child. Any other shape of `on:` (an inline list, a single event) prints a marker that fails every
+# check, so a rewrite can't slip a push trigger past this test.
 triggers=$(awk '
-  /^on:/ { on = 1; next }
+  /^on:/ { on = 1; if ($0 !~ /^on:[ \t]*(#.*)?$/) { print "?unparsed"; exit } next }
   on && /^[^ #]/ { exit }
-  on && /^  [a-z_]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }
+  on && /^ +[a-z_]+:/ {
+    match($0, /^ +/)
+    if (!indent) indent = RLENGTH
+    if (RLENGTH == indent) { sub(/^ +/, ""); sub(/:.*/, ""); print }
+  }
 ' .github/workflows/ci.yml)
+if [ -z "$triggers" ] || grep -qx '?unparsed' <<<"$triggers"; then
+  echo "FAIL can't read the triggers under on: in .github/workflows/ci.yml"
+  exit 1
+fi
 
 fail=0
 check() { # name, then want: present or absent
