@@ -585,15 +585,9 @@ describe("the host's card panel and moves", () => {
     expect([pill.textContent, pill.title]).toEqual(["S", "Size S: up to a day"]);
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
-    const rule = (sel: string) => {
-      const body = css.slice(css.indexOf(`${sel} {`)).split("}")[0];
-      return Object.fromEntries([...body.matchAll(/([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-    };
-    const prio = rule(".board-view .prio, .bead-pill .prio");
-    const outlined = rule(".board-view .size-pill");
-    for (const k of ["display", "min-width", "padding", "border-radius", "font"]) expect(outlined[k], k).toBe(prio[k]);
-    expect(outlined.border).toBe("1px solid var(--ink, #15140F)");
-    expect(outlined.background).toBe("transparent");
+    // One rule gives both pills their shape; the size's own rule only outlines it.
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: 3px/);
+    expect(css).toMatch(/\.board-view \.size-pill \{[^}]*background: transparent; border: 1px solid var\(--ink, #15140F\)/);
   });
 
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
