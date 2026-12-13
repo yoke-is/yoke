@@ -47,6 +47,11 @@ describe("an agent's status line", () => {
     expect(statusLine(["• Waited for build (took 5m)"])).toBeNull();
     expect(statusLine(["· Retry (default 10s)"])).toBeNull();
     expect(statusLine(["• Waited for the build (12s)"])).toBeNull();
+    // One word of prose too: only a spinner's "…" word, or Codex's "Working", is a status.
+    expect(statusLine(["* Retry (30s timeout)"])).toBeNull();
+    expect(statusLine(["• Done (3s)"])).toBeNull();
+    expect(statusLine(["• Done… (ctrl+c to exit)"])).toBe("• Done…");
+    expect(statusLine(["* Waited… (esc key does nothing)"])).toBeNull();
     expect(statusLine(["✻ Booping… (12s · ↓ 1k tokens)", "* Bump the timeout to 30s (default 10s)"])).toBe("✻ Booping… (12s · ↓ 1k tokens)");
   });
 
