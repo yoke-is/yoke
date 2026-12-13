@@ -194,6 +194,8 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_ask",
     "guest_canvas_cursor",
+    // Writes a file the person picked on their own Mac.
+    "canvas_export",
     "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
@@ -1869,8 +1871,52 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
 
 /// A single-use invite link (it carries the room key: show it, never log it).
 #[tauri::command]
-async fn room_invite(r: RoomsState<'_>, id: String) -> R<String> {
-    on_rooms(r, move |r| r.invite(&id)).await
+async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
+    on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
+}
+
+/// Write a canvas exported for someone outside Yoke to `path`, which the person picked in a
+/// save panel: a picture (`png`, base64) or the `.excalidraw` scene (`scene`).
+#[tauri::command]
+async fn canvas_export(
+    b: State<'_, Bridge>,
+    path: String,
+    png: Option<String>,
+    scene: Option<String>,
+) -> R<()> {
+    blocking(&b, move |_| {
+        Ok(canvas_export_to(std::path::Path::new(&path), png, scene)?)
+    })
+    .await
+}
+
+fn canvas_export_to(
+    path: &std::path::Path,
+    png: Option<String>,
+    scene: Option<String>,
+) -> Result<(), BridgeError> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let bytes = match (ext, png, scene) {
+        ("png", Some(p), None) => {
+            let png = decode_png(Some(p))?.unwrap_or_default();
+            canvas::check_png(&png)?;
+            png
+        }
+        ("excalidraw", None, Some(s)) => {
+            canvas::check_scene(&s)?;
+            s.into_bytes()
+        }
+        _ => {
+            return Err(BridgeError::Invalid(
+                "a canvas exports as a .png picture or a .excalidraw file".into(),
+            ))
+        }
+    };
+    if !path.is_absolute() {
+        return Err(BridgeError::Invalid("pick where to save it".into()));
+    }
+    std::fs::write(path, bytes)?;
+    Ok(())
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
@@ -2416,6 +2462,7 @@ pub fn run() {
             canvas_save,
             canvas_picture,
             canvas_send,
+            canvas_export,
             open_url,
             open_in_app,
             get_settings,
@@ -2551,6 +2598,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake");
+        let scene = r#"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#;
+        let at = |n: &str| d.path().join(n);
+        super::canvas_export_to(&at("c.png"), Some(png.clone()), None).unwrap();
+        assert!(std::fs::read(at("c.png")).unwrap().starts_with(b"\x89PNG"));
+        super::canvas_export_to(&at("c.excalidraw"), None, Some(scene.into())).unwrap();
+        assert_eq!(std::fs::read_to_string(at("c.excalidraw")).unwrap(), scene);
+        for (path, png, scene) in [
+            (at("c.sh"), Some(png.clone()), None),
+            (at("x.png"), None, Some(scene.to_string())),
+            (
+                at("y.excalidraw"),
+                None,
+                Some("{\"type\":\"other\"}".to_string()),
+            ),
+            (
+                at("z.png"),
+                Some(base64::engine::general_purpose::STANDARD.encode(b"not a png")),
+                None,
+            ),
+            (std::path::PathBuf::from("rel.png"), Some(png.clone()), None),
+        ] {
+            assert!(
+                super::canvas_export_to(&path, png, scene).is_err(),
+                "{path:?}"
+            );
+            assert!(!path.exists(), "{path:?}");
+        }
+    }
 
     #[test]
     fn env_commands_refuse_a_remote_project_and_wait_for_a_chosen_vault() {
