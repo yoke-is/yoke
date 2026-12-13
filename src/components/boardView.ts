@@ -9,6 +9,7 @@ import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
+import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
@@ -39,6 +40,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
+    media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },

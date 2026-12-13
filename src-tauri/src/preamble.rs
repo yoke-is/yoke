@@ -385,7 +385,17 @@ mod tests {
         let body = "Attached:\n- /work/a.png\n\n![A](data:image/png;base64,aGVsbG8=)";
         let ticket = render("01JTEST", "P", &host("Pat"), body);
         assert!(ticket.contains("/work/a.png"));
-        assert!(!ticket.contains("base64,"));
+        assert!(!ticket.contains("aGVsbG8="));
+    }
+
+    #[test]
+    fn choices_arrive_as_images_in_the_reply_and_task() {
+        let t = render("01JTEST", "P", &host("Pat"), "Show the options");
+        assert!(t.contains("attach a labeled image for every option"));
+        assert!(t.contains("in both your reply and the task's comment"));
+        assert!(t.contains("![Option A](data:image/png;base64,BASE64_BYTES)"));
+        assert!(t.contains("bd comment TASK_ID --file COMMENT_FILE"));
+        assert!(t.contains("Never substitute local file paths for the images"));
     }
 
     #[test]
@@ -402,11 +412,26 @@ mod tests {
     #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
-        assert!(t.contains("Name every bead you filed or touched by its id in your reply"));
-        assert!(t.contains("Yoke msg 01JTEST"));
+        let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(prose.contains("In every message a person reads"));
+        for kind in [
+            "epic-xxxx",
+            "task-xxxx",
+            "task-760w.1",
+            "msg-<full message id>",
+            "mem-<key>",
+        ] {
+            assert!(prose.contains(kind));
+        }
+        assert!(prose.contains("Never write raw yoke-xxxx"));
+        let instructions = include_str!("../../AGENTS.md");
+        assert!(instructions.contains("In every message a person reads"));
+        assert!(instructions.contains("task-760w.1"));
+        assert!(instructions.contains("never raw `yoke-xxxx`"));
+        assert!(t.contains("msg-01JTEST"));
         assert!(t.contains("bd create -d"));
         assert!(t.contains("bd comment"));
-        assert!(!t.contains("Yoke msg {{id}}"));
+        assert!(!t.contains("msg-{{id}}"));
     }
 
     #[test]

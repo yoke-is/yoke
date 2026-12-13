@@ -77,7 +77,7 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 - One-time setup or sign-in may ask the person to run a command in Terminal only when Yoke can't do the step in-app, and then with a copy button and one command per block. Prefer an in-app button wherever possible.
 
 ## Design
-- Calm interface: still at rest, colour only for status, no emoji. Amber `#FFB200` is the only accent, for marks and fills, never text; ink is `#15140F`. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
+- Calm interface: still at rest, colour for status and Memory map groups, no emoji. Amber `#FFB200` is the primary accent, for marks and fills, never text; ink is `#15140F`. Memory map groups may use distinct accessible colors to convey their categories; navigation motion settles and respects reduced motion. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
 - No fully rounded pills: buttons, inputs, chips, badges and switches use a small 4-8px radius; only true circles (dots, avatars, a switch's knob) use 50% (`src/radius.test.ts`).
 - Voice in, text out. Voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Don't add spoken replies or a wake word.
 - When a feature is cut, delete it. No dead flags, no default-off code.
@@ -85,6 +85,7 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
+- In every message a person reads (replies, progress, outbox and comments), write ids by kind: `epic-xxxx`, `task-xxxx`, `task-760w.1` for children, `msg-<full message id>`, `mem-<key>`; never raw `yoke-xxxx`. Look up the actual bead type before choosing task or epic. Keep canonical bd ids for tool calls/storage and resolve display aliases before invoking bd.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
