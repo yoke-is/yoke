@@ -651,7 +651,7 @@ impl Threads {
         let fresh = {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
-            let fresh = agent::replies(&events, id, &replies)
+            let fresh = agent::replies(&events, thread, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
             self.append(thread, &fresh)?;
             fresh

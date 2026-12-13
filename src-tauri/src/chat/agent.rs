@@ -259,7 +259,12 @@ impl Threads {
     }
 }
 
-pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<Vec<Event>> {
+pub(super) fn replies(
+    events: &[Event],
+    thread: &str,
+    id: &str,
+    replies: &[Reply],
+) -> Option<Vec<Event>> {
     let (from, to) = events.iter().find_map(|e| match e {
         Event::AgentChat {
             id: request,
@@ -291,7 +296,7 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
                     id: crate::store::new_id(),
                     at,
                     ts: Some(at),
-                    project: Some(from.project.clone()),
+                    project: Some(thread.to_string()),
                     from: to.clone(),
                     to: from.clone(),
                     text: reply.text.clone(),
@@ -308,6 +313,27 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_project_is_the_owning_thread_independent_of_agent_addresses() {
+        let request: Event = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"request", "at":1,
+            "from":{"name":"AD","project":"REMOTE"}, "to":{"name":"AP","project":"LOCAL"},
+            "text":"A request"
+        }))
+        .unwrap();
+        let answer = Reply {
+            file: "request.md".into(),
+            seq: None,
+            is_final: true,
+            text: "An answer".into(),
+        };
+        let result = replies(&[request], "LOCALCHAT", "request", &[answer]).unwrap();
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value[0]["project"], "LOCALCHAT");
+        assert_eq!(value[0]["from"]["project"], "LOCAL");
+        assert_eq!(value[0]["to"]["project"], "REMOTE");
+    }
 
     fn request(
         rig: &crate::bridge::tests::Rig,
