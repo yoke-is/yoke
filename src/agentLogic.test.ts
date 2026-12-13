@@ -358,6 +358,11 @@ describe("an agent's mark colour", () => {
     expect(agentColor(held, { needsYou: true })).toBe("red");
     expect(agentColor(stalled, { column: "blocked" })).toBe("red");
     expect(agentColor(busy, { column: "in_progress" })).toBe("green");
+    // Its question in the thread waits on the person's answer.
+    expect(agentColor(busy, { asked: true })).toBe("amber");
+    expect(agentColor(idle, { asked: true })).toBe("amber");
+    expect(agentColor(held, { asked: true })).toBe("red");
+    expect(agentColor(busy, { asked: true, column: "blocked" })).toBe("red");
   });
 
   it("says in the tooltip when the task, not the agent, gives the colour", () => {
@@ -365,6 +370,7 @@ describe("an agent's mark colour", () => {
     expect(colorWhy(idle, { needsYou: true })).toBe("idle, its task needs you");
     expect(colorWhy(held, { column: "blocked", needsYou: true })).toBe("blocked");
     expect(colorWhy(busy)).toBe("working");
+    expect(colorWhy(idle, { asked: true, needsYou: true })).toBe("idle, waiting on your answer");
     // Already amber from kitchen: a blocked task still turns it red and says so; needs-you adds nothing.
     expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets, its task is blocked");
     expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets");

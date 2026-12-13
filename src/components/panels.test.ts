@@ -163,6 +163,13 @@ describe("agents panel", () => {
     expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
     expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
     expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
+    // A question the Concierge asked in the thread waits on the person's answer.
+    const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
+    chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
+    const asked = await panel();
+    expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+    expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
+    chat.threads.delete("p");
     const lv = await import("./liveView");
     lv.openLive(p as never, "stuck");
     expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");

@@ -1,9 +1,10 @@
 // An agent's mark colour in the agents panel and its live view's header, from its kitchen
-// state and its task bead (the one its ticket starts with, else the one claimed under its name).
+// state, its questions waiting in the thread, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { agents } from "../agents";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat } from "../chat";
+import { askersWaiting, CONCIERGE } from "../thread";
 import type { LightColor } from "../agentLogic";
 import type { AgentState } from "../logic";
 
@@ -15,6 +16,7 @@ export function taskFacts(project: string, a: Pick<AgentState, "name" | "active"
 }
 
 export function markColor(project: string, a: AgentState): { color: LightColor; why: string } {
-  const task = taskFacts(project, a);
+  const askers = askersWaiting(chat.threads.get(project) ?? [], chat.viewer);
+  const task = { ...taskFacts(project, a), asked: askers.has(a.role === "sous" ? CONCIERGE : a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }
