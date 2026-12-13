@@ -57,8 +57,13 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             "Only a file can be attached, not a folder.".into(),
         ));
     }
+    // The path the agents get is the resolved one, so a link can't smuggle a line break past this.
+    let resolved = fs::canonicalize(file)?;
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    if file.to_string_lossy().chars().any(breaks) {
+    if [file, resolved.as_path()]
+        .iter()
+        .any(|p| p.to_string_lossy().chars().any(breaks))
+    {
         return Err(BridgeError::Invalid(
             "Can't attach a file whose path has a line break or other control character.".into(),
         ));
@@ -68,9 +73,8 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
     if project.is_local() {
-        let path = fs::canonicalize(file)?;
         return Ok(Attachment {
-            path: path.to_string_lossy().into_owned(),
+            path: resolved.to_string_lossy().into_owned(),
             name,
         });
     }
@@ -269,6 +273,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("could not create image"), "{e}");
+    }
+
+    #[test]
+    fn a_link_to_a_file_with_a_line_break_in_its_name_is_refused() {
+        let rig = Rig::new();
+        let here = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("evil\nrm -rf ~.txt");
+        fs::write(&target, "x").unwrap();
+        let link = d.path().join("notes.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &here, &link),
+            Err(BridgeError::Invalid(_))
+        ));
     }
 
     #[test]
