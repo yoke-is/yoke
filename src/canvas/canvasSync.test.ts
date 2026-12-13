@@ -10,7 +10,7 @@ async function sha(text: string): Promise<string> {
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
 /** A host and guests joined by an in-memory relay: the host's parts reach every guest, a guest's reach the host. */
-function room(file: string | null = null) {
+function room(file: string | null = null, stampOf: (text: string) => Promise<string> = sha) {
   const loads: string[] = [];
   const saves: { bead: string; text: string }[] = [];
   const problems: string[] = [];
@@ -26,7 +26,7 @@ function room(file: string | null = null) {
     (m) => problems.push(m),
     true,
     async () => [],
-    async () => (file === null ? null : sha(file)),
+    async () => (file === null ? null : stampOf(file)),
   );
   const join = (name: string, hostOnline = true) => {
     const g: CanvasRoom = new CanvasRoom(
@@ -401,6 +401,17 @@ describe("a shared canvas's file edited outside Yoke", () => {
     r.writeFile("{ not json");
     for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
     expect(ids(host)).toEqual(["a"]);
+    expect(r.problems).toEqual([FILE_UNREADABLE("yoke-1")]);
+  });
+
+  it("takes in a changed file once, even when its bytes and the text read from it hash differently", async () => {
+    // As when the bridge decodes bytes that aren't valid UTF-8.
+    const r = room(scene(el("a", 1)), async (t) => "z" + (await sha(t)).slice(1));
+    await r.join("m1").open("yoke-1/c1");
+    await settle();
+    await r.host.open("yoke-1/c1");
+    r.writeFile("{ not json");
+    for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
     expect(r.problems).toEqual([FILE_UNREADABLE("yoke-1")]);
   });
 

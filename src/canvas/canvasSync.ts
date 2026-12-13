@@ -265,8 +265,9 @@ interface Entry {
   /** Host: the SHA-256 of the file as the room last read or wrote it; null for no file,
    *  undefined when a tab may have written it since. */
   known?: string | null;
-  /** Host: room saves of it under way. */
+  /** Host: room saves of it under way, and how many have finished. */
   writing: number;
+  saved: number;
 }
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
@@ -329,7 +330,7 @@ export class CanvasRoom {
     const known = this.docs.get(doc);
     if (known) return known.ready;
     const canvas = new SharedCanvas();
-    const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0, writing: 0 };
+    const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0, writing: 0, saved: 0 };
     this.docs.set(doc, entry);
     if (this.role === "host") {
       entry.ready = this.load(doc).then(async (text) => {
@@ -361,17 +362,21 @@ export class CanvasRoom {
     try {
       for (const [doc, e] of [...this.docs]) {
         if (!idle(e) || !(await e.ready.then(() => true, () => false))) continue;
+        // A save that starts and ends while this reads would make what it read stale.
+        const saved = e.saved;
+        const still = () => idle(e) && e.saved === saved;
         // Unreachable (a stop, a Mac asleep): next time.
         const now = await this.stamp!(doc).catch(() => undefined);
-        if (now === undefined || !idle(e)) continue;
+        if (now === undefined || !still()) continue;
         if (e.known === undefined || now === null || now === e.known) {
           e.known = now;
           continue;
         }
         const text = await this.load(doc).catch(() => undefined);
-        if (text === undefined || !idle(e)) continue;
-        e.known = text === null ? null : await sha256(text);
-        if (text === null || !idle(e)) continue;
+        if (text === undefined || !still()) continue;
+        // The stamp, not a hash of the text read, which the bridge may have decoded differently from the bytes.
+        e.known = now;
+        if (text === null) continue;
         try {
           e.canvas.reload(text);
         } catch {
@@ -449,6 +454,7 @@ export class CanvasRoom {
           e.known = await sha256(s.text);
         } finally {
           e.writing--;
+          e.saved++;
         }
       }, (s) => {
         if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
