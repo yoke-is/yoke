@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
+import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
@@ -732,14 +733,14 @@ mockIPC(async (cmd, args) => {
         setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
-      return updated ? "0.2.0" : "0.1.0";
+      return updated ? "0.2.0" : version;
     case "report_preview":
       // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
       return {
-        version: "0.1.0",
+        version,
         os: "macos 15.1 aarch64",
         diagnostics: [
-          "Yoke 0.1.0", "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
+          `Yoke ${version}`, "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
           "yoke: kitchen status for ~/Plow/agents/yoke: ok",
           "yoke: relay connect failed: Authorization: «redacted»",
           "yoke: bot send via https://pat:«redacted»@relay.example/c/1",

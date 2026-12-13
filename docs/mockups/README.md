@@ -2,7 +2,7 @@
 
 Static HTML and CSS for the main window of the Yoke Mac app, each rendered to a 1440×900 PNG. Chunks 2–4 build to the **chosen** direction, A. Open any `.html` file in a browser; `base.css` holds the shared brand tokens and window chrome.
 
-Every direction shows the same morning: you ask AD (the yoke kitchen's sous, your chief of staff) about the overnight voice work, check with AP on the Pool House iMac, ask Grok via Plow, and are part-way through dictating a new request in Speak mode with Auto-send on.
+Every direction shows the same morning: you ask AD (the yoke swarm's sous, your chief of staff) about the overnight voice work, check with AP on the Pool House iMac, ask Grok via Plow, and are part-way through dictating a new request in Speak mode with Auto-send on.
 
 ## A. Quiet desk (chosen)
 

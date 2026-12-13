@@ -36,7 +36,7 @@ describe("host setup", () => {
     await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen"]);
-    expect(setupView().textContent).toContain("kitchen: SHA256SUMS isn't signed");
+    expect(setupView().textContent).toContain("Swarm engine: SHA256SUMS isn't signed");
   });
 
   it("is pending from the moment hosting is chosen, before the check returns", async () => {
