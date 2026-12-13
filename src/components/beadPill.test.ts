@@ -62,14 +62,19 @@ describe("bead pills in a reply", () => {
     const { chatView } = await import("./chatView");
     resetMemory();
     app.call.mockResolvedValue([{ key: "confirmed", text: "Saved", priority: null, said: null }] as never);
-    chat.threads.set("p", [{ type: "sent", id: "saved", at: 1, text: "remember", to: "p", label: "Concierge" }, { type: "reply", id: "saved", at: 2, file: "saved.md", seq: null, is_final: true, text: "mem:confirmed and mem:missing" }] as never);
-    chatView(p as never);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const view = chatView(p as never);
-    expect(view.textContent).toContain("Memory saved mem-confirmed");
-    expect(view.textContent).not.toContain("Memory saved mem-missing");
-    resetMemory();
-    app.call.mockResolvedValue(null);
+    try {
+      chat.threads.set("p", [{ type: "sent", id: "saved", at: 1, text: "remember", to: "p", label: "Concierge" }, { type: "reply", id: "saved", at: 2, file: "saved.md", seq: null, is_final: true, text: "Saved as mem:confirmed and per mem:confirmed. mem:missing and mem-leak" }] as never);
+      chatView(p as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const view = chatView(p as never);
+      expect(view.textContent).toContain("Memory saved mem-confirmed");
+      expect(view.textContent).not.toContain("Memory saved mem-missing");
+      expect(view.textContent).toContain("per mem-confirmed");
+      expect(view.querySelector('[title*="mem-leak"]')).toBeNull();
+    } finally {
+      resetMemory();
+      app.call.mockResolvedValue(null);
+    }
   });
 
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
