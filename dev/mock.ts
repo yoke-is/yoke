@@ -13,6 +13,7 @@ import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memory
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
+import type { AgentRequestState } from "../src/agentRequestLogic";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
@@ -281,6 +282,29 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?agentcontrols`: outgoing transport requests, persisted across preview reloads.
+const agentReceipt = (id: string) => `yoke-mock-agent-receipt-${id}`;
+if (params.has("agentcontrols") && !thread(seed[0].id).some(e=>e.id==="01AGENTCONTROLUNCERTAIN")) {
+  const project=seed[0].id;
+  for(const [id,text] of [["01AGENTCONTROLUNCERTAIN","@AP check the mobile layout before merging"],["01AGENTCONTROLOPEN","@AP review the navigation changes"]]) {
+    record(project,{type:"agent_chat",id,at:Date.now()-60000,from:{name:"AD",project},to:{name:"AP",project:seed[1].id,mac:"Pool House iMac"},text,file:`${id}.md`,request_hash:"mock-request"});
+  }
+  localStorage.setItem(agentReceipt("01AGENTCONTROLOPEN"),"true");
+}
+function agentSnapshot(id: string) {
+  const events=thread(id);
+  const agent_requests:AgentRequestState[]=events.filter(e=>e.type==="agent_chat"&&e.request_hash&&e.from.project===id&&!e.reply_to).map(e=>{
+    if(e.type!=="agent_chat")throw Error("not an agent request");
+    const finished=events.some(r=>r.type==="agent_chat"&&r.reply_to===e.id&&r.is_final);
+    const cancelled=events.some(r=>r.type==="cancelled"&&r.id===e.id);
+    const resent=events.find(r=>r.type==="agent_chat"&&r.resend_of===e.id);
+    const state:AgentRequestState["state"]=finished?"finished":cancelled?"cancel_requested":localStorage.getItem(agentReceipt(e.id))==="true"?"open":"uncertain";
+    const active=state==="open"||state==="uncertain";
+    return {id:e.id,state,can_cancel:active,can_resend:state==="uncertain"&&!resent,can_poll:active,resend_id:resent?.id??null};
+  });
+  return {events,errors:[],agent_requests};
+}
+
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
   const project = seed[0].id;
@@ -642,8 +666,31 @@ mockIPC(async (cmd, args) => {
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
+    case "chat_outbox":
+      return agentSnapshot(a.id);
     case "chat_poll":
-      return { events: due(a.id), errors: [] };
+      due(a.id);
+      return agentSnapshot(a.id);
+    case "chat_agent_action": {
+      if(params.get("mode")==="guest")throw {kind:"invalid",message:"Only the host can update agent requests."};
+      const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
+      const snapshot=agentSnapshot(input.id);
+      const request=snapshot.agent_requests.find(r=>r.id===input.message);
+      const original=snapshot.events.find(e=>e.type==="agent_chat"&&e.id===input.message);
+      if(!request||original?.type!=="agent_chat")throw {kind:"invalid",message:"No request here."};
+      if(input.action==="cancel"){
+        if(request.state==="cancel_requested")return snapshot;
+        if(!request.can_cancel)throw {kind:"invalid",message:"This request is no longer open."};
+        record(input.id,{type:"cancelled",id:input.message,at:Date.now()});
+      }else{
+        if(request.resend_id)return snapshot;
+        if(!request.can_resend||!input.confirm)throw {kind:"invalid",message:"Confirm the uncertain resend first."};
+        const id=`01AGENTRESEND${Date.now()}`;
+        record(input.id,{...original,id,at:Date.now(),file:`${id}.md`,resend_of:original.id});
+        localStorage.setItem(agentReceipt(id),"true");
+      }
+      return agentSnapshot(input.id);
+    }
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":

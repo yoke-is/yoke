@@ -11,6 +11,11 @@ export interface AgentChat {
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
   observed?: boolean;
+  file?: string;
+  reply_to?: string;
+  is_final?: boolean;
+  request_hash?: string;
+  resend_of?: string;
 }
 
 /** Routine activity is opt-in; questions still waiting on this viewer remain visible. */
