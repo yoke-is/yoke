@@ -35,6 +35,10 @@ it("interleaves both agent directions between human messages without adding prom
   expect(visible()).toEqual(["human", "a", "human#0", "b", "post#0"]);
   const view = chatView(p as never);
   expect([...view.querySelectorAll('.agent-chat .chat-agent-pill')].map((p) => p.textContent)).toEqual(["AD", "AP", "AP", "AD"]);
+  document.body.replaceChildren(view);
+  const firstAgent = view.querySelector<HTMLDetailsElement>('details.agent-chat')!;
+  firstAgent.open = true;
+  firstAgent.dispatchEvent(new Event("toggle"));
   expect(view.querySelector('.agent-chat strong')?.textContent).toBe("delivery");
   expect(view.querySelector('.agent-chat .cancel')).toBeNull();
   expect(view.querySelector('.agent-chat .working')).toBeNull();
@@ -112,4 +116,83 @@ it("keeps keyboard focus on the checkbox when the change redraws the toolbar", a
   const { keepingFocus } = await import("../dom");
   keepingFocus(() => document.body.replaceChildren(toolbar()));
   expect(document.activeElement).toBe(document.querySelector('.chat-tab input'));
+});
+
+it("collapses routine activity to a native one-line summary and retains expansion through redraw", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { saveAgentChats } = await import("../agentChatLogic");
+  saveAgentChats("local-host", true);
+  chat.threads.set("p", [{ type: "agent_chat", id: "collapsed", at: 1, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check **delivery**\n\nFull instructions" }]);
+  document.body.replaceChildren(chatView(p as never));
+  const details = document.querySelector<HTMLDetailsElement>('details.agent-chat')!;
+  expect(details).not.toBeNull();
+  expect(details.open).toBe(false);
+  expect(details.querySelector('summary')?.textContent).toContain("Check delivery Full instructions");
+  expect(details.querySelector('.agent-chat-body')?.textContent).toBe("");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  expect(details.querySelector('.agent-chat-body strong')?.textContent).toBe("delivery");
+  const summary = details.querySelector('summary')!;
+  summary.focus();
+  const { keepingFocus } = await import("../dom");
+  keepingFocus(() => document.body.replaceChildren(chatView(p as never)));
+  expect(document.querySelector('details.agent-chat')).toBe(details);
+  expect(details.open).toBe(true);
+  expect(document.activeElement).toBe(summary);
+  session.person = { user_id: "different-person", name: "Sam", email: "", org: null, org_name: null };
+  saveAgentChats("different-person", true);
+  document.body.replaceChildren(chatView(p as never));
+  expect(document.querySelector('details.agent-chat')).not.toBe(details);
+  expect(document.querySelector<HTMLDetailsElement>('details.agent-chat')!.open).toBe(false);
+  session.person = null;
+  document.body.replaceChildren(chatView(p as never));
+  expect(document.querySelector('details.agent-chat')).toBe(details);
+  expect(details.open).toBe(true);
+});
+
+it("keeps marked needs-you agent lines expanded and full-color even when routine activity is hidden", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
+  const view = chatView(p as never);
+  expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
+  expect(view.querySelector('details.agent-needs-you')).toBeNull();
+  expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
+});
+
+it("renders lifecycle and ticket/report labels with both Mac names without changing human styling", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { saveAgentChats } = await import("../agentChatLogic");
+  saveAgentChats("local-host", true);
+  chat.threads.set("p", [
+    { type: "sent", id: "person", at: 1, to: "p", label: "AD", text: "Keep me informed" },
+    ...(["ticket", "report", "hired", "clocked_out"] as const).map((activity, i) => ({ type: "agent_chat" as const, id: activity, at: i + 2, from: { name: "AD", project: "p", mac: "MacBook Pro" }, to: { name: "AP", project: "remote", mac: "Pool House iMac" }, activity, text: "Short preview\n\nFull text" })),
+  ]);
+  const view = chatView(p as never);
+  const rows = [...view.querySelectorAll('details.agent-chat')];
+  expect(rows).toHaveLength(4);
+  expect(rows.map((r) => r.querySelector('.agent-activity-label')?.textContent)).toEqual(["Ticket", "Report", undefined, undefined]);
+  expect(rows[2].querySelector('.agent-chat-direction')?.textContent).toBe("ADhiredAP");
+  expect(rows[3].querySelector('.agent-chat-direction')?.textContent).toBe("ADclocked outAP");
+  expect(rows[0].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
+  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
+});
+
+it("clears red needs-you state when the viewer answers, and then respects the routine filter", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const { saveAgentChats } = await import("../agentChatLogic");
+  const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
+  chat.threads.set("p", [urgent]);
+  expect(chatView(p as never).querySelector('.agent-needs-you')).not.toBeNull();
+  chat.threads.set("p", [urgent, { type: "sent", id: "answer", at: 0, to: "p", label: "AD", text: "Reviewed" }]);
+  expect(chatView(p as never).querySelector('[data-msg="resolved"]')).toBeNull();
+  saveAgentChats("local-host", true);
+  const view = chatView(p as never);
+  expect(view.querySelector('.agent-needs-you')).toBeNull();
+  expect(view.querySelector<HTMLDetailsElement>('details[data-msg="resolved"]')!.open).toBe(false);
 });
