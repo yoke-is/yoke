@@ -49,18 +49,21 @@ pub struct Config {
 
 impl Config {
     /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in the
-    /// installed app's data folder (a dev build shares this public config).
+    /// installed app's data folder (a dev build shares this public config), else
+    /// the values this build was compiled with (release builds get them from CI).
     pub fn load() -> Result<Config, AuthError> {
         let file = crate::store::Store::app_dir().join("clerk.json");
-        Config::from_sources(|k| std::env::var(k).ok(), &file)
+        Config::from_sources(|k| std::env::var(k).ok(), &file, built_in())
     }
 
     fn from_sources(
         env: impl Fn(&str) -> Option<String>,
         file: &Path,
+        built: Option<Config>,
     ) -> Result<Config, AuthError> {
-        let cfg = match (env("YOKE_CLERK_ISSUER"), env("YOKE_CLERK_CLIENT_ID")) {
-            (Some(issuer), Some(client_id)) => Config { issuer, client_id },
+        let cfg = match (env("YOKE_CLERK_ISSUER"), env("YOKE_CLERK_CLIENT_ID"), built) {
+            (Some(issuer), Some(client_id), _) => Config { issuer, client_id },
+            (_, _, Some(built)) if !file.exists() => built,
             _ => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
                     AuthError::NotConfigured(format!(
@@ -82,6 +85,22 @@ impl Config {
             issuer,
             client_id: cfg.client_id,
         })
+    }
+}
+
+/// The issuer and client id this build was compiled with, if any: both public.
+fn built_in() -> Option<Config> {
+    match (
+        option_env!("YOKE_CLERK_ISSUER"),
+        option_env!("YOKE_CLERK_CLIENT_ID"),
+    ) {
+        (Some(issuer), Some(client_id)) if !issuer.is_empty() && !client_id.is_empty() => {
+            Some(Config {
+                issuer: issuer.into(),
+                client_id: client_id.into(),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -853,7 +872,7 @@ mod tests {
         let file = dir.path().join("clerk.json");
         let none = |_: &str| None;
         assert!(matches!(
-            Config::from_sources(none, &file),
+            Config::from_sources(none, &file, None),
             Err(AuthError::NotConfigured(_))
         ));
         std::fs::write(
@@ -862,7 +881,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Config::from_sources(none, &file).unwrap(),
+            Config::from_sources(none, &file, None).unwrap(),
             Config {
                 issuer: "https://clerk.yoke.is".into(),
                 client_id: "from_file".into()
@@ -876,7 +895,7 @@ mod tests {
             })
         };
         assert_eq!(
-            Config::from_sources(env, &file).unwrap().client_id,
+            Config::from_sources(env, &file, None).unwrap().client_id,
             "from_env"
         );
         let plain = |k: &str| {
@@ -886,7 +905,44 @@ mod tests {
                 "x".into()
             })
         };
-        assert!(Config::from_sources(plain, &file).is_err());
+        assert!(Config::from_sources(plain, &file, None).is_err());
+    }
+
+    #[test]
+    fn a_release_build_uses_its_compiled_in_config_unless_env_or_file_say_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clerk.json");
+        let built = || {
+            Some(Config {
+                issuer: "https://clerk.yoke.is".into(),
+                client_id: "built_in".into(),
+            })
+        };
+        let none = |_: &str| None;
+        let id = |env: &dyn Fn(&str) -> Option<String>| {
+            Config::from_sources(env, &file, built()).unwrap().client_id
+        };
+        assert_eq!(id(&none), "built_in");
+        // The built-in issuer still has to be https.
+        let plain = Config {
+            issuer: "http://clerk.example".into(),
+            client_id: "x".into(),
+        };
+        assert!(Config::from_sources(none, &file, Some(plain)).is_err());
+        let env = |k: &str| {
+            Some(if k == "YOKE_CLERK_ISSUER" {
+                "https://dev.clerk.accounts.dev".into()
+            } else {
+                "from_env".into()
+            })
+        };
+        assert_eq!(id(&env), "from_env");
+        std::fs::write(
+            &file,
+            r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,
+        )
+        .unwrap();
+        assert_eq!(id(&none), "from_file");
     }
 
     #[test]
