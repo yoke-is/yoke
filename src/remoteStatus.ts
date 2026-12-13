@@ -41,7 +41,7 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
       if (/permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a-z][a-z0-9@._-]*)*\)|permission denied, please try again|too many authentication failures|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.`, help: "login" };
     }
     if (isUnreachable(st)) {
-      if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.`, help: "login" };
+      if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };
       if (/could not resolve|name or service|nodename/i.test(st.message)) return { label: "Address not found", action: `Check the saved address for ${where}.` };
       if (st.kind === "timeout" || /timed out/i.test(st.message)) return { label: "Connection timed out", action: `Check that ${where} is awake and online.` };
       if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
