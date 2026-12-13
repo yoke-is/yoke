@@ -37,7 +37,11 @@ impl Status {
     }
 }
 
-fn endpoint(base: &str) -> Result<String, String> {
+pub(crate) fn endpoint(base: &str) -> Result<String, String> {
+    endpoint_for(base, "/api/credits")
+}
+
+pub(crate) fn endpoint_for(base: &str, path: &str) -> Result<String, String> {
     let invalid = || "Credits are unavailable. Try again shortly.".to_string();
     let url = tauri::Url::parse(base).map_err(|_| invalid())?;
     let local_test = cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
@@ -50,7 +54,7 @@ fn endpoint(base: &str) -> Result<String, String> {
     {
         return Err(invalid());
     }
-    Ok(format!("{}/api/credits", base.trim_end_matches('/')))
+    Ok(format!("{}{path}", base.trim_end_matches('/')))
 }
 
 pub fn status(enabled: bool) -> Status {

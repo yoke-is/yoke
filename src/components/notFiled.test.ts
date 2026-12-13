@@ -37,7 +37,7 @@ describe("not filed yet", () => {
       expect(view.querySelectorAll(".not-filed").length).toBe(0);
       const filed = view.querySelector(".filed")!;
       // Only the bead the reply doesn't already show; it's a pill that opens the card.
-      expect([...filed.querySelectorAll(".bead-pill")].map((b) => b.lastChild?.textContent)).toEqual(["task-7k2"]);
+      expect([...filed.querySelectorAll(".bead-pill")].map((b) => b.querySelector(".pill-id")?.textContent)).toEqual(["task-7k2"]);
       expect(filed.previousElementSibling?.textContent).toContain("On it:");
       // A cited message whose reply names every citing bead gets no line.
       chat.threads.set("p", [
@@ -89,19 +89,16 @@ describe("not filed yet", () => {
     ]);
     try {
       const pills = [...chatView(p as never).querySelectorAll<HTMLElement>(".msg .bead-pill")];
-      expect(pills.map((b) => [...b.childNodes].map((n) => (n as Element).className ?? n.textContent))).toEqual([
-        ["dot col-in_progress", "prio", "task-a1"],
-        ["dot col-backlog", "prio", "task-b2"],
-        ["dot col-backlog", "prio", "task-c3"],
-      ]);
-      expect(pills.map((b) => [b.querySelector(".prio")!.textContent, b.lastChild!.textContent])).toEqual([["P0", "task-a1"], ["P2", "task-b2"], ["P–", "task-c3"]]);
+      expect(pills.every(b => b.classList.contains("task-id-pill"))).toBe(true);
+      expect(pills.map(b => b.querySelector(".pill-open")?.nextElementSibling?.firstElementChild?.className)).toEqual(["prio", "prio", "prio"]);
+      expect(pills.map((b) => [b.querySelector(".prio")!.textContent, b.querySelector(".pill-id")!.textContent])).toEqual([["P0", "task-a1"], ["P2", "task-b2"], ["P–", "task-c3"]]);
       expect(pills.map((b) => b.querySelector<HTMLElement>(".dot")!.style.background)).toEqual(["var(--ok, #2f9e5b)", "var(--warn, #e07b00)", "var(--idle, #a8a69f)"]);
       expect(pills.map((b) => b.title)).toEqual(["yoke-a1 · In progress · P0 Urgent · open on the board", "yoke-b2 · Backlog, needs you · P2 Medium · open on the board", "yoke-c3 · Backlog · No priority · open on the board"]);
       // A priority change is news: the chat redraws its pills.
       expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
     } finally {
       chat.threads.delete("p");
-      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
+      for (const m of [chat.beadSizes, chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
     }
   });
 
@@ -129,7 +126,7 @@ describe("not filed yet", () => {
       expect(chat.beadMarks.get("p")!.get("yoke-ep")!.words).toBe("Epic, on track");
     } finally {
       chat.threads.delete("p");
-      for (const m of [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
+      for (const m of [chat.beadSizes, chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadPriority, chat.beadMarks, chat.beadClaims, chat.filedFor]) m.delete("p");
     }
   });
 });
