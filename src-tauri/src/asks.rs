@@ -48,6 +48,20 @@ pub struct Prompt {
     pub question: String,
     pub options: Vec<String>,
     pub excerpt: String,
+    /// What the prompt is about: the lines above its options, without the
+    /// box, the cursor or anything that ticks while it waits.
+    pub subject: String,
+}
+
+/// A line that changes while a prompt waits: a spinner or status line.
+fn ticking(line: &str) -> bool {
+    line.starts_with([
+        '✻', '✶', '✳', '✢', '✽', '·', '*', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+    ]) || line.contains("esc to interrupt")
+}
+
+fn border(line: &str) -> bool {
+    line.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c))
 }
 
 /// A screen line without the box drawn around a prompt.
@@ -88,10 +102,17 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .iter()
         .rev()
         .map(|l| inner(l))
-        .find(|l| !l.is_empty() && !l.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c)))?
+        .find(|l| !l.is_empty() && !border(l))?
         .to_string();
     let from = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
+    let subject = screen[from..first]
+        .iter()
+        .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .collect::<Vec<_>>()
+        .join("\n");
     Some(Prompt {
+        subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
         excerpt: screen[from..=last]
@@ -120,7 +141,7 @@ fn hash(parts: &[&str]) -> String {
 /// about a different command each time, and an answer must only ever go to
 /// the one the person saw.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
-    let mut parts = vec![project, agent, p.question.as_str(), p.excerpt.as_str()];
+    let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
     Ask {
         id: format!("p{}", hash(&parts)),
@@ -228,6 +249,19 @@ mod tests {
             prompt_ask("P", "eng1", &a).id,
             prompt_ask("P", "eng1", &b).id
         );
+    }
+
+    #[test]
+    fn moving_the_cursor_or_a_ticking_line_keeps_the_ask() {
+        let a = prompt(&lines(EDIT)).unwrap();
+        let moved = EDIT
+            .replace("│ ❯ 1. Yes ", "│   1. Yes ")
+            .replace("│   2. Yes, and", "│ ❯ 2. Yes, and");
+        let ticking = format!("✻ Waiting… (12s · esc to interrupt)\n{EDIT}");
+        let ticked = format!("✻ Waiting… (13s · esc to interrupt)\n{EDIT}");
+        let id = |s: &str| prompt_ask("P", "eng1", &prompt(&lines(s)).unwrap()).id;
+        assert_eq!(prompt_ask("P", "eng1", &a).id, id(&moved));
+        assert_eq!(id(&ticking), id(&ticked));
     }
 
     #[test]
