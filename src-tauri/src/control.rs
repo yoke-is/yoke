@@ -1007,6 +1007,8 @@ pub struct Controls {
     creating: Mutex<()>,
     /// Set by the global stop: no connection runs until Resume. The pairing is kept.
     halted: AtomicBool,
+    /// The connection thread, so Resume waits for a halted one to end first.
+    loop_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Controls {
@@ -1018,6 +1020,7 @@ impl Controls {
             live: Mutex::new(None),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
+            loop_thread: Mutex::new(None),
         }
     }
 
@@ -1045,7 +1048,7 @@ impl Controls {
         let halted = self.halted.load(Ordering::SeqCst);
         stop.store(halted, Ordering::Relaxed);
         if !halted {
-            crate::stop::spawn("control-room", move || {
+            let t = crate::stop::spawn("control-room", move || {
                 run(
                     &run_ctl,
                     &host,
@@ -1054,6 +1057,7 @@ impl Controls {
                     &run_stop,
                 )
             });
+            *self.loop_thread.lock().unwrap() = Some(t);
         }
         if let Some((_, old)) = live.replace((Arc::clone(&ctl), stop)) {
             old.store(true, Ordering::Relaxed);
@@ -1151,7 +1155,11 @@ impl crate::stop::Halt for Controls {
         }
     }
 
+    /// Connect again once the halted connection has ended, so two never handle one command.
     fn resume(&self) {
+        if let Some(t) = self.loop_thread.lock().unwrap().take() {
+            let _ = t.join();
+        }
         self.halted.store(false, Ordering::SeqCst);
         self.start_saved();
     }
@@ -1210,6 +1218,7 @@ fn session(
     }
     let (live, greeted) = (AtomicBool::new(true), AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<Vec<Wire>>();
+    // one-shot: one connection's sender, ended with it (it checks the stop)
     std::thread::scope(|scope| {
         let (live, greeted_ref) = (&live, &greeted);
         scope.spawn(move || {

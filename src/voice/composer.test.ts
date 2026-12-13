@@ -151,7 +151,9 @@ describe("Speak mode composer (yoke-07q)", () => {
   it("a destroyed composer no longer hears the stop", async () => {
     const { vc } = await mount();
     vc.destroy();
-    expect(() => stopped()).not.toThrow();
+    const setMode = vi.spyOn(vc.controller, "setMode");
+    stopped();
+    expect(setMode).not.toHaveBeenCalled();
   });
 
   it("shows one countdown, in the bar, with no hint beside it", async () => {
