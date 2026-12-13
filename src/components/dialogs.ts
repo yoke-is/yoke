@@ -1,8 +1,9 @@
 // The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a new Claude or
 // Codex cook in the project's kitchen, Grok through xAI's API, or a bot in one of this Mac's Plow
-// chats). Escape, a click outside or the close button closes them.
+// chats), and an agent's instructions from its ⋯ menu. Escape, a click outside or the close button
+// closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, state } from "../app";
+import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
 import { keepAgent } from "../agents";
 import { chat as chatState, loadBots } from "../chat";
 import { button, h } from "../dom";
@@ -10,15 +11,18 @@ import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
 import { CONSOLE_URL, GROK_NAME, GROK_TARGET, type GrokKey } from "../grok";
+import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
 import { codeChip, withCode } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
-type Open = { kind: "invite" | "bots"; project: string } | null;
+type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
+type Open = { kind: "invite" | "bots"; project: string } | Instructions | null;
 let open: Open = null;
-/** The Add agent dialog keeps its element, and so its half-typed fields, across renders. */
+/** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
+let instructionsEl: HTMLElement | null = null;
 
 export function openDialog(kind: "invite" | "bots", project: string) {
   open = { kind, project };
@@ -26,9 +30,16 @@ export function openDialog(kind: "invite" | "bots", project: string) {
   render();
 }
 
+/** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
+export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
+  open = { kind: "instructions", project, cook, shown, reset };
+  instructionsEl = null;
+  render();
+}
+
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = null;
+  open = botsEl = instructionsEl = null;
   render();
 }
 
@@ -61,7 +72,57 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "invite") {
     return modal("Invite people", roomFacts(p));
   }
+  if (open.kind === "instructions") {
+    const o = open;
+    return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
+  }
   return (botsEl ??= modal("Add agent", addAgentForm(p)));
+}
+
+const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
+
+/** The agent's instructions, loaded into a box to edit (or, for a reset, the default to save). */
+function instructionsForm(p: Project, o: Instructions): HTMLElement {
+  const lead = h("p", { class: "help" }, "Loading…");
+  const box = h("textarea", { name: "instructions", rows: "12", "aria-label": `Instructions for ${o.shown}`, spellcheck: "false" });
+  box.readOnly = true;
+  const applies = h("p", { class: "help" });
+  const save = h("button", { type: "submit", class: "btn primary" }, instructionsCopy(o.shown, o.reset, null).save);
+  save.disabled = true;
+  const out = h("p", { class: "hire-status", role: "status" });
+  const form = h("form", { class: "instructions-form" }, lead, box, applies, h("div", { class: "row" }, save), out);
+  void (async () => {
+    try {
+      const got = await call<AgentInstructions>("agent_instructions", { id: p.id, cook: o.cook });
+      lead.textContent = instructionsCopy(o.shown, o.reset, got).lead;
+      box.value = o.reset ? (await call<{ instructions: string }>("get_settings")).instructions : got.text;
+      applies.textContent = got.locked ?? got.applies;
+      // A reset saves the default as shown; only an edit is typed.
+      box.readOnly = o.reset || !!got.locked;
+      save.disabled = !!got.locked;
+    } catch (e) {
+      lead.textContent = `Couldn't load ${o.shown}'s instructions: ${message(e)}`;
+    }
+  })();
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    save.disabled = true;
+    out.textContent = "Saving…";
+    const done = o.reset
+      ? call("agent_instructions_reset", { id: p.id, cook: o.cook })
+      : call("agent_instructions_set", { id: p.id, cook: o.cook, text: box.value });
+    done.then(
+      () => {
+        closeDialog();
+        showNotice(`${o.reset ? `Reset ${o.shown}'s instructions to the default.` : `Saved ${o.shown}'s instructions.`} ${applies.textContent}`);
+      },
+      (e) => {
+        out.textContent = `Couldn't save: ${message(e)}`;
+        save.disabled = false;
+      },
+    );
+  });
+  return form;
 }
 
 /** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent starts a chat or opens the chat picker. */

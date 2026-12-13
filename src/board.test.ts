@@ -115,7 +115,10 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const card = el.querySelector(".epic")!;
     expect(card.querySelector(".kind")!.textContent).toBe("Epic");
-    expect(card.querySelector(".kind svg")).not.toBeNull();
+    // Its layered icon in its status colour: a task under way, so on track.
+    const mark = card.querySelector<SVGElement>(".kind svg.epic-mark")!;
+    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     const groups = [...card.querySelectorAll(".strip .g")].map((g) => [g.className, g.querySelectorAll("i").length, g.querySelectorAll("i.empty").length]);
     expect(groups).toEqual([
       ["g g-backlog", 1, 1],
@@ -195,8 +198,8 @@ describe("priority and size on a card", () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
     // The base border is `1px solid var(--pc)`; with --pc unset that declaration drops to no border.
-    expect(css).toMatch(/\.board-view \.prio \{[^}]*border: 1px solid var\(--pc\)/);
-    expect(css).toMatch(/\.board-view \.prio\.outline \{[^}]*border: 1px solid #cfccc4/);
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio \{[^}]*border: 1px solid var\(--pc\)/);
+    expect(css).toMatch(/\.board-view \.prio\.outline, \.bead-pill \.prio\.outline \{[^}]*border: 1px solid #cfccc4/);
   });
 
   it("shows the size code from a size: label, and nothing without one", async () => {

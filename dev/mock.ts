@@ -4,7 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
-import { agentMock } from "./mockAgents";
+import { agentMock, defaultInstructions, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -106,7 +106,8 @@ if (params.has("epics")) {
     { id: "yoke-r4m.1", title: "Invite by link", status: "in_progress", issue_type: "task", parent: "yoke-r4m", assignee: "eng2" },
     { id: "yoke-r4m.2", title: "Seal every frame", status: "closed", issue_type: "task", parent: "yoke-r4m" },
     { id: "yoke-b9z", title: "Board round 3: ranked epics, epic pills and the chat backlinks that jump to a message", status: "open", issue_type: "epic", rank: 2 } as never,
-    { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z" },
+    // needs-you: its epic is amber.
+    { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z", labels: ["needs-you"] },
     { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
@@ -203,14 +204,15 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
-// `?filed`: an ask a bead cites though its reply names none (a "Filed as" pill), then one nothing cites.
+// `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
+// under it), then one nothing cites.
 if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
   const now = Date.now();
   const ask = (id: string, at: number, text: string, answer: string) => {
     record(seed[0].id, { type: "sent", id, at, text, to: seed[0].id, label: "AD" });
     record(seed[0].id, { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
   };
-  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it. The detector work is under way now, with the countdown next.");
+  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
   ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
 }
 
@@ -628,12 +630,15 @@ mockIPC(async (cmd, args) => {
       signin = null;
       return null;
     case "get_settings":
-      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
+    case "set_default_instructions":
+      setDefaultInstructions(a.text);
+      return null;
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;
