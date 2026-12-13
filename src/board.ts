@@ -1216,18 +1216,25 @@ class Board {
 
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
     const size = sizeOf(b);
-    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, options.open ?? (() => void this.open(b.id)), { stopPropagation: true, ...options });
+    const { open, ...pillOptions } = options;
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;
   }
 
   /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    const focus = () => this.el.querySelector<HTMLElement>(".drawer .title-edit")?.focus({ preventScroll: true });
-    const options = { open: focus, action: "Focus task title" };
-    if (!data || "kind" in data) return taskIdPill({ id }, focus, options);
+    const focus = () => {
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .drawer > p.muted");
+      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    };
+    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
     const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
-    return this.identityPill(byId.get(id) ?? data.bead, byId, options);
+    const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    return known
+      ? this.identityPill(known, byId, { open: focus, action })
+      : taskIdPill({ id }, focus, { action });
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.

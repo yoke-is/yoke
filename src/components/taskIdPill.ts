@@ -30,7 +30,7 @@ export function taskIdPill(data: TaskPillData, open: () => void, { priorityContr
   const opener = passive ? h("span", { class: "pill-open" }, ...content) : h("button", { type: "button", class: "pill-open" }, ...content);
   if (!passive) opener.setAttribute("aria-label", `${label} · ${action}${details.length ? ` · ${details.join(" · ")}` : ""}`);
   const prio = priorityControl ?? (priority === undefined ? null : chiclet(priority));
-  const pill = h("span", { class: "chip bead-pill task-id-pill", title: `${id}${details.length ? ` · ${details.join(" · ")}` : ""}${passive ? "" : ` · ${action.toLowerCase()}`}`, ...(mark ? { style: `--dot: ${mark.color}` } : {}), ...(mark?.epic ? { "data-epic-pill": "" } : {}) }, opener, prio || size ? " " : null, prio || size ? h("span", { class: "pill-badges", ...(!priorityControl ? { "aria-hidden": "true" } : {}) }, prio, size ? " " : null, size ? h("span", { class: "size pill-size", title: `Size ${size}` }, size) : null) : null);
+  const pill = h("span", { class: "chip bead-pill task-id-pill", title: `${id}${details.length ? ` · ${details.join(" · ")}` : ""}${passive ? "" : ` · ${action.toLowerCase()}`}`, ...(mark ? { style: `--dot: ${mark.color}` } : {}), ...(mark?.epic ? { "data-epic-pill": "" } : {}) }, opener, prio || size ? " " : null, prio || size ? h("span", { class: "pill-badges", ...(!priorityControl ? { "aria-hidden": "true" } : {}) }, prio, size ? " " : null, size ? h("span", { class: "size pill-size", "aria-hidden": "true", title: `Size ${size}` }, size) : null) : null);
   if (passive) {
     pill.dataset.passive = "";
     pill.setAttribute("role", "img");
