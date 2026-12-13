@@ -46,6 +46,15 @@ export async function memory(request: Request, env: Env, path: string): Promise<
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (mint) {
+      // A JWT can outlive account deletion. Never recreate a purged member for a deleted identity.
+      if (!env.CLERK_SECRET_KEY) return json({ error: "memory_not_configured" }, 503);
+      const clerk = new URL(env.CLERK_API_URL ?? "https://api.clerk.com");
+      if (clerk.protocol !== "https:" || clerk.username || clerk.password) return json({ error: "memory_not_configured" }, 503);
+      const identity = await fetch(new URL(`/v1/users/${person.user}`, clerk), {
+        headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, redirect: "error", signal: AbortSignal.timeout(15_000),
+      });
+      if (identity.status === 404) return json({ error: "unauthorized" }, 401);
+      if (!identity.ok) return json({ error: "identity_unavailable" }, 503);
       const provisioned = await send(member, "PUT", { monthly_minutes: Number(minutes) });
       if (!provisioned.ok) return json({ error: "memory_unavailable" }, 502);
       // Both pieces are allow-listed and ':' cannot occur in either, so pairs cannot collide.

@@ -921,6 +921,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "canvas_stamp",
         "check a canvas file for edits made outside Yoke",
     ),
+    ("memory_setup", "set up Memory"),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a kitchen"),
 ];
@@ -937,6 +938,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_device",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "set_badge",
