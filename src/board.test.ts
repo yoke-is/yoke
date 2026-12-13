@@ -1005,3 +1005,23 @@ describe("whose agent has a card", () => {
     expect(el.querySelector(".worker")).toBeNull();
   });
 });
+
+describe("message references in task text", () => {
+  it("opens the cited message from descriptions and comments with a chat pill", async () => {
+    const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
+    const bead = { ...beads[0], description: `See Yoke msg ${id}.` };
+    const show = vi.fn();
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "AD", text: `Yoke msg ${id}`, created_at: null }] });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show });
+    await openBead(bead.id);
+    const pills = [...el.querySelectorAll<HTMLButtonElement>(".drawer .msg-pill")];
+    expect(pills).toHaveLength(2);
+    for (const pill of pills) {
+      expect(pill.textContent).toBe("msg-BT3DPGM");
+      expect(pill.querySelector("svg")).not.toBeNull();
+      pill.click();
+    }
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenCalledWith(id);
+  });
+});
