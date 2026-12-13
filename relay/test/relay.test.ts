@@ -2,7 +2,7 @@ import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, generateKeyPair, importPKCS8 } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, MEMBER_TTL_MS, Room } from "../src/room";
+import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -669,6 +669,65 @@ describe("sockets", () => {
       );
     }
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
+  });
+
+  it("yjs updates and other frames each keep their own backlog budget", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const host = await authed(room, hostToken);
+    // A few of each, then a burst of each: neither burst may evict the other class.
+    for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
+    for (let i = 0; i < 2; i++) host.send({ type: "yjs", body: `y${i}` });
+    for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
+    for (let i = 0; i < BACKLOG_MAX + 7; i++) host.send({ type: "event", body: String(i) });
+    const total = 3 + 2 + YJS_BACKLOG_MAX + 5 + BACKLOG_MAX + 7;
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    let hi = 0;
+    // The frames are stored as the socket delivers them; under load that takes well over a second.
+    for (const until = Date.now() + 15_000; Date.now() < until && hi !== total; ) {
+      await new Promise((r) => setTimeout(r, 20));
+      hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi as number);
+    }
+    expect(hi, "every frame was stored").toBe(total);
+    const kinds = await runInDurableObject(stub, (_: Room, state) => [
+      ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1"),
+    ]);
+    expect(kinds).toEqual([
+      { type: "event", n: BACKLOG_MAX, hi: total },
+      { type: "yjs", n: YJS_BACKLOG_MAX, hi: 3 + 2 + YJS_BACKLOG_MAX + 5 },
+    ]);
+  });
+
+  it("a room made before yjs had its own budget is upgraded when it starts", async () => {
+    const { room } = await createRoom();
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await runInDurableObject(stub, (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP INDEX frames_by_class");
+      sql.exec("DROP TABLE frames");
+      sql.exec("CREATE TABLE frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL)");
+      sql.exec("INSERT INTO frames VALUES (1, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "yjs", body: "" }));
+      sql.exec("INSERT INTO frames VALUES (2, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "event", body: "" }));
+      sql.exec("INSERT INTO frames VALUES (3, ?, ?)", Date.now(), "{ not json");
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', '3') ON CONFLICT (k) DO UPDATE SET v = '3'");
+    });
+    const rows = await runInDurableObject(stub, (_: Room, state) => {
+      // As the room would be on its next start; a second start finds nothing to do.
+      const fresh = new Room(state, env as never);
+      new Room(state, env as never);
+      (fresh as unknown as { store(f: Msg): number }).store({ v: 1, from: "u", type: "yjs", body: "" });
+      const index = state.storage.sql.exec("SELECT count(*) n FROM sqlite_master WHERE name = 'frames_by_class'").one().n;
+      return { index, frames: [...state.storage.sql.exec("SELECT seq, yjs FROM frames ORDER BY seq")] };
+    });
+    expect(rows).toEqual({
+      index: 1,
+      frames: [
+        { seq: 1, yjs: 1 },
+        { seq: 2, yjs: 0 },
+        { seq: 3, yjs: 0 },
+        { seq: 4, yjs: 1 },
+      ],
+    });
   });
 
   it("revoke also silences a socket that was already closing", async () => {
