@@ -25,6 +25,7 @@ it("keeps a known destination clickable when lookup fails, without guessing its 
   const pill = prPill({ ...ref, repo: "team/app" }, null, invoke as never) as HTMLButtonElement;
   await vi.waitFor(() => expect(pill.textContent).toContain("state unavailable"));
   expect(pill.dataset.state).toBeUndefined();
+  expect(pill.title).toContain("Couldn't confirm this pull request exists");
   expect(pill.disabled).toBe(false);
   pill.click();
   expect(invoke).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/326" });
@@ -103,6 +104,7 @@ it("opens resolved shorthand even when GitHub cannot report a state", async () =
   const pill = prPill(ref, "p", invoke as never) as HTMLButtonElement;
   await vi.waitFor(() => expect(pill.disabled).toBe(false));
   expect(pill.dataset.state).toBeUndefined();
+  expect(pill.title).toContain("Couldn't confirm this pull request exists");
   expect(pill.textContent).toContain("state unavailable");
   pill.click();
   expect(invoke).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/326" });

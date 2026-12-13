@@ -11,7 +11,7 @@ export function prReferences(text: string, prContext = false): PrRun[] {
     const named = /^PR\s*#/i.test(token) ? null : /^((?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+))#([1-9][0-9]*)$/.exec(token);
     if (named && /^(?:C|issue|issues|bead|task|epic)$/i.test(named[1])) continue;
     // Ambiguous filename-shaped references stay prose until a PR context or GitHub URL identifies them.
-    if (named && !contextual && /\.(?:json|toml|yaml|yml|env|ts|tsx|js|jsx|rs|css|html|md|sh)$/.test(named[1])) continue;
+    if (named && !contextual && named[1].split("/").pop()!.includes(".")) continue;
     const local = /^(?:PR\s*)?#([1-9][0-9]*)$/i.exec(token);
     if (local && token.startsWith("#") && /\b(?:issue|bead|task|epic)\s+$/i.test(text.slice(0, m.index))) continue;
     const number = Number(url?.[2] ?? named?.[2] ?? local?.[1]);

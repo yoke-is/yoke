@@ -70,10 +70,10 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
       pill.disabled = false;
       status.textContent = ` · ${info.state ?? "state unavailable"}`;
       glyph.replaceWith(icon(info.state === "merged" ? GitMerge : info.state === "closed" ? GitPullRequestClosed : GitPullRequest, 12));
-      pill.title = `${info.repo}#${ref.number} · ${info.state ?? "state unavailable"} · Open on GitHub`;
+      pill.title = info.state ? `${info.repo}#${ref.number} · ${info.state} · Open on GitHub` : "Couldn't confirm this pull request exists · Open its destination on GitHub";
     } else {
       status.textContent = " · state unavailable";
-      pill.title = url ? `Open ${url} · state unavailable` : "Pull request details unavailable";
+      pill.title = url ? "Couldn't confirm this pull request exists · Open its destination on GitHub" : "Pull request details unavailable";
     }
   });
   return pill;
