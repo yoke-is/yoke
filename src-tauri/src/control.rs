@@ -1,0 +1,2009 @@
+//! The control room: one per Mac, joined only by its owner's phone (paired by
+//! a QR code that carries the room key). The Mac sends every project's agents,
+//! board and thread, and what waits on the person (asks); the phone sends back
+//! a few commands, which the Mac carries out as the host. The Mac is the
+//! authority: it acts only on a `control` frame from its owner's `remote`
+//! device, only on the commands below, and on each command id at most once.
+
+use crate::asks::{self, Ask, Kind};
+use crate::bridge::{AgentState, KitchenBridge};
+use crate::chat::{Event, Role, Threads};
+use crate::seal::{valid_id, RoomKey};
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use tungstenite::Message;
+
+/// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
+const DONE_MAX: usize = 500;
+/// Thread events a newly seen project sends; older ones stay on the Mac.
+const HISTORY: usize = 30;
+const TICK: Duration = Duration::from_secs(4);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+const DEAD_AFTER: Duration = Duration::from_secs(60);
+const PING_EVERY: Duration = Duration::from_secs(20);
+/// The longest `--expect` text handed to `kitchen press`.
+const EXPECT_MAX: usize = 200;
+/// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
+const ANSWERED_LOOKS: u8 = 5;
+
+/// The board columns a card can be moved to, and the status each one writes.
+const COLUMNS: [(&str, &str, &str); 4] = [
+    ("backlog", "open", "Backlog"),
+    ("blocked", "blocked", "Blocked"),
+    ("in_progress", "in_progress", "In progress"),
+    ("done", "closed", "Done"),
+];
+
+/// What the control room needs from the Mac. `AppHost` is the real one.
+pub trait Host {
+    /// Project ids and names.
+    fn projects(&self) -> Result<Vec<(String, String)>, String>;
+    /// The host's own name, to notice a person @-mentioning them.
+    fn name(&self) -> String;
+    fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
+    fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
+    /// A message from the host to the project's Concierge.
+    fn send(&self, project: &str, text: &str) -> Result<(), String>;
+    /// The desktop board's move: status, a comment, and a ticket to the Concierge.
+    fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String>;
+    /// The desktop board's comment: on the bead, and passed to the Concierge.
+    fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
+    fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
+    /// Press `key` in `agent`'s pane while `expect` is on its screen.
+    fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
+}
+
+/// A relay frame as the control room reads and writes it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Wire {
+    #[serde(default)]
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `hello`'s room creator: the only person whose phone may send commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// A command from the phone. Any other op, or any other field, is refused.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Op {
+    Send {
+        project: String,
+        text: String,
+    },
+    Move {
+        project: String,
+        bead: String,
+        to: String,
+    },
+    Answer {
+        ask: String,
+        #[serde(default)]
+        option: Option<usize>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+}
+
+/// What the Mac tells the phone about one command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum Ack {
+    Done,
+    /// The ask was answered or went away before this answer arrived.
+    AlreadyHandled,
+    Refused {
+        error: String,
+    },
+    /// It may have partly happened; final for this id, so it is never done twice.
+    Failed {
+        error: String,
+    },
+}
+
+/// The control room as kept in app support (`control.json`): the room key is
+/// in it, so it is written owner-only and never logged.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub relay: String,
+    pub room: String,
+    pub key: String,
+    #[serde(default)]
+    pub last_seq: u64,
+    #[serde(default)]
+    done: VecDeque<(String, Ack)>,
+    /// Asks already announced (id, project), so a restart doesn't notify them again.
+    #[serde(default)]
+    announced: Vec<(String, String)>,
+    /// Thread events already looked at, per project.
+    #[serde(default)]
+    seen: BTreeMap<String, usize>,
+}
+
+pub fn path(app_dir: &Path) -> PathBuf {
+    app_dir.join("control.json")
+}
+
+/// Every command the phone had this Mac carry out, one JSON line each, with
+/// how to undo it where it can be undone.
+pub fn log_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("phone-actions.jsonl")
+}
+
+pub struct Control {
+    pub rec: Record,
+    key: RoomKey,
+    path: PathBuf,
+    /// The room creator, from `hello`.
+    owner: Option<String>,
+    asks: Vec<Ask>,
+    snapshots: BTreeMap<String, u64>,
+    /// Asks sent as open on this connection.
+    sent: BTreeSet<String>,
+    /// Prompts answered from the phone (id, project, looks left), until their
+    /// screen changes: the agent may not have redrawn yet. One still up after
+    /// `ANSWERED_LOOKS` looks didn't take the answer, and is asked again.
+    answered: Vec<(String, String, u8)>,
+    log: PathBuf,
+    /// What the log should add about the command being carried out.
+    note: Option<serde_json::Value>,
+}
+
+/// One read of every project, taken without holding the control room.
+pub struct Look {
+    me: String,
+    projects: Vec<ProjectLook>,
+}
+
+struct ProjectLook {
+    id: String,
+    name: String,
+    agents: Result<Vec<AgentState>, String>,
+    prompts: Vec<Ask>,
+    beads: Result<Vec<crate::beads::Bead>, String>,
+    thread: Option<Vec<Event>>,
+    /// Some of its asks couldn't be read, so it keeps the ones it had.
+    unread: bool,
+}
+
+/// Read every project: agents, the prompt on each blocked agent's screen, the
+/// board and the thread. This is the slow part (kitchen, bd, ssh).
+pub fn look(host: &dyn Host) -> Option<Look> {
+    look_while(host, &|| true)
+}
+
+/// `look`, giving up between projects once `go` turns false.
+fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
+    let projects = match host.projects() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("yoke: the control room couldn't read the projects: {e}");
+            return None;
+        }
+    };
+    let me = host
+        .name()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let projects = projects
+        .into_iter()
+        .take_while(|_| go())
+        .map(|(id, name)| {
+            let agents = host.agents(&id);
+            let mut prompts = Vec::new();
+            let mut unread = agents.is_err();
+            for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
+                match host.screen(&id, &a.name) {
+                    Ok(s) => {
+                        prompts.extend(asks::prompt(&s).map(|p| asks::prompt_ask(&id, &a.name, &p)))
+                    }
+                    Err(_) => unread = true,
+                }
+            }
+            let beads = host.beads(&id);
+            unread |= beads.is_err();
+            let thread = host.thread(&id).ok();
+            ProjectLook {
+                id,
+                name,
+                agents,
+                prompts,
+                beads,
+                thread,
+                unread,
+            }
+        })
+        .collect();
+    Some(Look { me, projects })
+}
+
+/// Whether `text` @-mentions `me` as a whole name (`@dan`, not `@danielle`).
+fn mentions(text: &str, me: &str) -> bool {
+    let text = text.to_lowercase();
+    let tag = format!("@{me}");
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.match_indices(&tag).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + tag.len()..].chars().next().is_some_and(part)
+    })
+}
+
+/// The board column a card in `status` sits in, so a move can be undone.
+fn column_of(status: &str) -> &str {
+    COLUMNS
+        .iter()
+        .find(|(_, st, _)| *st == status)
+        .map(|(c, _, _)| *c)
+        .unwrap_or(status)
+}
+
+fn digest(v: &serde_json::Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.to_string().hash(&mut h);
+    h.finish()
+}
+
+fn fresh_id() -> String {
+    ulid::Ulid::new().to_string()
+}
+
+impl Control {
+    pub fn new(app_dir: &Path, rec: Record) -> io::Result<Control> {
+        let key = RoomKey::decode(&rec.key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        Ok(Control {
+            rec,
+            key,
+            path: path(app_dir),
+            owner: None,
+            asks: Vec::new(),
+            snapshots: BTreeMap::new(),
+            sent: BTreeSet::new(),
+            answered: Vec::new(),
+            log: log_path(app_dir),
+            note: None,
+        })
+    }
+
+    pub fn load(app_dir: &Path) -> io::Result<Option<Control>> {
+        match std::fs::read_to_string(path(app_dir)) {
+            Ok(s) => Ok(Some(Control::new(
+                app_dir,
+                serde_json::from_str(&s).map_err(io::Error::other)?,
+            )?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(self.path.parent().unwrap())?;
+        let tmp = self.path.with_extension("tmp");
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        io::Write::write_all(
+            &mut f,
+            serde_json::to_string(&self.rec)
+                .map_err(io::Error::other)?
+                .as_bytes(),
+        )?;
+        std::fs::rename(tmp, &self.path)
+    }
+
+    fn persist(&self) {
+        if let Err(e) = self.save() {
+            eprintln!("yoke: saving the control room: {e}");
+        }
+    }
+
+    /// The link the QR code carries: the room, its relay, and the key (in the fragment).
+    pub fn pair_link(&self) -> String {
+        format!(
+            "yoke://pair/{}#k={}&r={}",
+            self.rec.room, self.rec.key, self.rec.relay
+        )
+    }
+
+    /// The first frame on a socket: the host's app, and where to resume.
+    pub fn auth(&self, token: &str) -> String {
+        serde_json::json!({"type": "auth", "token": token, "device": "host", "since": self.rec.last_seq})
+            .to_string()
+    }
+
+    fn out(&self, kind: &str, id: &str, plain: &serde_json::Value) -> Wire {
+        Wire {
+            v: 1,
+            kind: kind.into(),
+            body: Some(
+                self.key
+                    .seal(kind, &self.rec.room, id, plain.to_string().as_bytes()),
+            ),
+            ..Wire::default()
+        }
+    }
+
+    /// A new connection: resend every snapshot and open ask on the next tick.
+    pub fn new_connection(&mut self) {
+        self.snapshots.clear();
+        self.sent.clear();
+    }
+
+    fn write_log(&self, command: &[u8], ack: &Ack, note: Option<serde_json::Value>) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut line = serde_json::json!({
+            "at": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            "command": serde_json::from_slice::<serde_json::Value>(command)
+                .unwrap_or_else(|_| String::from_utf8_lossy(command).into()),
+            "ack": ack,
+        });
+        if let (Some(serde_json::Value::Object(n)), Some(l)) = (note, line.as_object_mut()) {
+            l.extend(n);
+        }
+        let wrote = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&self.log)
+            .and_then(|mut f| io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
+        if let Err(e) = wrote {
+            eprintln!("yoke: writing the phone's action log: {e}");
+        }
+    }
+
+    /// Handle one frame from the relay; returns the frames to send back.
+    pub fn on_frame(&mut self, f: Wire, host: &dyn Host) -> Vec<Wire> {
+        match f.kind.as_str() {
+            "hello" => {
+                self.owner = f.host;
+                return Vec::new();
+            }
+            "error" => {
+                eprintln!(
+                    "yoke: the relay refused a control frame: {}",
+                    f.error.as_deref().unwrap_or("?")
+                );
+                return Vec::new();
+            }
+            _ => {}
+        }
+        if f.seq.is_some_and(|s| s <= self.rec.last_seq) {
+            return Vec::new();
+        }
+        let out = match f.kind.as_str() {
+            "control"
+                if f.device.as_deref() == Some("remote")
+                    && self.owner.is_some()
+                    && f.from == self.owner =>
+            {
+                self.on_control(f.body.as_deref().unwrap_or(""), host)
+            }
+            "presence" => Vec::new(),
+            other => {
+                eprintln!("yoke: the control room ignored a {other:?} frame");
+                Vec::new()
+            }
+        };
+        if let Some(seq) = f.seq {
+            self.rec.last_seq = seq;
+        }
+        self.persist();
+        out
+    }
+
+    fn on_control(&mut self, body: &str, host: &dyn Host) -> Vec<Wire> {
+        let (id, plain) = match self.key.open("control", &self.rec.room, body) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("yoke: a control frame didn't open: {e}");
+                return Vec::new();
+            }
+        };
+        if let Some((_, ack)) = self.rec.done.iter().find(|(d, _)| *d == id) {
+            let ack = ack.clone();
+            return vec![self.ack(&id, &ack)];
+        }
+        self.note = None;
+        let (ack, mut out) = match serde_json::from_slice::<Op>(&plain) {
+            Ok(op) => self.apply(op, host),
+            Err(e) => (
+                Ack::Refused {
+                    error: format!("not a command this Mac takes: {e}"),
+                },
+                Vec::new(),
+            ),
+        };
+        let note = self.note.take();
+        self.write_log(&plain, &ack, note);
+        self.rec.done.push_back((id.clone(), ack.clone()));
+        while self.rec.done.len() > DONE_MAX {
+            self.rec.done.pop_front();
+        }
+        out.insert(0, self.ack(&id, &ack));
+        out
+    }
+
+    fn ack(&self, id: &str, ack: &Ack) -> Wire {
+        self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
+    }
+
+    fn apply(&mut self, op: Op, host: &dyn Host) -> (Ack, Vec<Wire>) {
+        let refuse = |e: &str| {
+            (
+                Ack::Refused {
+                    error: e.to_string(),
+                },
+                Vec::new(),
+            )
+        };
+        let done = |r: Result<(), String>| match r {
+            Ok(()) => (Ack::Done, Vec::new()),
+            Err(error) => (Ack::Failed { error }, Vec::new()),
+        };
+        let known = |p: &str| {
+            host.projects()
+                .map(|ps| ps.iter().any(|(id, _)| id == p))
+                .unwrap_or(false)
+        };
+        match op {
+            Op::Send { project, text } => {
+                if text.trim().is_empty() {
+                    return refuse("Nothing to send.");
+                }
+                if !known(&project) {
+                    return refuse("No such project on this Mac.");
+                }
+                done(host.send(&project, text.trim()))
+            }
+            Op::Move { project, bead, to } => {
+                if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
+                    return refuse("No such column.");
+                }
+                if !known(&project) {
+                    return refuse("No such project on this Mac.");
+                }
+                let Some(card) = host
+                    .beads(&project)
+                    .ok()
+                    .and_then(|bs| bs.into_iter().find(|b| b.id == bead))
+                else {
+                    return refuse("No such card on that board.");
+                };
+                let r = host.move_card(&project, &bead, &to);
+                if r.is_ok() {
+                    self.note = Some(serde_json::json!({
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                    }));
+                }
+                done(r)
+            }
+            Op::Answer { ask, option, text } => {
+                let Some(a) = self.asks.iter().find(|a| a.id == ask).cloned() else {
+                    return (Ack::AlreadyHandled, Vec::new());
+                };
+                match a.kind {
+                    Kind::Prompt => {
+                        let Some(n) = option.filter(|n| *n >= 1 && *n <= a.options.len()) else {
+                            return refuse("Pick one of the options.");
+                        };
+                        let agent = a.agent.clone();
+                        // The screen is read again: an answer only ever goes to the prompt it was for.
+                        let now = host
+                            .screen(&a.project, &agent)
+                            .ok()
+                            .and_then(|s| asks::prompt(&s));
+                        let Some(p) =
+                            now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
+                        else {
+                            self.asks.retain(|x| x.id != a.id);
+                            let gone = self.resolved(&a.id);
+                            return (Ack::AlreadyHandled, vec![gone]);
+                        };
+                        let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
+                        self.note = Some(serde_json::json!({
+                            "agent": agent, "question": p.question, "pressed": p.options[n - 1],
+                        }));
+                        match host.press(&a.project, &agent, &expect, &n.to_string()) {
+                            Ok(()) => {
+                                self.asks.retain(|x| x.id != a.id);
+                                self.answered.push((
+                                    a.id.clone(),
+                                    a.project.clone(),
+                                    ANSWERED_LOOKS,
+                                ));
+                                let gone = self.resolved(&a.id);
+                                (Ack::Done, vec![gone])
+                            }
+                            Err(error) => (Ack::Failed { error }, Vec::new()),
+                        }
+                    }
+                    Kind::Task => {
+                        let text = text.unwrap_or_default();
+                        if text.trim().is_empty() {
+                            return refuse("Write an answer.");
+                        }
+                        done(host.comment(
+                            &a.project,
+                            a.bead.as_deref().unwrap_or_default(),
+                            text.trim(),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolved(&mut self, id: &str) -> Wire {
+        self.rec.announced.retain(|(x, _)| x != id);
+        self.sent.remove(id);
+        self.out(
+            "ask",
+            &fresh_id(),
+            &serde_json::json!({"id": id, "open": false}),
+        )
+    }
+
+    /// A snapshot frame, or nothing when it hasn't changed since it was last sent.
+    fn snapshot(&mut self, kind: &str, key: String, v: serde_json::Value) -> Option<Wire> {
+        let d = digest(&v);
+        if self.snapshots.get(&key) == Some(&d) {
+            return None;
+        }
+        self.snapshots.insert(key, d);
+        Some(self.out(kind, &fresh_id(), &v))
+    }
+
+    /// Read every project and send what changed (tests; the socket loop
+    /// takes its look off the lock).
+    pub fn tick(&mut self, host: &dyn Host) -> Vec<Wire> {
+        look(host).map(|l| self.take(l)).unwrap_or_default()
+    }
+
+    /// Send what changed since the last look: the roster, each board, new
+    /// thread events, and asks that opened (with a `notify`) or closed.
+    pub fn take(&mut self, look: Look) -> Vec<Wire> {
+        let mut out = Vec::new();
+        let mut roster = Vec::new();
+        let mut found: Vec<Ask> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
+        for p in look.projects {
+            roster.push(serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "agents": p.agents.as_ref().ok(),
+                "error": p.agents.as_ref().err(),
+            }));
+            found.extend(p.prompts);
+            if p.unread {
+                unread.push(p.id.clone());
+            }
+            if let Ok(beads) = &p.beads {
+                found.extend(
+                    beads
+                        .iter()
+                        .filter(|b| {
+                            b.status != "closed" && b.labels.iter().any(|l| l == asks::NEEDS_YOU)
+                        })
+                        .map(|b| asks::task_ask(&p.id, &b.id, &b.title)),
+                );
+                let v = serde_json::to_value(beads).unwrap_or_default();
+                let mut fitted = crate::room::fit_beads(&v);
+                fitted["project"] = p.id.clone().into();
+                out.extend(self.snapshot("beads", format!("beads:{}", p.id), fitted));
+            }
+            if let Some(events) = &p.thread {
+                out.extend(self.events(&p.id, events, &look.me));
+            }
+        }
+        out.extend(self.snapshot(
+            "agents",
+            "agents".into(),
+            serde_json::json!({"projects": roster}),
+        ));
+        out.extend(self.reconcile(found, &unread));
+        self.persist();
+        out
+    }
+
+    /// New thread events as `event` frames. The first look at a project sends
+    /// only its recent history and notifies nothing; after that, a person's
+    /// message naming the host with `@` notifies.
+    fn events(&mut self, project: &str, events: &[Event], me: &str) -> Vec<Wire> {
+        let first = !self.rec.seen.contains_key(project);
+        let seen = self
+            .rec
+            .seen
+            .get(project)
+            .copied()
+            .unwrap_or(0)
+            .min(events.len());
+        let from = if first {
+            events.len().saturating_sub(HISTORY)
+        } else {
+            seen
+        };
+        let mut out = Vec::new();
+        for e in &events[from..] {
+            out.push(self.out(
+                "event",
+                &fresh_id(),
+                &serde_json::json!({"project": project, "event": e}),
+            ));
+            if first || me.is_empty() {
+                continue;
+            }
+            if let Event::Sent {
+                id, text, author, ..
+            } = e
+            {
+                if author.role == Role::Guest && mentions(text, me) && valid_id(id) {
+                    out.push(self.out(
+                        "notify",
+                        &fresh_id(),
+                        &serde_json::json!({"project": project, "mention": id}),
+                    ));
+                }
+            }
+        }
+        self.rec.seen.insert(project.into(), events.len());
+        out
+    }
+
+    fn reconcile(&mut self, found: Vec<Ask>, unread: &[String]) -> Vec<Wire> {
+        let read = |p: &str| !unread.iter().any(|u| u == p);
+        // An answered prompt stays answered until its screen changes, for a few looks.
+        for t in self.answered.iter_mut() {
+            if read(&t.1) && found.iter().any(|f| f.id == t.0) {
+                t.2 = t.2.saturating_sub(1);
+            }
+        }
+        self.answered
+            .retain(|(id, p, left)| !read(p) || (*left > 0 && found.iter().any(|f| &f.id == id)));
+        let found: Vec<Ask> = found
+            .into_iter()
+            .filter(|f| !self.answered.iter().any(|(id, _, _)| *id == f.id))
+            .collect();
+        let kept: Vec<Ask> = self
+            .asks
+            .iter()
+            .filter(|a| !read(&a.project) && !found.iter().any(|f| f.id == a.id))
+            .cloned()
+            .collect();
+        let now: Vec<Ask> = found.into_iter().chain(kept).collect();
+        let mut out = Vec::new();
+        for a in &now {
+            if self.sent.insert(a.id.clone()) {
+                out.push(self.out(
+                    "ask",
+                    &fresh_id(),
+                    &serde_json::json!({"ask": a, "open": true}),
+                ));
+            }
+            if !self.rec.announced.iter().any(|(id, _)| *id == a.id) {
+                self.rec.announced.push((a.id.clone(), a.project.clone()));
+                out.push(self.out(
+                    "notify",
+                    &fresh_id(),
+                    &serde_json::json!({"project": a.project, "ask": a.id}),
+                ));
+            }
+        }
+        // An ask in a project that couldn't be read isn't known to be closed.
+        let closed: Vec<String> = self
+            .rec
+            .announced
+            .iter()
+            .filter(|(id, p)| read(p) && !now.iter().any(|a| &a.id == id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in closed {
+            out.push(self.resolved(&id));
+        }
+        self.asks = now;
+        out
+    }
+
+    /// The open asks, as the Mac's own window could show them.
+    pub fn asks(&self) -> &[Ask] {
+        &self.asks
+    }
+}
+
+/// The control room's relay routes, signed with the owner's Clerk access token.
+pub mod api {
+    use crate::relay::Token;
+    use serde::{Deserialize, Serialize};
+    use std::time::Duration;
+
+    fn agent() -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .build()
+    }
+
+    fn bearer(token: &Token) -> Result<String, String> {
+        Ok(format!("Bearer {}", token()?))
+    }
+
+    fn why(e: ureq::Error) -> String {
+        match e {
+            ureq::Error::Status(401, _) => "the relay didn't accept your sign-in".into(),
+            ureq::Error::Status(403, _) => {
+                "the relay refused: you're not in that organization".into()
+            }
+            ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
+            ureq::Error::Status(c, _) => format!("the relay answered {c}"),
+            ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
+        }
+    }
+
+    /// A new control room in `org`; its creator is the signed-in person.
+    pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Made {
+            room: String,
+        }
+        let made: Made = agent()
+            .post(&format!("{base}/api/rooms"))
+            .set("Authorization", &bearer(token)?)
+            .send_json(serde_json::json!({ "org": org, "kind": "control" }))
+            .map_err(why)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(made.room)
+    }
+
+    /// A phone registered for pushes.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Device {
+        pub id: String,
+        pub name: String,
+        pub env: String,
+        pub created: u64,
+    }
+
+    pub fn devices(base: &str, room: &str, token: &Token) -> Result<Vec<Device>, String> {
+        #[derive(Deserialize)]
+        struct List {
+            devices: Vec<Device>,
+        }
+        let l: List = agent()
+            .get(&format!("{base}/api/rooms/{room}/devices"))
+            .set("Authorization", &bearer(token)?)
+            .call()
+            .map_err(why)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(l.devices)
+    }
+
+    /// Stop pushing to a device. One already gone counts as done.
+    pub fn unpair(base: &str, room: &str, id: &str, token: &Token) -> Result<(), String> {
+        match agent()
+            .delete(&format!("{base}/api/rooms/{room}/devices/{id}"))
+            .set("Authorization", &bearer(token)?)
+            .call()
+        {
+            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
+            Err(e) => Err(why(e)),
+        }
+    }
+}
+
+/// The pairing link as an SVG QR code.
+pub fn qr_svg(link: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::new(link.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .quiet_zone(true)
+        .build())
+}
+
+/// The real Mac: kitchen, bd and the project threads.
+pub struct AppHost {
+    pub bridge: Arc<KitchenBridge>,
+    pub threads: Arc<Threads>,
+}
+
+impl AppHost {
+    fn project(&self, id: &str) -> Result<crate::store::Project, String> {
+        self.bridge
+            .store()
+            .get_project(id)
+            .map_err(|e| e.to_string())
+    }
+
+    fn tell(&self, p: &crate::store::Project, text: &str) -> Result<(), String> {
+        self.threads
+            .send_with(
+                &self.bridge,
+                &p.id,
+                p,
+                text,
+                None,
+                &self.bridge.host_author(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn title(&self, p: &crate::store::Project, bead: &str) -> String {
+        let title = crate::beads::list(&self.bridge, p)
+            .ok()
+            .and_then(|l| l.into_iter().find(|b| b.id == bead))
+            .map(|b| b.title)
+            .unwrap_or_default();
+        format!("{bead} “{}”", if title.is_empty() { bead } else { &title })
+    }
+}
+
+impl Host for AppHost {
+    fn projects(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .bridge
+            .store()
+            .load_projects()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect())
+    }
+    fn name(&self) -> String {
+        self.bridge.host_author().name
+    }
+    fn agents(&self, project: &str) -> Result<Vec<AgentState>, String> {
+        let p = self.project(project)?;
+        self.bridge
+            .status(&p)
+            .map(|s| s.agents)
+            .map_err(|e| e.to_string())
+    }
+    fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
+    }
+    fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
+        self.threads
+            .poll(&self.bridge, project)
+            .map(|p| p.events)
+            .map_err(|e| e.to_string())
+    }
+    fn send(&self, project: &str, text: &str) -> Result<(), String> {
+        self.tell(&self.project(project)?, text)
+    }
+    fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
+        let p = self.project(project)?;
+        let (_, status, title) = COLUMNS
+            .iter()
+            .find(|(c, _, _)| *c == column)
+            .ok_or("No such column.")?;
+        let actor = self.bridge.host_author().name;
+        let write = |w: crate::beads::Write| {
+            crate::beads::write(&self.bridge, &p, bead, &w, &actor).map_err(|e| e.to_string())
+        };
+        write(crate::beads::Write::Status {
+            status: (*status).into(),
+        })?;
+        write(crate::beads::Write::Comment {
+            text: format!("Moved to {title} by {actor}"),
+        })?;
+        let ask = match column {
+            "backlog" => "Tell whichever agent holds it to stop work on it.",
+            "blocked" => "Tell whichever agent holds it to stop.",
+            "in_progress" => "Start it, or have the agent that holds it resume.",
+            _ => "It's closed. Tell whichever agent holds it to stop.",
+        };
+        self.tell(
+            &p,
+            &format!(
+                "Moved {} to {title} on the board. {ask}",
+                self.title(&p, bead)
+            ),
+        )
+    }
+    fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String> {
+        let p = self.project(project)?;
+        let actor = self.bridge.host_author().name;
+        crate::beads::write(
+            &self.bridge,
+            &p,
+            bead,
+            &crate::beads::Write::Comment { text: text.into() },
+            &actor,
+        )
+        .map_err(|e| e.to_string())?;
+        self.tell(
+            &p,
+            &format!(
+                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}; they answer with `bd comment {bead}`, which shows on the card.",
+                self.title(&p, bead)
+            ),
+        )
+    }
+    fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        crate::agents::peek(&self.bridge, &self.project(project)?, agent, false)
+            .map(|s| s.lines)
+            .map_err(|e| e.to_string())
+    }
+    fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
+        let p = self.project(project)?;
+        let k = self.bridge.kitchen_of(&p).map_err(|e| e.to_string())?;
+        self.bridge
+            .kitchen_call(
+                &k.host,
+                &k.name,
+                &["press", &format!("--expect={expect}"), "--", agent, key],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The organization the signed-in person picked at sign-in: a room belongs to one.
+fn signed_in_org() -> Result<String, String> {
+    match crate::auth::person().map_err(|e| e.to_string())? {
+        None => Err("Sign in first to pair a phone.".into()),
+        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
+            "Your sign-in has no organization. Sign out, sign in again and pick your team's organization.".into()
+        }),
+    }
+}
+
+fn socket_url(rec: &Record) -> String {
+    let base = rec
+        .relay
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    format!("{base}/api/rooms/{}/ws", rec.room)
+}
+
+/// What "Pair iPhone" shows: the link and its QR code (both carry the room key).
+#[derive(Serialize)]
+pub struct Pairing {
+    pub link: String,
+    pub svg: String,
+}
+
+/// The running control room and its stop flag.
+type Running = (Arc<Mutex<Control>>, Arc<AtomicBool>);
+
+/// This Mac's control room, kept connected on its own thread once it exists.
+pub struct Controls {
+    dir: PathBuf,
+    bridge: Arc<KitchenBridge>,
+    threads: Arc<Threads>,
+    live: Mutex<Option<Running>>,
+    /// Held while the room is being made, so two clicks make one room.
+    creating: Mutex<()>,
+}
+
+impl Controls {
+    pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Controls {
+        Controls {
+            dir,
+            bridge,
+            threads,
+            live: Mutex::new(None),
+            creating: Mutex::new(()),
+        }
+    }
+
+    fn running(&self) -> Option<Arc<Mutex<Control>>> {
+        self.live
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(c, _)| Arc::clone(c))
+    }
+
+    fn start(&self, c: Control) -> Arc<Mutex<Control>> {
+        let url = socket_url(&c.rec);
+        let ctl = Arc::new(Mutex::new(c));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (run_ctl, run_stop) = (Arc::clone(&ctl), Arc::clone(&stop));
+        let host = AppHost {
+            bridge: Arc::clone(&self.bridge),
+            threads: Arc::clone(&self.threads),
+        };
+        std::thread::spawn(move || {
+            run(
+                &run_ctl,
+                &host,
+                &crate::relay::clerk_token(),
+                &url,
+                &run_stop,
+            )
+        });
+        if let Some((_, old)) = self.live.lock().unwrap().replace((Arc::clone(&ctl), stop)) {
+            old.store(true, Ordering::Relaxed);
+        }
+        ctl
+    }
+
+    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    pub fn start_saved(&self) {
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        match Control::load(&self.dir) {
+            Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
+                if self.running().is_none() {
+                    self.start(c);
+                }
+            }
+            Ok(Some(_)) => eprintln!(
+                "yoke: the control room is on a relay this app doesn't use; not connecting it"
+            ),
+            Ok(None) => {}
+            Err(e) => eprintln!("yoke: the control room couldn't be read: {e}"),
+        }
+    }
+
+    /// The pairing link and QR code, making the control room first if there is none.
+    pub fn pair(&self) -> Result<Pairing, String> {
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        let ctl = match self.running() {
+            Some(c) => c,
+            None => match Control::load(&self.dir).map_err(|e| e.to_string())? {
+                Some(c) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
+                    self.start(c)
+                }
+                _ => {
+                    let base = crate::relay::base();
+                    let room = api::create(&base, &crate::relay::clerk_token(), &signed_in_org()?)?;
+                    let c = Control::new(
+                        &self.dir,
+                        Record {
+                            relay: base,
+                            room,
+                            key: RoomKey::random().encode(),
+                            last_seq: 0,
+                            done: VecDeque::new(),
+                            announced: Vec::new(),
+                            seen: BTreeMap::new(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    c.save().map_err(|e| e.to_string())?;
+                    self.start(c)
+                }
+            },
+        };
+        let link = ctl.lock().unwrap_or_else(|e| e.into_inner()).pair_link();
+        Ok(Pairing {
+            svg: qr_svg(&link)?,
+            link,
+        })
+    }
+
+    fn room(&self) -> Result<(String, String), String> {
+        let c = Control::load(&self.dir)
+            .map_err(|e| e.to_string())?
+            .ok_or("No phone is paired with this Mac.")?;
+        Ok((c.rec.relay, c.rec.room))
+    }
+
+    /// The phones registered for pushes.
+    pub fn devices(&self) -> Result<Vec<api::Device>, String> {
+        let (relay, room) = match self.room() {
+            Ok(r) => r,
+            Err(_) => return Ok(Vec::new()),
+        };
+        api::devices(&relay, &room, &crate::relay::clerk_token())
+    }
+
+    /// Stop pushing to one phone.
+    pub fn unpair(&self, id: &str) -> Result<(), String> {
+        if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("No such phone.".into());
+        }
+        let (relay, room) = self.room()?;
+        api::unpair(&relay, &room, id, &crate::relay::clerk_token())
+    }
+}
+
+/// Keep the control room connected until `stop`: reconnect with backoff,
+/// handle the phone's commands, and send what changed every few seconds.
+pub fn run(
+    ctl: &Mutex<Control>,
+    host: &(dyn Host + Sync),
+    token: &crate::relay::Token,
+    url: &str,
+    stop: &AtomicBool,
+) {
+    let mut queue: VecDeque<Wire> = VecDeque::new();
+    let mut backoff = Duration::from_secs(1);
+    while !stop.load(Ordering::Relaxed) {
+        let (greeted, r) = session(ctl, host, token, url, stop, &mut queue);
+        if let Err(e) = r {
+            eprintln!("yoke: control room connection: {e}");
+        }
+        backoff = if greeted {
+            Duration::from_secs(1)
+        } else {
+            (backoff * 2).min(BACKOFF_MAX)
+        };
+        let until = Instant::now() + backoff;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// One connection. The projects are read on a second thread, holding the
+/// control room only to turn a finished look into frames, so a slow kitchen
+/// never holds up the phone's commands or the socket's pings.
+fn session(
+    ctl: &Mutex<Control>,
+    host: &(dyn Host + Sync),
+    token: &crate::relay::Token,
+    url: &str,
+    stop: &AtomicBool,
+    queue: &mut VecDeque<Wire>,
+) -> (bool, Result<(), String>) {
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let token = match token() {
+        Ok(t) => t,
+        Err(e) => return (false, Err(format!("not signed in: {e}"))),
+    };
+    let mut ws = match crate::relay::connect(url) {
+        Ok(ws) => ws,
+        Err(e) => return (false, Err(e)),
+    };
+    if let Err(e) = ws.send(Message::text(lock().auth(&token))) {
+        return (false, Err(e.to_string()));
+    }
+    let (live, greeted) = (AtomicBool::new(true), AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<Vec<Wire>>();
+    std::thread::scope(|scope| {
+        let (live, greeted_ref) = (&live, &greeted);
+        scope.spawn(move || {
+            let mut last: Option<Instant> = None;
+            while live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                if greeted_ref.load(Ordering::Relaxed) && last.is_none_or(|t| t.elapsed() >= TICK) {
+                    last = Some(Instant::now());
+                    let go = || live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed);
+                    if let Some(l) = look_while(host, &go).filter(|_| go()) {
+                        if tx.send(lock().take(l)).is_err() {
+                            return;
+                        }
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        let r = pump(&mut ws, ctl, host, stop, queue, &greeted, &rx);
+        live.store(false, Ordering::Relaxed);
+        (greeted.load(Ordering::Relaxed), r)
+    })
+}
+
+fn pump(
+    ws: &mut crate::relay::Socket,
+    ctl: &Mutex<Control>,
+    host: &(dyn Host + Sync),
+    stop: &AtomicBool,
+    queue: &mut VecDeque<Wire>,
+    greeted: &AtomicBool,
+    looked: &mpsc::Receiver<Vec<Wire>>,
+) -> Result<(), String> {
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = ws.close(None);
+            return Ok(());
+        }
+        if heard.elapsed() >= DEAD_AFTER {
+            return Err("no word from the relay; reconnecting".into());
+        }
+        while let Ok(frames) = looked.try_recv() {
+            queue.extend(frames);
+        }
+        if pinged.elapsed() >= PING_EVERY {
+            pinged = Instant::now();
+            ws.send(Message::Ping(Vec::new()))
+                .map_err(|e| e.to_string())?;
+        }
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                heard = Instant::now();
+                match serde_json::from_str::<Wire>(&t) {
+                    Ok(f) => {
+                        if f.kind == "hello" {
+                            lock().new_connection();
+                            greeted.store(true, Ordering::Relaxed);
+                        }
+                        queue.extend(lock().on_frame(f, host));
+                    }
+                    Err(e) => eprintln!("yoke: an unreadable control frame: {e}"),
+                }
+            }
+            Ok(Message::Close(c)) => {
+                let code = c.map(|c| u16::from(c.code));
+                return Err(format!("the relay closed the control room ({code:?})"));
+            }
+            Ok(_) => heard = Instant::now(),
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if greeted.load(Ordering::Relaxed) {
+            while let Some(f) = queue.front() {
+                ws.send(Message::text(
+                    serde_json::to_string(f).expect("serializable"),
+                ))
+                .map_err(|e| e.to_string())?;
+                queue.pop_front();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Author;
+    use std::cell::RefCell;
+
+    const OWNER: &str = "user_owner";
+    const PROMPT: &str = "\
+⏺ Bash(rm -rf target)
+╭──────────────────────────────╮
+│ Do you want to run this?     │
+│ ❯ 1. Yes                     │
+│   2. No, and tell Claude what to do differently (esc)│
+╰──────────────────────────────╯";
+
+    #[derive(Default)]
+    struct Fake {
+        agents: RefCell<serde_json::Value>,
+        beads: RefCell<serde_json::Value>,
+        screen: RefCell<String>,
+        thread: RefCell<Vec<Event>>,
+        calls: RefCell<Vec<String>>,
+        fail_beads: RefCell<bool>,
+        fail_screen: RefCell<bool>,
+        fail_press: RefCell<bool>,
+        fail_move: RefCell<bool>,
+    }
+
+    impl Fake {
+        fn new() -> Fake {
+            let f = Fake::default();
+            *f.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy"}]);
+            *f.beads.borrow_mut() = serde_json::json!(
+                [{"id": "yoke-1", "title": "Ship", "status": "in_progress", "labels": []}]
+            );
+            f
+        }
+        fn blocked(&self, screen: &str) {
+            *self.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy", "blocked": {"reason": "permission prompt"}}]);
+            *self.screen.borrow_mut() = screen.into();
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl Host for Fake {
+        fn projects(&self) -> Result<Vec<(String, String)>, String> {
+            Ok(vec![("P".into(), "Yoke".into())])
+        }
+        fn name(&self) -> String {
+            "Dan Rodio".into()
+        }
+        fn agents(&self, _: &str) -> Result<Vec<AgentState>, String> {
+            Ok(serde_json::from_value(self.agents.borrow().clone()).unwrap())
+        }
+        fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            if *self.fail_beads.borrow() {
+                return Err("bd failed".into());
+            }
+            Ok(serde_json::from_value(self.beads.borrow().clone()).unwrap())
+        }
+        fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
+            Ok(self.thread.borrow().clone())
+        }
+        fn send(&self, p: &str, text: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("send {p} {text}"));
+            Ok(())
+        }
+        fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
+            if *self.fail_move.borrow() {
+                return Err("bd failed".into());
+            }
+            self.calls
+                .borrow_mut()
+                .push(format!("move {p} {bead} {column}"));
+            Ok(())
+        }
+        fn comment(&self, p: &str, bead: &str, text: &str) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("comment {p} {bead} {text}"));
+            Ok(())
+        }
+        fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            if *self.fail_screen.borrow() {
+                return Err("kitchen peek failed".into());
+            }
+            Ok(self.screen.borrow().lines().map(String::from).collect())
+        }
+        fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
+            if *self.fail_press.borrow() {
+                return Err("the pane changed".into());
+            }
+            self.calls
+                .borrow_mut()
+                .push(format!("press {p} {agent} {key} expect={expect}"));
+            Ok(())
+        }
+    }
+
+    fn control(dir: &Path) -> Control {
+        let mut c = Control::new(
+            dir,
+            Record {
+                relay: "https://relay.test".into(),
+                room: "r1".into(),
+                key: RoomKey::random().encode(),
+                last_seq: 0,
+                done: VecDeque::new(),
+                announced: Vec::new(),
+                seen: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        c.on_frame(hello(), &Fake::new());
+        c
+    }
+
+    fn hello() -> Wire {
+        Wire {
+            kind: "hello".into(),
+            host: Some(OWNER.into()),
+            ..Wire::default()
+        }
+    }
+
+    /// A command as the owner's phone seals it, at relay seq `seq`.
+    fn cmd(c: &Control, seq: u64, id: &str, op: serde_json::Value) -> Wire {
+        Wire {
+            v: 1,
+            seq: Some(seq),
+            from: Some(OWNER.into()),
+            device: Some("remote".into()),
+            kind: "control".into(),
+            body: Some(
+                c.key
+                    .seal("control", &c.rec.room, id, op.to_string().as_bytes()),
+            ),
+            ..Wire::default()
+        }
+    }
+
+    fn open(c: &Control, f: &Wire) -> serde_json::Value {
+        let (_, plain) = c
+            .key
+            .open(&f.kind, &c.rec.room, f.body.as_deref().unwrap())
+            .unwrap();
+        serde_json::from_slice(&plain).unwrap()
+    }
+
+    fn acks(c: &Control, out: &[Wire]) -> Vec<serde_json::Value> {
+        out.iter()
+            .filter(|f| f.kind == "ack")
+            .map(|f| open(c, f)["ack"].clone())
+            .collect()
+    }
+
+    fn kinds(out: &[Wire]) -> Vec<&str> {
+        out.iter().map(|f| f.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn a_send_from_the_owners_phone_goes_to_the_concierge_as_the_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "c1",
+                serde_json::json!({"op": "send", "project": "P", "text": "@eng1 ship it"}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out), [serde_json::json!({"status": "done"})]);
+        assert_eq!(h.calls(), ["send P @eng1 ship it"]);
+    }
+
+    #[test]
+    fn a_move_runs_the_boards_move_and_a_bad_column_or_project_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "m1",
+                serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "done"}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        for (i, op) in [
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "trash"}),
+            serde_json::json!({"op": "move", "project": "Q", "bead": "yoke-1", "to": "done"}),
+            serde_json::json!({"op": "send", "project": "P", "text": "  "}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = c.on_frame(cmd(&c, 2 + i as u64, &format!("x{i}"), op), &h);
+            assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        }
+        assert_eq!(h.calls(), ["move P yoke-1 done"]);
+    }
+
+    #[test]
+    fn anything_but_the_three_commands_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        for (i, op) in [
+            serde_json::json!({"op": "type", "project": "P", "agent": "eng1", "text": "rm -rf /"}),
+            serde_json::json!({"op": "press", "project": "P", "agent": "eng1", "key": "1"}),
+            serde_json::json!({"op": "send", "project": "P", "text": "hi", "as": "guest"}),
+            serde_json::json!({"op": "add_project", "folder": "/"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = c.on_frame(cmd(&c, 1 + i as u64, &format!("x{i}"), op), &h);
+            assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        }
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn only_the_owners_remote_device_is_heard() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "hi"});
+        let mut host_device = cmd(&c, 1, "a", op.clone());
+        host_device.device = Some("host".into());
+        let mut someone = cmd(&c, 2, "b", op.clone());
+        someone.from = Some("user_eve".into());
+        let mut unstamped = cmd(&c, 3, "c", op.clone());
+        unstamped.device = None;
+        for f in [host_device, someone, unstamped] {
+            assert!(c.on_frame(f, &h).is_empty());
+        }
+        // Before hello, no one is the owner yet.
+        let mut fresh = control(d.path());
+        fresh.owner = None;
+        assert!(fresh.on_frame(cmd(&fresh, 9, "d", op), &h).is_empty());
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn a_replayed_or_resent_command_acts_once_even_after_a_relaunch() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "once"});
+        c.on_frame(cmd(&c, 5, "c1", op.clone()), &h);
+        // The relay replays it (a low `since`): the seq is already handled.
+        assert!(c.on_frame(cmd(&c, 5, "c1", op.clone()), &h).is_empty());
+        // The phone resends it under a new seq: answered again, not done again.
+        let out = c.on_frame(cmd(&c, 6, "c1", op.clone()), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        // A relaunched Mac that lost its place in the backlog still knows the command.
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        again.rec.last_seq = 0;
+        let out = again.on_frame(cmd(&again, 5, "c1", op), &h);
+        assert_eq!(acks(&again, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["send P once"]);
+    }
+
+    #[test]
+    fn a_prompt_becomes_one_ask_and_one_notify_and_a_tap_presses_its_number() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(PROMPT);
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .unwrap();
+        assert_eq!(ask["open"], true);
+        assert_eq!(ask["ask"]["question"], "Do you want to run this?");
+        assert_eq!(
+            ask["ask"]["options"][1],
+            "No, and tell Claude what to do differently (esc)"
+        );
+        assert_eq!(kinds(&out).iter().filter(|k| **k == "notify").count(), 1);
+        let id = ask["ask"]["id"].as_str().unwrap().to_string();
+        // Still up on the next read: no second ask, no second notify.
+        let again = c.tick(&h);
+        assert!(!kinds(&again).contains(&"ask") && !kinds(&again).contains(&"notify"));
+
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "a1",
+                serde_json::json!({"op": "answer", "ask": id, "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(
+            h.calls(),
+            ["press P eng1 1 expect=Do you want to run this?"]
+        );
+        let closed = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .unwrap();
+        assert_eq!(closed, serde_json::json!({"id": id, "open": false}));
+    }
+
+    #[test]
+    fn an_answer_to_a_prompt_that_changed_or_went_away_presses_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(PROMPT);
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        *h.screen.borrow_mut() = PROMPT.replace("run this?", "delete the database?");
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "a1",
+                serde_json::json!({"op": "answer", "ask": id, "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        let out = c.on_frame(
+            cmd(
+                &c,
+                2,
+                "a2",
+                serde_json::json!({"op": "answer", "ask": "pnope", "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
+    }
+
+    fn open_ask(c: &mut Control, h: &Fake) -> serde_json::Value {
+        h.blocked(PROMPT);
+        let out = c.tick(h);
+        out.iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(c, f)["ask"]["id"].clone())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_same_question_about_another_command_presses_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        *h.screen.borrow_mut() = PROMPT.replace("rm -rf target", "rm -rf ~");
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "a1",
+                serde_json::json!({"op": "answer", "ask": id, "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn a_tap_presses_only_while_the_prompts_own_command_is_on_screen() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(
+            "\
+╭──────────────────────────────╮
+│ Bash command                 │
+│                              │
+│   git push origin main       │
+│ Do you want to proceed?      │
+│ ❯ 1. Yes                     │
+│   2. No                      │
+╰──────────────────────────────╯",
+        );
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "g1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["press P eng1 1 expect=git push origin main"]);
+    }
+
+    #[test]
+    fn an_option_that_isnt_offered_is_refused_and_the_ask_stays_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        for (i, option) in [0, 3, 9].into_iter().enumerate() {
+            let op = serde_json::json!({"op": "answer", "ask": id, "option": option});
+            let out = c.on_frame(cmd(&c, 1 + i as u64, &format!("o{i}"), op), &h);
+            assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        }
+        assert!(h.calls().is_empty());
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_press_that_fails_is_final_for_that_command_and_leaves_the_ask_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        *h.fail_press.borrow_mut() = true;
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "f1", op.clone()), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "failed");
+        assert!(!kinds(&out).contains(&"ask"));
+        *h.fail_press.borrow_mut() = false;
+        let out = c.on_frame(cmd(&c, 2, "f1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "failed", "never tried twice");
+        assert!(h.calls().is_empty());
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn an_answered_prompt_still_on_screen_is_not_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        c.on_frame(
+            cmd(
+                &c,
+                1,
+                "a1",
+                serde_json::json!({"op": "answer", "ask": id, "option": 1}),
+            ),
+            &h,
+        );
+        // The agent hasn't redrawn yet.
+        let out = c.tick(&h);
+        assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
+        // It moves on, and later asks the very same thing again: that is a new ask.
+        *h.screen.borrow_mut() = "working...".into();
+        c.tick(&h);
+        *h.screen.borrow_mut() = PROMPT.into();
+        assert_eq!(
+            kinds(&c.tick(&h))
+                .iter()
+                .filter(|k| **k == "notify")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_relaunch_that_cant_read_a_project_doesnt_close_or_renotify_its_asks() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        open_ask(&mut c, &h);
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        *h.fail_screen.borrow_mut() = true;
+        let out = again.tick(&h);
+        assert!(
+            !kinds(&out).contains(&"ask"),
+            "not closed: {:?}",
+            kinds(&out)
+        );
+        *h.fail_screen.borrow_mut() = false;
+        let out = again.tick(&h);
+        assert!(kinds(&out).contains(&"ask"), "sent open to this connection");
+        assert!(!kinds(&out).contains(&"notify"));
+    }
+
+    #[test]
+    fn a_new_connection_gets_the_open_asks_again_without_a_notify() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        open_ask(&mut c, &h);
+        assert!(!kinds(&c.tick(&h)).contains(&"ask"));
+        c.new_connection();
+        let out = c.tick(&h);
+        assert_eq!(
+            open(&c, out.iter().find(|f| f.kind == "ask").unwrap())["open"],
+            true
+        );
+        assert!(!kinds(&out).contains(&"notify"));
+    }
+
+    #[test]
+    fn every_command_is_logged_and_a_move_says_how_to_undo_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let mv =
+            |b: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": "done"});
+        c.on_frame(cmd(&c, 1, "m1", mv("yoke-1")), &h);
+        c.on_frame(cmd(&c, 2, "m2", mv("nope")), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["command"]["to"], "done");
+        assert_eq!(lines[0]["ack"]["status"], "done");
+        assert_eq!(
+            lines[0]["undo"],
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "in_progress"})
+        );
+        assert_eq!(lines[1]["ack"]["status"], "refused");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(log_path(d.path()))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(h.calls(), ["move P yoke-1 done"]);
+    }
+
+    #[test]
+    fn a_prompt_still_up_well_after_its_answer_is_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        c.on_frame(cmd(&c, 1, "a1", op), &h);
+        for _ in 0..ANSWERED_LOOKS - 1 {
+            assert!(!kinds(&c.tick(&h)).contains(&"notify"));
+        }
+        assert!(kinds(&c.tick(&h)).contains(&"notify"));
+    }
+
+    #[test]
+    fn an_answer_waits_out_a_project_that_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        c.on_frame(cmd(&c, 1, "a1", op), &h);
+        *h.fail_screen.borrow_mut() = true;
+        for _ in 0..ANSWERED_LOOKS * 2 {
+            c.tick(&h);
+        }
+        *h.fail_screen.borrow_mut() = false;
+        for _ in 0..ANSWERED_LOOKS - 1 {
+            assert!(
+                !kinds(&c.tick(&h)).contains(&"notify"),
+                "the countdown paused"
+            );
+        }
+        assert!(kinds(&c.tick(&h)).contains(&"notify"), "and then ran out");
+    }
+
+    #[test]
+    fn a_failed_move_logs_no_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.fail_move.borrow_mut() = true;
+        let op = serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "done"});
+        c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(line["ack"]["status"], "failed");
+        assert!(line.get("undo").is_none());
+    }
+
+    #[test]
+    fn a_look_stops_between_projects_once_the_session_ends() {
+        let h = Fake::new();
+        assert_eq!(look_while(&h, &|| true).unwrap().projects.len(), 1);
+        assert!(look_while(&h, &|| false).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn a_mention_is_the_whole_name() {
+        assert!(mentions("@Dan can you look?", "dan"));
+        assert!(mentions("thanks, @dan.", "dan"));
+        assert!(!mentions("@danielle can you look?", "dan"));
+        assert!(!mentions("mail me at x@dan.com", "dan"));
+        assert!(!mentions("@dan_bot status", "dan"));
+    }
+
+    #[test]
+    fn a_needs_you_task_is_an_ask_answered_with_a_comment() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-9", "title": "Log in to App Store Connect", "status": "open", "labels": ["needs-you"]},
+            {"id": "yoke-8", "title": "Done thing", "status": "closed", "labels": ["needs-you"]},
+            {"id": "yoke-7", "title": "Other", "status": "open", "labels": []}
+        ]);
+        let out = c.tick(&h);
+        let asks: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["ask"]["kind"], "task");
+        assert_eq!(asks[0]["ask"]["question"], "Log in to App Store Connect");
+        let id = asks[0]["ask"]["id"].clone();
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "t0",
+                serde_json::json!({"op": "answer", "ask": id, "option": 1}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "refused", "a task needs words");
+        let out = c.on_frame(
+            cmd(
+                &c,
+                2,
+                "t1",
+                serde_json::json!({"op": "answer", "ask": id, "text": "Done, I logged in"}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["comment P yoke-9 Done, I logged in"]);
+        // The label comes off: the ask closes.
+        *h.beads.borrow_mut() = serde_json::json!([]);
+        let out = c.tick(&h);
+        assert_eq!(
+            open(&c, out.iter().find(|f| f.kind == "ask").unwrap())["open"],
+            false
+        );
+    }
+
+    #[test]
+    fn a_board_that_couldnt_be_read_keeps_its_asks_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "open", "labels": ["needs-you"]}]);
+        c.tick(&h);
+        *h.fail_beads.borrow_mut() = true;
+        let out = c.tick(&h);
+        assert!(!kinds(&out).contains(&"ask"));
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_relaunch_doesnt_notify_an_ask_already_announced() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(PROMPT);
+        c.tick(&h);
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        let out = again.tick(&h);
+        assert!(!kinds(&out).contains(&"notify"));
+        assert_eq!(again.asks().len(), 1, "but it is open, and answerable");
+    }
+
+    fn sent(id: &str, text: &str, author: Author) -> Event {
+        Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author,
+        }
+    }
+
+    #[test]
+    fn a_person_mentioning_the_host_notifies_once_and_history_never_does() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(sent(
+            "m0",
+            "@dan old news",
+            Author::guest("user_ada", "Ada"),
+        ));
+        let out = c.tick(&h);
+        assert!(kinds(&out).contains(&"event"), "history goes to the phone");
+        assert!(!kinds(&out).contains(&"notify"), "but notifies nothing");
+        h.thread.borrow_mut().extend([
+            sent("m1", "@Dan can you look?", Author::guest("user_ada", "Ada")),
+            sent("m2", "@dan note to self", Author::default()),
+            sent("m3", "no mention here", Author::guest("user_ada", "Ada")),
+        ]);
+        let out = c.tick(&h);
+        let notes: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "notify")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(
+            notes,
+            [serde_json::json!({"project": "P", "mention": "m1"})]
+        );
+        assert_eq!(kinds(&out).iter().filter(|k| **k == "event").count(), 3);
+        assert!(!kinds(&c.tick(&h)).contains(&"notify"));
+    }
+
+    #[test]
+    fn unchanged_snapshots_are_not_sent_again_until_a_new_connection() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        assert_eq!(kinds(&c.tick(&h)), ["beads", "agents"]);
+        assert!(c.tick(&h).is_empty());
+        c.new_connection();
+        assert_eq!(kinds(&c.tick(&h)), ["beads", "agents"]);
+    }
+
+    #[test]
+    fn the_pair_link_carries_the_room_key_only_in_its_fragment() {
+        let d = tempfile::tempdir().unwrap();
+        let c = control(d.path());
+        let link = c.pair_link();
+        let (before, frag) = link.split_once('#').unwrap();
+        assert_eq!(before, "yoke://pair/r1");
+        assert!(frag.starts_with(&format!("k={}&r=", c.rec.key)));
+        assert!(qr_svg(&link).unwrap().starts_with("<?xml"));
+        use std::os::unix::fs::PermissionsExt;
+        c.save().unwrap();
+        let mode = std::fs::metadata(path(d.path()))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}

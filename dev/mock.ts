@@ -84,6 +84,18 @@ const opVaults = [
   { id: "mockshared0000000000000000", name: "Shared with the team" },
 ];
 const opChoice = () => JSON.parse(localStorage.getItem(OP_KEY) ?? "null");
+// Each local project has the same four .env files; backing one up is kept in localStorage.
+const ENV_KEY = "yoke-mock-env";
+const envBacked = (): Record<string, boolean> => JSON.parse(localStorage.getItem(ENV_KEY) ?? "{}");
+const setEnvBacked = (key: string, on: boolean) => localStorage.setItem(ENV_KEY, JSON.stringify({ ...envBacked(), [key]: on }));
+const envRows = (id: string) => [
+  { path: ".env", state: envBacked()[`${id}/.env`] ? "backed_up" : "never_backed_up", ignored: true, updated_at: null },
+  { path: ".env.local", state: envBacked()[`${id}/.env.local`] ? "backed_up" : "changed", ignored: true, updated_at: "2026-12-12T18:00:00Z" },
+  envBacked()[`${id}/api/.env`]
+    ? { path: "api/.env", state: "backed_up", ignored: true, updated_at: "2026-12-10T09:00:00Z" }
+    : { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
+  { path: "web/.env", state: "tracked_by_git", ignored: false, updated_at: null },
+];
 const updateChecks: string[] = [];
 (window as unknown as { mockUpdateChecks: string[] }).mockUpdateChecks = updateChecks;
 
@@ -93,6 +105,7 @@ const SPARKLE_KEY = "yoke-mock-sparkle";
 const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 const hooli = params.has("hooli");
+let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
@@ -129,6 +142,7 @@ if (params.has("epics")) {
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
+  ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
@@ -216,6 +230,7 @@ const status: KitchenStatus = {
 };
 /** Each project's room, once Invite people opens one. */
 const rooms = new Map<string, unknown>();
+let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -642,6 +657,17 @@ mockIPC(async (cmd, args) => {
       return null;
     case "guest_canvas_take":
       return { parts: hostSent.splice(0), resync: false };
+    // Your phone: a stand-in QR code (a real one is drawn by the Rust side), and one paired phone.
+    case "phone_pair":
+      return {
+        link: "yoke://pair/mock#k=mock",
+        svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
+      };
+    case "phone_devices":
+      return phones;
+    case "phone_unpair":
+      phones = phones.filter((d) => d.id !== a.device);
+      return null;
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
@@ -670,6 +696,31 @@ mockIPC(async (cmd, args) => {
     case "op_vaults":
       await new Promise((r) => setTimeout(r, 200));
       return opVaults;
+    case "env_list":
+      await new Promise((r) => setTimeout(r, 300));
+      return { git: "repo", rows: envRows(String(a.id)) };
+    case "env_backup":
+      await new Promise((r) => setTimeout(r, 400));
+      return (a.paths as unknown as string[]).map((path) => {
+        const first = path === ".env";
+        setEnvBacked(`${a.id}/${path}`, true);
+        return { path, outcome: first ? { kind: "created", item: "MOCKITEM0001", version: 2 } : { kind: "updated" } };
+      });
+    case "env_restore":
+      await new Promise((r) => setTimeout(r, 400));
+      return (a.paths as unknown as string[]).map((path) => {
+        setEnvBacked(`${a.id}/${path}`, true);
+        const fresh = path === "api/.env";
+        return { path, outcome: { kind: "restored", sha256: "mock", replaced: !fresh, excluded: fresh ? [`/${path}`, `/${path}.yoke-replaced`] : [] } };
+      });
+    case "env_undo_restore":
+      setEnvBacked(`${a.id}/${a.path}`, false);
+      return null;
+    case "env_delete_replaced":
+      return null;
+    case "env_undo_backup":
+      setEnvBacked(`${a.id}/${a.path}`, false);
+      return null;
     case "op_choose": {
       const before = opChoice();
       if (a.choice) localStorage.setItem(OP_KEY, JSON.stringify(a.choice));
@@ -849,6 +900,11 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Drawing-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
+      // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
+      if (params.get("attach") === "fail-once" && path.includes("/Drawing-") && !attachFailed) {
+        attachFailed = true;
+        throw { kind: "unreachable", message: "Couldn't reach imac." };
+      }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb } : {}) };

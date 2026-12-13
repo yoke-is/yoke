@@ -7,14 +7,11 @@
 import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
-import { picture, type Call, type LivePanel } from "./panel";
+import { picture, sha256, type Call, type LivePanel } from "./panel";
 
 /** How long the host trusts what a bead's comments said about its canvases. */
 const ADDED_MS = 5000;
 const addedCache = new Map<string, { at: number; ids: Promise<string[]> }>();
-/** Counts the room's saves of each canvas, so a picture knows when its scene is no longer the latest. */
-const pictureTurn = new Map<string, number>();
-let turns = 0;
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
@@ -50,20 +47,15 @@ export function forgetAdded(id: string, bead: string) {
 }
 
 /** Save a canvas no tab shows. Its picture for agents follows on its own, so a slow
- *  one never holds up the next save; the save already took the old picture away. */
+ *  one never holds up the next save; the save already took the old picture away, and
+ *  the host keeps a picture only while its scene is still the one in the file. */
 async function saveShared(id: string, call: Call, doc: string, scene: string, empty: boolean) {
   const k = key(doc);
-  const at = `${id}/${doc}`;
-  // From one counter for every canvas, so a turn never repeats after a closed room forgets its own.
-  const turn = ++turns;
-  pictureTurn.set(at, turn);
   await call("canvas_save", { id, ...k, scene, empty, linked: true });
   if (empty) return;
-  const latest = () => pictureTurn.get(at) === turn;
   void loadAdapter()
-    .then((lib) => (latest() ? picture(lib, scene) : null))
-    // A picture of a scene saved over since would sit beside the newer one.
-    .then((png) => png && latest() && call("canvas_picture", { id, ...k, png }))
+    .then((lib) => picture(lib, scene))
+    .then(async (png) => png && call("canvas_picture", { id, ...k, png, of: await sha256(scene) }))
     .catch(() => {});
 }
 
@@ -97,7 +89,6 @@ function guestRoom(call: Call): CanvasRoom {
  *  room opened later starts again from the files. */
 export function hostClosed(id: string) {
   hosts.delete(id);
-  for (const k of [...pictureTurn.keys()]) if (k.startsWith(`${id}/`)) pictureTurn.delete(k);
 }
 
 /** Take in the parts guests sent for project `id`'s canvases. */

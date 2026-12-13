@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import type { Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, type Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
 // A guest's room: no folder, beads from the host's snapshot.
@@ -406,6 +406,22 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!.value).toBe("half-typed"));
+  });
+
+  it("gives an open card that only needs you the same instructions and Approve, headed Needs you", async () => {
+    const { el, writes, comments } = setup("open", { labels: ["needs-you"] });
+    comments.push({ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
+    expect(section.classList.contains("needs-you")).toBe(true);
+    expect(section.querySelector("h3")!.textContent).toBe("Needs you");
+    expect(section.textContent).not.toContain("Blocked");
+    expect(section.querySelector(".why")).toBeNull();
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe(NEEDS_YOU_COLOR);
+    section.querySelector<HTMLButtonElement>("button.approve")!.click();
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
 
   it("links a card waiting on another task to that task", async () => {

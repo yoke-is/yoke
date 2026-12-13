@@ -92,6 +92,8 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
+  /** Whether Send may go with no words, because the message carries something else (an attachment). */
+  canSendEmpty?: () => boolean;
   onChange?: (v: VoiceView) => void;
   /** Called when the draft changes from outside the text box (a partial, or a send); the
    *  composer replaces the box's text and puts the caret at the end. */
@@ -227,8 +229,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -866,7 +868,7 @@ export class VoiceController {
       return;
     }
     const text = this.s.draft.trim();
-    if (!text) return;
+    if (!text && !this.o.canSendEmpty?.()) return;
     this.sending = true;
     const era = this.handOffs;
     this.s.draft = "";

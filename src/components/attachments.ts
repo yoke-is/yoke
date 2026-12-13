@@ -52,15 +52,21 @@ export function dropAttachments(keep: Set<string>) {
   for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
 }
 
+/** Attach `path` to the project's next message; throws when it can't be. */
+async function attach(p: Project, path: string) {
+  const a = await call<Attachment>("chat_attach", { id: p.id, path });
+  files.set(p.id, adding(attached(p.id), a));
+  notes.delete(p.id);
+  render();
+}
+
 async function add(p: Project, path: string) {
   try {
-    const a = await call<Attachment>("chat_attach", { id: p.id, path });
-    files.set(p.id, adding(attached(p.id), a));
-    notes.delete(p.id);
+    await attach(p, path);
   } catch (e) {
     notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${(e as UiError).message}` });
+    render();
   }
-  render();
 }
 
 export async function attachFile(p: Project) {
@@ -146,6 +152,10 @@ export async function draw(p: Project) {
   let editor: CanvasEditor | null = null;
   let busy = false;
   let drawn = false;
+  /** The picture already saved on this Mac for the drawing as it stands; an attach that failed retries it. */
+  let saved: string | null = null;
+  /** Counts edits, so a picture saved while the drawing changed isn't kept as this drawing's. */
+  let edits = 0;
   /** Asked once whether to throw a drawing away; the next Cancel, close or Escape does. */
   let confirming = false;
   const onKey = (e: KeyboardEvent) => {
@@ -168,6 +178,8 @@ export async function draw(p: Project) {
   }
   function changed(empty: boolean) {
     drawn = !empty;
+    saved = null;
+    edits += 1;
     done.disabled = busy || empty;
     if (confirming) {
       confirming = false;
@@ -186,14 +198,27 @@ export async function draw(p: Project) {
     busy = true;
     done.disabled = cancel.disabled = true;
     status.textContent = "Attaching…";
+    const at = edits;
     try {
-      const path = await call<string>("drawing_save", { png: await base64(await editor.toPng()) });
+      let path = saved;
+      if (path === null) {
+        path = await call<string>("drawing_save", { png: await base64(await editor.toPng()) });
+        if (edits === at) saved = path;
+      }
+      // The drawing stays open until it is attached: a project on another Mac can fail to take it.
+      await attach(p, path);
       busy = false;
-      close();
-      await add(p, path);
+      if (edits === at) return close();
+      // Drawn on while it was being attached: what went is the drawing as Done found it, and the
+      // newer strokes stay here to attach too, or to throw away.
+      saved = null;
+      done.disabled = !drawn;
+      cancel.disabled = false;
+      status.textContent = "Attached it as it was when you pressed Done. Your later changes are still here.";
     } catch (e) {
       busy = false;
-      done.disabled = cancel.disabled = false;
+      done.disabled = !drawn;
+      cancel.disabled = false;
       status.textContent = `Couldn't attach the drawing: ${(e as UiError).message ?? String(e)}`;
     }
   }

@@ -13,8 +13,12 @@ pub mod canvas;
 pub mod canvas_room;
 pub mod capture;
 pub mod chat;
+pub mod control;
 pub mod desktop;
 pub mod devserver;
+pub mod envbackup;
+pub mod envfiles;
+pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
@@ -120,6 +124,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_act",
+    "phone_pair",
+    "phone_devices",
+    "phone_unpair",
     "setup_status",
     "setup_install",
     "setup_open",
@@ -138,6 +145,13 @@ const HOST_ONLY: &[&str] = &[
     "op_status",
     "op_vaults",
     "op_choose",
+    // A host's own project files and vault.
+    "env_list",
+    "env_backup",
+    "env_undo_backup",
+    "env_restore",
+    "env_undo_restore",
+    "env_delete_replaced",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -895,7 +909,8 @@ async fn canvas_save(
     .await
 }
 
-/// Replace a canvas's picture with `png` (base64), or remove it with none.
+/// Replace a canvas's picture with `png` (base64), a picture of the scene whose
+/// SHA-256 is `of`, or remove it with none.
 #[tauri::command]
 async fn canvas_picture(
     b: State<'_, Bridge>,
@@ -903,6 +918,7 @@ async fn canvas_picture(
     bead: String,
     canvas: String,
     png: Option<String>,
+    of: String,
 ) -> R<()> {
     blocking(&b, move |b| {
         let png = decode_png(png)?;
@@ -912,6 +928,7 @@ async fn canvas_picture(
             &bead,
             &canvas,
             png.as_deref(),
+            &of,
         )?)
     })
     .await
@@ -1046,6 +1063,252 @@ async fn op_choose(
         let before = b.set_onepassword(choice)?;
         applog::write(&line);
         Ok(before)
+    })
+    .await
+}
+
+/// A local project and the vault its `.env` backups go to, for the `env_*` commands.
+fn env_setup(
+    b: &KitchenBridge,
+    id: &str,
+) -> Result<(store::Project, onepassword::Choice), BridgeError> {
+    let p = b.store().get_project(id)?;
+    if !p.is_local() {
+        return Err(BridgeError::Invalid(
+            "Back up from the Mac that runs this project.".into(),
+        ));
+    }
+    let choice = b.config().onepassword.ok_or_else(|| {
+        BridgeError::Invalid("Choose a 1Password vault in Settings first.".into())
+    })?;
+    Ok((p, choice))
+}
+
+fn op_failed(e: onepassword::OpError) -> BridgeError {
+    BridgeError::Failed(e.to_string())
+}
+
+/// A project's `.env` files and their backups, one row per path in the project.
+#[tauri::command]
+async fn env_list(b: State<'_, Bridge>, id: String) -> R<envbackup::EnvList> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let (git, found) = envfiles::scan(root, envfiles::git_path())
+            .map_err(|e| BridgeError::Failed(format!("Couldn't read the project folder: {e}")))?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let saved =
+            envbackup::backups(&|a| op.run(a), &choice.vault.id, &p.id).map_err(op_failed)?;
+        let hash = |rel: &str| {
+            envfiles::inside(root, rel)
+                .and_then(|f| envfiles::sha256_file(&f))
+                .ok()
+        };
+        Ok(envbackup::EnvList {
+            rows: envbackup::rows(git, &found, &hash, &saved),
+            git,
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct EnvBackedUp {
+    path: String,
+    outcome: envbackup::Outcome,
+}
+
+/// Back up `paths` of a project to the chosen vault; one outcome per path, each logged.
+#[tauri::command]
+async fn env_backup(b: State<'_, Bridge>, id: String, paths: Vec<String>) -> R<Vec<EnvBackedUp>> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let (_, found) = envfiles::scan(root, envfiles::git_path())
+            .map_err(|e| BridgeError::Failed(format!("Couldn't read the project folder: {e}")))?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let run = |a| op.run(a);
+        let saved = envbackup::backups(&run, &choice.vault.id, &p.id).map_err(op_failed)?;
+        let t = envbackup::Target {
+            root,
+            project: &p.id,
+            name: &p.name,
+            vault: &choice.vault.id,
+        };
+        Ok(envbackup::once_each(paths)
+            .into_iter()
+            .map(|path| {
+                let outcome = envbackup::back_up(&run, &t, &found, &saved, &path);
+                let what = match &outcome {
+                    envbackup::Outcome::Created { .. } => "backed up (new item)".to_string(),
+                    envbackup::Outcome::Updated => "backed up".to_string(),
+                    envbackup::Outcome::Unfinished { item: Some(id), .. } => {
+                        format!("sent as new item {id}, hash not recorded")
+                    }
+                    envbackup::Outcome::Unfinished { .. } => "sent, hash not recorded".to_string(),
+                    envbackup::Outcome::Failed { message } => format!("not backed up: {message}"),
+                };
+                applog::write(&format!(
+                    "1password: {:?} {path:?} to vault {:?}: {what}",
+                    p.name, choice.vault.name
+                ));
+                EnvBackedUp { path, outcome }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Undo a first backup by archiving its item, while it is still the one Yoke made.
+#[tauri::command]
+async fn env_undo_backup(
+    b: State<'_, Bridge>,
+    id: String,
+    path: String,
+    item: String,
+    version: u64,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let r = envbackup::undo_first(&|a| op.run(a), &choice.vault.id, &p.id, &item, version);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: undo backup: {}",
+            p.name,
+            match &r {
+                Ok(()) => "archived in 1Password".to_string(),
+                Err(e) => format!("left alone: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
+/// A local project and the git restoring needs.
+fn local_with_git(
+    b: &KitchenBridge,
+    id: &str,
+) -> Result<(store::Project, &'static str), BridgeError> {
+    let p = b.store().get_project(id)?;
+    if !p.is_local() {
+        return Err(BridgeError::Invalid(
+            "Restore on the Mac that runs this project.".into(),
+        ));
+    }
+    let git = envfiles::git_path().ok_or_else(|| {
+        BridgeError::Invalid("Restoring needs git, and it isn't installed.".into())
+    })?;
+    Ok((p, git))
+}
+
+#[derive(Serialize)]
+struct EnvRestored {
+    path: String,
+    outcome: envrestore::Outcome,
+}
+
+/// Restore `paths` of a project from its backups. A file here that differs is replaced only
+/// with `overwrite`, and is kept beside it as `<name>.yoke-replaced`. Each outcome is logged.
+#[tauri::command]
+async fn env_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    paths: Vec<String>,
+    overwrite: bool,
+) -> R<Vec<EnvRestored>> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let (_, git) = local_with_git(b, &id)?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let run = |a| op.run(a);
+        let saved = envbackup::backups(&run, &choice.vault.id, &p.id).map_err(op_failed)?;
+        let t = envrestore::Target {
+            root: std::path::Path::new(&p.folder),
+            git,
+            vault: &choice.vault.id,
+        };
+        Ok(envbackup::once_each(paths)
+            .into_iter()
+            .map(|path| {
+                let outcome = envrestore::restore(&run, &t, &saved, &path, overwrite);
+                let what = match &outcome {
+                    envrestore::Outcome::Restored {
+                        replaced, excluded, ..
+                    } => format!(
+                        "restored{}{}",
+                        if *replaced {
+                            ", earlier file kept beside it"
+                        } else {
+                            ""
+                        },
+                        if excluded.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", added to info/exclude: {}", excluded.join(" "))
+                        }
+                    ),
+                    envrestore::Outcome::Same => "already matched the backup".into(),
+                    envrestore::Outcome::Differs => "differs, not replaced".into(),
+                    envrestore::Outcome::Failed { message } => format!("not restored: {message}"),
+                };
+                applog::write(&format!(
+                    "1password: {:?} {path:?} from vault {:?}: {what}",
+                    p.name, choice.vault.name
+                ));
+                EnvRestored { path, outcome }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Undo a restore while the file still holds what was restored.
+#[tauri::command]
+async fn env_undo_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    path: String,
+    sha256: String,
+    replaced: bool,
+    excluded: Vec<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, git) = local_with_git(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let r = envrestore::undo(root, git, &path, &sha256, replaced, &excluded);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: undo restore: {}",
+            p.name,
+            match &r {
+                Ok(()) if replaced => "earlier file put back".to_string(),
+                Ok(()) => "restored file removed".to_string(),
+                Err(e) => format!("left alone: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Delete the copy a restore kept as `<path>.yoke-replaced`. Can't be undone; the UI asks first.
+#[tauri::command]
+async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, _) = local_with_git(b, &id)?;
+        let r = envrestore::delete_replaced(std::path::Path::new(&p.folder), &path);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: delete the replaced copy: {}",
+            p.name,
+            match &r {
+                Ok(()) => "deleted".to_string(),
+                Err(e) => format!("not deleted: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
     })
     .await
 }
@@ -1378,6 +1641,43 @@ async fn room_canvas_send(r: RoomsState<'_>, id: String, parts: Vec<canvas_room:
         })
     })
     .await
+}
+
+type ControlsState<'a> = State<'a, Arc<control::Controls>>;
+
+async fn on_controls<T: Send + 'static>(
+    c: ControlsState<'_>,
+    f: impl FnOnce(&control::Controls) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let c = Arc::clone(c.inner());
+    tauri::async_runtime::spawn_blocking(move || f(&c))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+}
+
+/// Pair a phone: the control room's link and QR code (they carry its key: show, never log).
+#[tauri::command]
+async fn phone_pair(c: ControlsState<'_>) -> R<control::Pairing> {
+    on_controls(c, |c| c.pair()).await
+}
+
+/// The phones registered for this Mac's pushes.
+#[tauri::command]
+async fn phone_devices(c: ControlsState<'_>) -> R<Vec<control::api::Device>> {
+    on_controls(c, |c| c.devices()).await
+}
+
+/// Stop pushing to phone `device`.
+#[tauri::command]
+async fn phone_unpair(c: ControlsState<'_>, device: String) -> R<()> {
+    on_controls(c, move |c| c.unpair(&device)).await
 }
 
 /// Open a room for project `id` on the relay, so guests can be invited.
@@ -1768,11 +2068,17 @@ pub fn run() {
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
-        store_dir,
+        store_dir.clone(),
         Arc::clone(&bridge),
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let controls = Arc::new(control::Controls::new(
+        store_dir,
+        Arc::clone(&bridge),
+        Arc::clone(&threads),
+    ));
+    let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
@@ -1783,6 +2089,7 @@ pub fn run() {
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
+        .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
@@ -1800,6 +2107,7 @@ pub fn run() {
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
+            std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
             let a = app.clone();
             let c = app.clone();
@@ -1824,6 +2132,9 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             relay_up,
+            phone_pair,
+            phone_devices,
+            phone_unpair,
             auth_person,
             auth_available,
             auth_sign_in,
@@ -1872,6 +2183,12 @@ pub fn run() {
             op_status,
             op_vaults,
             op_choose,
+            env_list,
+            env_backup,
+            env_undo_backup,
+            env_restore,
+            env_undo_restore,
+            env_delete_replaced,
             memory_read,
             memories_list,
             memory_save,
@@ -1977,6 +2294,30 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn env_commands_refuse_a_remote_project_and_wait_for_a_chosen_vault() {
+        use crate::bridge::tests::Rig;
+        use crate::onepassword::{Choice, Vault};
+        let rig = Rig::new();
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let remote = rig.project("box", "chef", &folder);
+        let local = rig.project(crate::store::LOCAL, "chef", &folder);
+        let refused = |id: &str| super::env_setup(&rig.bridge, id).unwrap_err().to_string();
+        assert!(refused(&remote.id).contains("Back up from the Mac that runs this project"));
+        assert!(refused(&local.id).contains("Choose a 1Password vault in Settings first"));
+        let choice = Choice {
+            account: "AAA".into(),
+            vault: Vault {
+                id: "V1".into(),
+                name: "Backups".into(),
+            },
+        };
+        rig.bridge.set_onepassword(Some(choice.clone())).unwrap();
+        assert!(refused(&remote.id).contains("Back up from the Mac"));
+        let (p, c) = super::env_setup(&rig.bridge, &local.id).unwrap();
+        assert_eq!((p.id, c), (local.id, choice));
+    }
 
     #[test]
     fn sign_in_not_set_up_says_so_plainly_without_the_settings_it_needs() {

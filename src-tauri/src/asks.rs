@@ -1,22 +1,40 @@
-//! An agent stopped at a numbered choice on its screen (a permission prompt, a
-//! picker), as an ask the person answers in one click. Before a key is pressed
-//! the screen is read again and must still show the same ask.
+//! What is waiting on the person: an agent stopped at a numbered choice on
+//! its screen (a permission prompt, a picker), answered in one click, and a
+//! task labelled `needs-you` on a project's board, answered with a comment.
+//! Before a key is pressed the screen is read again and must still show the
+//! same ask.
 
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
+/// The board label for a task only the project's person can move forward.
+pub const NEEDS_YOU: &str = "needs-you";
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A choice on an agent's screen; answered by pressing the option's number.
+    Prompt,
+    /// A `needs-you` task; answered with a comment the Concierge passes on.
+    Task,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ask {
     pub id: String,
     pub project: String,
-    /// The agent whose screen shows the prompt.
+    pub kind: Kind,
+    /// The agent whose screen shows the prompt; empty for a task.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
+    /// The `needs-you` task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bead: Option<String>,
     pub question: String,
     /// What the prompt is about, as plain lines (see [`Prompt::subject`]).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -169,11 +187,32 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     Ask {
         id: format!("p{}", hash(&parts)),
         project: project.into(),
+        kind: Kind::Prompt,
         agent: agent.into(),
+        bead: None,
         question: p.question.clone(),
         subject: p.subject.clone(),
         excerpt: p.excerpt.clone(),
         options: p.options.clone(),
+    }
+}
+
+/// The ask for an open `needs-you` task.
+pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
+    Ask {
+        id: format!("t{}", hash(&[project, bead])),
+        project: project.into(),
+        kind: Kind::Task,
+        agent: String::new(),
+        bead: Some(bead.into()),
+        question: if title.trim().is_empty() {
+            bead.into()
+        } else {
+            title.trim().into()
+        },
+        subject: String::new(),
+        excerpt: String::new(),
+        options: Vec::new(),
     }
 }
 
@@ -273,6 +312,11 @@ Proceed with the deploy?
         let a = prompt_ask("P", "eng1", &p);
         assert_eq!(a.id, prompt_ask("P", "eng1", &p).id);
         assert_ne!(a.id, prompt_ask("P", "eng2", &p).id);
+        assert_ne!(a.id, task_ask("P", "eng1", "x").id);
+        assert_eq!(
+            task_ask("P", "yoke-1", "Log in to Apple").question,
+            "Log in to Apple"
+        );
     }
 
     #[test]
@@ -352,6 +396,10 @@ Proceed with the deploy?
 
     #[test]
     fn ids_are_fixed_digests() {
+        assert_eq!(
+            task_ask("P", "yoke-1", "").id,
+            format!("t{}", hash(&["P", "yoke-1"]))
+        );
         assert_eq!(hash(&["P", "yoke-1"]), "65c26d1d983d84f7");
         assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
     }

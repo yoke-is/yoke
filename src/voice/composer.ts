@@ -21,6 +21,8 @@ export interface VoiceComposerOptions {
   tools?: HTMLElement[];
   /** Shown inside the box above the words (what's attached to the message); the box grows to hold it. */
   above?: HTMLElement;
+  /** Whether Send may go with no words (something is attached); call `refresh` when it changes. */
+  canSendEmpty?: () => boolean;
   /** Where the hold-⌘ gesture is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
@@ -34,6 +36,8 @@ export interface VoiceComposer {
   setDisabled(disabled: boolean): void;
   /** Re-check whether it is in front, after `el` was put on or taken off the page. */
   refreshFront(): void;
+  /** Redraw after something outside the composer changed, such as `canSendEmpty`. */
+  refresh(): void;
   destroy(): void;
 }
 
@@ -147,6 +151,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
+    canSendEmpty: opts.canSendEmpty,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
@@ -207,7 +212,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     toggle.setAttribute("aria-checked", String(v.autoSend));
     toggle.disabled = disabled;
 
-    sendBtn.disabled = disabled || !v.draft.trim();
+    sendBtn.disabled = disabled || (!v.draft.trim() && !opts.canSendEmpty?.());
     text.disabled = disabled;
   }
 
@@ -277,6 +282,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       disabled = d;
       render(controller.view());
     },
+    refresh: () => render(controller.view()),
     refreshFront() {
       if (!onScreen()) controller.pttAbandon();
       controller.setBackground(!inFront());
