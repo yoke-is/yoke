@@ -16,6 +16,8 @@ const clerk = {
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
   orgs: new Map<string, Map<string, Seat>>(),
+  /** Org id -> the org's name in Clerk. */
+  names: new Map<string, string>(),
 };
 const realFetch = globalThis.fetch;
 beforeEach(() => {
@@ -36,7 +38,7 @@ beforeEach(() => {
     const user = url.searchParams.get("user_id")!;
     const seat = org.get(user);
     const data = seat
-      ? [{ role: seat.role, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
+      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
       : [];
     return Response.json({ data, total_count: data.length });
   });
@@ -339,6 +341,45 @@ describe("Clerk tokens", () => {
     ]) {
       expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
     }
+  });
+});
+
+describe("org names", () => {
+  const ask = (org: string, tok?: string, method = "GET") =>
+    call(`/api/orgs/${org}`, { method, token: tok, from: `198.18.0.${++ip % 250}` });
+
+  it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "  Hooli hackathon ");
+    const res = await ask(org, await token(seat(org)));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
+  });
+
+  it("answers null when Clerk gives the org no name", async () => {
+    const org = newOrg();
+    expect(await (await ask(org, await token(seat(org)))).json()).toEqual({ org, name: null });
+  });
+
+  it("limits lookups per person, not per address", async () => {
+    const org = newOrg();
+    const busy = await token(seat(org));
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await ask(org, busy)).status;
+    expect(last).toBe(429);
+    expect((await ask(org, await token(seat(org)))).status).toBe(200);
+  });
+
+  it("tells no one else: not signed in, not a member, a bad id, or Clerk down", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "Secret org");
+    const outsider = seat(newOrg());
+    expect((await ask(org)).status).toBe(401);
+    expect((await ask(org, await token(outsider))).status).toBe(403);
+    expect((await ask("org_nope!", await token(outsider))).status).toBe(404);
+    expect((await ask(org, await token(seat(org)), "POST")).status).toBe(405);
+    clerk.down = true;
+    expect((await ask(org, await token(seat(org)))).status).toBe(503);
   });
 });
 
