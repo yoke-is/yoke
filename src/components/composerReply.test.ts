@@ -58,4 +58,22 @@ describe("reply drafts in the composer", () => {
     expect(decodeReply(sent?.context as string)).toEqual(ref);
     expect(document.querySelector(".reply-quote")).toBeNull();
   });
+  it("keeps the reply draft and explains the recipient restriction when addressed to a Plow bot", async () => {
+    const { composer, replyTo } = await import("./composer");
+    const { chat } = await import("../chat");
+    chat.bots = { aliases: { grok: "cht_mock" }, plow_home: null };
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
+    const text = document.querySelector("textarea")!;
+    text.value = "@grok Answer this";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(document.querySelector(".ref-slot .reply-quote")?.textContent).toContain("Original");
+    expect(document.body.textContent).toContain("Remove the quote to message a Plow bot");
+    expect(text.value).toBe("@grok Answer this");
+    expect(call.mock.calls.some(([cmd]) => cmd === "chat_send")).toBe(false);
+  });
 });
