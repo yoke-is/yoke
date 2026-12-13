@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { blockedCount, columnOf, type Bead, type Column } from "./boardLogic";
+import { blockedCount, citedMessages, columnOf, type Bead, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { grokMessages, isGrok, runGrokExchange } from "./grok";
@@ -27,6 +27,8 @@ export const chat = {
   beadIds: new Map<string, Set<string>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
+  /** Each project's chat messages that its beads cite, with the citing beads' ids. */
+  filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
@@ -90,22 +92,28 @@ export async function loadBeadIds(projectId: string) {
 }
 
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
- *  (which ids are beads, their columns, the blocked count, who has which in progress). */
+ *  (which ids are beads, their columns, the blocked count, who has which in progress, which
+ *  messages they cite). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const blocked = blockedCount(beads);
+  const filed = citedMessages(beads);
   const old = chat.beadColumns.get(projectId);
+  const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
   const same =
     chat.blocked.get(projectId) === blocked &&
     old?.size === columns.size &&
     [...columns].every(([id, c]) => old.get(id) === c) &&
+    oldFiled?.size === filed.size &&
+    [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id);
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
+  chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
   chat.blocked.set(projectId, blocked);
   return !same;

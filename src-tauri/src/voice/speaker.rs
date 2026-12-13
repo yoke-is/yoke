@@ -112,10 +112,24 @@ pub struct Voiceprint {
 }
 
 /// How a segment scored against the voiceprint.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct VoiceMatch {
     pub score: f32,
     pub matched: bool,
+    /// Set when a voiceprint exists but the check failed. Such a segment is not matched: with a
+    /// voice enrolled, Speak holds what it can't check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<Unchecked>,
+}
+
+/// Why a segment couldn't be checked. The detail goes to the log, not the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unchecked {
+    /// The model is missing or won't load; recording the voice again fetches it.
+    Model,
+    /// The model is loaded but measured nothing for this segment.
+    Measure,
 }
 
 pub fn model_path(root: &Path) -> PathBuf {
@@ -218,6 +232,7 @@ pub fn verdict(score: f32) -> VoiceMatch {
     VoiceMatch {
         score,
         matched: score >= MATCH_THRESHOLD,
+        unchecked: None,
     }
 }
 
@@ -323,8 +338,9 @@ pub fn set_current(vp: Option<Voiceprint>) {
     *CURRENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(vp.map(Arc::new));
 }
 
-/// Score a closed segment against the current voiceprint: None when there is no voiceprint, the
-/// segment is too short to judge, or the model can't be used (speech then passes as before).
+/// Score a closed segment against the current voiceprint: None when there is no voiceprint or
+/// the segment is too short to judge. With a voiceprint, a segment the model can't score is
+/// unmatched, with the reason, so it is held rather than sent.
 pub fn check(dir: &Path, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
     check_against(current(dir).as_deref(), models, segment)
 }
@@ -332,15 +348,25 @@ pub fn check(dir: &Path, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
 fn check_against(vp: Option<&Voiceprint>, models: &Path, segment: &[f32]) -> Option<VoiceMatch> {
     let vp = vp?;
     let part = judged_part(segment)?;
+    let unchecked = |kind: Unchecked, why: &str| {
+        eprintln!("yoke voice: couldn't check the speaker: {why}");
+        Some(VoiceMatch {
+            score: 0.0,
+            matched: false,
+            unchecked: Some(kind),
+        })
+    };
     let ex = match shared_extractor(models) {
         Ok(ex) => ex,
-        Err(e) => {
-            eprintln!("yoke voice: speaker check off: {e}");
-            return None;
-        }
+        Err(e) => return unchecked(Unchecked::Model, &e),
     };
-    let e = ex.embed(part)?;
-    Some(verdict(cosine(&e, &vp.embedding)))
+    match ex.embed(part) {
+        Some(e) => Some(verdict(cosine(&e, &vp.embedding))),
+        None => unchecked(
+            Unchecked::Measure,
+            "the model measured nothing for this segment",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -489,8 +515,40 @@ mod tests {
         // Too short: decided before the model is needed (there is none in this folder).
         let short = vec![0.1; MIN_JUDGE_SAMPLES - 1];
         assert_eq!(check_against(Some(&vp), d.path(), &short), None);
-        // No model to load: speech passes unjudged.
-        assert_eq!(check_against(Some(&vp), d.path(), &long), None);
+    }
+
+    #[test]
+    fn with_a_voiceprint_a_segment_that_cannot_be_checked_is_not_matched() {
+        let d = tempfile::tempdir().unwrap();
+        let vp = Voiceprint {
+            model: MODEL.name.into(),
+            enrolled_at: 1,
+            embedding: vec![1.0, 0.0],
+        };
+        // No model in this folder: the segment is held with the reason, never passed unjudged.
+        let got = check_against(Some(&vp), d.path(), &vec![0.1; MAX_JUDGE_SAMPLES]).unwrap();
+        assert!(!got.matched);
+        assert_eq!(got.unchecked, Some(Unchecked::Model));
+    }
+
+    #[test]
+    fn a_match_names_why_it_was_unchecked_only_when_it_was() {
+        let json = |m: &VoiceMatch| serde_json::to_value(m).unwrap();
+        assert_eq!(
+            json(&verdict(0.5)),
+            serde_json::json!({ "score": 0.5, "matched": true })
+        );
+        let failed = VoiceMatch {
+            score: 0.0,
+            matched: false,
+            unchecked: Some(Unchecked::Measure),
+        };
+        assert_eq!(json(&failed)["unchecked"], "measure");
+        let broken = VoiceMatch {
+            unchecked: Some(Unchecked::Model),
+            ..failed
+        };
+        assert_eq!(json(&broken)["unchecked"], "model");
     }
 
     #[test]

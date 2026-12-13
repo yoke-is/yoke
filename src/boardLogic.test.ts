@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, priorityCode, priorityLabel, sizeOf, toggleFilter, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { citedMessages } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -127,6 +128,47 @@ describe("buildBoard", () => {
   });
 });
 
+describe("epic rank", () => {
+  const epic = (id: string, over: Partial<Bead> = {}) => bead(id, { issue_type: "epic", ...over });
+
+  it("orders epics by rank, then unranked ones by priority and age", () => {
+    const beads = [
+      epic("u-old", { priority: 2, created_at: "2026-01-01" }),
+      epic("r-2", { rank: 2, priority: 3 }),
+      epic("u-p0", { priority: 0, created_at: "2026-06-01" }),
+      epic("r-1", { rank: 1, priority: 4 }),
+      epic("r-5", { rank: 5 }),
+    ];
+    expect(buildBoard(beads, null).epics.map((e) => e.epic.id)).toEqual(["r-1", "r-2", "r-5", "u-p0", "u-old"]);
+  });
+
+  it("moves one id to a new place, the others keeping their order", () => {
+    expect(moveTo(["a", "b", "c", "d"], "d", 0)).toEqual(["d", "a", "b", "c"]);
+    expect(moveTo(["a", "b", "c", "d"], "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveTo(["a", "b", "c"], "b", 9)).toEqual(["a", "c", "b"]);
+    expect(moveTo(["a", "b", "c"], "b", -1)).toEqual(["b", "a", "c"]);
+    expect(moveTo(["a", "b"], "z", 0)).toEqual(["a", "b"]);
+  });
+
+  it("writes 1..N down the new order, only where the stored rank differs", () => {
+    const now = new Map<string, number | null>([["a", 1], ["b", 3], ["c", null], ["d", 4]]);
+    expect(rankWrites(["b", "a", "c", "d"], now)).toEqual([
+      { id: "b", rank: 1 },
+      { id: "a", rank: 2 },
+      { id: "c", rank: 3 },
+    ]);
+    expect(rankWrites(["a", "b"], new Map([["a", 1], ["b", 2]]))).toEqual([]);
+  });
+
+  it("undoes by writing back each changed epic's old rank, or clearing it", () => {
+    const before = new Map<string, number | null>([["a", 1], ["b", 3], ["c", null]]);
+    expect(undoRankWrites([{ id: "b", rank: 1 }, { id: "c", rank: 3 }], before)).toEqual([
+      { id: "b", rank: 3 },
+      { id: "c", rank: null },
+    ]);
+  });
+});
+
 describe("priority and size", () => {
   it("names each priority", () => {
     expect([0, 1, 2, 3, 4].map(priorityLabel)).toEqual(["P0 Urgent", "P1 High", "P2 Medium", "P3 Low", "P4 Someday"]);
@@ -151,6 +193,23 @@ describe("epicLine", () => {
     expect(epicLine({ total: 4, done: 1, working: 0, blocked: 0 })).toBe("1 of 4 done");
     expect(epicLine({ total: 4, done: 0, working: 1, blocked: 0 })).toBe("0 of 4 done");
     expect(epicLine({ total: 4, done: 4, working: 0, blocked: 0 })).toBe("All 4 done");
+  });
+});
+
+describe("citedMessages", () => {
+  it("maps each chat message id a bead's description cites to the beads that cite it", () => {
+    const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const b = "01M9KKYA542DYAGQNWESGE13D7";
+    const cited = citedMessages([
+      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
+      bead("yoke-none", { description: null as unknown as string }),
+    ]);
+    expect([...cited]).toEqual([
+      [a, ["yoke-715", "yoke-tqi"]],
+      [b, ["yoke-tqi"]],
+    ]);
   });
 });
 

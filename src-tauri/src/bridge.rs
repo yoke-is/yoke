@@ -520,6 +520,11 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
+    /// The PATH Yoke gives the CLIs it runs on this Mac.
+    pub fn local_search_path(&self) -> Result<String> {
+        Ok(local_path(&self.tools(LOCAL)?))
+    }
+
     pub fn list_kitchens(&self, host: &str) -> Result<Vec<KitchenInfo>> {
         parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
     }
@@ -1596,6 +1601,10 @@ printf '\036' >> {log}
 case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) echo {status} ;;
+  hire) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
+      *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
   peek) case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
@@ -1612,7 +1621,8 @@ case "$1" in
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap()),
-                    status = sh_quote(status)
+                    status = sh_quote(status),
+                    dir = sh_quote(d.to_str().unwrap())
                 ),
             );
             let ssh = write(

@@ -4,7 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
-import { Layers, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, Layers, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -17,8 +17,11 @@ import {
   commentTicket,
   moveComment,
   moveTicket,
+  moveTo,
   isNoBeads,
   priorityCode,
+  rankWrites,
+  undoRankWrites,
   priorityLabel,
   sameBeads,
   sizeOf,
@@ -27,6 +30,7 @@ import {
   type BeadDetail,
   type Column,
   type EpicSummary,
+  type RankWrite,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -34,6 +38,7 @@ import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { hasCanvas } from "./canvas/canvasLogic";
 import type { CanvasPanel } from "./canvas/panel";
+import type { BeadMention } from "./thread";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -41,7 +46,17 @@ export type Tell = (text: string) => Promise<boolean>;
 /** How long a move's toast (and its Undo) stays. */
 export const TOAST_MS = 8000;
 
+/** The chat messages that name a bead, and a way to show one in the chat. */
+export interface ChatLinks {
+  mentions: (id: string) => BeadMention[];
+  show: (key: string) => void;
+}
+const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
+
 export const POLL_MS = 4000;
+/** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
+const RANK_MENU_MAX = 320;
+const RANK_ROW = 28;
 /** Done can grow without end; show the most recent and count the rest. */
 const DONE_SHOWN = 40;
 
@@ -92,6 +107,10 @@ class Board {
   private menu: { id: string; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
+  /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
+  private mentionsOpen = false;
+  /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
+  private drawnMentions = "";
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -102,6 +121,15 @@ class Board {
   private posting = false;
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
+  /** The open rank menu: whose, and where in the board it sits. */
+  private rankMenu: { id: string; top: number; left: number } | null = null;
+  /** Epic ranks being written: shown over polls until the writes finish. */
+  private pendingRanks = new Map<string, number | null>();
+  /** Rank batches run one after another; how many are queued or running. */
+  private rankQueue: Promise<unknown> = Promise.resolve();
+  private rankBatches = 0;
+  /** A batch failed: the ones queued behind it are dropped until the queue is empty. */
+  private rankFailed = false;
 
   constructor(
     readonly project: Project,
@@ -111,13 +139,15 @@ class Board {
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
     private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly links: ChatLinks = NO_LINKS,
   ) {
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
+      if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     });
     this.el.addEventListener("keydown", (ev) => {
-      if (this.menu && ev.key === "Escape") this.closeMenu();
+      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
     this.render();
   }
@@ -142,9 +172,7 @@ class Board {
     this.inflight = token;
     const gen = this.generation;
     try {
-      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) =>
-        this.pending.has(b.id) ? { ...b, priority: this.pending.get(b.id)! } : b,
-      );
+      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
       const changed = !sameBeads(this.beads, beads) || this.error !== null;
       this.beads = beads;
@@ -164,9 +192,17 @@ class Board {
     }
   }
 
+  /** A polled bead with what this window has set and bd hasn't settled yet. */
+  private withPending(b: Bead): Bead {
+    if (this.pending.has(b.id)) b = { ...b, priority: this.pending.get(b.id)! };
+    if (this.pendingRanks.has(b.id)) b = { ...b, rank: this.pendingRanks.get(b.id)! };
+    return b;
+  }
+
   async open(id: string) {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
+    if (this.detail?.id !== id) this.mentionsOpen = false;
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -194,7 +230,7 @@ class Board {
   }
 
   /** Write to a bead; returns the name it was recorded under, or null after showing why not. */
-  private async write(bead: string, write: Record<string, string>): Promise<string | null> {
+  private async write(bead: string, write: Record<string, string | number | null>): Promise<string | null> {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
@@ -407,6 +443,8 @@ class Board {
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter);
     this.filter = model.filter;
+    // A closed epic shown as the filter isn't counted: #N is a place among open epics.
+    const open = model.epics.filter((e) => e.epic.status !== "closed").map((e) => e.epic.id);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
@@ -415,7 +453,7 @@ class Board {
         "div",
         { class: "board-main" },
         model.epics.length
-          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e)))
+          ? h("nav", { class: "epics", "aria-label": "Epics" }, h("h3", {}, "Epics", h("span", {}, String(model.epics.length))), ...model.epics.map((e) => this.epicCard(e, open.indexOf(e.epic.id))))
           : null,
         h(
           "div",
@@ -443,6 +481,7 @@ class Board {
       nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
+    if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
@@ -478,17 +517,23 @@ class Board {
     return form;
   }
 
-  private epicCard(s: EpicSummary): HTMLElement {
+  private epicCard(s: EpicSummary, index: number): HTMLElement {
     const on = this.filter === s.epic.id;
+    // A closed epic shows only while it is the filter: it has no place in the order.
+    const ranked = s.epic.status !== "closed";
+    const movable = ranked && !this.room;
     const b = h(
       "button",
       {
         type: "button",
         class: `epic${on ? " on" : ""}`,
         "aria-pressed": String(on),
+        "data-epic": s.epic.id,
+        ...(movable ? { "data-drag": "" } : {}),
         title: on ? "Show all tasks" : `Show only “${s.epic.title}”`,
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
+      ranked ? this.rankBadge(s.epic, index + 1) : null,
       h("p", { class: "kind" }, icon(Layers, 12), "Epic"),
       h("p", { class: "t" }, s.epic.title),
       h(
@@ -511,7 +556,173 @@ class Board {
       else if (this.detail?.id === s.epic.id) this.close();
       else this.render();
     });
+    if (movable) b.addEventListener("pointerdown", (e) => this.pressEpic(e, s.epic, b));
     return b;
+  }
+
+  /** "#N" in the epic's corner; on the host's board it opens the menu that changes it. */
+  private rankBadge(epic: Bead, n: number): HTMLElement {
+    const badge = h("span", { class: "rank" }, `#${n}`);
+    if (this.room) return badge;
+    badge.setAttribute("role", "button");
+    badge.setAttribute("tabindex", "0");
+    badge.setAttribute("aria-haspopup", "menu");
+    badge.setAttribute("aria-label", `Rank ${n}, change it`);
+    badge.title = "Change rank";
+    const open = (ev: Event) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const r = badge.getBoundingClientRect();
+      const box = this.el.getBoundingClientRect();
+      this.menu = null;
+      // Opens below the badge, or above it when the board has no room left below.
+      const tall = Math.min(RANK_MENU_MAX, this.epicOrder().length * RANK_ROW + 8);
+      const top = r.bottom - box.top + tall + 16 > box.height ? Math.max(0, r.top - box.top - tall - 4) : r.bottom - box.top + 4;
+      this.rankMenu = this.rankMenu?.id === epic.id ? null : { id: epic.id, top, left: r.right - box.left - 150 };
+      this.render();
+      this.el.querySelector<HTMLElement>(".rank-menu [aria-checked=true]")?.focus();
+    };
+    badge.addEventListener("click", open);
+    badge.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    badge.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") open(ev);
+    });
+    return badge;
+  }
+
+  /** #1…#N, each with the epic that holds it now; picking one moves the epic there. */
+  private rankChoices(at: { id: string; top: number; left: number }, epics: EpicSummary[]): HTMLElement {
+    const order = epics.filter((e) => e.epic.status !== "closed");
+    return h(
+      "div",
+      { class: "rank-menu", role: "menu", "aria-label": "Rank", style: `top: ${at.top}px; left: ${Math.max(0, at.left)}px` },
+      ...order.map((e, i) => {
+        const item = h(
+          "button",
+          { type: "button", role: "menuitemradio", "aria-checked": String(e.epic.id === at.id) },
+          h("b", {}, `#${i + 1}`),
+          h("span", {}, e.epic.id === at.id ? "" : e.epic.title),
+        );
+        item.addEventListener("click", () => {
+          this.rankMenu = null;
+          void this.rerank(at.id, i);
+        });
+        return item;
+      }),
+    );
+  }
+
+  /** Open epics, top to bottom, as the column shows them. */
+  private epicOrder(): string[] {
+    return buildBoard(this.beads ?? [], null)
+      .epics.filter((e) => e.epic.status !== "closed")
+      .map((e) => e.epic.id);
+  }
+
+  /** Move epic `id` to place `to` (0 is the top) and store every rank that changes. */
+  async rerank(id: string, to: number) {
+    const order = this.epicOrder();
+    const next = moveTo(order, id, to);
+    const before = new Map((this.beads ?? []).filter((b) => order.includes(b.id)).map((b) => [b.id, b.rank ?? null]));
+    const writes = rankWrites(next, before);
+    if (!writes.length) return this.render();
+    const title = this.beads?.find((b) => b.id === id)?.title || id;
+    if (!(await this.writeRanks(writes))) return;
+    this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.writeRanks(undoRankWrites(writes, before)));
+  }
+
+  /** Show `writes` at once, then store them one by one after any earlier batch, so two quick
+   *  moves land in order. A batch that fails partway puts back what it wrote (the failed write
+   *  too: it may have landed), and batches queued behind it are dropped, since they assumed it
+   *  landed. Once none is left, the board reads what bd has. */
+  private writeRanks(writes: RankWrite[]): Promise<boolean> {
+    const before = new Map((this.beads ?? []).map((b) => [b.id, b.rank ?? null]));
+    for (const w of writes) this.pendingRanks.set(w.id, w.rank);
+    this.beads = this.beads?.map((b) => this.withPending(b));
+    this.render();
+    this.rankBatches += 1;
+    const run = async () => {
+      if (this.rankFailed) return false;
+      const tried: RankWrite[] = [];
+      try {
+        for (const w of writes) {
+          tried.push(w);
+          if ((await this.write(w.id, { kind: "rank", rank: w.rank })) !== null) continue;
+          this.rankFailed = true;
+          for (const u of undoRankWrites(tried, before).reverse()) await this.write(u.id, { kind: "rank", rank: u.rank });
+          return false;
+        }
+        return true;
+      } catch {
+        this.rankFailed = true;
+        return false;
+      }
+    };
+    const result = this.rankQueue.then(run);
+    this.rankQueue = result.finally(() => {
+      this.rankBatches -= 1;
+      if (this.rankBatches > 0) return;
+      this.rankFailed = false;
+      this.pendingRanks.clear();
+      this.reread();
+    });
+    return result;
+  }
+
+  /** Press on an epic: past a few pixels it is lifted and dropped between the others. */
+  private pressEpic(down: PointerEvent, epic: Bead, card: HTMLElement) {
+    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey) return;
+    const start = { x: down.clientX, y: down.clientY };
+    let ghost: HTMLElement | null = null;
+    let to = -1;
+    const others = () => [...this.el.querySelectorAll<HTMLElement>(".epics .epic[data-drag]")].filter((e) => e.dataset.epic !== epic.id);
+    const mark = (at: number) => {
+      const list = others();
+      list.forEach((e, i) => {
+        e.classList.toggle("drop-before", i === at);
+        e.classList.toggle("drop-after", at === list.length && i === list.length - 1);
+      });
+    };
+    const moveAt = (e: PointerEvent) => {
+      if (!ghost) {
+        if (!isDrag(start, { x: e.clientX, y: e.clientY }, 4)) return;
+        ghost = card.cloneNode(true) as HTMLElement;
+        ghost.className = "epic epic-ghost";
+        ghost.style.width = `${card.offsetWidth}px`;
+        document.body.append(ghost);
+        card.classList.add("lifted");
+        document.documentElement.classList.add("yk-card-drag");
+      }
+      ghost.style.transform = `translate(${e.clientX + 4}px, ${e.clientY + 4}px)`;
+      // The place is how many of the others sit above the pointer.
+      to = others().filter((o) => {
+        const r = o.getBoundingClientRect();
+        return r.top + r.height / 2 < e.clientY;
+      }).length;
+      mark(to);
+    };
+    /** Ends the drag either way; only a drop (not a cancelled gesture) moves the epic. */
+    const end = (drop: boolean) => {
+      window.removeEventListener("pointermove", moveAt, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
+      if (!ghost) return;
+      ghost.remove();
+      card.classList.remove("lifted");
+      document.documentElement.classList.remove("yk-card-drag");
+      mark(-1);
+      if (!drop) return;
+      // The click this drag ends in would toggle the filter.
+      const stop = (c: Event) => c.stopPropagation();
+      window.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", stop, true), 0);
+      if (to >= 0) void this.rerank(epic.id, to);
+    };
+    const up = () => end(true);
+    const cancel = () => end(false);
+    window.addEventListener("pointermove", moveAt, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -569,6 +780,7 @@ class Board {
       ev.preventDefault();
       const r = pill.getBoundingClientRect();
       const box = this.el.getBoundingClientRect();
+      this.rankMenu = null;
       this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
       this.render();
       this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
@@ -595,6 +807,7 @@ class Board {
 
   private closeMenu() {
     this.menu = null;
+    this.rankMenu = null;
     this.render();
   }
 
@@ -655,6 +868,7 @@ class Board {
           b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
         ),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        this.mentionsSection(b.id),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
@@ -671,6 +885,46 @@ class Board {
       if (ev.key === "Escape") this.close();
     });
     return panel;
+  }
+
+  /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */
+  private mentionsSection(id: string): HTMLElement {
+    const found = this.links.mentions(id);
+    this.drawnMentions = mentionKeys(found);
+    if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
+    const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
+    toggle.addEventListener("click", () => {
+      this.mentionsOpen = !this.mentionsOpen;
+      this.render();
+      // The drawer is rebuilt: keep the keyboard on the toggle.
+      this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
+    });
+    const list = this.mentionsOpen
+      ? h(
+          "ul",
+          { class: "mentions-list" },
+          ...found.map((m) => {
+            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, m.snippet));
+            item.addEventListener("click", () => this.links.show(m.key));
+            return h("li", {}, item);
+          }),
+        )
+      : null;
+    return h("section", { class: "mentions-in-chat" }, toggle, list);
+  }
+
+  /** The chat may have changed: redraw the open panel if the messages naming its card did. */
+  chatChanged() {
+    const id = this.detail?.id;
+    // Only a panel that drew the section (not one still loading or failed) can be stale.
+    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
+    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
+    const focused = document.activeElement as HTMLElement | null;
+    const onToggle = focused?.classList.contains("mentions-toggle");
+    const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
+    this.render();
+    if (onToggle) this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
+    else if (onItem) this.el.querySelector<HTMLElement>(`.drawer .mentions-list [data-msg="${CSS.escape(onItem)}"]`)?.focus();
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
@@ -760,13 +1014,17 @@ function when(iso: string): string {
 
 let current: Board | null = null;
 
+function mentionKeys(found: BeadMention[]): string {
+  return JSON.stringify(found.map((m) => [m.key, m.snippet]));
+}
+
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
-export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void): HTMLElement {
+export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void, links?: ChatLinks): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads);
+    current = new Board(project, call, room, tell, onBeads, links);
     current.start();
-  }
+  } else current.chatChanged();
   return current.el;
 }
 
