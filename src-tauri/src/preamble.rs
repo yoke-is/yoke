@@ -454,6 +454,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // The Board reads needs-you as "waiting on the person", whatever the status says.
+        assert!(t.contains("bd update ID --add-label needs-you"));
+        assert!(t.contains("bd update ID --claim --remove-label needs-you"));
+        assert!(t.contains("bd update ID --status in_progress --remove-label needs-you"));
+        assert!(t.contains("never keeps needs-you"));
+        // Unblock text is for the person: no internal ids or field names.
+        assert!(t.contains("no internal ids, field names or tool jargon"));
+    }
+
+    #[test]
     fn asks_for_a_priority_and_size_on_each_bead() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("bd create -p N -l size:M"));
