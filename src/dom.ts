@@ -33,7 +33,8 @@ export function keepingFocus(f: () => void) {
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
   if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || (now && now !== document.body)) return;
-  el.focus();
+  // It had focus where it is now: don't scroll to it.
+  el.focus({ preventScroll: true });
   if (field && caret) field.setSelectionRange(caret[0], caret[1]);
 }
 
