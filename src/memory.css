@@ -80,3 +80,13 @@
 .memory .mem-row .mem-kind { align-self: center; }
 .memory .mem-row .mem-text { flex: 1; min-width: 0; }
 .memory .mem-row.on { box-shadow: inset 3px 0 0 var(--amber); padding-left: 8px; }
+
+/* Who defined an item, when, and the way back to its message. */
+.memory .mem-who { display: inline-flex; align-items: center; gap: 4px; }
+.memory .mem-when { color: var(--muted); }
+.memory .mem-credit .mem-link { border: 1px solid var(--rule); padding: 1px 6px; font-size: 11px; color: var(--ink); background: var(--white); }
+.memory .mem-credit .mem-link:hover { border-color: var(--ink); }
+.memory .mem-row.saved { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 0; }
+.memory .mem-row.saved .mem-open { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; padding: 0; border: 0; background: none; }
+.memory .mem-row.saved > .mem-credit { padding-left: 36px; }
+.memory .mem-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

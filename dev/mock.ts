@@ -6,7 +6,8 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
-import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments } from "./memoryFixture";
+import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
+import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -80,7 +81,7 @@ const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(local
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 const hooli = params.has("hooli");
 const MEMORIES_KEY = "yoke-mock-memories";
-const memories = (): { key: string; text: string; priority: number | null }[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
+const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
@@ -184,6 +185,9 @@ if (longThread && !thread(seed[0].id).length) {
   }).flat();
   localStorage.setItem(threadKey(seed[0].id), JSON.stringify(events));
 }
+
+// `?hooli=1`: the local project's thread is Hooli's chat, where the Memory view's items came from.
+if (hooli && !thread(seed[0].id).length) localStorage.setItem(threadKey(seed[0].id), JSON.stringify(hooliThread(seed[0].id)));
 
 // `?posted`: the local project's Concierge posts unasked, as from its outbox.
 if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")) {
@@ -582,8 +586,11 @@ mockIPC(async (cmd, args) => {
     case "memory_save": {
       const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();
       if (!text) throw { kind: "invalid", message: "a memory needs some text" };
+      // As the core does: a memory keeps who it came from; a new one is the host's, now.
+      const was = memories().find((m) => m.key === a.key);
+      const said = was?.said ?? { by: "AD", at: Math.floor(Date.now() / 60_000) * 60_000, message: null };
       const rest = memories().filter((m) => m.key !== a.key);
-      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null }]));
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
       return null;
     }
     case "memory_read": {

@@ -51,7 +51,7 @@ describe("bead pills in a reply", () => {
     const { memoryChip } = await import("./chatView");
     app.state.role = "guest";
     try {
-      const guest = memoryChip("deploys-no-approval");
+      const guest = memoryChip("deploys-no-approval", "p");
       expect(guest.tagName).toBe("SPAN");
       expect(guest.textContent).toBe("deploys-no-approval");
     } finally {
