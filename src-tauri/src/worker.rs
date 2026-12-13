@@ -105,7 +105,7 @@ trait Remote {
     }
 }
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
 }
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     target.validate()?;
@@ -798,7 +798,7 @@ pub fn act(
                 include_str!("worker/supervisor-code.sh")
             );
             if !remote
-                .run(&script(&target, &body), Duration::from_secs(10))?
+                .run(&script(&target, &body), Duration::from_secs(30))?
                 .success()
             {
                 return Err(failed("The sign-in attempt ended. Start sign-in again."));
@@ -1208,6 +1208,23 @@ mod tests {
             artifacts: Mutex::new(vec![]),
         }
     }
+    #[test]
+    fn worker_path_never_searches_the_current_folder_when_path_is_empty() {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), "printf '%s' \"$PATH\"")])
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let path = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            path.starts_with("/nonexistent/.local/share/yoke-worker/bin:"),
+            "{path}"
+        );
+        assert!(path.split(':').all(|dir| !dir.is_empty()), "{path}");
+    }
+
     fn target() -> Target {
         Target {
             host: "fake-worker.local".into(),
