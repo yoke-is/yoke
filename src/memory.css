@@ -50,6 +50,28 @@
 .memory .mem-id { font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
 .memory .mem-credit { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
 
+.memory .mem-notice { display: flex; align-items: center; gap: 12px; padding: 8px 22px; border-bottom: 1px solid var(--rule); color: var(--muted); background: var(--white); }
+.memory .mem-notice button { border: 1px solid var(--rule); padding: 3px 10px; color: var(--ink); }
+.memory .mem-notice button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.memory .mem-origin { font: 700 10px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--rule); padding: 2px 4px; }
+
+/* Saved memories beside the timeline. */
+.memory .mem-lists { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); min-height: 0; background: var(--white); }
+.memory .mem-saved { list-style: none; margin: 0; padding: 6px 22px 18px; overflow-y: auto; border-right: 1px solid var(--rule); }
+.memory .mem-saved li { border-top: 1px solid var(--rule); }
+.memory .mem-saved li.mem-day, .memory .mem-saved li.mem-empty { border-top: 0; }
+.memory .mem-empty { padding: 6px 0; color: var(--muted); }
+.memory .mem-row.saved { width: 100%; text-align: left; border-top: 0; }
+.memory .mem-row.saved .mem-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.memory .mem-pri { flex: none; width: 28px; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
+.memory .mem-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 8px 8px; box-shadow: inset 3px 0 0 var(--amber); }
+.memory .mem-edit textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 0; resize: vertical; }
+.memory .mem-edit .row { display: flex; align-items: center; gap: 8px; }
+.memory .mem-edit select { border: 1px solid var(--rule); border-radius: 0; padding: 3px 6px; background: var(--white); }
+.memory .mem-edit button { border: 1px solid var(--rule); padding: 4px 12px; }
+.memory .mem-edit button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.memory .mem-error { color: var(--danger); }
+
 /* Timeline: newest first, a heading per day. */
 .memory .mem-timeline { list-style: none; margin: 0; padding: 6px 22px 18px; overflow-y: auto; background: var(--white); }
 .memory .mem-day { position: sticky; top: 0; background: var(--white); padding: 10px 0 4px; font: 600 11px/1 var(--text); color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }

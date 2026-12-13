@@ -121,6 +121,115 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
     Ok(())
 }
 
+/// A memory saved with `bd remember`, which every agent sees in `bd prime`. Its priority,
+/// when it has one, is the `[P0]`-`[P4]` that starts its text, so agents see it too.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SavedMemory {
+    pub key: String,
+    pub text: String,
+    pub priority: Option<u8>,
+}
+
+/// The project's saved memories, highest priority first, then by key.
+pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
+    parse_memories(&bd(b, project, &["memories", "--json"])?)
+}
+
+/// Save memory `key` (new or replacing its text), as `actor`.
+pub fn remember(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    actor: &str,
+) -> Result<()> {
+    let args = remember_args(key, text, priority, actor)?;
+    bd(
+        b,
+        project,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .map(|_| ())
+}
+
+/// A memory key as Yoke writes and links them: `mem:<key>`.
+pub fn is_memory_key(key: &str) -> bool {
+    let mut c = key.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_lowercase() || f.is_ascii_digit())
+        && key.len() <= 100
+        && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
+}
+
+/// `text`'s leading `[Pn] ` as a priority, and the rest.
+pub fn split_priority(text: &str) -> (Option<u8>, &str) {
+    let b = text.as_bytes();
+    if b.len() >= 4 && b[0] == b'[' && b[1] == b'P' && (b'0'..=b'4').contains(&b[2]) && b[3] == b']'
+    {
+        return (Some(b[2] - b'0'), text[4..].trim_start());
+    }
+    (None, text)
+}
+
+fn remember_args(key: &str, text: &str, priority: Option<u8>, actor: &str) -> Result<Vec<String>> {
+    if !is_memory_key(key) {
+        return Err(BridgeError::Invalid(format!("not a memory key: {key:?}")));
+    }
+    // A priority typed into the text itself is replaced, not stacked.
+    let (_, body) = split_priority(text.trim());
+    if body.is_empty() {
+        return Err(BridgeError::Invalid("a memory needs some text".into()));
+    }
+    let text = match priority {
+        Some(p) if p <= 4 => format!("[P{p}] {body}"),
+        Some(p) => return Err(BridgeError::Invalid(format!("priority {p} is not 0-4"))),
+        None => body.to_string(),
+    };
+    Ok(["remember", "--key", key, "--actor", actor, "--", &text]
+        .map(String::from)
+        .to_vec())
+}
+
+/// `bd memories --json`: an object of key → text (plus a `schema_version` number).
+fn parse_memories(stdout: &str) -> Result<Vec<SavedMemory>> {
+    // The object starts a line; a notice line before it may hold braces.
+    let start = if stdout.trim_start().starts_with('{') {
+        stdout.find('{')
+    } else {
+        stdout.find("\n{").map(|i| i + 1)
+    };
+    let Some(start) = start else {
+        return Ok(Vec::new());
+    };
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::Deserializer::from_str(&stdout[start..])
+            .into_iter()
+            .next()
+            .transpose()
+            .map_err(|e| BridgeError::Parse(format!("bd memories json: {e}")))?
+            .unwrap_or_default();
+    let mut out: Vec<SavedMemory> = map
+        .into_iter()
+        .filter_map(|(key, v)| {
+            let raw = v.as_str()?;
+            let (priority, text) = split_priority(raw);
+            Some(SavedMemory {
+                key,
+                text: text.to_string(),
+                priority,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.priority
+            .unwrap_or(9)
+            .cmp(&b.priority.unwrap_or(9))
+            .then(a.key.cmp(&b.key))
+    });
+    Ok(out)
+}
+
 /// A change made from the board, recorded under the host's name.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -319,6 +428,58 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memories_read_with_their_priority_highest_first_and_skip_bds_own_fields() {
+        let out = "notice: something\n{\n  \"zeta\": \"[P0] never idle\",\n  \"alpha\": \"plain\",\n  \"mid\": \"[P2]keep [P1] inside\",\n  \"schema_version\": 1\n}\n";
+        let m = parse_memories(out).unwrap();
+        let got: Vec<(&str, &str, Option<u8>)> = m
+            .iter()
+            .map(|m| (m.key.as_str(), m.text.as_str(), m.priority))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("zeta", "never idle", Some(0)),
+                ("mid", "keep [P1] inside", Some(2)),
+                ("alpha", "plain", None)
+            ]
+        );
+        assert!(parse_memories("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_memory_is_saved_with_its_priority_in_front_and_text_that_cant_be_a_flag() {
+        assert_eq!(
+            remember_args(
+                "deploys-no-approval",
+                " [P3] -deploy, verify ",
+                Some(1),
+                "Pat"
+            )
+            .unwrap(),
+            [
+                "remember",
+                "--key",
+                "deploys-no-approval",
+                "--actor",
+                "Pat",
+                "--",
+                "[P1] -deploy, verify"
+            ]
+        );
+        assert_eq!(
+            remember_args("k", "plain", None, "Pat")
+                .unwrap()
+                .last()
+                .unwrap(),
+            "plain"
+        );
+        assert!(remember_args("Bad Key", "x", None, "Pat").is_err());
+        assert!(remember_args("-k", "x", None, "Pat").is_err());
+        assert!(remember_args("k", "[P1] ", None, "Pat").is_err());
+        assert!(remember_args("k", "x", Some(5), "Pat").is_err());
+    }
 
     #[test]
     fn a_label_write_adds_one_lowercase_label() {
