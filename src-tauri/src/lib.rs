@@ -1184,7 +1184,8 @@ async fn on_rooms<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: if message == rooms::UNREADABLE {
+            // Both block a new room until the host forgets the saved one.
+            kind: if message == rooms::UNREADABLE || message == rooms::UNTRUSTED {
                 "unreadable_room"
             } else {
                 "failed"
