@@ -6,7 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
-import { HOOLI_BEADS, hooliMoments } from "./memoryFixture";
+import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments } from "./memoryFixture";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 
@@ -79,6 +79,8 @@ const SPARKLE_KEY = "yoke-mock-sparkle";
 const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 const hooli = params.has("hooli");
+const MEMORIES_KEY = "yoke-mock-memories";
+const memories = (): { key: string; text: string; priority: number | null }[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
@@ -572,6 +574,15 @@ mockIPC(async (cmd, args) => {
       const key = String(a.key).trim();
       if (key && !/^spk_(test|live)_/.test(key)) throw { kind: "failed", message: "That isn't a Sparkle API key: they start with spk_test_ or spk_live_." };
       saveSparkle({ ...sparkle(), has_key: !!key });
+      return null;
+    }
+    case "memories_list":
+      return [...memories()].sort((x, y) => (x.priority ?? 9) - (y.priority ?? 9) || x.key.localeCompare(y.key));
+    case "memory_save": {
+      const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();
+      if (!text) throw { kind: "invalid", message: "a memory needs some text" };
+      const rest = memories().filter((m) => m.key !== a.key);
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null }]));
       return null;
     }
     case "memory_read": {
