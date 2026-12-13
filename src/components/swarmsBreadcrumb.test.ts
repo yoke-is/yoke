@@ -1,0 +1,15 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+const app=vi.hoisted(()=>({call:vi.fn(),render:vi.fn(),selectedProject:()=>null,setMode:vi.fn(),setView:vi.fn(),state:{mode:{kind:'kitchens'}}}));
+vi.mock('../app',()=>app);
+vi.mock('./dialogs',()=>({openDialog:vi.fn()}));
+vi.mock('../stop',()=>({stopButton:vi.fn()}));
+const {toolbar}=await import('./toolbar');
+it('shows the Swarms breadcrumb without a selected project and returns to the previous view',()=>{
+ const header=toolbar();
+ const nav=header.querySelector('nav[aria-label="Breadcrumb"]')!;
+ expect(nav.textContent).toBe('Yoke › Swarms');
+ expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe('Swarms');
+ nav.querySelector<HTMLButtonElement>('button')!.click();
+ expect(app.setMode).toHaveBeenCalledWith({kind:'view'});
+});
