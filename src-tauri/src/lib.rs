@@ -40,6 +40,8 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod sparkle;
+mod sparkle_chat;
+pub mod sparkle_live;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -1595,10 +1597,12 @@ async fn memory_read(
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
+        let live = sparkle_live::Live::new(key.clone());
         let http = sparkle::Http::new(key);
         Ok(
-            match sparkle::read(
+            match sparkle_chat::read(
                 &http,
+                &live,
                 b.store().dir(),
                 &id,
                 &p.name,

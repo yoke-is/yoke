@@ -31,10 +31,10 @@ pub const WAIT: Duration = Duration::from_secs(90);
 static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+pub(crate) struct Reading<'a>(&'a str);
 
 impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+    pub(crate) fn take(project: &'a str) -> Reading<'a> {
         loop {
             let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
             if !busy.iter().any(|p| p == project) {
@@ -127,14 +127,14 @@ pub fn missing_kinds(defined: &[CustomMoment]) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: String,
     #[serde(rename = "final")]
     pub is_final: bool,
     pub speaker: String,
     pub name: String,
-    pub channel: &'static str,
+    pub channel: String,
     pub start: f64,
     pub end: f64,
     pub text: String,
@@ -226,6 +226,14 @@ pub struct Origin {
 /// A thread's turns, oldest first, keyed `person:<name>` or `agent:<name>`, with each
 /// turn's origin by id. `host` names the Mac's own person.
 pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin>) {
+    all_turns(events, host, MAX_TURNS)
+}
+
+pub(crate) fn all_turns(
+    events: &[Event],
+    host: &str,
+    limit: usize,
+) -> (Vec<Turn>, HashMap<String, Origin>) {
     let host = if host.trim().is_empty() {
         "You"
     } else {
@@ -329,7 +337,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
         }
     }
     said.retain(|(_, _, t, ..)| !t.trim().is_empty());
-    let skip = said.len().saturating_sub(MAX_TURNS);
+    let skip = said.len().saturating_sub(limit);
     let mut origins = HashMap::new();
     let turns = said
         .into_iter()
@@ -346,7 +354,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 id,
                 is_final: true,
                 speaker,
-                channel: "remote",
+                channel: "remote".into(),
                 start,
                 end: start + SLOT / 2.0,
                 text: crate::secrets::redact(&text)
@@ -534,6 +542,7 @@ pub fn read(
 /// Forget a project's kept moments (when it is opted out).
 pub fn forget(dir: &Path, project: &str) {
     let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.json")));
+    let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.live.json")));
 }
 
 /// Whether a key is saved, without reading the secret itself.
@@ -630,7 +639,7 @@ impl Http {
 pub const GONE: &str = "Sparkle couldn't find this chat's reading.";
 
 /// A failure in words a person can act on; never the response body, which could echo the request.
-fn why(e: ureq::Error) -> String {
+pub(crate) fn why(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(404 | 410, _) => GONE.into(),
         ureq::Error::Status(401 | 403, _) => {
@@ -645,13 +654,13 @@ fn why(e: ureq::Error) -> String {
 }
 
 /// A conversation id safe to put in a path, as Sparkle writes them (`cnv_…`).
-fn conversation_id(id: &str) -> bool {
+pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 // Screen user-authored fields. Protocol IDs must stay stable so returned moments
 // still map to their local turns; random IDs can resemble high-entropy secrets.
-fn import_body(title: &str, turns: &[Turn]) -> serde_json::Value {
+pub(crate) fn import_body(title: &str, turns: &[Turn]) -> serde_json::Value {
     let safe_turns: Vec<serde_json::Value> = turns
         .iter()
         .map(|turn| {
