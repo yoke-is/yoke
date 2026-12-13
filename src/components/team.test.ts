@@ -58,4 +58,30 @@ describe("the own-team line", () => {
     await late;
     expect(teamLine(e as never)).toBeNull();
   });
+
+  it("reads the log again after a failed read", async () => {
+    vi.useFakeTimers();
+    try {
+      const { teamLine } = await import("./team");
+      const f = { ...d, id: "f", name: "Fay" };
+      app.state.projects = [yoke, f];
+      let reads = 0;
+      app.call.mockImplementation((async (cmd: string) => {
+        if (cmd !== "last_project_action") return cmd === "team_offer" ? false : null;
+        reads++;
+        if (reads === 1) throw { kind: "failed", message: "busy" };
+        return { ...action, id: "A3", project: "f" };
+      }) as never);
+      teamLine(f as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(teamLine(f as never)).toBeNull();
+      await vi.advanceTimersByTimeAsync(30_000);
+      teamLine(f as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(2);
+      expect(teamLine(f as never)!.textContent).toContain("Undo");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
