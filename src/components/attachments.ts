@@ -128,7 +128,8 @@ async function base64(blob: Blob): Promise<string> {
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
 export async function draw(p: Project) {
   if (document.querySelector(".draw-scrim")) return;
-  const host = h("div", { class: "draw-host" });
+  // canvas-host: drag-to-ask leaves the drawing to the canvas.
+  const host = h("div", { class: "draw-host canvas-host" });
   const status = h("p", { class: "draw-status", role: "status" });
   const done = button("Done", () => void finish(), "btn primary") as HTMLButtonElement;
   done.disabled = true;
