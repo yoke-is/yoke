@@ -14,7 +14,7 @@ import { focusSettingsSection } from "./settings";
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
   entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; returnTo: HTMLElement | null;
-  pending: Set<string>; failed: Set<string>;
+  pending: Set<string>; failed: Map<string, string>;
 }
 let palette: Palette | null = null;
 let installed = false;
@@ -57,19 +57,19 @@ export function openCommandPalette() {
   const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Jump to a project, task, agent or action…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
-  const close = button("esc", closeCommandPalette, "command-close"); close.setAttribute("aria-label", "Close command palette");
+  const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
   const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
     h("div", { class: "command-search" }, input, close), list, status,
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
-  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Set() };
+  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map() };
   palette = current;
-  input.addEventListener("input", () => { current.selected = 0; draw(current); });
+  input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
   document.body.append(el); draw(current); input.focus();
   for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {
     if (palette !== current) return;
     current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
-  }).catch(() => { if (palette === current) current.failed.add(p.name); }).finally(() => {
+  }).catch(() => { if (palette === current) current.failed.set(p.id, p.name); }).finally(() => {
     if (palette !== current) return;
     current.pending.delete(p.id); draw(current);
   });
@@ -78,25 +78,29 @@ export function openCommandPalette() {
 export function closeCommandPalette(restore = true) {
   const current = palette; if (!current) return;
   palette = null; current.el.remove();
-  if (restore && current.returnTo?.isConnected) current.returnTo.focus({ preventScroll: true });
+  if (restore) {
+    const target = current.returnTo?.isConnected ? current.returnTo : document.querySelector<HTMLElement>(".command-launch");
+    target?.focus({ preventScroll: true });
+  }
 }
 
-function draw(current: Palette) {
-  const selectedId = current.results[current.selected]?.id;
+function draw(current: Palette, keepSelection = true) {
+  const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
   current.results = paletteMatches(current.entries, current.input.value);
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
+  let container = current.list;
   for (const [index, entry] of current.results.entries()) {
     const kind = entry.target.kind;
-    if (kind !== group) { current.list.append(h("h2", { role: "presentation" }, headings[kind])); group = kind; }
+    if (kind !== group) { container = h("div", { role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
     const row = button([h("span", { class: "command-option-label" }, entry.label), h("span", { class: "command-option-detail" }, entry.detail)], () => activate(entry), "command-option");
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
     row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
-    current.list.append(row);
+    container.append(row);
   }
   highlight(current);
-  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed].join(", ")}.` : ""].filter(Boolean).join(" ");
+  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
 }
 function highlight(current: Palette) {
@@ -121,7 +125,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
     else if (p && ["add-agent", "invite"].includes(t.action)) openDialog(t.action === "invite" ? "invite" : "bots", p.id);
-    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }
+    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
   }
 }
 
@@ -145,5 +149,5 @@ export function installCommandPalette() {
   }, true);
 }
 export function commandPaletteButton() {
-  return button(["Search", h("kbd", {}, "⌘K")], openCommandPalette, "add command-launch");
+  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(), "add command-launch");
 }
