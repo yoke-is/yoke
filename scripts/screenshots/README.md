@@ -50,3 +50,20 @@ put `bash scripts/slot.sh --` before `node`. Inspect the output before publishin
 `publish.py` requires a clean capture and checkout whose manifest matches the current HEAD and refuses
 an existing branch without its ownership marker. Historical generated image
 commits remain on that branch; the source branch gets no recurring binary commits.
+
+The capture also exercises the twelve real feature views described by v0.1.11,
+including in-chat task details, the epic mini board, Memory, saved-key status,
+Settings navigation and the redacted-selection popover. These use mock data and
+local IPC only. Current captures are published with the other app images.
+
+The release dialog bundles immutable copies in `src/assets/whats-new/v0.1.11/`;
+`captures.json` records their source commit, dirty flag and dimensions. To refresh
+a draft release’s copies deliberately, run the same dev-mock server and:
+
+```sh
+YOKE_MOCK_URL=http://127.0.0.1:5173/dev/mock.html node scripts/screenshots/release-features.mjs
+```
+
+Inspect every image before committing. A release’s section and exact feature
+heading select its capture; unknown releases keep explicit legacy demo IDs.
+The compatibility notice and plain fixes have no product demonstration.
