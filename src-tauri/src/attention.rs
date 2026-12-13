@@ -81,6 +81,7 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
 #[tauri::command]
 pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String, body: String) {
     let identifier = banner_app(&app.config().identifier, tauri::is_dev()).map(str::to_owned);
+    // one-shot: shows one notification
     std::thread::spawn(move || {
         let registered = identifier.as_deref().is_some_and(registered);
         let slot = CLICKABLE.for_banner(registered, Instant::now());
