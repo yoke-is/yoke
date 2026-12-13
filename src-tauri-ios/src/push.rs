@@ -1,28 +1,36 @@
 //! Device registration is scoped to the pairing that requested it. An Unpair invalidates
 //! in-flight work; a late POST is deleted rather than attaching its receipt to another Mac.
+//! A registration left behind by Unpair or sign-out waits in a Keychain queue until its
+//! own account can delete it, so an offline Unpair still ends the phone's alerts.
 use crate::{pairing::Paired, store::Secret};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tauri_plugin_yoke_push::Registration;
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     relay: String,
     room: String,
     id: String,
+    /// The Clerk subject that registered the device: only its token may delete it.
+    account: String,
 }
 
 pub struct Push {
     turn: Mutex<u64>,
     operations: Mutex<()>,
     receipt: Arc<dyn Secret>,
+    revokes: Arc<dyn Secret>,
 }
 impl Push {
-    pub fn new(receipt: Arc<dyn Secret>) -> Self {
+    pub fn new(receipt: Arc<dyn Secret>, revokes: Arc<dyn Secret>) -> Self {
         Self {
             turn: Mutex::new(0),
             operations: Mutex::new(()),
             receipt,
+            revokes,
         }
     }
     pub fn begin(&self) -> u64 {
@@ -32,15 +40,24 @@ impl Push {
         crate::store::forget(pairing)?;
         Ok(self.invalidate())
     }
+    /// Ends the current registration locally and queues its server-side delete.
+    /// Returns it too, so a revoke can still be tried if the queue couldn't be written.
     pub fn invalidate(&self) -> Option<Receipt> {
         let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         *turn = turn.wrapping_add(1);
-        let old = self
+        let old: Option<Receipt> = self
             .receipt
             .get()
             .ok()
             .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(old) = &old {
+            let mut queue = self.queued();
+            if !queue.contains(old) {
+                queue.push(old.clone());
+                let _ = self.keep(&queue);
+            }
+        }
         let _ = self.receipt.delete();
         old
     }
@@ -62,15 +79,7 @@ impl Push {
             let current = self.turn.lock().unwrap_or_else(|e| e.into_inner());
             if *current != turn {
                 false
-            } else if self
-                .receipt
-                .get()
-                .ok()
-                .flatten()
-                .and_then(|b| serde_json::from_slice::<Receipt>(&b).ok())
-                .as_ref()
-                == Some(&receipt)
-            {
+            } else if self.saved().as_ref() == Some(&receipt) {
                 true
             } else {
                 self.receipt
@@ -87,25 +96,67 @@ impl Push {
         }
         Ok(())
     }
-    pub fn revoke(&self, old: &Receipt, jwt: &str) -> Result<(), String> {
-        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        let _current = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let saved: Option<Receipt> = self
-            .receipt
-            .get()?
-            .map(|b| {
-                serde_json::from_slice(&b)
-                    .map_err(|_| "Couldn't read push registration.".to_string())
-            })
-            .transpose()?;
-        // A queued Unpair cleanup must not delete a subsequent registration that
-        // the relay renewed under the same id. Unpair already removed its receipt.
-        if saved.as_ref() == Some(old) {
-            return Ok(());
-        }
-        drop(_current);
-        remove(old, jwt)
+    /// Whether any registration still waits to be deleted from its relay.
+    pub fn pending(&self) -> bool {
+        !self.queued().is_empty()
     }
+    /// Deletes every queued registration that belongs to `jwt`'s account, plus
+    /// `unqueued` (one `invalidate` couldn't queue). What fails for a reason that may
+    /// pass stays queued; other accounts' registrations wait for their own sign-in.
+    pub fn retry(&self, jwt: &str, unqueued: Option<Receipt>) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
+        let mut queue = self.queued();
+        if let Some(r) = unqueued {
+            if !queue.contains(&r) {
+                queue.push(r);
+            }
+        }
+        // Re-pairing the same room renews the same device id: that registration is
+        // current again and must not be deleted by its old Unpair.
+        let current = self.saved();
+        let mut left = vec![];
+        for r in queue {
+            if Some(&r) == current.as_ref() {
+                continue;
+            }
+            if r.account != account || removal(&r, jwt) == Removal::Failed {
+                left.push(r);
+            }
+        }
+        self.keep(&left)
+    }
+    fn saved(&self) -> Option<Receipt> {
+        self.receipt
+            .get()
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+    }
+    fn queued(&self) -> Vec<Receipt> {
+        self.revokes
+            .get()
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    fn keep(&self, queue: &[Receipt]) -> Result<(), String> {
+        if queue.is_empty() {
+            return self.revokes.delete();
+        }
+        self.revokes
+            .set(&serde_json::to_vec(queue).map_err(|_| "Couldn't save pending device removals.")?)
+    }
+}
+
+/// The JWT's subject, read without checking its signature: only to match a queued
+/// removal to the account whose token the relay will accept for it.
+fn subject(jwt: &str) -> Option<String> {
+    let payload = B64.decode(jwt.split('.').nth(1)?).ok()?;
+    let claims = serde_json::from_slice::<serde_json::Value>(&payload).ok()?;
+    let sub = claims.get("sub")?.as_str()?;
+    (!sub.is_empty()).then(|| sub.to_string())
 }
 
 pub fn authorized(view: Option<crate::link::View>) -> bool {
@@ -153,6 +204,7 @@ fn register(p: &Paired, n: Registration, jwt: &str) -> Result<Receipt, String> {
         return Err("Invalid APNs registration.".into());
     }
     let url = endpoint(&p.relay, &p.room)?;
+    let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
     let response = agent()
         .post(&url)
         .set("Authorization", &format!("Bearer {jwt}"))
@@ -175,20 +227,39 @@ fn register(p: &Paired, n: Registration, jwt: &str) -> Result<Receipt, String> {
         relay: p.relay.clone(),
         room: p.room.clone(),
         id: answer.id,
+        account,
     })
 }
-pub fn remove(r: &Receipt, jwt: &str) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+enum Removal {
+    Done,
+    /// The relay can never accept it: a bad destination or a definite refusal.
+    Refused,
+    /// Offline, timed out, a server error or an expired token: worth another try.
+    Failed,
+}
+fn removal(r: &Receipt, jwt: &str) -> Removal {
     if !valid_id(&r.id) {
-        return Err("Invalid push device id.".into());
+        return Removal::Refused;
     }
-    let url = format!("{}/{}", endpoint(&r.relay, &r.room)?, r.id);
+    let Ok(base) = endpoint(&r.relay, &r.room) else {
+        return Removal::Refused;
+    };
     match agent()
-        .delete(&url)
+        .delete(&format!("{base}/{}", r.id))
         .set("Authorization", &format!("Bearer {jwt}"))
         .call()
     {
-        Ok(response) if response.status() == 200 || response.status() == 204 => Ok(()),
-        Err(ureq::Error::Status(404, _)) => Ok(()),
+        Ok(response) if response.status() == 200 || response.status() == 204 => Removal::Done,
+        Err(ureq::Error::Status(404, _)) => Removal::Done,
+        Err(ureq::Error::Status(401 | 408 | 429, _)) => Removal::Failed,
+        Err(ureq::Error::Status(400..=499, _)) => Removal::Refused,
+        _ => Removal::Failed,
+    }
+}
+pub fn remove(r: &Receipt, jwt: &str) -> Result<(), String> {
+    match removal(r, jwt) {
+        Removal::Done => Ok(()),
         _ => Err("Couldn't remove notifications from the relay.".into()),
     }
 }
@@ -284,6 +355,13 @@ mod tests {
         }
     }
     const ID: &str = "0123456789abcdef";
+    const USER: &str = "user_1";
+    fn jwt(sub: &str) -> String {
+        format!(
+            "e30.{}.sig",
+            B64.encode(serde_json::json!({ "sub": sub }).to_string())
+        )
+    }
     fn created() -> (u16, String) {
         (201, format!(r#"{{"id":"{ID}"}}"#))
     }
@@ -331,19 +409,19 @@ mod tests {
             }
         });
         let memory = Arc::new(Memory::default());
-        let push = Push::new(memory.clone());
-        push.register(push.begin(), &paired(url), native(), "test-jwt")
+        let push = Push::new(memory.clone(), Arc::new(Memory::default()));
+        push.register(push.begin(), &paired(url), native(), &jwt(USER))
             .unwrap();
         let saved = String::from_utf8(memory.get().unwrap().unwrap()).unwrap();
         assert!(!saved.contains(&"01".repeat(32)));
-        assert!(!saved.contains("test-jwt"));
+        assert!(!saved.contains(&jwt(USER)));
         assert!(!saved.contains("not-sent"));
         let receipt = push.invalidate().unwrap();
         assert!(memory.get().unwrap().is_none());
-        remove(&receipt, "test-jwt").unwrap();
+        remove(&receipt, &jwt(USER)).unwrap();
         let log = server.join().unwrap();
         assert_eq!(log[0].0, "POST /api/rooms/room-1/devices HTTP/1.1");
-        assert_eq!(log[0].1, "Bearer test-jwt");
+        assert_eq!(log[0].1, format!("Bearer {}", jwt(USER)));
         assert_eq!(
             log[0].2,
             serde_json::json!({"token": "01".repeat(32), "name": "Test iPhone", "env":"sandbox"})
@@ -352,12 +430,12 @@ mod tests {
             log[1].0,
             format!("DELETE /api/rooms/room-1/devices/{ID} HTTP/1.1")
         );
-        assert_eq!(log[1].1, "Bearer test-jwt");
+        assert_eq!(log[1].1, format!("Bearer {}", jwt(USER)));
     }
     #[test]
     fn unpair_during_post_revokes_the_late_device_without_saving_it() {
         let memory = Arc::new(Memory::default());
-        let push = Arc::new(Push::new(memory.clone()));
+        let push = Arc::new(Push::new(memory.clone(), Arc::new(Memory::default())));
         let concurrent = push.clone();
         let (url, server) = fake(2, move |i, _| {
             if i == 0 {
@@ -368,7 +446,7 @@ mod tests {
             }
         });
         assert!(push
-            .register(push.begin(), &paired(url), native(), "test-jwt")
+            .register(push.begin(), &paired(url), native(), &jwt(USER))
             .is_err());
         assert!(memory.get().unwrap().is_none());
         let log = server.join().unwrap();
@@ -389,11 +467,12 @@ mod tests {
             }
         }
         let memory = Arc::new(Memory::default());
-        let push = Push::new(memory.clone());
+        let push = Push::new(memory.clone(), Arc::new(Memory::default()));
         let receipt = Receipt {
             relay: "https://yoke.is".into(),
             room: "room-1".into(),
             id: ID.into(),
+            account: USER.into(),
         };
         memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
         let turn = push.begin();
@@ -409,9 +488,10 @@ mod tests {
             &Receipt {
                 relay: url,
                 room: "room-1".into(),
-                id: ID.into()
+                id: ID.into(),
+                account: USER.into(),
             },
-            "test-jwt"
+            &jwt(USER)
         )
         .is_err());
         server.join().unwrap();
@@ -436,10 +516,14 @@ mod tests {
             relay: url.clone(),
             room: "room-1".into(),
             id: ID.into(),
+            account: USER.into(),
         };
-        let push = Push::new(Arc::new(ReadOnly(serde_json::to_vec(&receipt).unwrap())));
+        let push = Push::new(
+            Arc::new(ReadOnly(serde_json::to_vec(&receipt).unwrap())),
+            Arc::new(Memory::default()),
+        );
         assert!(push
-            .register(push.begin(), &paired(url), native(), "test-jwt")
+            .register(push.begin(), &paired(url), native(), &jwt(USER))
             .is_ok());
         server.join().unwrap();
     }
@@ -447,26 +531,146 @@ mod tests {
     #[test]
     fn an_old_unpair_cleanup_does_not_delete_a_renewed_registration() {
         let memory = Arc::new(Memory::default());
-        let push = Push::new(memory.clone());
+        let push = Push::new(memory.clone(), Arc::new(Memory::default()));
         let receipt = Receipt {
             relay: "http://127.0.0.1:1".into(),
             room: "room-1".into(),
             id: ID.into(),
+            account: USER.into(),
         };
         memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
         let old = push.invalidate().unwrap();
+        assert!(push.pending());
         // Re-pairing the same room registers the same APNs token, renewing this id.
         memory.set(&serde_json::to_vec(&receipt).unwrap()).unwrap();
         assert!(
-            push.revoke(&old, "test-jwt").is_ok(),
+            push.retry(&jwt(USER), Some(old)).is_ok(),
             "must return before contacting an absent server"
         );
         assert!(memory.get().unwrap().is_some());
+        assert!(
+            !push.pending(),
+            "the renewed registration is no longer a removal"
+        );
+    }
+
+    fn queued_at(relay: String) -> (Push, Arc<Memory>, Arc<Memory>) {
+        let receipt = Arc::new(Memory::default());
+        let revokes = Arc::new(Memory::default());
+        let push = Push::new(receipt.clone(), revokes.clone());
+        receipt
+            .set(
+                &serde_json::to_vec(&Receipt {
+                    relay,
+                    room: "room-1".into(),
+                    id: ID.into(),
+                    account: USER.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        push.invalidate().unwrap();
+        (push, receipt, revokes)
+    }
+
+    #[test]
+    fn an_offline_unpair_is_retried_after_the_app_restarts() {
+        let (url, server) = fake(2, |i, _| {
+            if i == 0 {
+                (503, String::new())
+            } else {
+                (204, String::new())
+            }
+        });
+        let (push, receipt, revokes) = queued_at(url);
+        assert!(push.retry(&jwt(USER), None).is_ok());
+        assert!(push.pending(), "a failed delete stays queued");
+        drop(push);
+        let restarted = Push::new(receipt, revokes.clone());
+        assert!(restarted.pending());
+        restarted.retry(&jwt(USER), None).unwrap();
+        assert!(!restarted.pending());
+        assert!(revokes.get().unwrap().is_none());
+        let log = server.join().unwrap();
+        let delete = format!("DELETE /api/rooms/room-1/devices/{ID} HTTP/1.1");
+        assert_eq!(
+            (log[0].0.as_str(), log[1].0.as_str()),
+            (delete.as_str(), delete.as_str())
+        );
+    }
+
+    #[test]
+    fn a_queued_removal_waits_for_the_account_that_registered_it() {
+        let (url, server) = fake(1, |_, _| (204, String::new()));
+        let (push, _, _) = queued_at(url);
+        push.retry(&jwt("user_2"), None).unwrap();
+        assert!(
+            push.pending(),
+            "another account's sign-in must not drop or send it"
+        );
+        push.retry(&jwt(USER), None).unwrap();
+        assert!(!push.pending());
+        let log = server.join().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].1, format!("Bearer {}", jwt(USER)));
+    }
+
+    #[test]
+    fn a_definite_refusal_is_dropped_and_an_expired_token_is_retried() {
+        let (url, server) = fake(2, |i, _| (if i == 0 { 401 } else { 403 }, String::new()));
+        let (push, _, _) = queued_at(url);
+        push.retry(&jwt(USER), None).unwrap();
+        assert!(push.pending(), "401 may pass with a fresh token");
+        push.retry(&jwt(USER), None).unwrap();
+        assert!(!push.pending(), "403 will never pass");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_removal_the_queue_could_not_keep_is_still_sent() {
+        struct Full;
+        impl Secret for Full {
+            fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                Ok(None)
+            }
+            fn set(&self, _: &[u8]) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn delete(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (url, server) = fake(1, |_, _| (204, String::new()));
+        let memory = Arc::new(Memory::default());
+        let push = Push::new(memory.clone(), Arc::new(Full));
+        memory
+            .set(
+                &serde_json::to_vec(&Receipt {
+                    relay: url,
+                    room: "room-1".into(),
+                    id: ID.into(),
+                    account: USER.into(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let old = push.invalidate();
+        assert!(!push.pending());
+        push.retry(&jwt(USER), old).unwrap();
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_registration_records_the_signed_in_account_and_needs_one() {
+        let p = paired("http://127.0.0.1:1".into());
+        assert!(register(&p, native(), "not-a-jwt").is_err());
+        assert_eq!(subject(&jwt(USER)).as_deref(), Some(USER));
+        assert_eq!(subject(&jwt("")), None);
     }
 
     #[test]
     fn a_permission_callback_after_unpair_does_not_contact_the_registry() {
-        let push = Push::new(Arc::new(Memory::default()));
+        let push = Push::new(Arc::new(Memory::default()), Arc::new(Memory::default()));
         let turn = push.begin();
         push.invalidate();
         // This address has no server: stale work must return before any request.
@@ -475,7 +679,7 @@ mod tests {
                 turn,
                 &paired("http://127.0.0.1:1".into()),
                 native(),
-                "test-jwt"
+                &jwt(USER)
             )
             .is_ok());
     }
@@ -484,34 +688,35 @@ mod tests {
         let (url, server) = fake(2, |i, _| {
             (
                 if i == 0 { 404 } else { 500 },
-                r#"{"echo":"test-jwt-secret"}"#.into(),
+                r#"{"echo":"TESTSECRET"}"#.into(),
             )
         });
         let r = Receipt {
             relay: url,
             room: "room-1".into(),
             id: ID.into(),
+            account: USER.into(),
         };
-        assert!(remove(&r, "test-jwt").is_ok());
-        let error = remove(&r, "test-jwt").unwrap_err();
-        assert!(!error.contains("secret"));
+        assert!(remove(&r, &jwt(USER)).is_ok());
+        let error = remove(&r, &jwt(USER)).unwrap_err();
+        assert!(!error.contains("TESTSECRET"));
         server.join().unwrap();
     }
     #[test]
     fn malformed_responses_and_refusals_never_persist_or_echo_credentials() {
         for (status, body) in [
             (201, r#"{"id":"../../bad"}"#),
-            (401, r#"{"echo":"test-jwt"}"#),
+            (401, r#"{"echo":"TESTSECRET"}"#),
             (302, r#"{"id":"0123456789abcdef"}"#),
         ] {
             let body = body.to_string();
             let (url, server) = fake(1, move |_, _| (status, body.clone()));
             let memory = Arc::new(Memory::default());
-            let push = Push::new(memory.clone());
+            let push = Push::new(memory.clone(), Arc::new(Memory::default()));
             let error = push
-                .register(push.begin(), &paired(url), native(), "test-jwt")
+                .register(push.begin(), &paired(url), native(), &jwt(USER))
                 .unwrap_err();
-            assert!(!error.contains("test-jwt"));
+            assert!(!error.contains(&jwt(USER)));
             assert!(memory.get().unwrap().is_none());
             server.join().unwrap();
         }
@@ -523,9 +728,9 @@ mod tests {
         let p = paired("http://127.0.0.1:1".into());
         let mut n = native();
         n.token = "bad".into();
-        assert!(register(&p, n, "test-jwt").is_err());
+        assert!(register(&p, n, &jwt(USER)).is_err());
         let mut n = native();
         n.env = "debug".into();
-        assert!(register(&p, n, "test-jwt").is_err());
+        assert!(register(&p, n, &jwt(USER)).is_err());
     }
 }
