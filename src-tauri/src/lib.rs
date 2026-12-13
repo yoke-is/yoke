@@ -2494,15 +2494,16 @@ pub fn run() {
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
         Arc::clone(&threads),
+        Arc::clone(&stop),
     ));
     let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
-    let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
-    stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
