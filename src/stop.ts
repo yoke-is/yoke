@@ -12,8 +12,9 @@ export const stop = { state: null as StopState | null, error: "" };
 async function load() {
   try {
     stop.state = await call<StopState>("stop_state");
+    stop.error = "";
   } catch (e) {
-    stop.error = (e as UiError).message;
+    stop.error = `Couldn't read whether everything is stopped: ${(e as UiError).message}`;
   }
   render();
 }
@@ -36,6 +37,7 @@ export function watchStop() {
 }
 
 export async function stopAll(by: "key" | "button") {
+  stop.error = "";
   try {
     stop.state = await call<StopState>("stop_all", { by });
     stop.error = "";
@@ -46,6 +48,7 @@ export async function stopAll(by: "key" | "button") {
 }
 
 async function resumeAll() {
+  stop.error = "";
   try {
     stop.state = await call<StopState>("resume_all");
     stop.error = "";
@@ -59,7 +62,14 @@ async function resumeAll() {
  *  failed shows here too, so pressing Stop never does nothing. */
 export function stopBar(): HTMLElement | null {
   const s = stop.state;
-  if (!s?.stopped) return stop.error ? h("div", { class: "stop-bar", role: "alert" }, h("strong", {}, stop.error)) : null;
+  if (!s?.stopped) {
+    if (!stop.error) return null;
+    const dismiss = button("Dismiss", () => {
+      stop.error = "";
+      render();
+    }, "stop-resume");
+    return h("div", { class: "stop-bar", role: "alert" }, h("strong", {}, stop.error), h("span", { class: "spacer" }), dismiss);
+  }
   return h(
     "div",
     { class: "stop-bar", role: "alert" },
