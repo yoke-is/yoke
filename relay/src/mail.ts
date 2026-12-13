@@ -373,9 +373,10 @@ export async function mail(request: Request, env: MailEnv, path: string): Promis
   if (path === "/macs" && method === "GET") return json({ macs: await dir.list() });
   let m = path.match(/^\/macs\/([0-9a-f]{32})$/);
   if (m && method === "GET") {
-    // Another owner's Mac is visible only to an owner it granted, so ids can't be probed.
+    // Another owner's Mac is visible only across a grant, either way (the grantor checks its grantee's
+    // signatures), so ids can't be probed.
     const owner = await env.MAILBOX.get(env.MAILBOX.idFromName(m[1])).owner();
-    const granted = owner && (owner === user || (await env.DIRECTORY.get(env.DIRECTORY.idFromName(owner)).granted(user)));
+    const granted = owner && (owner === user || (await dir.granted(owner)) || (await env.DIRECTORY.get(env.DIRECTORY.idFromName(owner)).granted(user)));
     const mac = granted ? await env.DIRECTORY.get(env.DIRECTORY.idFromName(owner)).mac(m[1]) : null;
     return mac ? json({ id: mac.id, owner, name: mac.name, sign_pub: mac.sign_pub, box_pub: mac.box_pub }) : error("no_mac", 404);
   }
