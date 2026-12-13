@@ -37,6 +37,7 @@ pub mod said;
 pub mod seal;
 pub mod setup;
 pub mod sparkle;
+pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
@@ -158,6 +159,10 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // The global stop: a guest's Mac stops its own connection too.
+    "stop_state",
+    "stop_all",
+    "resume_all",
     // Signing in, the relay and the room the guest joined.
     "relay_up",
     "auth_person",
@@ -280,6 +285,35 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 struct AppMode {
     mode: guest::Mode,
     room: Option<guest::GuestView>,
+}
+
+/// While stopped, nothing new starts; reading, settings and Resume still work.
+fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
+    let what = stop::refused(cmd).filter(|_| stopped)?;
+    Some(UiError {
+        kind: "stopped".into(),
+        message: format!("Everything is stopped. Resume to {what}."),
+    })
+}
+
+/// The global stop's state, for the window's bar.
+#[tauri::command]
+fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
+    s.state()
+}
+
+/// Stop everything, from the window's key or Stop button.
+#[tauri::command]
+fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
+    s.stop(stop::by_from_window(&by))
+}
+
+#[tauri::command]
+fn resume_all(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
+    s.resume().map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// Whether the room relay answers; the window hides room controls until it does.
@@ -2039,6 +2073,8 @@ pub fn run() {
     ));
     let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
+    let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2052,6 +2088,7 @@ pub fn run() {
         .manage(guest)
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
+        .manage(Arc::clone(&stop))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -2068,6 +2105,8 @@ pub fn run() {
             voice::watch_lock_and_sleep(app.handle().clone());
             std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
+            let told = app.clone();
+            stop.subscribe(move |_| drop(told.emit("stop-changed", "")));
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
             // Whatever the mode: a guest who leaves, or a first launch, may host in
@@ -2084,6 +2123,9 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            stop_state,
+            stop_all,
+            resume_all,
             relay_up,
             phone_pair,
             phone_devices,
@@ -2224,6 +2266,10 @@ pub fn run() {
                 });
                 return true;
             }
+            if let Some(e) = stopped_refusal(gate.is_stopped(), invoke.message.command()) {
+                invoke.resolver.reject(e);
+                return true;
+            }
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
@@ -2337,6 +2383,39 @@ mod tests {
                 "{listed} is listed but not a command"
             );
         }
+    }
+
+    #[test]
+    fn every_command_is_either_refused_or_safe_while_stopped() {
+        use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
+        let mut cmds = handled(include_str!("lib.rs"));
+        cmds.extend(handled(include_str!("voice/mod.rs")));
+        let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
+        for cmd in &cmds {
+            assert!(
+                refused.contains(cmd) != SAFE_WHILE_STOPPED.contains(cmd),
+                "{cmd} must be in exactly one of stop::REFUSED and stop::SAFE_WHILE_STOPPED"
+            );
+        }
+        for listed in refused.iter().chain(SAFE_WHILE_STOPPED) {
+            assert!(
+                cmds.contains(listed),
+                "{listed} is listed but not a command"
+            );
+        }
+    }
+
+    #[test]
+    fn while_stopped_a_command_that_starts_work_is_refused_with_what_it_would_start() {
+        let e = super::stopped_refusal(true, "chat_send").unwrap();
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to send to an agent."
+        );
+        assert!(super::stopped_refusal(false, "chat_send").is_none());
+        assert!(super::stopped_refusal(true, "chat_history").is_none());
+        assert!(super::stopped_refusal(true, "resume_all").is_none());
     }
 
     #[test]
