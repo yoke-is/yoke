@@ -4,6 +4,7 @@
 import { state } from "./app";
 import { accountLabel, CLI_URL, opStep, type OpChoice, type OpStatus, type OpStep, type OpVault } from "./onePasswordLogic";
 import type { Call } from "./settings";
+import { envBackupsSection } from "./envBackups";
 
 /** After this long a check is probably waiting on a Touch ID prompt, so say so. */
 export const WAITING_MS = 1500;
@@ -43,6 +44,8 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   let undo: { before: OpChoice | null } | null = null;
   const accountSelect = h("select", { name: "op_account", "aria-label": "1Password account" });
   const vaultSelect = h("select", { name: "op_vault", "aria-label": "Vault" });
+  /** Kept across redraws, so a project's rows and history survive them. */
+  let envs: HTMLElement | null = null;
 
   /** `p`, saying to approve the request in 1Password while it takes longer than WAITING_MS. */
   async function watched<T>(p: Promise<T>): Promise<T> {
@@ -203,6 +206,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
             changing = true;
             draw();
           })),
+          (envs ??= envBackupsSection(call)),
         ];
     }
   }

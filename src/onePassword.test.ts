@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = { state: { role: "host" } };
+const app = { state: { role: "host", projects: [] } };
 vi.mock("./app", () => app);
 
 const { onePasswordSection, WAITING_MS } = await import("./onePassword");
