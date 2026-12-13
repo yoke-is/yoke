@@ -1,4 +1,6 @@
-import { selectedProject, setView, state } from "../app";
+import { showsAgentChats, saveAgentChats } from "../agentChatLogic";
+import { chatPreferencePerson } from "../agentChatPreference";
+import { render, selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
@@ -39,7 +41,17 @@ export function toolbar(): HTMLElement {
     const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
-    toggle.append(b);
+    if (v === "chat") {
+      const person = chatPreferencePerson();
+      const check = h("input", { type: "checkbox" });
+      check.checked = showsAgentChats(person);
+      check.addEventListener("change", () => {
+        saveAgentChats(person, check.checked);
+        render();
+      });
+      toggle.append(h("span", { class: "chat-tab", "data-active": String(state.view === "chat") }, b,
+        h("label", { class: "agent-chat-toggle" }, check, "Show agent chats")));
+    } else toggle.append(b);
   }
 
   return h(

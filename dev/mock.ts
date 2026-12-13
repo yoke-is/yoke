@@ -280,6 +280,22 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?agentchats`: both directions of an agent exchange among human-facing messages.
+if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
+  const project = seed[0].id;
+  const at = Date.now() - 5 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01AGENTHUMAN", at, to: project, label: "AD", text: "Please coordinate the relay work with AP." },
+    { type: "reply", id: "01AGENTHUMAN", at: at + 60_000, file: "agent-chat-ack.md", seq: null, is_final: true, text: "I’ll coordinate here so you can follow along." },
+    { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Pool House iMac? Keep replies in this project chat." },
+    { type: "agent_chat", id: "01AGENTBACK", at: at + 3 * 60_000, from: ap, to: ad, text: "On it. I’ll check delivery across both Macs and report the result here." },
+    { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {

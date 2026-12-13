@@ -100,6 +100,11 @@ input, select { font: inherit; color: inherit; }
 .modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
+.chat-tab { display: inline-flex; align-items: center; border-radius: 6px; }
+.chat-tab[data-active="true"] { background: var(--white); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
+.view-toggle .chat-tab button[aria-pressed="true"] { background: none; box-shadow: none; }
+.agent-chat-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 8px; border-left: 1px solid var(--rule); font-size: 11px; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.agent-chat-toggle input { width: 12px; height: 12px; margin: 0; accent-color: var(--ink); }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
@@ -217,6 +222,10 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { border-left: 2px solid var(--rule); padding-left: 14px; }
+.msg.agent-chat { border-left: 2px solid var(--rule); padding-left: 12px; }
+.msg.agent-chat .who { flex-wrap: wrap; }
+.msg.agent-chat p, .msg.agent-chat ul, .msg.agent-chat ol { font-size: 13px; color: var(--muted); }
+.msg .who .chat-agent-pill { max-width: 100%; overflow-wrap: anywhere; padding: 1px 6px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: var(--muted); font: 500 11px/1.6 var(--text); }
 .msg.progress p { color: var(--muted); font-size: 13px; }
 .msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }

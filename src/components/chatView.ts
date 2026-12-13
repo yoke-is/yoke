@@ -1,3 +1,5 @@
+import { showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { chatPreferencePerson } from "../agentChatPreference";
 import { messageReferences } from "./messageReference";
 import { initBeads, setView, state } from "../app";
 import { beadIdsIn } from "../boardLogic";
@@ -60,7 +62,7 @@ export function chatView(p: Project): HTMLElement {
   s.mine = mine;
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...chatMessages(p, turns, known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
@@ -87,6 +89,29 @@ export function chatView(p: Project): HTMLElement {
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
+}
+
+/** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
+function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  const rows: { at: number; node: Node }[] = [];
+  for (const t of turns) {
+    let at = t.at;
+    for (const node of turn(p, t, known, prompts).childNodes) {
+      const key = node instanceof HTMLElement ? node.dataset.msg : undefined;
+      if (key?.startsWith(`${t.id}#`)) at = t.replies[Number(key.slice(t.id.length + 1))]?.at ?? at;
+      rows.push({ at, node });
+    }
+  }
+  const events = visibleChatEvents(chat.threads.get(p.id) ?? [], showsAgentChats(chatPreferencePerson()));
+  for (const e of events) if (e.type === "agent_chat") rows.push({ at: e.at, node: agentMessage(p, e) });
+  return rows.sort((a, b) => a.at - b.at).map((r) => r.node);
+}
+
+function agentMessage(p: Project, e: AgentChat): HTMLElement {
+  const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: state.projects.find((p) => p.id === agent.project)?.name ?? "Agent" }, agent.name);
+  const header = h("div", { class: "who" }, pill(e.from), h("span", { "aria-label": "to" }, "→"), pill(e.to), h("span", {}, time(e.at)), copyButton(() => e.text, "Copy message"), msgMenu(() => e.text));
+  return withContext(h("div", { class: "msg agent-chat", "data-msg": e.id }, header, ...paragraphs(p, e.text)),
+    { kind: "chat-message", project: p.name, id: e.id, from: e.from.name, to: e.to.name, text: e.text });
 }
 
 function scroller(id: string) {
