@@ -161,6 +161,15 @@ describe("resizable panes", () => {
       expect(widths()).toEqual(["160px", "240px"]);
       paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
       expect(root.getPropertyValue("--side-w")).toBe("160px");
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(176);
+      // A width chosen below the usual minimum comes back the same after a reload.
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(160);
+      resize(1400);
+      loadPanes();
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      resize(760);
       // Dragging past what fits saves the width on screen, not the overshoot.
       const panel = paneHandle("panel");
       panel.dispatchEvent(new PointerEvent("pointerdown", { clientX: 500, cancelable: true }));
