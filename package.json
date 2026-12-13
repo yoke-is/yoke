@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",
