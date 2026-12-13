@@ -4,11 +4,14 @@
 /** The spinner glyphs Claude Code and Codex lead their working line with. */
 const SPINNER = "·✢✳✶✻✽*◦•";
 /**
- * A spinner, one word of activity ("Booping…", Codex's "Working"), then a parenthesis that opens
- * with its running time or a key hint: "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)".
- * One word and the opening keep bulleted prose ("* Bump the timeout (default 10s)") out.
+ * A spinner, its activity, then a parenthesis that opens with its running time or a key hint:
+ * "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". The activity is one word
+ * ("Razzle-dazzling…", Codex's "Working"), or several ending in "…" ("Compacting
+ * conversation…"), which keeps bulleted prose ("* Bump the timeout (default 10s)") out.
  */
-const WORKING = new RegExp(`^([${SPINNER}]) (\\p{L}+(?:…|\\.\\.\\.)?) \\(((?:\\d+[hms]\\b|esc |ctrl\\+)[^()]*)\\)$`, "u");
+const WORD = "\\p{L}[\\p{L}'’-]*";
+const ACTIVITY = `${WORD}(?:(?: ${WORD})*(?:…|\\.\\.\\.))?`;
+const WORKING = new RegExp(`^([${SPINNER}]) (${ACTIVITY}) \\(((?:\\d+[hms]\\b|esc |ctrl\\+)[^()]*)\\)$`, "u");
 /** A key hint segment: "esc to interrupt", "ctrl+t to show todos", "shift+tab to cycle". */
 const HINT = /^(?:esc|ctrl\+\w|shift\+tab)\b.* to /i;
 
@@ -22,7 +25,7 @@ export function statusLine(screen: string[]): string | null {
     const m = WORKING.exec(line);
     if (!m) continue;
     const kept = m[3].split(/ [·•] /).filter((x) => !HINT.test(x)).map(redact).join(" · ");
-    return `${m[1]} ${redact(m[2])}${kept ? ` (${kept})` : ""}`;
+    return `${m[1]} ${m[2]}${kept ? ` (${kept})` : ""}`;
   }
   return null;
 }
