@@ -93,9 +93,6 @@ input, select { font: inherit; color: inherit; }
 .bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
 .bar .concierge-mark .kind .mono { font-size: 9.5px; }
 .bar .concierge-mark .kind:empty::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
-.bar .concierge-mark.ok .kind { color: var(--ok); }
-.bar .concierge-mark.problem .kind { color: var(--warn); }
-.bar .concierge-mark.blocked .kind { color: var(--bad); }
 .bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; }
 .bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar .spacer { flex: 1; }

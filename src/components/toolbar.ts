@@ -2,11 +2,12 @@ import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
-import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
+import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
+import { markColor } from "./agentColor";
 import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
@@ -57,15 +58,16 @@ export function toolbar(): HTMLElement {
   );
 }
 
-/** The Concierge's own agent icon, coloured by its state as in the agents list; a plain dot until its status is known. */
+/** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
 function conciergeMark(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  const label = sous ? `${conciergeName(p)}, ${stateWord(sous)}` : conciergeName(p);
+  const shown = sous ? markColor(p.id, sous) : null;
+  const label = shown ? `${conciergeName(p)}, ${shown.why}` : conciergeName(p);
   mark.setAttribute("role", "img");
   mark.setAttribute("title", label);
   mark.setAttribute("aria-label", label);
-  return h("span", { class: `concierge-mark ${sous ? agentTone(sous) : "idle"}` }, mark);
+  return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }
