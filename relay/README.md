@@ -78,10 +78,10 @@ once: it keeps the last `seq` it handled, and dedupes on the command id inside
 the sealed body.
 
 `presence` is how the phone knows the Mac itself is there, not just the relay:
-the host beats a sealed `{"host":"online","at":<ms>}` every 5 seconds while it
-is in the room, and answers the phone's own beat (sent once the phone is let in)
-at once. The phone counts the Mac gone after 20 seconds without a newer beat, so
-a beat sent again doesn't stand in for the Mac.
+once let in, the phone sends a sealed `{"remote":"online","n":<nonce>}` every
+5 seconds, and the host answers each with `{"host":"online","n":<same nonce>}`.
+The phone counts only an answer to a nonce it sent in the last 20 seconds, and
+each one once, so an answer the relay plays again doesn't stand in for the Mac.
 
 ## Push
 
