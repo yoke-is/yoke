@@ -371,6 +371,8 @@ describe("an agent's mark colour", () => {
     expect(colorWhy(held, { column: "blocked", needsYou: true })).toBe("blocked");
     expect(colorWhy(busy)).toBe("working");
     expect(colorWhy(idle, { asked: true, needsYou: true })).toBe("idle, waiting on your answer");
+    expect(colorWhy(idle, { asked: true, column: "blocked" })).toBe("idle, its task is blocked");
+    expect(colorWhy(stalled, { asked: true })).toBe("not taking tickets");
     // Already amber from kitchen: a blocked task still turns it red and says so; needs-you adds nothing.
     expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets, its task is blocked");
     expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets");

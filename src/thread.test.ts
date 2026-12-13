@@ -369,6 +369,8 @@ describe("messages that wait on the person's answer", () => {
     // Answered by writing again, or never marked: no one waits.
     expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST).size).toBe(0);
     expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST).size).toBe(0);
+    // An answer whose message isn't in the thread: not guessed at.
+    expect(askersWaiting([reply("gone", 3, ask)], HOST).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
