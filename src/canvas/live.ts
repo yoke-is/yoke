@@ -36,6 +36,7 @@ function added(id: string, call: Call, bead: string): Promise<string[]> {
   if (hit && Date.now() - hit.at < ADDED_MS) return hit.ids;
   const ids = call<{ comments: { text: string }[] }>("bead_show", { id, bead }).then((d) => attachedCanvases(bead, d.comments));
   // Past this many beads the oldest answer goes; it's read again when next asked.
+  addedCache.delete(k);
   if (addedCache.size >= 200) addedCache.delete(addedCache.keys().next().value!);
   addedCache.set(k, { at: Date.now(), ids });
   ids.catch(() => addedCache.get(k)?.ids === ids && addedCache.delete(k));
@@ -94,6 +95,7 @@ function guestRoom(call: Call): CanvasRoom {
  *  room opened later starts again from the files. */
 export function hostClosed(id: string) {
   hosts.delete(id);
+  for (const k of [...pictureTurn.keys()]) if (k.startsWith(`${id}/`)) pictureTurn.delete(k);
 }
 
 /** Take in the parts guests sent for project `id`'s canvases. */

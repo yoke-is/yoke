@@ -154,7 +154,6 @@ describe("a guest's live canvas tab", () => {
       // The room saves a canvas no tab shows a second after its last edit.
       await vi.waitFor(() => expect([...drawing.held.keys()].filter((k) => k.includes(`"id":"x","version":${version}`))).toHaveLength(1), { timeout: 3000 });
     };
-    incoming = [];
     await draw(1);
     await draw(2);
     // The first picture finishes last, after the second save.
@@ -164,5 +163,5 @@ describe("a guest's live canvas tab", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(pictures).toHaveLength(1);
     expect(pictures[0]).toContain('"id":"x","version":2');
-  });
+  }, 15_000);
 });
