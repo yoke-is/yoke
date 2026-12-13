@@ -71,4 +71,31 @@ describe("task panel resizing", () => {
     expect(el.style.getPropertyValue("--task-panel-w")).toBe("720px");
   });
 
+  it("keeps the handle focused and shares drag width across changed-task redraws", async () => {
+    const {el,comments}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    const refresh = async (text: string) => {
+      comments.push({author:"AD",text,created_at:null});
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(el.querySelector('.drawer')?.textContent).toContain(text));
+    };
+    handle.focus();
+    await refresh("An update while resizing with the keyboard.");
+    expect(el.querySelector('.task-panel-resize')).toBe(handle);
+    expect(document.activeElement).toBe(handle);
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("436px");
+    handle.dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:500,bubbles:true}));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:450}));
+    await refresh("An update during a pointer drag.");
+    expect(el.querySelector('.task-panel-resize')).toBe(handle);
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:400}));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("536px");
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("520px");
+    expect(document.activeElement).toBe(handle);
+  });
+
 });
