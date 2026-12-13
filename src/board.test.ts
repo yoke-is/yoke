@@ -660,8 +660,8 @@ describe("a card's 'Mentioned in chat' list", () => {
 
   it("draws each message's Markdown, not its markers, and the board's ids as pills inside the row", async () => {
     const { beadMentions } = await import("./thread");
-    const said = beadMentions([{ id: "m1", at: 1, text: "**Filed:** demo-1 and demo-9, run `npm test`; demo-404 isn't one.", label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] } as never], "demo-1");
-    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => said, show: vi.fn() });
+    const found = beadMentions([{ id: "m1", at: 1, text: "**Filed:** demo-1 and demo-9, run `npm test`; demo-404 isn't one.", label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] } as never], "demo-1");
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => found, show: vi.fn() });
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
     await openBead("demo-1");
     el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();

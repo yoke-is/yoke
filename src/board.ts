@@ -1203,12 +1203,13 @@ class Board {
       // The drawer is rebuilt: keep the keyboard on the toggle.
       this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
     });
-    const list = this.mentionsOpen
+    const pills = this.mentionsOpen ? this.snippetPills() : null;
+    const list = pills
       ? h(
           "ul",
           { class: "mentions-list" },
           ...found.map((m) => {
-            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, ...this.snippetRuns(m.parts)));
+            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, ...pills(m.parts)));
             item.addEventListener("click", () => this.links.show(m.key));
             return h("li", {}, item);
           }),
@@ -1217,9 +1218,9 @@ class Board {
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
-  /** A message's words as they read in the chat: bold, italic and code kept, the board's
+  /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
    *  bead ids as pills. Nothing in it is a control of its own: the whole row shows the message. */
-  private snippetRuns(xs: Inline[]): (Node | string)[] {
+  private snippetPills(): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
     const known = new Set(byId.keys());
@@ -1240,7 +1241,7 @@ class Board {
           return x.children.flatMap(runs);
       }
     };
-    return xs.flatMap(runs);
+    return (xs) => xs.flatMap(runs);
   }
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */

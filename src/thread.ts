@@ -490,13 +490,15 @@ function sliceInline(xs: Inline[], from: number, to: number): Inline[] {
   return xs.map(cut).filter((c): c is Inline => c !== null);
 }
 
-/** The words around the first whole `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
-function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | "parts"> {
+/** The words around the first whole `id` in `text` as it reads, on one line: up to SNIPPET
+ *  characters, the id near the front. Null when the id isn't in the words (only in a link's address). */
+function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | "parts"> | null {
   const line = oneLine(text);
   const flat = inlineText(line).trimEnd();
   const runs = splitBeadIds(flat, new Set([id]));
   const first = runs.findIndex((r) => r.bead);
-  const at = first < 0 ? 0 : runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
+  if (first < 0) return null;
+  const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
   const start = Math.max(0, at - 40);
   const end = Math.min(flat.length, start + SNIPPET);
   const parts: Inline[] = [
@@ -507,16 +509,18 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   return { snippet: inlineText(parts), parts };
 }
 
-/** Every message and reply in `turns` that names `id` as a whole bead id, newest first. Status lines don't count. */
+/** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   const known = new Set([id]);
-  const names = (text: string) => splitBeadIds(text, known).some((r) => r.bead);
+  // The raw text first: parsing every message's Markdown is the slow part.
+  const around = (text: string) => (splitBeadIds(text, known).some((r) => r.bead) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
-    if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, ...snippetAround(t.text, id) });
+    const sent = t.posted ? null : around(t.text);
+    if (sent) out.push({ key: t.id, who: authorName(t.author), at: t.at, ...sent });
     t.replies.forEach((r, n) => {
-      const text = stripMarkers(r.text);
-      if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, ...snippetAround(text, id) });
+      const reply = r.note ? null : around(stripMarkers(r.text));
+      if (reply) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, ...reply });
     });
   }
   return out.sort((a, b) => b.at - a.at);
