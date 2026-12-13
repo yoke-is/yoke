@@ -50,7 +50,7 @@ import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
-import type { Inline } from "./markdown";
+import { parseMarkdown, type Inline } from "./markdown";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -138,6 +138,7 @@ class Board {
   private flash: string | null = null;
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
+  private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions = "";
   /** The panel's half-typed comment, kept across re-renders. */
@@ -239,7 +240,10 @@ class Board {
   async open(id: string) {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
-    if (this.detail?.id !== id) this.mentionsOpen = false;
+    if (this.detail?.id !== id) {
+      this.mentionsOpen = false;
+      this.expandedMentions.clear();
+    }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
     // A picture that couldn't be drawn last time is tried again.
@@ -1191,7 +1195,7 @@ class Board {
     return chip;
   }
 
-  /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */
+  /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
     this.drawnMentions = mentionKeys(found);
@@ -1209,17 +1213,43 @@ class Board {
           "ul",
           { class: "mentions-list" },
           ...found.map((m) => {
-            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, ...pills(m.parts)));
-            item.addEventListener("click", () => this.links.show(m.key));
-            return h("li", {}, item);
+            const expanded = this.expandedMentions.has(m.key);
+            const jump = h("button", { type: "button", class: "mention-jump", title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
+            jump.addEventListener("click", () => this.links.show(m.key));
+            const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
+            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded) }, expanded ? "Collapse message" : snippet);
+            const full = h("div", { class: "mention-full" });
+            full.hidden = !expanded;
+            if (expanded) full.append(...this.mentionBody(m.text));
+            item.addEventListener("click", () => {
+              const open = item.getAttribute("aria-expanded") !== "true";
+              if (open) this.expandedMentions.add(m.key);
+              else this.expandedMentions.delete(m.key);
+              item.setAttribute("aria-expanded", String(open));
+              item.replaceChildren(open ? "Collapse message" : snippet);
+              full.hidden = !open;
+              if (open) full.replaceChildren(...this.mentionBody(m.text));
+            });
+            return h("li", {}, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
       : null;
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
+  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  private mentionBody(text: string): HTMLElement[] {
+    const inline = this.snippetPills();
+    return parseMarkdown(text).map((block) => {
+      if (block.kind === "p") return h("p", {}, ...inline(block.inline));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      const items = block.items.map((item) => h("li", {}, ...inline(item)));
+      return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
+    });
+  }
+
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
-   *  bead ids as pills. Nothing in it is a control of its own: the whole row shows the message. */
+   *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
   private snippetPills(): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
@@ -1352,7 +1382,7 @@ export function landOn(bead: string) {
 }
 
 function mentionKeys(found: BeadMention[]): string {
-  return JSON.stringify(found.map((m) => [m.key, m.snippet]));
+  return JSON.stringify(found.map((m) => [m.key, m.text, m.who, m.at]));
 }
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
