@@ -387,6 +387,39 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
   });
 
+  it("says why a blocked card is blocked and how to unblock it, with a red dot and a one-click Approve", async () => {
+    const { el, writes, tell, comments } = setup("blocked", { labels: ["needs-you"] });
+    comments.push({ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
+    expect(section.textContent).toContain("Blocked; it needs you");
+    expect(section.textContent).toContain("To unblock: approve the staging deploy.");
+    // It sits above the description.
+    expect(section.compareDocumentPosition(drawer(el)!.querySelector(".desc")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
+    box.value = "half-typed";
+    box.dispatchEvent(new Event("input"));
+    section.querySelector<HTMLButtonElement>("button.approve")!.click();
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!.value).toBe("half-typed"));
+  });
+
+  it("links a card waiting on another task to that task", async () => {
+    const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
+    const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish yoke-5si.7 first");
+    const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open yoke-5si.7")!;
+    open.click();
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("yoke-5si.7"));
+  });
+
   it("posts a comment sent while a rename is still saving", async () => {
     const { el, call, writes } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
