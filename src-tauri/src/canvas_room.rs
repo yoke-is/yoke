@@ -6,6 +6,7 @@
 //! sealed as `yjs` frames like everything else in the room. Only the host's
 //! window reads or writes the canvas file.
 
+use crate::seal::Sender;
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "yjs";
@@ -86,8 +87,15 @@ impl Part {
 }
 
 /// Opens a sealed `yjs` body into a checked part.
-pub fn open(key: &crate::seal::RoomKey, room: &str, body: &str) -> Result<Part, String> {
-    let (id, plain) = key.open(KIND, room, body).map_err(|e| e.to_string())?;
+pub fn open(
+    key: &crate::seal::RoomKey,
+    sender: Sender,
+    room: &str,
+    body: &str,
+) -> Result<Part, String> {
+    let (id, plain) = key
+        .open(sender, KIND, room, body)
+        .map_err(|e| e.to_string())?;
     let p: Part = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
     p.check()?;
     if id != p.seal_id() {
@@ -99,6 +107,7 @@ pub fn open(key: &crate::seal::RoomKey, room: &str, body: &str) -> Result<Part, 
 /// Seals a checked part as a `yjs` frame.
 pub fn seal(
     key: &crate::seal::RoomKey,
+    sender: Sender,
     room: &str,
     p: &Part,
 ) -> Result<crate::room::Frame, String> {
@@ -107,7 +116,7 @@ pub fn seal(
     Ok(crate::room::Frame {
         v: 1,
         kind: KIND.into(),
-        body: Some(key.seal(KIND, room, &p.seal_id(), &plain)),
+        body: Some(key.seal(sender, KIND, room, &p.seal_id(), &plain)),
         ..Default::default()
     })
 }
@@ -182,6 +191,7 @@ pub struct Seen {
 /// Seals a cursor (a window's own) or a `Seen` (the host passing one on) as a `presence` frame.
 pub fn seal_cursor(
     key: &crate::seal::RoomKey,
+    sender: Sender,
     room: &str,
     body: &impl Serialize,
 ) -> crate::room::Frame {
@@ -189,7 +199,7 @@ pub fn seal_cursor(
     crate::room::Frame {
         v: 1,
         kind: "presence".into(),
-        body: Some(key.seal("presence", room, CURSOR_ID, &plain)),
+        body: Some(key.seal(sender, "presence", room, CURSOR_ID, &plain)),
         ..Default::default()
     }
 }
@@ -261,13 +271,22 @@ pub(crate) mod tests {
     fn a_part_resealed_under_another_parts_id_is_refused() {
         let key = crate::seal::RoomKey::random();
         let p = part("yoke-1", "AAEC");
-        let f = seal(&key, "r", &p).unwrap();
-        assert_eq!(open(&key, "r", f.body.as_deref().unwrap()).unwrap(), p);
+        let f = seal(&key, Sender::Host, "r", &p).unwrap();
+        assert_eq!(
+            open(&key, Sender::Host, "r", f.body.as_deref().unwrap()).unwrap(),
+            p
+        );
         let mut other = p.clone();
         other.part = 1;
         other.parts = 2;
-        let forged = key.seal(KIND, "r", "c1-0", &serde_json::to_vec(&other).unwrap());
-        assert!(open(&key, "r", &forged).is_err());
+        let forged = key.seal(
+            Sender::Host,
+            KIND,
+            "r",
+            "c1-0",
+            &serde_json::to_vec(&other).unwrap(),
+        );
+        assert!(open(&key, Sender::Host, "r", &forged).is_err());
     }
 
     #[test]
