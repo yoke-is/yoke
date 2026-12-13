@@ -400,11 +400,27 @@ describe("org names", () => {
 
   it("limits lookups per person, not per address", async () => {
     const org = newOrg();
-    const busy = await token(seat(org));
-    let last = 0;
-    for (let i = 0; i < 11; i++) last = (await ask(org, busy)).status;
-    expect(last).toBe(429);
-    expect((await ask(org, await token(seat(org)))).status).toBe(200);
+    const busy = seat(org);
+    const other = seat(org);
+    const used = new Set<string>();
+    // The real binding's wall-clock windows can reset between requests; exercise
+    // our key selection and refusal handling independently of its budget timing.
+    const limit = vi.fn(async ({ key }: { key: string }) => {
+      const success = !used.has(key);
+      used.add(key);
+      return { success };
+    });
+    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit } };
+    const lookup = async (tok: string, address: string) => worker.fetch(new Request(`${BASE}/api/orgs/${org}`, {
+      headers: { authorization: `Bearer ${tok}`, "cf-connecting-ip": address },
+    }), limited);
+    const tok = await token(busy);
+    expect((await lookup(tok, "198.18.0.1")).status).toBe(200);
+    const refused = await lookup(tok, "198.18.0.2");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "rate_limited" });
+    expect((await lookup(await token(other), "198.18.0.2")).status).toBe(200);
+    expect(limit.mock.calls.map(([options]) => options.key)).toEqual([`org:${busy}`, `org:${busy}`, `org:${other}`]);
   });
 
   it("tells no one else: not signed in, not a member, a bad id, or Clerk down", async () => {
