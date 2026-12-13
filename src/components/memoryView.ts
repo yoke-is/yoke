@@ -1,13 +1,15 @@
 // The Memory view: the project's saved memories (bd remember), and what the team decided,
-// remembered and agreed to do as Sparkle found it in the chat. A reserved map area
-// sits above saved memories beside a vertical timeline.
+// remembered and agreed to do as Sparkle found it in the chat. Recorded connections
+// surround one thought above its chronological history.
 import "../memory.css";
 import { Bot, Gavel, SquareCheckBig, User } from "lucide";
-import { call, render, setMode } from "../app";
+import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
+import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
@@ -39,10 +41,17 @@ interface Loaded {
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
-let picked: string | null = null;
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
 let focusKey: string | null = null;
+let requestedKey: string | null = null;
+const navigation = new Map<string, MemoryNavigation>();
+const graphs = new Map<string, MemoryGraph>();
+const navFor = (project: string) => {
+  let nav = navigation.get(project);
+  if (!nav) { nav = { focus: null, history: [], contextOnly: false }; navigation.set(project, nav); }
+  return nav;
+};
 let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
@@ -60,8 +69,8 @@ function edit(key: string | null) {
 /** Show saved memory `key` ready to edit, as a chat pill asks; the caller switches to this view. */
 export function focusMemory(key: string) {
   focusKey = key;
+  requestedKey = key;
   edit(key);
-  picked = `mem:${key}`;
   filter = "all";
 }
 /** The project the view was last drawn for; leaving and coming back reads again. */
@@ -69,6 +78,8 @@ let shown: string | null = null;
 
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
+  disposeMemoryMap();
+  requestedKey = null;
   shown = null;
   focusKey = null;
   edit(null);
@@ -162,6 +173,44 @@ function revealFocus() {
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
 
+function selectItem(id: string) {
+  requestedKey = null;
+  visit(navFor(here.project), `item:${id}`);
+}
+
+function revealThought(id: string | null, focus = false) {
+  if (id) document.querySelector(`.mem-history [data-thought="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  if (focus) document.querySelector<HTMLButtonElement>('.mem-map [aria-current="true"]')?.focus({ preventScroll: true });
+}
+
+function chooseThought(project: string, id: string): boolean {
+  if (!graphs.get(project)?.nodes.has(id)) return false;
+  visit(navFor(project), id);
+  requestedKey = null;
+  focusKey = null;
+  // Drafts are retained by project and key when an editor closes for navigation.
+  edit(null);
+  return true;
+}
+
+function explore(project: string, id: string, focus = true) {
+  if (!chooseThought(project, id)) return;
+  render();
+  revealThought(id, focus);
+}
+
+function destination(p: Project, node: Thought): HTMLElement {
+  if (node.bead) return beadChip(node.bead, p.id, { priority: false });
+  if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
+  return memoryPill(node.item!.key ?? node.item!.id, () => {
+    if (!chooseThought(p.id, node.id)) return;
+    if (node.item!.key) { edit(node.item!.key); focusKey = node.item!.key; }
+    setView("memory");
+    if (node.item!.key) revealFocus();
+    else revealThought(node.id, true);
+  });
+}
+
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
@@ -172,7 +221,6 @@ export function memoryView(p: Project): HTMLElement {
       edit(null);
     }
     shown = p.id;
-    picked = null;
     // This draw already shows "Reading the chat…".
     void load(p, false);
   }
@@ -182,12 +230,34 @@ export function memoryView(p: Project): HTMLElement {
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
   const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
-  const body = h(
-    "div",
-    { class: "mem-body" },
-    h("section", { class: "mem-map", "aria-label": "Memory map", "aria-hidden": "true" }),
-    h("div", { class: "mem-lists" }, savedList(p, got, saved), found.length ? timeline(found) : h("p", { class: "mem-note" }, emptyNote(m))),
-  );
+  const graph = mapGraph([...saved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  graphs.set(p.id, graph);
+  const nav = navFor(p.id);
+  if (requestedKey) {
+    const savedId = `item:mem:${requestedKey}`, foundId = `item:${requestedKey}`;
+    const target = graph.nodes.has(savedId) ? savedId : graph.nodes.has(foundId) ? foundId : null;
+    if (target) {
+      visit(nav, target);
+      if (target === foundId) { edit(null); focusKey = null; }
+      requestedKey = null;
+    } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
+  }
+  if (!nav.focus || (!graph.nodes.has(nav.focus) && m !== "loading" && got.saved !== "loading")) {
+    const first = graph.items.find((it) => it.origin === "saved" && (it.beads.length || it.message)) ?? graph.items[0];
+    nav.focus = first ? `item:${first.id}` : null;
+  }
+  const view = neighborhood(graph, nav.focus);
+  const scoped = graph.items.filter((it) => view?.visible.has(`item:${it.id}`));
+  const scope = h("div", { class: "mem-history-scope", role: "group", "aria-label": "Timeline scope" });
+  for (const [label, value, count] of [["All history", false, graph.items.length], ["In this context", true, scoped.length]] as const) {
+    const control = button(`${label} (${count})`, () => { nav.contextOnly = value; render(); document.querySelector<HTMLButtonElement>(`.mem-history-scope [aria-pressed="true"]`)?.focus(); });
+    control.setAttribute("aria-pressed", String(nav.contextOnly === value)); scope.append(control);
+  }
+  const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
+    h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
+    savedNotes(got, saved),
+    graph.items.length ? timeline(p, nav.contextOnly ? scoped : graph.items, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
+  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
   return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
@@ -217,16 +287,15 @@ function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
-function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
+function savedNotes(got: Loaded, items: Item[]): HTMLElement {
   const raw = got.saved;
-  const list = h("ol", { class: "mem-saved", "aria-label": "Saved memories" }, h("li", { class: "mem-day" }, "Saved"));
-  if (raw === "loading") list.append(h("li", { class: "mem-empty" }, "Loading…"));
-  else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
-  if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
-  for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
-  if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory !== "loading" && got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
-  for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
+  const list = h("div", { class: "mem-saved-notes" });
+  if (raw === "loading") list.append(h("p", { class: "mem-empty" }, "Loading…"));
+  else if (!Array.isArray(raw)) list.append(h("p", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
+  else if (!items.length) list.append(h("p", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
+  for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
+  if (focusKey && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
@@ -234,16 +303,16 @@ function savedRow(it: Item): HTMLElement {
   const edit_ = button(
     [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text)],
     () => {
+      selectItem(it.id);
       edit(it.key!);
       focusKey = it.key!;
-      picked = it.id;
       render();
       revealFocus();
     },
     "mem-open",
   );
   edit_.title = "Edit this memory";
-  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, memoryPill(it.key!, () => { edit(it.key!); focusKey = it.key!; picked = it.id; render(); revealFocus(); }), credit(it, true));
+  return h("li", { class: "mem-row saved", "data-id": it.id }, edit_, memoryPill(it.key!, () => { selectItem(it.id); edit(it.key!); focusKey = it.key!; render(); revealFocus(); }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -362,28 +431,30 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-function timeline(items: Item[]): HTMLElement {
+function timeline(p: Project, items: Item[], selected: string | null): HTMLElement {
   const list = h("ol", { class: "mem-timeline", "aria-label": "Timeline" });
   let last = "";
   for (const it of items) {
-    const d = day(it.at);
+    const d = Number.isFinite(it.at) && it.at > 0 ? day(it.at) : "Date not recorded";
     if (d !== last) {
       list.append(h("li", { class: "mem-day" }, d));
       last = d;
     }
+    if (it.origin === "saved") {
+      const row = it.key === editing ? editor(p, it) : savedRow(it);
+      row.dataset.thought = `item:${it.id}`;
+      row.classList.toggle("on", selected === `item:${it.id}`);
+      list.append(row); continue;
+    }
     const k = KIND[it.category];
     const row = h(
       "li",
-      { class: `mem-row ${it.category}${picked === it.id ? " on" : ""}`, "data-id": it.id },
+      { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
-        h("p", { class: "mem-text" }, it.text),
+        button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"),
         it.category === "memory" ? memoryPill(it.id, () => {
-          edit(null);
-          focusKey = null;
-          picked = it.id;
-          render();
-          document.querySelector(`.mem-timeline [data-id="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "nearest" });
+          explore(p.id, `item:${it.id}`);
         }) : null,
         credit(it, true),
       ),
@@ -396,9 +467,12 @@ function timeline(items: Item[]): HTMLElement {
 /** For tests. */
 export function resetMemory() {
   drafts.clear();
+  disposeMemoryMap();
+  navigation.clear();
+  graphs.clear();
+  requestedKey = null;
   loaded.clear();
   filter = "all";
-  picked = null;
   shown = null;
   focusKey = null;
   edit(null);
