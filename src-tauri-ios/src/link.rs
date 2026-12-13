@@ -163,8 +163,8 @@ struct RelayFrame {
 
 enum Incoming {
     Hello,
-    /// This connection sent the command with this id.
-    Out(String),
+    /// A command moved on during this connection: its write began, or finished.
+    Out(String, CommandState),
     /// The relay counts from below our place: it started again, so catch up from its start.
     Restarted,
     Frame(Opened),
@@ -288,13 +288,17 @@ impl Link {
     }
 
     /// About to write command `id`: marks it out (no withdrawing it from here on) and
-    /// returns its sealed frame; `None` when it was withdrawn or settled meanwhile.
-    fn take_out(&self, id: &str, room: &str, key: &RoomKey) -> Option<String> {
+    /// returns its sealed frame, and whether this is its first write; `None` when it was
+    /// withdrawn or settled meanwhile.
+    fn take_out(&self, id: &str, room: &str, key: &RoomKey) -> Option<(String, bool)> {
         let mut cs = self.commands();
         let c = cs.iter_mut().find(|c| c.id == id)?;
-        c.out = true;
+        let first = !std::mem::replace(&mut c.out, true);
         let body = key.seal("control", room, &c.id, c.op.to_string().as_bytes());
-        Some(serde_json::json!({"type": "control", "body": body}).to_string())
+        Some((
+            serde_json::json!({"type": "control", "body": body}).to_string(),
+            first,
+        ))
     }
 
     /// Command `id` was written. True the first time.
@@ -462,10 +466,7 @@ pub fn run(
                     }
                 }
             }
-            Incoming::Out(id) => emit(Update::Command {
-                id,
-                state: CommandState::Sent,
-            }),
+            Incoming::Out(id, state) => emit(Update::Command { id, state }),
             Incoming::Frame(f) => emit(Update::Frame(f)),
         })
         .unwrap_or(End::Retry);
@@ -559,13 +560,16 @@ fn session(
     loop {
         if greeted {
             for id in link.unsent(&t.room, &sent) {
-                let Some(frame) = link.take_out(&id, &t.room, &reader.key) else {
+                let Some((frame, first)) = link.take_out(&id, &t.room, &reader.key) else {
                     continue;
                 };
                 sent.push(id.clone());
+                if first {
+                    on(Incoming::Out(id.clone(), CommandState::Leaving));
+                }
                 ws.send(Message::text(frame)).map_err(|e| e.to_string())?;
                 if link.wrote(&id) {
-                    on(Incoming::Out(id));
+                    on(Incoming::Out(id, CommandState::Sent));
                 }
             }
         }
@@ -834,6 +838,10 @@ mod tests {
         );
         assert_eq!(
             p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (id.clone(), CommandState::Leaving)
+        );
+        assert_eq!(
+            p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
             (id.clone(), CommandState::Sent)
         );
         // Out of the phone: the relay will hand it to the Mac, so it can't be taken back.
@@ -916,7 +924,8 @@ mod tests {
         let id = link.command(ROOM, serde_json::json!({"op": "stop"}));
         let key = RoomKey::random();
         assert_eq!(link.unsent(ROOM, &[]), std::slice::from_ref(&id));
-        assert!(link.take_out(&id, ROOM, &key).is_some());
+        assert!(link.take_out(&id, ROOM, &key).unwrap().1, "the first write");
+        assert!(!link.take_out(&id, ROOM, &key).unwrap().1);
         // Being written (or the write failed): the bytes may be at the relay, so it stays,
         // but it isn't called sent.
         assert!(!link.withdraw(&id));
