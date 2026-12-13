@@ -194,6 +194,12 @@ describe("Settings > 1Password", () => {
     button(el, "Change").click();
     await flush();
     expect(el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value).toBe("BBB");
+    el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value = "AAA";
+    button(el, "Back").click();
+    await flush();
+    button(el, "Change").click();
+    await flush();
+    expect(el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value).toBe("BBB");
   });
 
   it("drops an older check's answer that arrives after a newer one", async () => {

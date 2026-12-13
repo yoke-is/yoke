@@ -366,9 +366,11 @@ pub fn check_choice(c: Choice) -> Result<Choice, &'static str> {
 fn hidden(ch: char) -> bool {
     ch.is_control()
         || matches!(ch,
-            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}'
+            | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// An account or vault id as `op` writes them: letters and digits only, so one can't be
@@ -628,6 +630,10 @@ mod tests {
             "line\nbreak",
             "Back\u{202E}spu",
             "Ba\u{200B}ckups",
+            "Back\u{2028}ups",
+            "Backups\u{E0041}",
+            "Backups\u{3164}",
+            "Backups\u{FE0F}",
             &"n".repeat(201),
         ] {
             odd.vault.name = name.to_string();
