@@ -259,6 +259,9 @@ pub struct GuestRoom {
     canvas_in: Vec<Part>,
     /// Canvas parts from the window, until the socket sends them.
     canvas_out: Vec<Frame>,
+    /// Connected again since the window last took canvas parts: what was
+    /// edited or lost meanwhile needs a sync.
+    canvas_resync: bool,
     on_canvas: Option<crate::room::CanvasNotify>,
 }
 
@@ -342,6 +345,7 @@ impl GuestRoom {
             closed: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
+            canvas_resync: false,
             on_canvas: None,
         })
     }
@@ -459,6 +463,10 @@ impl GuestRoom {
     /// True when this admits us now, so what the relay refused before goes again.
     pub fn hello(&mut self, admitted: bool, host: Option<&str>) -> bool {
         self.connected = true;
+        self.canvas_resync = true;
+        if let Some(n) = &self.on_canvas {
+            n();
+        }
         let now_in = admitted && !self.j.admitted;
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
         if self.j.admitted != admitted || self.j.host != host {
@@ -599,13 +607,18 @@ impl GuestRoom {
         self.persist();
     }
 
-    /// Canvas parts from the host since the last call.
-    pub fn take_canvas(&mut self) -> Vec<Part> {
-        std::mem::take(&mut self.canvas_in)
+    /// Canvas parts from the host since the last call, and whether the
+    /// connection came back meanwhile.
+    pub fn take_canvas(&mut self) -> CanvasTake {
+        CanvasTake {
+            parts: std::mem::take(&mut self.canvas_in),
+            resync: std::mem::take(&mut self.canvas_resync),
+        }
     }
 
-    /// Seal canvas parts for the socket to send. They aren't kept past the
-    /// connection: what a dropped one loses comes back with the next sync.
+    /// Seal canvas parts for the socket to send. None are kept while
+    /// disconnected or past the connection: the sync each new connection
+    /// asks for (`resync`) brings what they carried.
     pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
@@ -614,8 +627,10 @@ impl GuestRoom {
             .iter()
             .map(|p| crate::canvas_room::seal(&self.key, &self.j.room, p))
             .collect::<Result<Vec<_>, _>>()?;
-        for f in frames {
-            crate::canvas_room::push(&mut self.canvas_out, f);
+        if self.connected {
+            for f in frames {
+                crate::canvas_room::push(&mut self.canvas_out, f);
+            }
         }
         Ok(())
     }
@@ -895,6 +910,14 @@ fn session(
     }
 }
 
+/// What a guest's window takes in for its canvases.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct CanvasTake {
+    pub parts: Vec<Part>,
+    /// The connection came back: every open canvas should sync with the host.
+    pub resync: bool,
+}
+
 /// A connected room and the flag that stops its connection.
 type Live = (Arc<Mutex<GuestRoom>>, Arc<AtomicBool>);
 
@@ -1038,7 +1061,7 @@ impl Guest {
     }
 
     /// Canvas parts from the host since the last call.
-    pub fn take_canvas(&self) -> Vec<Part> {
+    pub fn take_canvas(&self) -> CanvasTake {
         self.with("", |r| r.take_canvas()).unwrap_or_default()
     }
 
@@ -1158,6 +1181,7 @@ mod tests {
         use crate::canvas_room::tests::part;
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
+        g.hello(true, None);
         let sous = FakeSous::default();
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "yoke-1", "status": "open"}]);
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1205,13 +1229,23 @@ mod tests {
         // The host's parts reach the guest; another guest's never do.
         let p = part("yoke-1", "AQID");
         let out = h.canvas_frame(&p).unwrap();
+        assert!(
+            g.take_canvas().resync,
+            "connected: the window syncs its canvases"
+        );
         g.on_frame(
             relayed(vec![out.clone()], "m2", &mut seq).remove(0),
             Instant::now(),
         );
-        assert!(g.take_canvas().is_empty());
+        assert!(g.take_canvas().parts.is_empty());
         g.on_frame(relayed(vec![out], HOST, &mut seq).remove(0), Instant::now());
-        assert_eq!(g.take_canvas(), vec![p]);
+        assert_eq!(
+            g.take_canvas(),
+            CanvasTake {
+                parts: vec![p],
+                resync: false
+            }
+        );
     }
 
     #[test]
@@ -1219,6 +1253,7 @@ mod tests {
         use crate::canvas_room::tests::part;
         let d = tempfile::tempdir().unwrap();
         let (h, mut g) = pair(d.path());
+        g.hello(true, None);
         let mut big = part("yoke-1", "AAEC");
         big.parts = crate::canvas_room::PARTS_MAX + 1;
         assert!(g
@@ -1234,6 +1269,12 @@ mod tests {
         g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
         g.disconnected();
         assert!(g.take_canvas_out().is_empty());
+        // Edited while disconnected: nothing piles up; the reconnect asks for a sync.
+        g.take_canvas();
+        g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
+        assert!(g.take_canvas_out().is_empty());
+        g.hello(true, None);
+        assert!(g.take_canvas().resync);
     }
 
     #[test]

@@ -46,9 +46,10 @@ export async function hostTake(id: string, call: Call) {
   if (parts.length) await hostRoom(id, call).receive(parts);
 }
 
-/** Take in the parts the host sent. */
+/** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(call: Call) {
-  const parts = await call<Part[]>("guest_canvas_take");
+  const { parts, resync } = await call<{ parts: Part[]; resync: boolean }>("guest_canvas_take");
+  if (resync) guest?.resync();
   if (parts.length) await guestRoom(call).receive(parts);
 }
 

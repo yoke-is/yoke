@@ -48,11 +48,17 @@ export const TOO_BIG = "This change is over 1 MB, so the room didn't get it. A s
 /** A whole canvas past the cap can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 1 MB, so it can't be shared live. Large pasted images are usually why.";
 
-/** An element as Excalidraw needs it, stored under its own id. Another peer's document may hold anything. */
+/** An element as Excalidraw needs it to place and draw it, stored under its own id.
+ *  Another peer's document may hold anything. */
 export function isElement(e: unknown, key?: string): e is El {
   if (!e || typeof e !== "object") return false;
   const x = e as Record<string, unknown>;
-  return typeof x.id === "string" && (key === undefined || x.id === key) && Number.isFinite(x.version) && Number.isFinite(x.versionNonce);
+  return (
+    typeof x.id === "string" &&
+    (key === undefined || x.id === key) &&
+    typeof x.type === "string" &&
+    ["version", "versionNonce", "x", "y", "width", "height"].every((k) => Number.isFinite(x[k]))
+  );
 }
 
 /** Excalidraw's rule: the higher version wins; on a tie, the lower nonce. */
@@ -118,7 +124,7 @@ export class SharedCanvas {
   }
 
   empty(): boolean {
-    return !this.scene().elements.some((e) => !e.isDeleted);
+    return ![...this.elements.entries()].some(([k, e]) => isElement(e, k) && !e.isDeleted);
   }
 
   /** `f` gets the elements and files another peer changed. */
@@ -133,10 +139,11 @@ export class SharedCanvas {
           if (key === null) continue;
           if (type === this.elements) {
             const e = this.elements.get(key);
-            if (isElement(e, key)) els.push(e);
+            // A copy: the editor changes what it's given (its z-order index), and the document's own must only change in a transaction.
+            if (isElement(e, key)) els.push({ ...e });
           } else if (type === this.files) {
             const file = this.files.get(key);
-            if (file && typeof file === "object" && file.id === key) files[key] = file;
+            if (file && typeof file === "object" && file.id === key) files[key] = { ...file };
           }
         }
       }
@@ -259,7 +266,11 @@ export class CanvasRoom {
   setHostOnline(on: boolean) {
     if (on === this.hostOnline) return;
     this.hostOnline = on;
-    if (!on) return;
+    if (on) this.resync();
+  }
+
+  /** Guest: sync every canvas with the host, as after a reconnect; what was waiting to go goes with it. */
+  resync() {
     for (const [bead, e] of this.docs) {
       e.pending = [];
       this.sync(bead, e.canvas);
@@ -280,8 +291,8 @@ export class CanvasRoom {
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
-      } catch {
-        continue;
+      } catch (e) {
+        console.warn("yoke: a canvas part couldn't be read; the next sync brings its canvas back in step", e);
       }
     }
   }

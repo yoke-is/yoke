@@ -606,7 +606,7 @@ mockIPC(async (cmd, args) => {
       await (await mockHost()).room.receive((a.parts as unknown as Part[]).map((p) => ({ ...p, from: "user_sam" })));
       return null;
     case "guest_canvas_take":
-      return hostSent.splice(0);
+      return { parts: hostSent.splice(0), resync: false };
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;

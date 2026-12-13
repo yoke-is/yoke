@@ -402,9 +402,9 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
     blocking(&b, move |_| from_room(g.leave())).await
 }
 
-/// Canvas parts from the host since the last call.
+/// Canvas parts from the host since the last call, and whether to sync again.
 #[tauri::command]
-fn guest_canvas_take(g: GuestState<'_>) -> Vec<canvas_room::Part> {
+fn guest_canvas_take(g: GuestState<'_>) -> guest::CanvasTake {
     g.take_canvas()
 }
 
