@@ -1174,7 +1174,7 @@ class Board {
     const known = byId.get(data.bead.id) ?? data.bead;
     if (isEpic(known)) {
       const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), `epic-${id.slice(id.lastIndexOf("-") + 1)}`);
+      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
     }
     const column = columnOf(known, byId);
     const needs = needsYou(known);
