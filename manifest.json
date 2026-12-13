@@ -1,5 +1,5 @@
 {
-  "source": "fb46b9681467799dbfee3afb58ac83a67d2ab3a6",
+  "source": "ec7a3aa1051757e0e55ed97a97a47e2658cf1556",
   "dirty": false,
   "version": "0.1.11",
   "images": [
@@ -110,7 +110,7 @@
     },
     {
       "file": "demo-shared-canvas.png",
-      "alt": "Sketch: a room shares a task's canvas live, with each person's pointer and name",
+      "alt": "Sketch: teammates design a mobile app on a task's shared canvas live, each with their own pointer and name",
       "width": 320,
       "height": 180,
       "kind": "demo"
