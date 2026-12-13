@@ -40,6 +40,18 @@ describe("followLink", () => {
     expect(apply.mock.calls).toEqual([[{ kind: "connected", mac: "imac" }]]);
   });
 
+  it("still reads the current state when subscribing fails", async () => {
+    const apply = vi.fn();
+    await expect(
+      followLink({
+        listen: () => Promise.reject(new Error("no events")),
+        read: async () => ({ kind: "connected", mac: "imac" }),
+        apply,
+      }),
+    ).rejects.toThrow("no events");
+    expect(apply).toHaveBeenCalledWith({ kind: "connected", mac: "imac" });
+  });
+
   it("applies the read when nothing newer came", async () => {
     const apply = vi.fn();
     await followLink({ listen: async () => {}, read: async () => ({ kind: "offline", mac: "imac" }), apply });

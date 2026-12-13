@@ -45,7 +45,7 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
     case "removed":
       return {
         title: `This account can't reach ${link.mac}`,
-        body: "Yoke no longer recognizes the account signed in here. Sign out, then sign in as the Mac's owner.",
+        body: "Yoke no longer counts the account signed in here as a member. Ask to be added back, then open Yoke again.",
       };
     case "retired":
       return {

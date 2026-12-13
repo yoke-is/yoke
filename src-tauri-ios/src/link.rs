@@ -128,6 +128,8 @@ struct RelayFrame {
 
 enum Incoming {
     Hello,
+    /// The relay counts from below our place: it started again, so catch up from its start.
+    Restarted,
     Frame(Opened),
 }
 
@@ -142,9 +144,9 @@ impl Reader {
     fn on_text(&mut self, text: &str) -> Option<Incoming> {
         let w: RelayFrame = serde_json::from_str(text).ok()?;
         if w.kind == "hello" {
-            // A relay whose count is behind ours started again: take its frames from here.
             if w.seq.is_some_and(|s| s < self.last_seq) {
                 self.last_seq = 0;
+                return Some(Incoming::Restarted);
             }
             return Some(Incoming::Hello);
         }
@@ -245,13 +247,20 @@ pub fn run(
         }
     };
     let mut backoff = Duration::from_secs(1);
+    let mut keychain_failed = false;
     // The token was just refreshed: a second refusal is about who, not the token.
     let mut fresh = false;
     // This run's place on the relay: (room, last seq seen).
     let mut place = (String::new(), 0u64);
     while !link.stopped() {
         let t = match target() {
-            Ok(Some(t)) => t,
+            Ok(Some(t)) => {
+                // The Keychain's backoff isn't the relay's: start the relay's afresh.
+                if std::mem::take(&mut keychain_failed) {
+                    backoff = Duration::from_secs(1);
+                }
+                t
+            }
             Ok(None) => {
                 show(View::Unpaired);
                 link.park(None);
@@ -260,6 +269,10 @@ pub fn run(
             // The Keychain couldn't be read (the phone is locked, say): not "unpaired".
             Err(e) => {
                 eprintln!("yoke: reading the pairing: {e}");
+                show(View::Offline {
+                    mac: "your Mac".into(),
+                });
+                keychain_failed = true;
                 link.park(Some(backoff));
                 backoff = (backoff * 2).min(BACKOFF_MAX);
                 continue;
@@ -290,6 +303,7 @@ pub fn run(
                 greeted = true;
                 show(View::Connected { mac: mac.clone() });
             }
+            Incoming::Restarted => {}
             Incoming::Frame(f) => emit(Update::Frame(f)),
         })
         .unwrap_or(End::Retry);
@@ -401,6 +415,12 @@ fn session(
                 heard = Instant::now();
                 let got = reader.on_text(&text);
                 *last_seq = reader.last_seq;
+                // The relay replays from the `since` this connection sent: ask again from 0.
+                if matches!(got, Some(Incoming::Restarted)) {
+                    let _ = ws.close(None);
+                    let _ = ws.flush();
+                    return Ok(End::Woken);
+                }
                 if let Some(i) = got {
                     on(i);
                 }
@@ -586,13 +606,16 @@ mod tests {
         p.link.wake();
         let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(auth["since"], 6);
-        // A relay that started counting again: its frames are taken from where it is.
-        ws.send(Message::text(r#"{"v":1,"type":"hello","seq":1}"#))
+        // A relay that started counting again: catch up on all it holds, from 0.
+        ws.send(Message::text(r#"{"v":1,"type":"hello","seq":2}"#))
             .unwrap();
-        ws.send(p.sealed(2, "host", "beads", serde_json::json!({"n": 2})))
+        let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(auth["since"], 0);
+        hello(&mut ws);
+        ws.send(p.sealed(1, "host", "beads", serde_json::json!({"n": 1})))
             .unwrap();
         let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!((f.seq, f.kind.as_str()), (2, "beads"));
+        assert_eq!((f.seq, f.kind.as_str()), (1, "beads"));
         p.link.stop();
     }
 
@@ -676,6 +699,47 @@ mod tests {
         assert_eq!(out.view(), View::SignedOut { mac: mac() });
         assert!(conns.recv_timeout(Duration::from_millis(500)).is_err());
         out.link.stop();
+    }
+
+    #[test]
+    fn a_keychain_that_cant_be_read_is_offline_not_unpaired_and_recovers() {
+        let (url, conns) = relay();
+        let link = Arc::new(Link::default());
+        let (vt, views) = mpsc::channel();
+        let tokens = FakeTokens(Mutex::new(Vec::new()), Ok("tok".into()));
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let l = Arc::clone(&link);
+        std::thread::spawn(move || {
+            let target = || match reads.fetch_add(1, Ordering::Relaxed) {
+                0 => Err("The Keychain couldn't be read.".to_string()),
+                _ => Ok(Some(Target {
+                    relay: url.clone(),
+                    room: ROOM.into(),
+                    key: RoomKey::random().encode(),
+                    mac: Some("imac".into()),
+                })),
+            };
+            run(&l, &target, &tokens, &|u| {
+                if let Update::View(v) = u {
+                    let _ = vt.send(v);
+                }
+            })
+        });
+        let first = views.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            first,
+            View::Offline {
+                mac: "your Mac".into()
+            }
+        );
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        let later: Vec<View> =
+            std::iter::from_fn(|| views.recv_timeout(Duration::from_secs(5)).ok())
+                .take_while(|v| *v != View::Connected { mac: mac() })
+                .collect();
+        assert!(!later.contains(&View::Unpaired));
+        link.stop();
     }
 
     #[test]

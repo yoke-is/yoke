@@ -28,8 +28,10 @@ struct Wire(Arc<link::Link>);
 /// What the link connects to: the saved pairing, if there is one.
 /// A Keychain that can't be read is an error, not "unpaired"; a saved pairing that
 /// can't be decoded is as good as none (pairing again replaces it).
-fn target(p: &Pairing) -> Result<Option<link::Target>, String> {
-    let saved = store::load(p.0.as_ref()).or_else(|e| p.0.get().map(|_| None).map_err(|_| e))?;
+fn target(s: &dyn Secret) -> Result<Option<link::Target>, String> {
+    let saved = s
+        .get()?
+        .and_then(|b| serde_json::from_slice::<pairing::Paired>(&b).ok());
     Ok(saved.map(|p| link::Target {
         relay: p.relay,
         room: p.room,
@@ -246,9 +248,12 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                link::run(&wire, &|| target(&pairing), &session, &|u| {
+                link::run(&wire, &|| target(pairing.0.as_ref()), &session, &|u| {
                     let _ = match u {
                         link::Update::View(v) => handle.emit("link", v),
+                        // Nothing on the page reads these yet, and one sent before the page
+                        // listens is gone for this run: whatever shows them must ask the
+                        // core for what it missed rather than rely on this event alone.
                         link::Update::Frame(f) => handle.emit("control-frame", f),
                     };
                 })
@@ -350,6 +355,29 @@ mod tests {
         fn delete(&self) -> Result<(), String> {
             self.0.delete()
         }
+    }
+
+    #[test]
+    fn the_link_tells_a_locked_keychain_from_no_pairing_and_treats_a_damaged_one_as_none() {
+        let locked = Locked(store::fake::Memory::default());
+        assert_eq!(
+            target(&locked).err().as_deref(),
+            Some("The Keychain couldn't be read.")
+        );
+        let s = store::fake::Memory::default();
+        assert!(target(&s).unwrap().is_none());
+        s.set(b"not json").unwrap();
+        assert!(target(&s).unwrap().is_none());
+        pair_with(
+            &s,
+            "yoke://pair/r2#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&r=https://yoke.is&n=imac",
+        )
+        .unwrap();
+        let t = target(&s).unwrap().unwrap();
+        assert_eq!(
+            (t.room.as_str(), t.relay.as_str(), t.mac.as_deref()),
+            ("r2", "https://yoke.is", Some("imac"))
+        );
     }
 
     #[test]
