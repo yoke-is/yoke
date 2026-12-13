@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { isStopKey, stopLine, stopSince, stopTitle } from "./stopLogic";
+
+const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
+
+describe("the stop bar", () => {
+  it("says everything is stopped only when nothing but terminals still runs", () => {
+    expect(stopTitle({ stopped: true, running: ["Terminals"] })).toBe("Everything is stopped");
+    expect(stopTitle({ stopped: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
+  });
+
+  it("names what still runs", () => {
+    expect(stopLine({ stopped: true, running: ["Agents and their schedules", "Update downloads", "Terminals"] })).toBe(
+      "Nothing new starts. Still running: Agents and their schedules, Update downloads and Terminals.",
+    );
+    expect(stopLine({ stopped: true, running: ["Terminals"] })).toBe("Nothing new starts. Still running: Terminals.");
+  });
+
+  it("says why when the saved stop couldn't be read", () => {
+    expect(stopLine({ stopped: true, by: "unreadable", running: ["Terminals"] })).toBe(
+      "Yoke couldn't read its saved stop, so it stays stopped. Nothing new starts. Still running: Terminals.",
+    );
+  });
+
+  it("gives the time it stopped, or nothing without one", () => {
+    expect(stopSince(new Date(2026, 11, 13, 9, 41).getTime())).toMatch(/^since 9:41/);
+    expect(stopSince(undefined)).toBe("");
+  });
+});
+
+describe("the stop key", () => {
+  it("is ⌘. and nothing else", () => {
+    expect(isStopKey(key({ metaKey: true }))).toBe(true);
+    expect(isStopKey(key({}))).toBe(false);
+    expect(isStopKey(key({ metaKey: true, shiftKey: true }))).toBe(false);
+    expect(isStopKey(key({ ctrlKey: true }))).toBe(false);
+    expect(isStopKey(key({ metaKey: true, key: "," }))).toBe(false);
+  });
+});

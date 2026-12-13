@@ -27,11 +27,13 @@ import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
+import { stopBar, watchStop } from "./stop";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
 
 function render() {
+  root.classList.remove("is-stopped");
   if (state.role === "fresh") {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...[welcome(start), signInOverlay()].filter((x) => x !== null)));
@@ -85,7 +87,10 @@ function draw() {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
+  const bar = stopBar();
+  root.classList.toggle("is-stopped", bar !== null);
   root.replaceChildren(
+    ...(bar ? [bar] : []),
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
 }
@@ -126,6 +131,7 @@ async function boot() {
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates();
+  watchStop();
   void loadPerson();
   watchRelay();
   setInterval(tickClocks, 1000);
