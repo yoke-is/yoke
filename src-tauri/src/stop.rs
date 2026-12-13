@@ -25,7 +25,7 @@ pub const UNPROVEN: &[&str] = &["Schedules may still run"];
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
-/// (later) the phone.
+/// the paired phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stopped {
     /// Milliseconds since the epoch.
