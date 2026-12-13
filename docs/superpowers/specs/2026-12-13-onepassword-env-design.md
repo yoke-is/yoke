@@ -72,8 +72,9 @@ no Sparkle code needs porting approval or attribution.
   title, and a restore applies the scan's rules to it (`.env` or `.env.*`, at most one folder
   deep, not in the skip list, relative). So an item can't name `.git/config`, `.envrc` or an
   absolute path. The display name sits only in the item's notes. Rows are the union
-  of files on disk and items with the project's tag, joined on the path in the project. An item
-  with no file is a vault-only row, which is the main case on a new Mac.
+  of files on disk and items with the project's tag, joined on the path in the project. An item with no file is a vault-only row, which is the main case on a new Mac. If two items
+  share a project and path (a retried create, or two Macs at once), that row says "Two backups
+  in 1Password: keep one there", and backup and restore are refused for it until one is gone.
 - **Scan:** `.env` and `.env.*` in the project folder and one level of subfolders. It skips
   `node_modules`, `.git`, `target` and `dist`, `.env.example`, `.env.sample`, `.env.template`,
   and Yoke's own side files (below). It lists only files git ignores. A tracked `.env` is
@@ -89,7 +90,9 @@ no Sparkle code needs porting approval or attribution.
      adds a rule for the target and for its side files to the file that
      `git rev-parse --git-path info/exclude` names, which is correct in worktrees. That edit is
      logged.
-  3. Download into a fresh 0700 directory inside the project's git dir
+  3. Before touching anything, check that the git dir and the target's folder are on the same
+     volume. If they aren't (`EXDEV`, for a git dir on another disk), refuse with that step
+     named. Nothing has been moved or downloaded at that point. Then download into a fresh 0700 directory inside the project's git dir
      (`git rev-parse --git-path yoke-restore/<random>`), never beside the target. Nothing in
      there matches the scan, and nothing there can be committed. The directory is removed on
      success or failure.
@@ -98,9 +101,9 @@ no Sparkle code needs porting approval or attribution.
      `.yoke-replaced` copy already exists, the restore is refused ("Undo or remove the earlier
      replaced copy first"), so an earlier Undo is never lost.
   5. Rename into place and `chmod 0600`. The directory from step 3 is 0700, so the file is
-     never readable by others on the way. If the rename crosses volumes (`EXDEV`, for a git
-     dir on another disk), the restore is refused with that step named, and the download is
-     deleted. Nothing is copied.
+     never readable by others on the way. The download is set to 0600 inside that directory before it is renamed, so it
+     is 0600 from its first moment in the project. If the rename still fails, the old file is
+     moved back from `.yoke-replaced` before the error is shown, and the download is deleted.
 - **Errors** name the step and the file's path in the project. They carry no home path and
   never contain `op`'s stdout for `document get` or `item get`.
 - **Settings:** `account_id` and `vault_id` are machine-wide in Yoke's store and never per
@@ -121,15 +124,16 @@ no Sparkle code needs porting approval or attribution.
 project, the action and the outcome. Contents and absolute paths are never logged. Each action
 also has an Undo in the section's history:
 - Choosing an account or vault: undo restores the previous choice.
-- A first backup: Yoke keeps the item id and the hash it stored. Undo is offered only while
-  the item still has that hash, so an item someone changed since is never removed. Undo
+- A first backup: Yoke keeps the item id and the hash it stored. Undo is offered only while the item's own version number (`op item get`) is still the one
+  Yoke created, so an item changed since, by anyone, is never removed. Undo
   archives it (`op item delete --archive`) after a confirm naming it.
 - A backup over an existing item: undo restores the previous version from the item's history
   (`op document get --version` if the installed `op` supports it). Otherwise the undo is shown
   as "Open in 1Password to restore the earlier version", and the spec's first PR checks which
   one applies.
 - A restore: undo puts back `<target>.yoke-replaced`, or deletes a file that didn't exist
-  before.
+  before, only while the restored file still has the hash it was restored with. If the person
+  edited it since, Undo says so and leaves both files alone.
 - An `info/exclude` rule Yoke added: undo removes exactly the lines it added.
 
 **What leaves the Mac.** A backup sends a `.env` file's contents to the person's 1Password
