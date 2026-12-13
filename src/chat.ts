@@ -37,6 +37,8 @@ export const chat = {
   needsYou: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, for an agent's mark. */
   beadNeedsYou: new Map<string, Set<string>>(),
+  /** Each project's bead priorities, for its pills' chiclets. */
+  beadPriority: new Map<string, Map<string, number | null>>(),
   inProgress: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
@@ -110,6 +112,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldClaims = chat.beadClaims.get(projectId);
   const needs = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
+  const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
+  const oldPriority = chat.beadPriority.get(projectId);
   const same =
     !lightFactsChange(projectId, counts) &&
     old?.size === columns.size &&
@@ -119,12 +123,15 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     oldNeeds?.size === needs.size &&
-    [...needs].every((id) => oldNeeds.has(id));
+    [...needs].every((id) => oldNeeds.has(id)) &&
+    oldPriority?.size === priority.size &&
+    [...priority].every(([id, p]) => oldPriority.get(id) === p);
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
   chat.beadNeedsYou.set(projectId, needs);
+  chat.beadPriority.set(projectId, priority);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);

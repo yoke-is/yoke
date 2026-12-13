@@ -8,7 +8,6 @@ import { beadChip } from "./chatView";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import type { Column } from "../boardLogic";
 import { ownerLine, ownerTitle } from "../ownerLogic";
 import { Pencil } from "lucide";
 import { icon } from "./icons";
@@ -60,7 +59,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const first = a.active ? tickets?.[a.active] : undefined;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
-  const pill = bead ? taskPill(bead, chat.beadColumns.get(p.id)?.get(bead), named ? first : undefined) : null;
+  const pill = bead ? taskPill(bead, p.id, named ? first : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const preview = state.role === "guest" ? null : agentPreview(p.id, a.name);
@@ -129,8 +128,9 @@ function row(p: Project, a: AgentState): HTMLElement {
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, column: Column | undefined, ticket: string | undefined): HTMLElement {
-  const pill = beadChip(bead, column);
+function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
+  // The name row is narrow: the pill's dot and id, its priority in the tooltip.
+  const pill = beadChip(bead, project, { priority: false });
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
