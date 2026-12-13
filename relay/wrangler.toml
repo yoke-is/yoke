@@ -68,7 +68,8 @@ routes = [
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },
-  # `*` also covers the query string, so paged reads (?before=N) reach the relay too.
+  # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
+  # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
   { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
