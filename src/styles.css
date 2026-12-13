@@ -175,6 +175,9 @@ input, select { font: inherit; color: inherit; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
+.dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.dialog .instructions-form textarea:read-only { color: var(--muted); }
+.dialog .instructions-form .row { display: flex; justify-content: flex-end; }
 .modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .actions { display: flex; align-items: center; gap: 6px; }
 
