@@ -35,6 +35,14 @@ const PREFIX: &str = "yoke://pair/";
 /// The longest Mac name kept, in characters.
 const NAME_MAX: usize = 64;
 
+/// A character that isn't seen as itself: controls, and the invisible or
+/// reordering ones (zero-width, bidi overrides, line separators) a name could
+/// use to pass as another.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
 /// The Mac's name from its percent-encoded form: UTF-8, no control
 /// characters, at most `NAME_MAX` characters. Anything else is no name.
 fn mac_name(v: &str) -> Option<String> {
@@ -42,8 +50,11 @@ fn mac_name(v: &str) -> Option<String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            let hex = b.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             bytes.push(b[i]);
@@ -52,7 +63,7 @@ fn mac_name(v: &str) -> Option<String> {
     }
     let name = String::from_utf8(bytes).ok()?;
     let name = name.trim();
-    (!name.is_empty() && !name.chars().any(char::is_control) && name.chars().count() <= NAME_MAX)
+    (!name.is_empty() && !name.chars().any(hidden) && name.chars().count() <= NAME_MAX)
         .then(|| name.to_string())
 }
 
@@ -147,7 +158,18 @@ mod tests {
         assert_eq!(p.mac.as_deref(), Some("Dan\u{2019}s MacBook & Co #2=~"));
         assert!(format!("{p:?}").contains("MacBook"));
         let long = "a".repeat(NAME_MAX + 1);
-        for bad in ["", "%20", "%E2%80", "%ZZ", "%4", "a%0Ab", &long] {
+        for bad in [
+            "",
+            "%20",
+            "%E2%80",
+            "%ZZ",
+            "%4",
+            "%+A",
+            "a%0Ab",
+            "a%E2%80%AEb",
+            "a%E2%80%8Bb",
+            &long,
+        ] {
             assert_eq!(parse(&link(bad)).unwrap().mac, None, "{bad:?}");
         }
         assert_eq!(
