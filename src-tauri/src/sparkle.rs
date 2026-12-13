@@ -81,8 +81,9 @@ pub struct CustomMoment {
 /// The most pages of custom moments read: 2,000 definitions, far past any real organization.
 const MOMENT_PAGES: usize = 20;
 
-/// The custom moments across Sparkle's pages, fetched by cursor. Stops at `MOMENT_PAGES`
-/// or a cursor seen before, so a page that keeps pointing on can't hold a read forever.
+/// The custom moments across Sparkle's pages, fetched by cursor. A list Yoke can't read whole
+/// (past `MOMENT_PAGES`, a cursor seen before, an item it can't read) is an error, so a
+/// moment it missed is never reported as undefined.
 fn custom_pages(
     mut fetch: impl FnMut(Option<&str>) -> Result<serde_json::Value, String>,
 ) -> Result<Vec<CustomMoment>, String> {
@@ -92,22 +93,25 @@ fn custom_pages(
         let v = fetch(seen.last().map(String::as_str))?;
         let items = v.get("items").and_then(|i| i.as_array()).cloned();
         let items = items.ok_or("Sparkle sent something unexpected (no items)")?;
-        // An item that isn't a moment as Yoke reads them is skipped, not the whole list.
-        all.extend(
-            items
-                .into_iter()
-                .filter_map(|i| serde_json::from_value(i).ok()),
-        );
+        for i in items {
+            all.push(
+                serde_json::from_value(i)
+                    .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?,
+            );
+        }
         let next = v
             .pointer("/page_info/has_next_page")
             .and_then(|b| b.as_bool())
             .unwrap_or(false);
+        if !next {
+            return Ok(all);
+        }
         match v.pointer("/page_info/end_cursor").and_then(|c| c.as_str()) {
-            Some(c) if next && !seen.iter().any(|s| s == c) => seen.push(c.to_string()),
-            _ => return Ok(all),
+            Some(c) if !seen.iter().any(|s| s == c) => seen.push(c.to_string()),
+            _ => break,
         }
     }
-    Ok(all)
+    Err("Sparkle's list of custom moments didn't end.".into())
 }
 
 /// The kinds of `CUSTOM_KINDS` that no live custom moment in `defined` provides.
@@ -845,14 +849,14 @@ mod tests {
     }
 
     #[test]
-    fn custom_moments_are_read_across_pages_and_an_odd_item_is_skipped() {
+    fn custom_moments_are_read_across_pages_and_an_unreadable_list_is_an_error() {
         let mut asked = Vec::new();
         let got = custom_pages(|cursor| {
             asked.push(cursor.map(String::from));
             Ok(match cursor {
                 // The shape Sparkle answers with, as read from the real API.
                 None => serde_json::json!({"items": [{"id": "mdef_1", "name": "angry_customer",
-                    "status": "live"}, {"id": "mdef_2"}], "page_info": {"end_cursor": "c1",
+                    "status": "live"}], "page_info": {"end_cursor": "c1",
                     "start_cursor": "c0", "has_next_page": true, "has_previous_page": false}}),
                 Some(_) => serde_json::json!({"items": [{"name": "memory", "status": "live"}],
                     "page_info": {"end_cursor": null, "has_next_page": false}}),
@@ -868,6 +872,12 @@ mod tests {
         .unwrap();
         assert_eq!(missing_kinds(&no_status), ["memory"]);
         assert!(custom_pages(|_| Ok(serde_json::json!({"error": "x"}))).is_err());
+        let odd =
+            custom_pages(|_| Ok(serde_json::json!({"items": [{"id": "mdef_2"}], "page_info": {}})));
+        assert!(
+            odd.is_err(),
+            "a moment it can't read might be the memory one"
+        );
     }
 
     #[test]
@@ -879,7 +889,10 @@ mod tests {
                 serde_json::json!({"items": [], "page_info": {"end_cursor": "c1", "has_next_page": true}}),
             )
         });
-        assert!(same.is_ok());
+        assert!(
+            same.is_err(),
+            "a list that didn't end can't say what's missing"
+        );
         assert_eq!(calls, 2, "a repeated cursor stops it");
         let mut n = 0;
         let fresh = custom_pages(|_| {
@@ -888,7 +901,7 @@ mod tests {
                 serde_json::json!({"items": [], "page_info": {"end_cursor": format!("c{n}"), "has_next_page": true}}),
             )
         });
-        assert!(fresh.is_ok());
+        assert!(fresh.is_err());
         assert_eq!(n, MOMENT_PAGES);
     }
 
