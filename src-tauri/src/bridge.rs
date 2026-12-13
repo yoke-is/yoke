@@ -518,12 +518,13 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let args = ssh_args(&self.control_dir, host);
+        let script = login_script(script);
         let out = exec::run(Spec {
             program: &ssh,
             args: &args,
             cwd: Path::new("/"),
             path: &exec::path_for(&[&ssh]),
-            stdin: Some(script),
+            stdin: Some(&script),
             timeout,
         })
         .map_err(|e| match e {
@@ -1206,6 +1207,39 @@ fn local_path(tools: &ToolPaths) -> String {
     exec::path_for(&all)
 }
 
+/// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
+/// channels open through background children. On failure keep the inherited PATH.
+fn login_script(script: &str) -> String {
+    let capture = format!(
+        "exec /bin/sh -c {}",
+        sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
+    );
+    format!(
+        r#"yoke_bridge_login_path() {{
+  yoke_bridge_shell=${{SHELL:-/bin/sh}}
+  case "${{yoke_bridge_shell##*/}}" in sh|bash|zsh|ksh) ;; *) return 0 ;; esac
+  yoke_bridge_path_file=$(umask 077; /usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX" 2>/dev/null) || return 0
+  trap '/bin/rm -f "$yoke_bridge_path_file"' EXIT
+  trap 'exit 1' HUP INT TERM
+  YOKE_BRIDGE_LOGIN_PATH_FILE=$yoke_bridge_path_file
+  export YOKE_BRIDGE_LOGIN_PATH_FILE
+  if "$yoke_bridge_shell" -lc {capture} </dev/null >/dev/null 2>&1 && [ -s "$yoke_bridge_path_file" ]; then
+    if yoke_bridge_path=$(/bin/cat "$yoke_bridge_path_file" && printf .); then
+      PATH=${{yoke_bridge_path%.}}
+      export PATH
+    fi
+  fi
+  /bin/rm -f "$yoke_bridge_path_file"
+  trap - EXIT HUP INT TERM
+}}
+yoke_bridge_login_path
+unset -f yoke_bridge_login_path
+unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path YOKE_BRIDGE_LOGIN_PATH_FILE
+{script}"#,
+        capture = sh_quote(&capture)
+    )
+}
+
 /// The script a remote host runs: check the program, cd, run the quoted argv.
 /// The command's own exits 255, 96 and 97 become 254, so those codes only ever
 /// mean ssh failed, the program is missing, or the folder is missing.
@@ -1224,33 +1258,6 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
 
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     let cp = control_dir.join("cm-%C");
-    // Profile children must not inherit SSH's input/output channels. Only the final
-    // PATH is captured, without evaluating profile output as shell source.
-    let capture = format!(
-        "exec /bin/sh -c {}",
-        sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
-    );
-    let login = format!(
-        r#"shell=${{SHELL:-/bin/sh}};
-        case "${{shell##*/}}" in sh|bash|zsh|ksh) ;; *) exec /bin/sh -s ;; esac;
-        umask 077;
-        path_file=$(/usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX") || exit 1;
-        trap '/bin/rm -f "$path_file"' EXIT;
-        trap 'exit 1' HUP INT TERM;
-        YOKE_BRIDGE_LOGIN_PATH_FILE=$path_file; export YOKE_BRIDGE_LOGIN_PATH_FILE;
-        if ! "$shell" -lc {capture} </dev/null >/dev/null 2>&1; then
-          echo 'Could not load remote login PATH' >&2; exit 1;
-        fi;
-        login_path=$(/bin/cat "$path_file" && printf .) || exit 1;
-        PATH=${{login_path%.}}; export PATH;
-        /bin/rm -f "$path_file";
-        trap - EXIT HUP INT TERM;
-        unset YOKE_BRIDGE_LOGIN_PATH_FILE;
-        exec /bin/sh -s"#,
-        capture = sh_quote(&capture)
-    );
-    // Keep the fixed SSH command on one line for the account's outer command shell.
-    let login = login.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     vec![
         "-o".into(),
         "BatchMode=yes".into(),
@@ -1267,7 +1274,7 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
         "-T".into(),
         "--".into(),
         host.to_string(),
-        format!("/bin/sh -c {}", sh_quote(&login)),
+        "/bin/sh -s".into(),
     ]
 }
 
@@ -1665,10 +1672,7 @@ pub(crate) mod tests {
         assert!(j.contains("BatchMode=yes"));
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
-        assert_eq!(&a[a.len() - 3..a.len() - 1], &["--", "imac"]);
-        assert!(a.last().unwrap().starts_with("/bin/sh -c "));
-        // The wrapper is fixed; host-specific data never enters its shell source.
-        assert_eq!(a.last(), ssh_args(Path::new("/other"), "other").last());
+        assert_eq!(&a[a.len() - 3..], &["--", "imac", "/bin/sh -s"]);
     }
 
     #[test]
@@ -1932,6 +1936,73 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
     }
 
     #[test]
+    fn login_path_capture_keeps_the_command_umask_and_cleans_its_file() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replacen("#!/bin/sh\n", "#!/bin/sh\numask 022\n", 1)
+                .replace(
+                    "SHELL=/bin/sh",
+                    &format!(
+                        "SHELL=/bin/sh TMPDIR={}",
+                        sh_quote(rig.dir.path().to_str().unwrap())
+                    ),
+                ),
+        )
+        .unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["/bin/sh".into(), "-c".into(), "umask".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert!(out.success());
+        assert_eq!(u32::from_str_radix(out.stdout.trim(), 8).unwrap(), 0o022);
+        assert!(fs::read_dir(rig.dir.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("yoke-login-path.")
+        }));
+    }
+
+    #[test]
+    fn login_profile_early_exit_keeps_the_inherited_path() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/bin/sh PATH=/usr/bin:/bin"),
+        )
+        .unwrap();
+        for code in [0, 7] {
+            fs::write(rig.dir.path().join(".profile"), format!("exit {code}\n")).unwrap();
+            let out = rig
+                .bridge
+                .run(
+                    "box",
+                    None,
+                    &[
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "printf '%s' \"$PATH\"".into(),
+                    ],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert!(out.success(), "profile exit {code}: {out:?}");
+            assert_eq!(out.stdout, "/usr/bin:/bin", "profile exit {code}");
+        }
+    }
+
+    #[test]
     fn unsupported_login_shell_keeps_plain_sh_commands_working() {
         let rig = Rig::new();
         let ssh = rig.dir.path().join("ssh");
@@ -2000,7 +2071,12 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             !waited_for_background_job,
             "SSH waited for a profile's background job"
         );
-        assert!(out.unwrap().success());
+        let out = out.unwrap();
+        assert!(out.success());
+        assert_eq!(
+            parse_status(&out.stdout).unwrap().sous().unwrap().state,
+            "idle"
+        );
     }
 
     #[test]
@@ -2008,7 +2084,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
         use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
         let home = rig.dir.path();
-        let bins = home.join("agent tools ' bin");
+        let bins = home.join("agent tools ' bin\n");
         fs::create_dir(&bins).unwrap();
         let agent = bins.join("claude");
         fs::write(&agent, "#!/bin/sh\nprintf 'fake Claude ready\\n'\n").unwrap();
@@ -2016,7 +2092,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
         fs::write(
             home.join(".zprofile"),
             format!(
-                "printf 'login startup noise\\n'\ncat >/dev/null\nexport PATH={}:\"$PATH\"\n",
+                "printf 'login startup noise\\n'\ncat >/dev/null\nexport PATH={}\n",
                 sh_quote(bins.to_str().unwrap())
             ),
         )
