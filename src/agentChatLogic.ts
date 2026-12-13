@@ -10,6 +10,7 @@ export interface AgentChat {
   to: { name: string; project: string; mac?: string };
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
+  observed?: boolean;
 }
 
 /** Routine activity is opt-in; questions still waiting on this viewer remain visible. */
