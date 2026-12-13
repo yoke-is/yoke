@@ -238,7 +238,10 @@ fn restore_inner(
     }
     let scratch_parent = git_path(&root, t.git, "yoke-restore").map_err(git_err)?;
     let exclude = git_path(&root, t.git, "info/exclude").map_err(git_err)?;
-    let folder = target.parent().filter(|f| f.exists()).unwrap_or(&root);
+    // Paths are at most one folder deep, so a missing folder's place on disk is the root's.
+    let parent = target.parent().unwrap_or(&root).to_path_buf();
+    let parent_missing = !parent.exists();
+    let folder: &Path = if parent_missing { &root } else { &parent };
     let same_disk = |a: &Path, b: &Path| -> io::Result<bool> {
         Ok(fs::metadata(a)?.dev() == fs::metadata(b)?.dev())
     };
@@ -298,7 +301,7 @@ fn restore_inner(
         );
     }
 
-    if !folder.exists() || target.parent() != Some(folder) {
+    if parent_missing {
         if let Err(e) = target_in(&root, path, true) {
             let _ = remove_lines(&exclude, &excluded);
             return Err(e.to_string());
@@ -312,7 +315,11 @@ fn restore_inner(
         }
         let _ = fs::set_permissions(&old, fs::Permissions::from_mode(0o600));
     }
+    // A folder made for this restore goes again if the file doesn't land (only when empty).
     if fs::rename(&download, &target).is_err() {
+        if parent_missing {
+            let _ = fs::remove_dir(&parent);
+        }
         if exists && fs::rename(&old, &target).is_err() {
             return Err(format!(
                 "the restore failed, and the earlier file is still at {path}{REPLACED_SUFFIX}: rename it back to {path} to have it again"
