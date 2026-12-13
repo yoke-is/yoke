@@ -265,8 +265,8 @@ const SKETCHES: Record<string, { label: string; svg: string }> = {
     svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
   },
   "shared-canvas": {
-    label: "Sketch: the Hooli team sketches a mobile app together on a shared canvas",
-    svg: `${teammateSketch(54, 58, 32)}${teammateSketch(266, 58, -32)}<path d="M27 118 H293 M39 118 L34 157 M281 118 L287 157"/>${phoneSketch(112, 39)}${phoneSketch(171, 48, .85)}<path d="M84 104 L107 94 M211 100 L234 107 M80 26 Q153 6 239 26 M230 19 L239 26 L228 29"/>`,
+    label: "Sketch: teammates design a mobile app on a task's shared canvas live, each with their own pointer and name",
+    svg: `${teammateSketch(54, 58, 32)}${teammateSketch(266, 58, -32)}<path d="M27 118 H293 M39 118 L34 157 M281 118 L287 157"/>${phoneSketch(112, 39)}${phoneSketch(171, 48, .85)}<path d="M84 104 L107 94 M211 100 L234 107 M88 45 V61 L93 57 L96 65 L100 63 L97 55 H104 Z M72 70 H104 Q108 70 108 74 V80 Q108 84 104 84 H72 Q68 84 68 80 V74 Q68 70 72 70 Z M224 72 V88 L229 84 L232 92 L236 90 L233 82 H240 Z M241 99 H267 Q271 99 271 103 V109 Q271 113 267 113 H241 Q237 113 237 109 V103 Q237 99 241 99 Z M80 26 Q153 6 239 26 M230 19 L239 26 L228 29"/>`,
   },
 };
 
@@ -275,7 +275,16 @@ function sketch(id: string): HTMLElement | null {
   const s = SKETCHES[id];
   const el = scene(id, s.label);
   el.classList.add("demo-sketch");
-  el.append(pencil(s.svg, 320, 180));
+  const drawing = pencil(s.svg, 320, 180);
+  if (id === "shared-canvas") {
+    for (const [name, x, y] of [["Maya", 88, 80], ["Jon", 254, 109]] as const) {
+      const label = document.createElementNS(drawing.namespaceURI, "text");
+      label.setAttribute("x", String(x)); label.setAttribute("y", String(y));
+      label.setAttribute("text-anchor", "middle"); label.setAttribute("font-size", "10");
+      label.setAttribute("fill", GRAPHITE); label.textContent = name; drawing.append(label);
+    }
+  }
+  el.append(drawing);
   return el;
 }
 
