@@ -19,7 +19,8 @@ const peeks = () => call.mock.calls.filter((c) => c[0] === "agent_peek").map((c)
 
 describe("an agent row's live preview", () => {
   let el: HTMLElement;
-  // The first import of the panel's module graph is the slow part; pay it here, not in a test's budget.
+  // Warm the transform cache for the panel's modules here, not in the first test's budget;
+  // resetModules still evaluates them again in each test.
   beforeAll(async () => {
     await import("./agentsPanel");
   }, 60_000);
@@ -124,14 +125,19 @@ describe("an agent row's live preview", () => {
 
   it("polls once per PREVIEW_MS while a row is drawn", async () => {
     await panel();
+    // The interval is on the test clock, not a real timer.
+    expect(vi.getTimerCount()).toBe(1);
     const { PREVIEW_MS } = await import("./agentPreview");
     await new Promise((r) => setTimeout(r, 0));
-    call.mockClear();
-    vi.advanceTimersByTime(PREVIEW_MS - 1);
-    expect(peeks()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(peeks().sort()).toEqual(["app", "rev"]);
+    for (let round = 0; round < 2; round++) {
+      call.mockClear();
+      vi.advanceTimersByTime(PREVIEW_MS - 1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks().sort()).toEqual(["app", "rev"]);
+    }
   });
 
   it("skips a row scrolled out of the window", async () => {
