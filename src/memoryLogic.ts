@@ -34,7 +34,7 @@ export type Filter = "all" | "people" | "agents";
 export interface Item {
   id: string;
   category: Category;
-  /** Exact detected kind; saved memories use memory. */
+  /** Exact detected kind; saved memories fall back to their memory category. */
   kind?: string;
   text: string;
   /** The human who defined it (its audit trail), or null for an agent unasked or nobody on record. */

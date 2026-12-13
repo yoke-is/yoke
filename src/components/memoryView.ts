@@ -18,6 +18,7 @@ import { icon, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
 import { showInChat } from "./chatView";
 
+/** Enabled starters have distinct icons; unvetted candidates use a tag until reviewed for activation. */
 const KIND_ICONS: Record<string, Icon> = {
   decision: Gavel, memory: MemoryIcon, action: SquareCheckBig,
   "request.do": SquareCheckBig, work_item: SquareCheckBig, next_steps: SquareCheckBig,

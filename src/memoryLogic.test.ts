@@ -187,7 +187,7 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
   });
 });
 
-it("retains each catalog kind including disabled candidates without echoing across different kinds", () => {
+it("retains exact kinds including disabled candidates and built-in work items", () => {
   const make = (id: string, kind: string, key: string, human: string | null): Moment => ({ ...moment(id, kind, "Use prepared SQL queries", key, key.split(":")[1]), message: "same", human });
   const items = memoryItems([
     make("rule", "coding_rule", "person:Pat", "Pat"),
