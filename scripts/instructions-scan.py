@@ -144,10 +144,19 @@ def publish(support, outbox, research_path, proposals_path):
         if research_path.resolve(strict=True) != expected:
             raise ValueError()
         sources = {r["url"] for r in evidence["results"]}
-        projects_path = support / "projects.json"
-        projects = json.loads(projects_path.read_text())["projects"] if projects_path.exists() else []
-        roots = [Path(p["folder"]).resolve() for p in projects
-                 if p.get("kitchen", {}).get("host") == "local"]
+        roots = []
+        if any(u.get("target") != "default" for u in updates):
+            try:
+                projects_path = support / "projects.json"
+                projects = json.loads(projects_path.read_text())["projects"]
+                if not isinstance(projects, list):
+                    raise ValueError()
+                roots = [Path(p["folder"]).resolve() for p in projects
+                         if isinstance(p, dict) and isinstance(p.get("folder"), str)
+                         and isinstance(p.get("kitchen"), dict)
+                         and p["kitchen"].get("host") == "local"]
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ScanError("Could not read Yoke's registered projects. Reopen Yoke and try again.") from None
         if not isinstance(updates, list) or len(updates) > 7:
             raise ValueError()
         for u in updates:
@@ -160,6 +169,9 @@ def publish(support, outbox, research_path, proposals_path):
                 if not (target.is_absolute() and resolved.name in {"AGENTS.md", "CLAUDE.md"}
                         and any(resolved.is_relative_to(root) for root in roots)):
                     raise ValueError()
+                u["target"] = str(resolved)
+            if u.get("replace") is not None and not isinstance(u["replace"], str):
+                raise ValueError()
             for field, limit in {"target": 4096, "text": 16000, "why": 2000,
                                  "source": 2048, "replace": 32000}.items():
                 if u.get(field) is not None and len(u[field]) > limit:
@@ -241,7 +253,7 @@ def main():
         print(json.dumps({"state": "error", "message": str(error)}))
         return 1
     except OSError:
-        print(json.dumps({"state": "error", "message": "Could not save the weekly scan. Check available disk space and file access."}))
+        print(json.dumps({"state": "error", "message": "Could not finish the weekly scan. Check its local files and connection."}))
         return 1
 
 

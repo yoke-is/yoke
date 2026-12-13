@@ -85,7 +85,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(result['count'], 1)
         self.assertEqual(target.read_text(), 'Keep original.')
         saved = json.loads((self.support / 'instruction-updates/2026-12-14.json').read_text())
-        self.assertEqual(saved['updates'], [self.update])
+        self.assertEqual(saved['updates'], [{**self.update, 'target': str(target.resolve())}])
         post = Path(result['post']).read_text()
         self.assertTrue(post.startswith('1 recommended updates to your agents.md files'))
         self.assertIn('Accept or Skip', post)
@@ -105,6 +105,26 @@ class ScanTests(unittest.TestCase):
         with self.assertRaises(scan.ScanError):
             self.publish()
         self.assertEqual(target.read_text(), 'Original.')
+
+    def test_symlink_cannot_escape_registered_project_and_ticket_failure_is_safe(self):
+        project = self.root / 'project'
+        project.mkdir()
+        outside = self.root / 'CLAUDE.md'
+        outside.write_text('Original.')
+        link = project / 'CLAUDE.md'
+        link.symlink_to(outside)
+        (self.support / 'projects.json').write_text(json.dumps({'projects': [{'folder': str(project), 'kitchen': {'host': 'local'}}]}))
+        self.update['target'] = str(link)
+        self.proposals.write_text(json.dumps({'updates': [self.update]}))
+        with self.assertRaises(scan.ScanError):
+            self.publish()
+        template = self.root / 'ticket.md'
+        template.write_text('Compare locally.')
+        with self.assertRaises(scan.ScanError) as error:
+            scan.scheduled(self.support, self.outbox, template,
+                prepare=Mock(return_value={'state': 'researched', 'sources': 1, 'research': str(self.evidence)}),
+                ticket=Mock(side_effect=OSError('private detail')))
+        self.assertNotIn('private detail', str(error.exception))
 
     def test_scheduled_missing_key_never_tickets_an_agent(self):
         ticket = Mock()
