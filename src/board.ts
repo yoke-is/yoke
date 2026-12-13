@@ -1277,6 +1277,8 @@ class Board {
 
   /** Pictures live together in Media; their captions never expose encoded bytes in the prose. */
   private mediaProse(text: string): HTMLElement[] {
+    const blocks = parseMarkdown(text);
+    if (!blocks.some((block) => block.kind === "image")) return [h("span", {}, ...this.references(text))];
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
       if (x.kind === "code") return [codeChip(x.text)];
@@ -1289,7 +1291,7 @@ class Board {
       }
       return [h(x.kind, {}, ...inline(x.children))];
     });
-    return parseMarkdown(text).flatMap((b): HTMLElement[] => {
+    return blocks.flatMap((b): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
       if (b.kind === "code") return [codeBlock(b.text)];
