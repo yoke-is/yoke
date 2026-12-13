@@ -290,7 +290,67 @@ function eventKey(e: ChatEvent): string {
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
 export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
-export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
+
+/** An agent's message that begins with this asks the person something it can't go on without.
+ *  Until they write in the thread again, it waits on them. It never shows. */
+export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
+export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+
+/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
+function leadingMarkers(text: string): { markers: string[]; rest: string } {
+  const markers: string[] = [];
+  let rest = text;
+  for (;;) {
+    const s = rest.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
+    if (!m) return { markers, rest };
+    markers.push(m);
+    rest = s.slice(m.length).trimStart();
+  }
+}
+
+export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+
+/** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
+ *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
+ *  not timestamps, which come from more than one clock. */
+export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
+  return waitingAsks(events, viewer).length;
+}
+
+/** The marked questions newer than the viewer's last message in the thread, newest first. */
+function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+  const asks: ChatEvent[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
+  }
+  return asks;
+}
+
+/** Stands for the project's Concierge in askersWaiting. */
+export const CONCIERGE = "";
+
+/**
+ * Which of the project's agents asked the questions waitingOnYou counts: the cook a message
+ * went to, for its answer; CONCIERGE for the Concierge's answers and unasked posts. A bot's
+ * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
+ * placed, so neither names anyone.
+ */
+export function askersWaiting(events: ChatEvent[], viewer: Author): Set<string> {
+  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+  const who = new Set<string>();
+  for (const e of waitingAsks(events, viewer)) {
+    if (e.type === "posted") who.add(CONCIERGE);
+    else if (e.type === "reply") {
+      // Its message is gone from the thread: who was asked isn't known, so no one is named.
+      const asked = to.get(e.id);
+      if (asked !== undefined) who.add(asked);
+    }
+  }
+  return who;
+}
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
  *  messages (another's mic isn't theirs), each once. */
@@ -332,6 +392,9 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   return false;
 }
 
+/** Sent the moment a drag opens the ask popover, so the answer starts at once. */
+export const OPENING_QUESTION = "Tell me about this.";
+
 // A message this short, or a bare approval or thanks, asks for no new work.
 const MIN_ASK_WORDS = 4;
 const OK_LEAD = ["yes", "yep", "yeah", "ok", "okay", "sure", "do", "go", "ship", "merge", "approve", "approved", "lgtm", "sounds", "perfect", "great", "thanks", "thank"];
@@ -344,15 +407,53 @@ function bareOk(text: string): boolean {
 }
 
 /**
- * Whether an answered message to a Concierge looks like an ask that was never filed: none of
- * its replies names a bead, known or new. Questions, short messages and bare approvals don't
- * count, nor do room conversation and replies still coming.
+ * Whether an answered message to a Concierge looks like an ask that was never filed: no bead
+ * cites it (`filed`) and none of its replies names a bead, known or new. Questions (drag to ask's
+ * opening one included), short messages and bare approvals don't count, nor do room conversation
+ * and replies still coming.
  */
-export function notFiled(t: Turn, known: Iterable<string>): boolean {
-  if (!t.answered || t.bot) return false;
+export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
+  if (!t.answered || t.bot || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
-  if (words < MIN_ASK_WORDS || text.endsWith("?") || bareOk(text)) return false;
+  if (words < MIN_ASK_WORDS || text.endsWith("?") || text === OPENING_QUESTION || bareOk(text)) return false;
   const ids = [...known];
   return !t.replies.some((r) => isRoomConversation(r.text) || beadIdsIn(r.text, ids).length > 0 || mayNameBeads(r.text, ids));
+}
+
+/** A chat message that names a bead: where it is in the thread, who said it, and the words around the id. */
+export interface BeadMention {
+  /** The turn's id for the message sent, `turn#n` for its nth reply. */
+  key: string;
+  who: string;
+  at: number;
+  snippet: string;
+}
+
+const SNIPPET = 110;
+
+/** The words around the first whole `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
+function snippetAround(text: string, id: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const runs = splitBeadIds(flat, new Set([id]));
+  const first = runs.findIndex((r) => r.bead);
+  const at = first < 0 ? 0 : runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
+  const start = Math.max(0, at - 40);
+  const cut = flat.slice(start, start + SNIPPET);
+  return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET < flat.length ? "…" : ""}`;
+}
+
+/** Every message and reply in `turns` that names `id` as a whole bead id, newest first. Status lines don't count. */
+export function beadMentions(turns: Turn[], id: string): BeadMention[] {
+  const known = new Set([id]);
+  const names = (text: string) => splitBeadIds(text, known).some((r) => r.bead);
+  const out: BeadMention[] = [];
+  for (const t of turns) {
+    if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
+    t.replies.forEach((r, n) => {
+      const text = stripMarkers(r.text);
+      if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
+    });
+  }
+  return out.sort((a, b) => b.at - a.at);
 }

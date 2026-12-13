@@ -16,10 +16,12 @@ type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Saved rooms to connect (their project exists) and to close (it was
 /// removed). If the project list can't be read, neither: nothing is closed on
-/// a bad read.
+/// a bad read. A live project's room on a relay other than `relay` and Yoke's
+/// own is set aside: connecting would send it the person's sign-in.
 fn saved(
     dir: &Path,
     projects: std::io::Result<Option<Vec<crate::store::Project>>>,
+    relay: &str,
 ) -> (Vec<HostRoom>, Vec<HostRoom>) {
     let (mut start, mut close) = (Vec::new(), Vec::new());
     let Ok(Some(projects)) = projects else {
@@ -34,7 +36,13 @@ fn saved(
             continue;
         };
         match HostRoom::load(dir, project) {
-            Ok(Some(h)) if projects.iter().any(|p| p.id == project) => start.push(h),
+            Ok(Some(h)) if projects.iter().any(|p| p.id == project) => {
+                if relay::trusted(&h.room.relay, relay) {
+                    start.push(h)
+                } else {
+                    eprintln!("yoke: the room for {project} is on a relay this app no longer uses; not connecting")
+                }
+            }
             Ok(Some(h)) => close.push(h),
             Ok(None) => {}
             Err(e) => eprintln!("yoke: room for {project}: {e}"),
@@ -45,6 +53,9 @@ fn saved(
 
 /// The error `create` gives when a saved room exists but can't be read.
 pub const UNREADABLE: &str = "this project's saved room couldn't be read";
+/// The error `create` gives when a saved room is on a relay this app no longer uses.
+pub const UNTRUSTED: &str =
+    "this project's saved room is on a server Yoke no longer uses, so it can't reopen";
 
 /// A live room's state, outbox and online flag.
 type LiveHandles = (Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>);
@@ -58,6 +69,8 @@ struct Live {
 
 pub struct Rooms {
     dir: PathBuf,
+    /// The relay this app is configured for; saved rooms elsewhere get no sign-in.
+    relay: String,
     bridge: Arc<KitchenBridge>,
     threads: Arc<Threads>,
     live: Mutex<HashMap<String, Live>>,
@@ -79,6 +92,7 @@ impl Rooms {
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
         Rooms {
             dir,
+            relay: relay::base(),
             bridge,
             threads,
             live: Mutex::new(HashMap::new()),
@@ -97,16 +111,17 @@ impl Rooms {
         if let Err(e) = &projects {
             eprintln!("yoke: the project list couldn't be read ({e}), so no room was connected; opening one resumes it");
         }
-        let (start, close) = saved(&self.dir, projects);
+        let (start, close) = saved(&self.dir, projects, &self.relay);
         for h in start {
             // One `create` resumed meanwhile stays.
             if self.live(&h.room.project).is_none() {
                 self.start(h);
             }
         }
-        for mut h in close {
+        for h in close {
+            let (dir, relay) = (self.dir.clone(), self.relay.clone());
             std::thread::spawn(move || {
-                if let Err(e) = h.shut(&Api::new(&h.room), true) {
+                if let Err(e) = shut_saved(&dir, &relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
             });
@@ -118,6 +133,7 @@ impl Rooms {
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let api = Api::new(&h.room);
+        let token = relay::clerk_token();
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
@@ -146,7 +162,9 @@ impl Rooms {
                     n(&project)
                 }
             };
-            relay::run(&room, &sous, &api, &url, &rx, &stop, &online, &changed);
+            relay::run(
+                &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
+            );
         });
         if let Some(old) = self.live.lock().unwrap().insert(key, live) {
             old.stop.store(true, Ordering::Relaxed);
@@ -162,6 +180,9 @@ impl Rooms {
         }
         // A saved room not running (the project list was unreadable at launch): resume it.
         match HostRoom::load(&self.dir, project) {
+            Ok(Some(h)) if !relay::trusted(&h.room.relay, &self.relay) => {
+                return Err(UNTRUSTED.into())
+            }
             Ok(Some(h)) => {
                 self.start(h);
                 return self
@@ -174,14 +195,12 @@ impl Rooms {
                 return Err(UNREADABLE.into());
             }
         }
-        let base = relay::base();
+        let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
-        let (id, token) = relay::create(&base)?;
-        let h = HostRoom::new(
-            &self.dir,
-            room::new_room(project, &base, &id, &token, shown),
-        )
-        .map_err(|e| e.to_string())?;
+        let org = signed_in_org()?;
+        let id = relay::create(&base, &relay::clerk_token(), &org)?;
+        let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
+            .map_err(|e| e.to_string())?;
         self.start(h);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
@@ -263,7 +282,7 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(mut h)) => h.shut(&Api::new(&h.room), true),
+                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved room couldn't be read: {e}"))
@@ -296,10 +315,76 @@ impl Rooms {
     }
 }
 
+/// Close a saved room that isn't running. One on a relay this app no longer
+/// trusts is only forgotten here: telling that relay would send it a sign-in.
+fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
+    if relay::trusted(&h.room.relay, relay) {
+        h.shut(&Api::new(&h.room), true)
+    } else {
+        match std::fs::remove_file(room::path(dir, &h.room.project)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The organization the signed-in person picked at sign-in: a room belongs to one.
+fn signed_in_org() -> Result<String, String> {
+    org_of(crate::auth::person().map_err(|e| e.to_string())?)
+}
+
+/// A person on no team yet can't fix that themselves: the team's owner adds their
+/// sign-in email, then a fresh sign-in offers the team to pick.
+fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
+    match p {
+        None => Err("Sign in first to open a room.".into()),
+        Some(p) => match p.org.filter(|o| !o.is_empty()) {
+            Some(org) => Ok(org),
+            None => {
+                let who = if p.email.is_empty() {
+                    "the email you signed in with".to_string()
+                } else {
+                    p.email
+                };
+                Err(format!(
+                    "You're signed in, but not on a team yet. Ask the team's owner to add {who} to the team, then sign out, sign in again and pick the team."
+                ))
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::{KitchenRef, Project};
+    use std::net::TcpListener;
+
+    fn person(org: Option<&str>) -> crate::auth::Person {
+        crate::auth::Person {
+            user_id: "user_1".into(),
+            name: "Ada".into(),
+            email: "ada@example.com".into(),
+            org: org.map(String::from),
+            org_name: None,
+        }
+    }
+
+    #[test]
+    fn a_person_on_no_team_is_told_who_to_ask_and_with_which_email() {
+        assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
+        for org in [None, Some("")] {
+            let e = org_of(Some(person(org))).unwrap_err();
+            assert!(e.contains("Ask the team's owner"), "{e}");
+            assert!(e.contains("ada@example.com"), "{e}");
+            assert!(e.contains("sign in again"), "{e}");
+        }
+        let mut no_email = person(None);
+        no_email.email.clear();
+        let e = org_of(Some(no_email)).unwrap_err();
+        assert!(e.contains("add the email you signed in with"), "{e}");
+        assert!(org_of(None).unwrap_err().contains("Sign in first"));
+    }
 
     fn project(id: &str) -> Project {
         Project {
@@ -320,7 +405,9 @@ mod tests {
         let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
             dir.to_path_buf(),
         )));
-        Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)))
+        let mut r = Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)));
+        r.relay = NOWHERE.into();
+        r
     }
 
     /// A relay address nothing listens on: every call fails at once.
@@ -354,6 +441,13 @@ mod tests {
         std::fs::create_dir_all(d.path().join("rooms")).unwrap();
         std::fs::write(room::path(d.path(), "BAD"), "{ torn").unwrap();
         assert_eq!(r.create("BAD").err().as_deref(), Some(UNREADABLE));
+        // A room saved before Clerk sign-in (a host token, no org) can never reconnect.
+        let mut old =
+            serde_json::to_value(room::new_room("OLD", NOWHERE, "r", "org_1", 0)).unwrap();
+        old.as_object_mut().unwrap().remove("org");
+        old["host_token"] = "t".into();
+        std::fs::write(room::path(d.path(), "OLD"), old.to_string()).unwrap();
+        assert_eq!(r.create("OLD").err().as_deref(), Some(UNREADABLE));
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
         let v = r.create("P").unwrap();
         assert!(!v.online);
@@ -390,6 +484,71 @@ mod tests {
         r.close(&p.id, true).unwrap_err();
     }
 
+    /// A relay that records whether anything connected to it.
+    fn old_relay() -> (String, TcpListener) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        (format!("http://{}", l.local_addr().unwrap()), l)
+    }
+
+    fn untouched(l: &TcpListener) -> bool {
+        matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn a_saved_room_on_a_relay_this_app_no_longer_uses_is_never_reconnected() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, l) = old_relay();
+        HostRoom::new(d.path(), room::new_room("P", &old, "r", "org_1", 0)).unwrap();
+        let (start, close) = saved(d.path(), Ok(Some(vec![project("P")])), NOWHERE);
+        assert!(
+            start.is_empty() && close.is_empty(),
+            "set aside, not started"
+        );
+        let r = rooms(d.path());
+        r.start_saved(Arc::new(|_: &str| {}));
+        assert!(r.live("P").is_none());
+        assert_eq!(r.create("P").err().as_deref(), Some(UNTRUSTED));
+        assert!(r.live("P").is_none(), "opening it doesn't resume it either");
+        assert!(
+            room::path(d.path(), "P").exists(),
+            "kept until the host forgets it"
+        );
+        r.close("P", false).unwrap();
+        assert!(!room::path(d.path(), "P").exists(), "the host's forget");
+        assert!(untouched(&l), "the old relay was never called");
+    }
+
+    #[test]
+    fn a_removed_projects_room_on_an_untrusted_relay_is_forgotten_without_calling_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, l) = old_relay();
+        HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
+        let r = rooms(d.path());
+        r.close("GONE", true).unwrap();
+        assert!(!room::path(d.path(), "GONE").exists());
+        HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
+        // At launch: the project list no longer has it.
+        let k = KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        r.bridge.store().add_project("Other", "/f", k).unwrap();
+        r.start_saved(Arc::new(|_: &str| {}));
+        for _ in 0..50 {
+            if !room::path(d.path(), "GONE").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!room::path(d.path(), "GONE").exists());
+        assert!(untouched(&l), "the old relay was never called");
+        // Forgotten meanwhile (the host's forget raced the launch close): still fine.
+        let h = HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
+        std::fs::remove_file(room::path(d.path(), "GONE")).unwrap();
+        shut_saved(d.path(), NOWHERE, h).unwrap();
+    }
+
     #[test]
     fn saved_rooms_of_removed_projects_are_closed_but_never_on_a_bad_project_list() {
         let d = tempfile::tempdir().unwrap();
@@ -401,13 +560,17 @@ mod tests {
             .unwrap();
         }
         let ids = |v: &[HostRoom]| v.iter().map(|h| h.room.project.clone()).collect::<Vec<_>>();
-        let (start, close) = saved(d.path(), Ok(Some(vec![project("KEEP")])));
+        let (start, close) = saved(
+            d.path(),
+            Ok(Some(vec![project("KEEP")])),
+            "http://relay.test",
+        );
         assert_eq!(
             (ids(&start), ids(&close)),
             (vec!["KEEP".to_string()], vec!["GONE".to_string()])
         );
         for bad in [Err(std::io::Error::other("torn")), Ok(None)] {
-            let (start, close) = saved(d.path(), bad);
+            let (start, close) = saved(d.path(), bad, "http://relay.test");
             assert!(start.is_empty() && close.is_empty());
         }
         assert!(room::path(d.path(), "GONE").exists());

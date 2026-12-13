@@ -22,10 +22,23 @@ stopped='set APPLE_SIGNING_IDENTITY to your'
 check "--test-config announces a test build" "1 yes yes" "$(rl --test-config '{}') $(said 'TEST BUILD') $(said "$stopped")"
 check "--update-url announces a test build" "1 yes yes" "$(rl --update-url http://127.0.0.1:1) $(said 'TEST BUILD') $(said "$stopped")"
 check "--notes without a value is a usage error" "2 yes" "$(rl --notes) $(said usage:)"
+check "--waive without a value is a usage error" "2 yes" "$(rl --waive) $(said usage:)"
+check "--waive KEY=REASON runs on to the identity check" "1 yes" "$(rl --waive 'docs=nothing to document') $(said "$stopped")"
 check "--notes naming an empty or missing file fails" "1 yes" "$(rl --notes "$tmp/none.md") $(said 'no release notes in')"
 check "a release without --notes warns" yes "$(rl >/dev/null; said 'no --notes FILE')"
 echo "- notes" > "$tmp/notes.md"
 check "--notes FILE runs on to the identity check" "1 no yes" "$(rl --notes "$tmp/notes.md") $(said 'no --notes FILE') $(said "$stopped")"
 check "a plain run is not a test build" "1 no yes" "$(rl --install) $(said 'TEST BUILD') $(said "$stopped")"
+
+# Clerk's settings come from the environment, else `gh variable get`; a stand-in gh answers here.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\n[ "$1 $2" = "variable get" ] && [ -n "$GH_ANSWERS" ] && echo "$3-value" && exit 0\nexit 1\n' > "$tmp/bin/gh"
+chmod +x "$tmp/bin/gh"
+clerk() { env -u YOKE_CLERK_ISSUER -u YOKE_CLERK_CLIENT_ID PATH="$tmp/bin:$PATH" "$@" sh -c 'rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh >/dev/null 2>"$0"; }; rl' "$tmp/err"; }
+clerk GH_ANSWERS=; check "no Clerk settings anywhere warns that sign-in won't work" yes "$(said "can't sign in")"
+clerk GH_ANSWERS=1; check "Clerk settings from the repository variables" no "$(said "can't sign in")"
+clerk GH_ANSWERS= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "Clerk settings from the environment" no "$(said "can't sign in")"
+clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x; check "half the Clerk settings in the environment stops the release" yes "$(said 'set both')"
+clerk GH_ANSWERS=1 YOKE_CLERK_CLIENT_ID=y; check "the other half alone stops it too" yes "$(said 'set both')"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }

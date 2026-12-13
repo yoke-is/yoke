@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TYPES, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, reachesPeople, slugAlias, type PlowChat } from "./addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -44,17 +44,22 @@ describe("the words for the chat list's states", () => {
       listProblem({ state: "error", message: "timed out" }),
     ];
     for (const s of said) {
-      expect(s).toMatch(/^[^.]+\.$/);
-      expect(s).toMatch(/Try again|manually/);
-      expect(s).not.toMatch(/uid|chat list/i);
+      expect(s!.text).toMatch(/^[^.]+\.$/);
+      expect(s!.text).toMatch(/Try again|manually/);
+      expect(s!.text).not.toMatch(/uid|chat list|`/i);
     }
-    expect(said[0]).toContain("isn't in any chats yet");
-    expect(said[1]).toContain("None of your Plow chats has another agent in it yet");
-    expect(said[2]).toContain("isn't installed");
-    expect(said[3]).toContain("isn't signed in");
-    expect(said[4]).toContain("timed out");
-    // A backend message's backquotes don't become code.
-    expect(listProblem({ state: "error", message: "can't run `plow`" })).toContain("(can't run 'plow')");
+    expect(said[0]!.text).toContain("isn't in any chats yet");
+    expect(said[1]!.text).toContain("None of your Plow chats has another agent in it yet");
+    expect(said[2]!.text).toContain("isn't installed");
+    expect(said[3]!.text).toContain("isn't signed in");
+    expect(said[4]!.text).toContain("timed out");
+  });
+
+  it("puts a command to run in Terminal beside the sentence, never inside it", () => {
+    expect(listProblem({ state: "no_plow" })).toEqual({ text: expect.stringContaining("run this in Terminal"), command: "plow setup" });
+    expect(listProblem({ state: "signed_out", detail: "" })!.command).toBe("plow setup");
+    expect(listProblem({ state: "ready", chats: [] })!.command).toBeNull();
+    expect(listProblem({ state: "error", message: "can't run `plow`" })).toEqual({ text: expect.stringContaining("(can't run `plow`)"), command: null });
   });
 
   it("gives the exact command that lists chat IDs, with the configured Plow home", () => {
@@ -84,14 +89,118 @@ describe("chats with people in them", () => {
 });
 
 describe("the agent types Add agent offers", () => {
-  it("starts Claude and Codex cooks, opens Plow chats, and offers nothing for the rest yet", () => {
+  it("starts Claude and Codex cooks, opens Plow chats, points to the Grok app, and offers nothing for the rest yet", () => {
     expect(AGENT_TYPES.map((t) => [t.label, t.action.kind === "hire" ? t.action.backend : t.action.kind])).toEqual([
-      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "soon"], ["Hermes", "soon"], ["Muse", "soon"],
+      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "app"], ["Muse", "soon"],
     ]);
   });
 
   it("names a new cook after its runtime, with the first number not taken", () => {
     expect(nextCookName("claude", [])).toBe("claude-1");
     expect(nextCookName("codex", ["codex-1", "codex-3", "claude-2"])).toBe("codex-2");
+  });
+});
+
+describe("Add agent's account picker", () => {
+  const now = 1000;
+  const acc = (id: string, provider: string, over: Partial<PickableAccount> = {}): PickableAccount => ({
+    id, provider, label: id, dir: id.endsWith("-default") ? "" : `/acc/${id}`, email: null, logged_in: true, meter: null, ...over,
+  });
+  const meter = (...used: [number, number][]) => ({ windows: used.map(([used_percent, resets_at]) => ({ used_percent, resets_at })) });
+  const accounts = [
+    acc("claude-default", "claude", { label: "This Mac's Claude login", meter: meter([70, 2000]) }),
+    acc("work", "claude", { label: "Work", email: "w@x.com", meter: meter([20, 2000], [55, 9000]) }),
+    acc("home", "claude", { label: "h@x.com", email: "h@x.com", meter: meter([10, 2000], [30, 9000]) }),
+    acc("stale", "claude", { meter: meter([5, 500]) }),
+    acc("gone", "claude", { logged_in: false, meter: meter([0, 2000]) }),
+    acc("codex-default", "codex", { label: "This Mac's Codex login" }),
+    acc("cx2", "codex", { label: "Second ChatGPT" }),
+  ];
+
+  it("lists this Mac's login first, then each saved account of that kind with its usage", () => {
+    expect(accountChoices(accounts, "claude", now)).toEqual([
+      { id: "claude-default", text: "This Mac's Claude login · 70% used", disabled: null },
+      { id: "work", text: "Work (w@x.com) · 55% used", disabled: null },
+      { id: "home", text: "h@x.com · 30% used", disabled: null },
+      { id: "stale", text: "stale", disabled: null },
+      { id: "gone", text: "gone · 0% used", disabled: "signed out" },
+    ]);
+  });
+
+  it("offers a second Codex account only as something kitchen can't run yet", () => {
+    expect(accountChoices(accounts, "codex", now).map((c) => [c.id, c.disabled])).toEqual([
+      ["codex-default", null],
+      ["cx2", "not yet usable by agents"],
+    ]);
+  });
+
+  it("starts on the usable account with the most headroom, never a signed-out one", () => {
+    const choices = accountChoices(accounts, "claude", now);
+    expect(preselect(choices, accounts, now)).toBe("home");
+    expect(preselect(choices.filter((c) => c.id !== "home"), accounts, now)).toBe("work");
+    // Nothing known: this Mac's own login.
+    expect(preselect(accountChoices([acc("x", "claude")], "claude", now), [acc("x", "claude")], now)).toBe("claude-default");
+    // This Mac's login known and busier: a saved account with more headroom, but never a signed-out one.
+    const known = [
+      acc("claude-default", "claude", { meter: meter([60, 2000]) }),
+      acc("out", "claude", { logged_in: false, meter: meter([1, 2000]) }),
+      acc("ok", "claude", { meter: meter([40, 2000]) }),
+    ];
+    expect(preselect(accountChoices(known, "claude", now), known, now)).toBe("ok");
+    // The first choice is always this Mac's login, built from its own entry; a tie keeps it.
+    expect(accountChoices(known, "claude", now)[0]).toEqual({ id: "claude-default", text: "claude-default · 60% used", disabled: null });
+    const tie = [acc("claude-default", "claude", { meter: meter([40, 2000]) }), acc("same", "claude", { meter: meter([40, 2000]) })];
+    expect(preselect(accountChoices(tie, "claude", now), tie, now)).toBe("claude-default");
+    // This Mac's login unknown: stay on it rather than move to a known, busy account.
+    const busy = [acc("claude-default", "claude"), acc("busy", "claude", { meter: meter([95, 2000]) })];
+    expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
+  });
+
+  it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
+    const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "idle", active: null, ...over });
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("a", { state: "busy", account: "work" }), ag("b", { active: "t1", account: "work" }), ag("c", { account: "work" })] },
+        { kitchen_id: "k2", agents: [ag("d", { queued: 2, account: "home" }), ag("sous", { state: "busy" }), ag("e", { state: "busy", backend: "codex" })] },
+        // A second project on kitchen k1 lists the same agents: not counted twice.
+        { kitchen_id: "k1", agents: [ag("a", { state: "busy", account: "work" }), ag("b", { active: "t1", account: "work" })] },
+      ]),
+    ).toEqual({ work: 2, home: 1, "claude-default": 1, "codex-default": 1 });
+  });
+
+  it("counts a shared kitchen's agent on its account even when another project's copy of it comes first", () => {
+    const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "busy", active: null, ...over });
+    // Only the project that hired eng1 knows its account; the other lists it plainly.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1"), ag("sous")] },
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work" }), ag("sous")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
+    // Either order; busy in any copy counts; a same-named cook in another kitchen is another agent.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work", state: "idle" })] },
+        { kitchen_id: "k1", agents: [ag("eng1")] },
+        { kitchen_id: "k2", agents: [ag("eng1")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
+  });
+
+  it("weighs busy agents against usage: an idle account can win over one with less usage", () => {
+    const pair = [acc("claude-default", "claude", { meter: meter([30, 2000]) }), acc("spare", "claude", { meter: meter([40, 2000]) })];
+    const choices = accountChoices(pair, "claude", now);
+    expect(preselect(choices, pair, now)).toBe("claude-default");
+    expect(preselect(choices, pair, now, { "claude-default": 1 })).toBe("claude-default");
+    expect(preselect(choices, pair, now, { "claude-default": 2 })).toBe("spare");
+    expect(preselect(choices, pair, now, { "claude-default": 3, spare: 2 })).toBe("claude-default");
+  });
+
+  it("tells the person what each step of a sign-in needs from them", () => {
+    expect(signinText({ state: "open", provider: "claude", url: "https://x", code: null })).toContain("copy the link");
+    expect(signinText({ state: "open", provider: "codex", url: "https://x", code: "AB-CD" })).toContain("enter the code");
+    expect(signinText({ state: "failed", provider: "claude", message: "It timed out." })).toBe("It timed out.");
+    expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
+    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once kitchen supports a second Codex account");
   });
 });

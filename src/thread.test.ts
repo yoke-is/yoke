@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, stripRoomMarker, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -256,8 +256,8 @@ describe("answers marked as room conversation", () => {
 
   it("hides the marker and leaves other text alone", () => {
     expect(isRoomConversation(marked)).toBe(true);
-    expect(stripRoomMarker(marked)).toBe("Sounds like a phone call; ignoring it.");
-    expect(stripRoomMarker("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
+    expect(stripMarkers(marked)).toBe("Sounds like a phone call; ignoring it.");
+    expect(stripMarkers("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
     expect(isRoomConversation("Done.")).toBe(false);
   });
 
@@ -298,13 +298,102 @@ describe("notFiled", () => {
     }
     expect(check(answered(ask, `${ROOM_MARKER}\nNot for me.`))).toBe(false);
   });
+  it("skips drag to ask's opening question, which asks for no work", () => {
+    const events = answered(OPENING_QUESTION, "That's the Board's filter bar.");
+    (events[0] as { context?: string }).context = "[yoke-context]\n- board: filter bar";
+    expect(check(events)).toBe(false);
+  });
   it("flags a short ask that opens with an approval word", () => {
     for (const text of ["Please add dark mode to settings", "Go fix the board layout bug", "Sure, add an export button too", "Great, now rename the tab to Board", "Perfect. Also make the header sticky", "Yes, but don't touch the sidebar"]) {
       expect(check(answered(text, "Done.")), text).toBe(true);
     }
   });
+  it("is satisfied by a bead that cites the message, though no reply names it", () => {
+    expect(notFiled(turns(answered(ask, "Done: the board now pages."))[0], ["yoke-7k2"], ["yoke-7k2"])).toBe(false);
+  });
   it("skips bot exchanges", () => {
     const t = turns([{ type: "bot", id: "b", at: 1, alias: "grok", role: "me", from: "", text: ask }])[0];
     expect(notFiled(t, [])).toBe(false);
+  });
+});
+
+describe("beadMentions", () => {
+  const me = { kind: "host", id: "h", name: "DROdio", role: "host" };
+  const ev = (o: object) => o as never;
+  const events = [
+    ev({ type: "sent", id: "m1", at: 10, text: "is yoke-7k2 done? not yoke-7k2.4", to: "p", label: "AD", author: me }),
+    ev({ type: "reply", id: "m1", at: 20, file: "a", seq: null, is_final: true, text: `${ROOM_MARKER}\nyoke-7k2 shipped.` }),
+    ev({ type: "sent", id: "m2", at: 30, text: "and yoke-7k2.4?", to: "p", label: "AD", author: me }),
+    ev({ type: "reply", id: "m2", at: 40, file: "b", seq: null, is_final: true, text: "Not yet." }),
+    ev({ type: "posted", id: "m3", at: 50, text: `Started yoke-7k2 follow-up. ${"word ".repeat(40)}`, label: "AD" }),
+  ];
+
+  it("finds the messages and replies that name the id, whole ids only, newest first", () => {
+    const found = beadMentions(turns(events), "yoke-7k2");
+    expect(found.map((m) => m.key)).toEqual(["m3#0", "m1#0", "m1"]);
+    expect(found[2]).toMatchObject({ who: "DROdio", at: 10, snippet: "is yoke-7k2 done? not yoke-7k2.4" });
+    expect(found[1].snippet).toBe("yoke-7k2 shipped.");
+    expect(found[0].snippet.endsWith("…")).toBe(true);
+    expect(found[0].snippet.length).toBeLessThanOrEqual(111);
+    expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
+    expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
+  });
+
+  it("keeps the id in view in a long message, and skips status lines", () => {
+    const long = `${"x ".repeat(100)}see yoke-7k2 here`;
+    const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(t, "yoke-7k2")[0].snippet).toMatch(/^….*see yoke-7k2 here$/);
+    // The snippet is around the whole id, not an earlier longer id that starts the same.
+    const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
+    expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
+    const noted = turns(events);
+    expect(beadMentions([{ ...noted[1], replies: [{ at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
+  });
+});
+
+describe("messages that wait on the person's answer", () => {
+  const sent = (id: string, at: number, author?: Author): ChatEvent => ({ type: "sent", id, at, text: "q", to: "p", label: "Concierge", author });
+  const reply = (id: string, at: number, text: string, is_final = true): ChatEvent => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final, text });
+  const ask = `${NEEDS_ANSWER_MARKER}\nWhich account should I bill?`;
+
+  it("hides the marker, alone or after the room marker", () => {
+    expect(needsAnswer(ask)).toBe(true);
+    expect(stripMarkers(ask)).toBe("Which account should I bill?");
+    expect(stripMarkers(`${ROOM_MARKER}\n${ask}`)).toBe("Which account should I bill?");
+    expect(needsAnswer(`${ROOM_MARKER}\n${ask}`)).toBe(true);
+    expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(false);
+  });
+
+  it("names which agent each waiting question came from: the cook asked, else the Concierge", () => {
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
+    const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
+    expect([...askersWaiting([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST)]).toEqual(["app"]);
+    expect([...askersWaiting([sent("m", 1), reply("m", 2, ask)], HOST)]).toEqual([CONCIERGE]);
+    expect([...askersWaiting([toCook, posted], HOST)]).toEqual([CONCIERGE]);
+    // Answered by writing again, or never marked: no one waits.
+    expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST).size).toBe(0);
+    expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST).size).toBe(0);
+    // An answer whose message isn't in the thread: not guessed at.
+    expect(askersWaiting([reply("gone", 3, ask)], HOST).size).toBe(0);
+  });
+
+  it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
+    const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
+    const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), posted, bot], HOST)).toBe(3);
+    // A progress note or an unmarked answer doesn't wait on anyone.
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask, false), reply("m", 3, "Done.")], HOST)).toBe(0);
+    // Writing in the thread again answers what came before.
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("n", 3)], HOST)).toBe(0);
+    // Thread order decides, whatever the clocks say.
+    expect(waitingOnYou([sent("m", 9), reply("m", 2, ask)], HOST)).toBe(1);
+    expect(waitingOnYou([reply("m", 9, ask), sent("n", 2)], HOST)).toBe(0);
+    // Asking a bot counts as writing; a guest asking one doesn't.
+    const meBot = (author?: Author): ChatEvent => ({ type: "bot", id: "x", at: 4, alias: "grok", role: "me", from: "me", text: "@grok hm", author });
+    expect(waitingOnYou([reply("m", 2, ask), meBot()], HOST)).toBe(0);
+    expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
+    // A guest's message isn't the host's answer.
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
   });
 });

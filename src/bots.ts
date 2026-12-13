@@ -22,7 +22,7 @@ export interface BotMessage {
 
 export type BotRoute =
   | { kind: "bot"; alias: string; body: string }
-  /** `@grok…` with no such alias configured: point at Settings, never fail silently. */
+  /** `@grok…` with no such alias configured: point at Add agent, never fail silently. */
   | { kind: "setup"; alias: string };
 
 const MENTION = /^@([A-Za-z0-9_-]+)(?:\s+|$)/;
@@ -54,7 +54,7 @@ export function botSuggestions(prefix: string, settings: BotSettings): Suggestio
     .map((a) => ({ kind: "alias", alias: a, label: `@${a} · Plow chat`, insert: `@${a} ` }));
   const grokConfigured = Object.keys(settings.aliases).some((a) => a.startsWith("grok"));
   if (!grokConfigured && ("grok".startsWith(p) || p.startsWith("grok"))) {
-    out.push({ kind: "setup", label: "Set up Grok in Settings" });
+    out.push({ kind: "setup", label: "Add its Plow chat with Add agent" });
   }
   return out;
 }

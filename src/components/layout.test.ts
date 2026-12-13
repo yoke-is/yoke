@@ -7,6 +7,13 @@ let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
+/** What `setup_install` fails with, if anything. */
+let setupFails = "";
+/** Holds `setup_install` until it settles, for a step still running. */
+let setupGate: Promise<void> | null = null;
+let accounts: unknown = null;
+/** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
+let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
@@ -29,6 +36,18 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return started;
   }
   if (cmd === "room_view") return null;
+  if (cmd === "accounts_list") return accounts;
+  if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
+  if (cmd === "account_signin_poll") {
+    if (signinNext instanceof Error) throw { kind: "failed", message: signinNext.message };
+    return signinNext;
+  }
+  if (cmd === "account_signin_code" || cmd === "account_signin_cancel") return null;
+  if (cmd === "setup_install") {
+    await setupGate;
+    if (setupFails) throw { kind: "failed", message: setupFails };
+    return null;
+  }
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -65,11 +84,14 @@ const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>
 const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
 
 beforeEach(() => {
+  accounts = null;
   vi.resetModules();
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
   aliasFails = "";
+  setupFails = "";
+  setupGate = null;
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   app.state.status = new Map();
@@ -177,12 +199,13 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
-  it("puts the Chat and Board icons right after the project name, with tooltips", async () => {
+  it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
-    const [chat, board] = toggle.querySelectorAll("button");
-    expect([chat.title, await drawn(chat, "MessageSquare"), chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "true"]);
-    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, ""]);
+    const [chat, board, memory] = toggle.querySelectorAll("button");
+    expect([chat.title, await drawn(chat, "MessageSquare"), chat.textContent, chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "Chat", "true"]);
+    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, "Board"]);
+    expect([memory.title, await drawn(memory, "Brain"), memory.textContent]).toEqual(["Memory", true, "Memory"]);
     board.click();
     expect(app.setView).toHaveBeenCalledWith("board");
   });
@@ -197,6 +220,8 @@ describe("toolbar", () => {
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
+    // The count follows the tab's name, hidden from screen readers, which hear it in the label.
+    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge", "true"]);
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
@@ -242,9 +267,9 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", true], ["Hermes", true], ["Muse", true],
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true],
     ]);
-    expect(tiles.slice(3).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
+    expect(tiles.slice(4).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
     // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
     expect(d.querySelector(".agent-types svg, .agent-types img")).toBeNull();
     const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
@@ -265,6 +290,24 @@ describe("toolbar", () => {
     expect(d.querySelector("form.hire")).toBeNull();
   });
 
+  it("opens the Grok and Codex desktop apps from their tiles", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    try {
+      withText(d, "GrGrokIn its own app for now")!.click();
+      expect(d.querySelector(".hire-box")!.textContent).toContain("Grok can't join this chat yet.");
+      withText(d, "Open Grok Bot")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "grok" }));
+      withText(d, "CxCodexWorks in this project")!.click();
+      withText(d, "Open the Codex app")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "codex" }));
+      withText(d, "ClClaudeWorks in this project")!.click();
+      expect(withText(d, "Open the Codex app")).toBeUndefined();
+    } finally {
+      d.remove();
+    }
+  });
+
   it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "codex-1", role: "eng", state: "idle", active: null }] }]]);
     const { d } = await openAddAgent(false);
@@ -283,21 +326,25 @@ describe("toolbar", () => {
     const add = withText(d, "Add")!;
     expect(add.className).toBe("btn primary");
     add.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2. It's starting up and shows under Agents when it's ready."));
-    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex" });
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2 on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
+    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
     expect(app.refreshProject).toHaveBeenCalledWith("p");
     expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:codex-2");
     expect(name.value).toBe("codex-3");
   });
 
-  it("says what to fix, with the command to run, when the agent can't be added", async () => {
-    hired = { state: "problem", message: "Codex isn't signed in on this Mac. Sign in in Terminal, then click Add again.", command: "codex login" };
+  it("says what to fix, each command to run in its own block with a copy button, when the agent can't be added", async () => {
+    hired = { state: "problem", message: "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null };
     const { d } = await openAddAgent();
     document.body.append(d);
     withText(d, "CxCodexWorks in this project")!.click();
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status code")?.textContent).toBe("codex login"));
-    expect(d.querySelector(".hire-status")!.textContent).toContain("isn't signed in on this Mac");
+    await vi.waitFor(() => expect(d.querySelectorAll(".hire-status .code-block").length).toBe(2));
+    const blocks = [...d.querySelectorAll(".hire-status .code-block")];
+    expect(blocks.map((b) => b.querySelector("code")!.textContent)).toEqual(["npm install -g @openai/codex", "codex login"]);
+    expect(blocks.every((b) => b.querySelector("button.code-copy"))).toBe(true);
+    expect(d.querySelector(".hire-status .notice")!.textContent).toContain("run these in Terminal on box");
+    expect(d.querySelector(".hire-status .notice code")).toBeNull();
     hired = new Error("kitchen hire on local: no running kitchen");
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("kitchen hire on local: no running kitchen"));
@@ -307,6 +354,231 @@ describe("toolbar", () => {
     await flush();
     expect(d.querySelector(".hire-status")!.textContent).toBe("A name is letters, digits, - or _, with no spaces.");
     expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(calls);
+  });
+
+  it("offers Host setup's own step as a button, with no command, where Yoke can do it", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    expect(d.querySelector(".hire-status code")).toBeNull();
+    withText(d, "Sign in to Claude…")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Sign in in the Terminal window that opened, then click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+  });
+
+  it("keeps the install button to try again when Host setup's step fails", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Install Claude Code didn't work: Claude Code's installer failed: offline"));
+    const again = withText(d, "Install Claude Code") as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    setupFails = "";
+    again.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Claude Code is installed. Click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "claude" });
+  });
+
+  it("leaves a newer result in place when an earlier setup step fails late", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.textContent).not.toContain("didn't work");
+  });
+
+  it("leaves a newer result in place when an earlier setup step succeeds late", async () => {
+    hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
+    withText(d, "Sign in to Claude…")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    release();
+    await flush();
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+  });
+
+  it("shows plow setup in its own block when Plow isn't installed", async () => {
+    chatList = { state: "no_plow" };
+    const { d } = await openAddAgent();
+    await vi.waitFor(() => expect(d.querySelector(".code-block code")?.textContent).toBe("plow setup"));
+    const notice = d.querySelector(".code-block")!.parentElement!.querySelector(".notice")!;
+    expect(notice.textContent).toContain("run this in Terminal");
+    expect(notice.querySelector("code")).toBeNull();
+  });
+
+  it("hires on the saved account with the most headroom unless the person picks another", async () => {
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const acc = (id: string, label: string, used: number, logged_in = true) => ({ id, provider: "claude", label, dir: id.endsWith("-default") ? "" : `/a/${id}`, email: null, logged_in, meter: { windows: [{ used_percent: used, resets_at: future }] } });
+    accounts = [acc("claude-default", "This Mac's Claude login", 80), acc("work", "work@x.com", 20), acc("gone", "gone@x.com", 0, false)];
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    const pick = byLabel(d, "Account") as HTMLSelectElement;
+    await vi.waitFor(() => expect(pick.value).toBe("work"));
+    expect([...pick.options].map((o) => [o.textContent, o.disabled])).toEqual([
+      ["This Mac's Claude login · 80% used", false],
+      ["work@x.com · 20% used", false],
+      ["gone@x.com · 0% used (signed out)", true],
+    ]);
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "work" }));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added claude-1 on work@x.com. It's starting up and shows under Agents when it's ready."));
+    pick.value = "claude-default";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
+  it("walks a Claude sign-in from link to saved account, and stops one left behind", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
+      start.click();
+      expect(start.disabled).toBe(true);
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toContain("Starting the Claude sign-in"));
+      signinNext = { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?x=1", code: null };
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(withText(d, "Open in browser")).toBeDefined());
+      // A poll that fails once doesn't end the sign-in: the next one asks again.
+      const open = signinNext;
+      signinNext = new Error("timed out");
+      vi.advanceTimersByTime(1000);
+      await flush();
+      expect(withText(d, "Open in browser")).toBeDefined();
+      expect(d.querySelector(".signin")!.textContent).not.toContain("timed out");
+      signinNext = open;
+      withText(d, "Open in browser")!.click();
+      expect(call).toHaveBeenCalledWith("open_url", { url: "https://claude.com/cai/oauth/authorize?x=1" });
+      withText(d, "Send code")!.click();
+      expect(call.mock.calls.some(([c]) => c === "account_signin_code")).toBe(false);
+      (byLabel(d, "Code from the sign-in page") as HTMLInputElement).value = "abc#def";
+      // A poll with nothing new keeps the typed code.
+      vi.advanceTimersByTime(1000);
+      await flush();
+      expect((byLabel(d, "Code from the sign-in page") as HTMLInputElement).value).toBe("abc#def");
+      signinNext = { state: "saved", account: { id: "new", provider: "claude", label: "w@x.com" } };
+      accounts = [{ id: "new", provider: "claude", label: "w@x.com", dir: "/a/new", email: "w@x.com", logged_in: true, meter: null }];
+      withText(d, "Send code")!.click();
+      expect(call).toHaveBeenCalledWith("account_signin_code", { code: "abc#def" });
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toBe("Saved w@x.com. New agents can use it from now on."));
+      await vi.waitFor(() => expect((byLabel(d, "Account") as HTMLSelectElement).value).toBe("new"));
+      expect(start.disabled).toBe(false);
+
+      // Started again, then the dialog goes away: the sign-in is stopped.
+      signinNext = { state: "needs_name", provider: "claude" };
+      start.click();
+      // Polling begins once the start call has answered.
+      await flush();
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(byLabel(d, "Account name")).not.toBeNull());
+      d.remove();
+      vi.advanceTimersByTime(1000);
+      expect(call).toHaveBeenCalledWith("account_signin_cancel");
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
+  });
+
+  it("leaves a newer tile's sign-in running when an older one's picker goes away", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      signinNext = { state: "starting", provider: "claude" };
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "Sign in to another Claude account…")!.click();
+      await flush();
+      const first = d.querySelector(".signin")!;
+      withText(d, "CxCodexWorks in this project")!.click();
+      expect(first.isConnected).toBe(false);
+      withText(d, "Sign in to another ChatGPT account…")!.click();
+      await flush();
+      const polls = call.mock.calls.filter(([c]) => c === "account_signin_poll").length;
+      vi.advanceTimersByTime(1000);
+      await flush();
+      // The newer picker polled; the older one noticed it was gone and left the session alone.
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_poll").length).toBe(polls + 1);
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel")).toEqual([]);
+      d.remove();
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
+  });
+
+  it("ends a sign-in whose polls keep failing, and one whose dialog closed while it started", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      signinNext = new Error("Yoke lost track of the sign-in");
+      const { d } = await openAddAgent();
+      document.body.append(d);
+      withText(d, "ClClaudeWorks in this project")!.click();
+      const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
+      start.click();
+      await flush();
+      const tick = async () => {
+        vi.advanceTimersByTime(1000);
+        await flush();
+      };
+      // Failures with an answer between them aren't "in a row".
+      for (let i = 0; i < 3; i++) await tick();
+      signinNext = { state: "starting", provider: "claude" };
+      await tick();
+      signinNext = new Error("Yoke lost track of the sign-in");
+      for (let i = 0; i < 4; i++) await tick();
+      expect(d.querySelector(".signin")!.textContent).toBe("Starting the Claude sign-in…Cancel");
+      vi.advanceTimersByTime(1000);
+      await vi.waitFor(() => expect(d.querySelector(".signin")!.textContent).toContain("Yoke lost track of the sign-in"));
+      expect(start.disabled).toBe(false);
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel").length).toBe(1);
+      call.mockClear();
+
+      signinNext = { state: "starting", provider: "claude" };
+      start.click();
+      d.remove();
+      await flush();
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_cancel").length).toBe(1);
+      // No timer was left polling for it.
+      vi.advanceTimersByTime(3000);
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "account_signin_poll")).toEqual([]);
+
+    } finally {
+      vi.useRealTimers();
+      signinNext = { state: "idle" };
+    }
   });
 
   it("starts Claude agents without a folder picker on another Mac", async () => {
@@ -322,6 +594,7 @@ describe("toolbar", () => {
       expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
       withText(d, "Add")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+      expect(d.querySelector('[aria-label="Account"]')).toBeNull();
     } finally {
       app.selectedProject = () => p;
     }
@@ -533,7 +806,8 @@ describe("toolbar", () => {
     expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
     expect(dialogOverlay()).toBe(d);
     withText(d, "Enter a chat ID manually")!.click();
-    expect(d.querySelector(".manual code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .code-block code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
+    expect(d.querySelector(".manual .help code")).toBeNull();
     (byLabel(d, "Name") as HTMLInputElement).value = "grok";
     (byLabel(d, "Chat ID") as HTMLInputElement).value = "cht_1";
     d.querySelector(".manual form")!.dispatchEvent(new Event("submit", { cancelable: true }));

@@ -1,0 +1,524 @@
+// What the composer attaches to a message: a file the person picked, or a region of the screen
+// they captured with macOS's own screencapture. Each becomes a path in the message, readable on
+// the Mac where the project's agents run.
+
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::exec::{self, Spec};
+use crate::store::Project;
+use serde::Serialize;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The most a file sent to another Mac may be; it travels inside an ssh command.
+pub const MAX_REMOTE: u64 = 20 << 20;
+
+/// How long the person has to drag out a region before the capture gives up.
+const PICK_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Attachment {
+    /// Where the project's agents can read it.
+    pub path: String,
+    /// What the composer calls it.
+    pub name: String,
+    /// A small PNG of an image, as a data URL, for the composer to show; none for other files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+}
+
+/// The longest side of a thumbnail in pixels: sharp at the composer's size on a Retina screen.
+const THUMB_PX: u32 = 160;
+/// A thumbnail bigger than this isn't worth carrying to the UI.
+const THUMB_MAX: usize = 256 << 10;
+const IMAGE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp",
+];
+
+/// A small PNG of `file` as a data URL when it is an image macOS's sips can read; None otherwise.
+fn thumbnail(file: &Path) -> Option<String> {
+    thumbnail_in(file, &private_dir("yoke-thumbs").ok()?)
+}
+
+/// `thumbnail`, made in `dir` and deleted from it once read.
+fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
+    use base64::Engine;
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let out = dir.join(format!("{}.png", ulid::Ulid::new()));
+    let args = [
+        "-Z".to_string(),
+        THUMB_PX.to_string(),
+        "-s".into(),
+        "format".into(),
+        "png".into(),
+        file.to_string_lossy().into_owned(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+    ];
+    let ran = exec::run(Spec {
+        program: "/usr/bin/sips",
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(10),
+    });
+    let bytes = fs::read(&out).ok();
+    let _ = fs::remove_file(&out);
+    let bytes = bytes
+        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= THUMB_MAX)?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
+pub fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    if trimmed.is_empty() {
+        "file".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
+/// project on another Mac, a copy in that Mac's temp folder.
+pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attachment> {
+    let meta = fs::metadata(file)
+        .map_err(|_| BridgeError::Invalid(format!("{} isn't there any more.", file.display())))?;
+    if !meta.is_file() {
+        return Err(BridgeError::Invalid(
+            "Only a file can be attached, not a folder.".into(),
+        ));
+    }
+    // The path the agents get is the resolved one, so a link can't smuggle a line break past this.
+    let resolved = fs::canonicalize(file)?;
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if [file, resolved.as_path()]
+        .iter()
+        .any(|p| p.to_string_lossy().chars().any(breaks))
+    {
+        return Err(BridgeError::Invalid(
+            "Can't attach a file whose path has a line break or other control character.".into(),
+        ));
+    }
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    if project.is_local() {
+        return Ok(Attachment {
+            path: resolved.to_string_lossy().into_owned(),
+            name,
+            thumb: thumbnail(&resolved),
+        });
+    }
+    let too_big = || {
+        BridgeError::Invalid(format!(
+            "{name} is too big to send to {}: at most {} MB.",
+            project.kitchen.host,
+            MAX_REMOTE >> 20
+        ))
+    };
+    if meta.len() > MAX_REMOTE {
+        return Err(too_big());
+    }
+    // Bounded by the read itself, so a file that grows after the size check can't get past it.
+    let mut bytes = Vec::new();
+    fs::File::open(file)?
+        .take(MAX_REMOTE + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REMOTE {
+        return Err(too_big());
+    }
+    let k = b.kitchen_of(project)?;
+    let path = b.put_temp_file(
+        &k.host,
+        &format!("yoke-attach-{}-{}", ulid::Ulid::new(), safe_name(&name)),
+        &bytes,
+    )?;
+    Ok(Attachment {
+        path,
+        name,
+        thumb: thumbnail(&resolved),
+    })
+}
+
+/// Whether macOS lets Yoke capture the screen: "granted", "not_granted", or "unavailable"
+/// off macOS. Only asks; it never shows the system prompt.
+pub fn screen_access() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGPreflightScreenCaptureAccess() -> bool;
+        }
+        // SAFETY: takes nothing and returns a bool.
+        if unsafe { CGPreflightScreenCaptureAccess() } {
+            "granted"
+        } else {
+            "not_granted"
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unavailable"
+    }
+}
+
+/// Ask macOS for Screen Recording on Yoke's own behalf: the first time, macOS shows its prompt
+/// and lists Yoke under Privacy & Security, Screen Recording (a capture run by screencapture
+/// doesn't). Gives back the same three words as `screen_access`; a grant counts only once Yoke
+/// is reopened.
+pub fn request_screen_access() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGRequestScreenCaptureAccess() -> bool;
+        }
+        // SAFETY: takes nothing and returns a bool.
+        if unsafe { CGRequestScreenCaptureAccess() } {
+            "granted"
+        } else {
+            "not_granted"
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unavailable"
+    }
+}
+
+/// Yoke's own folder for screenshots, readable only by the person.
+fn shots_dir() -> Result<PathBuf> {
+    private_dir("yoke-shots")
+}
+
+/// A folder of Yoke's under the temp dir, readable only by the person.
+fn private_dir(name: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(name);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Shot {
+    Taken(PathBuf),
+    Cancelled,
+    /// macOS gave back only the desktop picture: Yoke lacks Screen Recording. Nothing is kept.
+    Blank,
+}
+
+/// Let the person drag out a region of the screen (Esc cancels) and save it as a PNG.
+pub fn take_screenshot() -> Result<Shot> {
+    let shot = take_with(Path::new("/usr/sbin/screencapture"), &shots_dir()?)?;
+    Ok(judge(shot, screen_access()))
+}
+
+/// What a capture amounts to, given whether Yoke may capture the screen once it's done.
+fn judge(shot: Option<PathBuf>, access: &str) -> Shot {
+    match shot {
+        None => Shot::Cancelled,
+        Some(path) if access == "not_granted" => {
+            let _ = fs::remove_file(&path);
+            Shot::Blank
+        }
+        Some(path) => Shot::Taken(path),
+    }
+}
+
+fn take_with(program: &Path, dir: &Path) -> Result<Option<PathBuf>> {
+    let path = dir.join(format!("Screenshot-{}.png", ulid::Ulid::new()));
+    // -i: pick a region or window, -x: no sound, -t png.
+    let args = [
+        "-i".to_string(),
+        "-x".into(),
+        "-t".into(),
+        "png".into(),
+        path.to_string_lossy().into_owned(),
+    ];
+    let out = exec::run(Spec {
+        program: &program.to_string_lossy(),
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin:/usr/sbin",
+        stdin: None,
+        timeout: PICK_TIMEOUT,
+    })
+    .map_err(|e| BridgeError::Failed(format!("screencapture: {e}")))?;
+    let made = fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+    if made {
+        return Ok(Some(path));
+    }
+    // Esc leaves no file and exits 0 (or 1 on some releases); anything else is a failure.
+    if out.success() || out.code == Some(1) && out.stderr.trim().is_empty() {
+        Ok(None)
+    } else {
+        Err(BridgeError::Failed(format!(
+            "screencapture: {}",
+            out.stderr.trim()
+        )))
+    }
+}
+
+/// Open System Settings at Privacy & Security > Screen Recording, with Yoke in its list.
+pub fn open_screen_settings() -> Result<()> {
+    // Without asking first, Yoke isn't in the list and there is nothing to turn on.
+    if screen_access() == "not_granted" {
+        request_screen_access();
+    }
+    let args = [
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".to_string(),
+    ];
+    let out = exec::run(Spec {
+        program: "/usr/bin/open",
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(10),
+    })
+    .map_err(|e| BridgeError::Failed(format!("open: {e}")))?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(BridgeError::Failed(format!("open: {}", out.stderr.trim())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_name_for_another_mac_keeps_only_safe_characters() {
+        assert_eq!(safe_name("Screen Shot 1.png"), "Screen_Shot_1.png");
+        assert_eq!(safe_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_name("$(rm -rf ~).txt"), "__rm_-rf___.txt");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name(&"a".repeat(200)).len(), 80);
+    }
+
+    /// A stand-in for screencapture: writes `content` to its last argument, or nothing.
+    fn fake(dir: &Path, script: &str) -> PathBuf {
+        let p = dir.join("screencapture");
+        fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_picked_region_comes_back_as_a_png_path() {
+        let d = tempfile::tempdir().unwrap();
+        let prog = fake(d.path(), r#"for a; do last=$a; done; printf PNG > "$last""#);
+        let got = take_with(&prog, d.path()).unwrap().expect("a picture");
+        assert_eq!(got.parent(), Some(d.path()));
+        assert!(got.to_string_lossy().ends_with(".png"));
+        assert_eq!(fs::read(&got).unwrap(), b"PNG");
+    }
+
+    #[test]
+    fn esc_cancels_without_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            take_with(&fake(d.path(), "exit 0"), d.path()).unwrap(),
+            None
+        );
+        assert_eq!(
+            take_with(&fake(d.path(), "exit 1"), d.path()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_capture_that_fails_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let e = take_with(
+            &fake(d.path(), "echo 'could not create image' >&2; exit 1"),
+            d.path(),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("could not create image"), "{e}");
+    }
+
+    #[test]
+    fn a_link_to_a_file_with_a_line_break_in_its_name_is_refused() {
+        let rig = Rig::new();
+        let here = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("evil\nrm -rf ~.txt");
+        fs::write(&target, "x").unwrap();
+        let link = d.path().join("notes.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &here, &link),
+            Err(BridgeError::Invalid(_))
+        ));
+        // A link to an ordinary file is fine, and the agents get the file it points to.
+        let plain = d.path().join("plain.txt");
+        fs::write(&plain, "x").unwrap();
+        let ok = d.path().join("ok.txt");
+        std::os::unix::fs::symlink(&plain, &ok).unwrap();
+        let a = attach(&rig.bridge, &here, &ok).unwrap();
+        assert_eq!(Path::new(&a.path), fs::canonicalize(&plain).unwrap());
+    }
+
+    #[test]
+    fn a_shot_taken_without_screen_recording_is_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("s.png");
+        fs::write(&p, "PNG").unwrap();
+        assert_eq!(judge(Some(p.clone()), "not_granted"), Shot::Blank);
+        assert!(!p.exists());
+        fs::write(&p, "PNG").unwrap();
+        assert_eq!(judge(Some(p.clone()), "granted"), Shot::Taken(p.clone()));
+        assert!(p.exists());
+        assert_eq!(judge(None, "not_granted"), Shot::Cancelled);
+    }
+
+    #[test]
+    fn screenshots_live_in_a_folder_only_the_person_can_read() {
+        let dir = shots_dir().unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    use crate::bridge::tests::Rig;
+    use crate::store::LOCAL;
+
+    #[test]
+    fn a_file_on_this_mac_is_attached_where_it_is() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("notes.txt");
+        fs::write(&f, "hi").unwrap();
+        let a = attach(&rig.bridge, &p, &f).unwrap();
+        assert_eq!(a.name, "notes.txt");
+        assert_eq!(Path::new(&a.path), fs::canonicalize(&f).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_image_comes_with_a_thumbnail_and_other_files_without() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("dot.png");
+        // A 1x1 PNG.
+        fs::write(&png, b64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==").unwrap()).unwrap();
+        let thumb = attach(&rig.bridge, &p, &png)
+            .unwrap()
+            .thumb
+            .expect("a thumbnail");
+        let bytes = b64
+            .decode(
+                thumb
+                    .strip_prefix("data:image/png;base64,")
+                    .expect("a PNG data URL"),
+            )
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        // Not an image, or not one sips can read: a plain chip.
+        let txt = d.path().join("notes.txt");
+        fs::write(&txt, "hi").unwrap();
+        let fake = d.path().join("fake.png");
+        fs::write(&fake, b"PNG bytes").unwrap();
+        for f in [&txt, &fake] {
+            assert_eq!(
+                attach(&rig.bridge, &p, f).unwrap().thumb,
+                None,
+                "{}",
+                f.display()
+            );
+        }
+        // Made in its own folder, and gone from it once read.
+        let own = tempfile::tempdir().unwrap();
+        assert!(thumbnail_in(&png, own.path()).is_some());
+        assert!(thumbnail_in(&fake, own.path()).is_none());
+        assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_for_another_mac_goes_there_as_a_copy() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("Screen Shot.png");
+        fs::write(&f, b"PNG bytes").unwrap();
+        let a = attach(&rig.bridge, &p, &f).unwrap();
+        assert_eq!(a.name, "Screen Shot.png");
+        assert!(
+            a.path.contains("/yoke-attach-") && a.path.ends_with("-Screen_Shot.png"),
+            "{}",
+            a.path
+        );
+        assert_ne!(Path::new(&a.path), f);
+        assert_eq!(fs::read(&a.path).unwrap(), b"PNG bytes");
+        fs::remove_file(&a.path).unwrap();
+    }
+
+    #[test]
+    fn folders_missing_files_and_big_files_for_another_mac_are_refused() {
+        let rig = Rig::new();
+        let here = rig.project(LOCAL, "chef", "/work/chef");
+        let there = rig.project("box", "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &here, d.path()),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            attach(&rig.bridge, &here, &d.path().join("gone")),
+            Err(BridgeError::Invalid(_))
+        ));
+        let big = d.path().join("big.bin");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_REMOTE + 1)
+            .unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &there, &big),
+            Err(BridgeError::Invalid(_))
+        ));
+        let odd = d.path().join("a\nb.txt");
+        fs::write(&odd, "x").unwrap();
+        assert!(matches!(
+            attach(&rig.bridge, &here, &odd),
+            Err(BridgeError::Invalid(_))
+        ));
+        // On this Mac the file isn't copied, so its size doesn't matter.
+        assert!(attach(&rig.bridge, &here, &big).is_ok());
+    }
+
+    #[test]
+    fn screen_access_is_one_of_three_words() {
+        assert!(["granted", "not_granted", "unavailable"].contains(&screen_access()));
+    }
+}

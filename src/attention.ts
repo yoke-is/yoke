@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setMode, setView, state } from "./app";
 import { conciergeName } from "./agentLogic";
-import { authorName, isMine, isRoomConversation, stripRoomMarker, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, isMine, isRoomConversation, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -38,7 +38,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
 /** A reply's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
   const line =
-    stripRoomMarker(text)
+    stripMarkers(text)
       .split("\n")
       .map((l) => l.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";

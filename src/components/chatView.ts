@@ -1,29 +1,51 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
+import { beadIdsIn, pillDot, pillWords, priorityLabel } from "../boardLogic";
+import { markIcon } from "./beadMark";
+import { chiclet } from "./chiclet";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripRoomMarker, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
-import { terminalDrawer } from "./terminalDrawer";
+import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
+import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
-import { iconButton } from "./icons";
-import { Trash2 } from "lucide";
+import { icon, iconButton } from "./icons";
+import { Brain, Trash2 } from "lucide";
+import { msgMenu } from "./msgMenu";
+import { splitMemoryKeys } from "../memoryLogic";
+import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
+
+/** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
+let jump: { project: string; key: string; until: number } | null = null;
+/** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
+export const JUMP_MS = 3000;
+/** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
+let shown: { project: string; key: string; until: number } | null = null;
+/** How long a message shown from elsewhere stays highlighted. */
+export const SHOWN_MS = 2000;
+
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
+export function showInChat(project: string, key: string) {
+  jump = { project, key, until: Date.now() + JUMP_MS };
+  setView("chat");
+}
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -38,15 +60,33 @@ export function chatView(p: Project): HTMLElement {
   s.mine = mine;
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
+  const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  if (jump && Date.now() >= jump.until) jump = null;
+  const target = jump?.project === p.id ? msg(jump.key) : null;
+  if (target) {
+    shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };
+    jump = null;
+    const was = shown;
+    setTimeout(() => {
+      if (shown !== was) return;
+      shown = null;
+      scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
+    }, SHOWN_MS);
+  }
+  if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
   queueMicrotask(() => {
-    s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+      s.top = s.el.scrollTop;
+      s.atBottom = false;
+    } else s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p), terminalDrawer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
 }
 
 function scroller(id: string) {
@@ -84,14 +124,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   const sent = h(
     "div",
-    { class: mine ? "msg me" : "msg them" },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
+    { class: mine ? "msg me" : "msg them", "data-msg": t.id },
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), msgMenu(() => t.text)),
     t.context ? selectionTagLine(t.context) : null,
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text)))),
       mine ? copyButton(() => t.text, "Copy message") : null,
+      mine ? msgMenu(() => t.text) : null,
     ),
   );
   if (!t.posted) {
@@ -101,26 +142,34 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
-  for (const r of t.replies) {
+  for (const [n, r] of t.replies.entries()) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
     }
     const who = r.from || name;
-    const where = `${t.bot && !help ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // An alias that no longer reaches a Plow chat may have answered some other way.
+    const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
-      ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
+      ...paragraphs(p, withoutTicket(stripMarkers(r.text))),
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
+  // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
+  const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
+  const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
+  const unnamed = filed.filter((id) => !named.has(id));
+  if (t.answered && unnamed.length) {
+    f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
+  }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
-  if (!help && mine && ids && notFiled(t, ids)) {
+  if (!help && mine && ids && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
@@ -149,12 +198,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
+  // Only the host's own messages: the host's kitchen is the one told to drop it.
+  const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's kitchen any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
+    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
   }
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
@@ -167,9 +219,6 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
         ? `Waiting for ${name} to pick it up`
         : `Waiting for ${name}`;
   const err = chat.pollError.get(t.id);
-  // Only the host's own messages: the host's kitchen is the one told to drop it.
-  const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
-  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
@@ -186,22 +235,67 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
   );
 }
 
-/** Reply text as Markdown, with the project's bead ids as chips that open the card. */
-function paragraphs(p: Project, text: string): HTMLElement[] {
+/** The project's bead ids in `text` as chips that open the card; the rest stays text. */
+function beadRuns(p: Project, text: string): (HTMLElement | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  const columns = chat.beadColumns.get(p.id);
-  return markdown(text, (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)));
+  return splitBeadIds(text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text));
 }
 
-/** A bead pill with its column's status dot; clicking it opens the card on the board. */
-export function beadChip(id: string, column?: Column): HTMLElement {
+/** Reply text as Markdown, with the project's bead ids as chips that open the card and
+ *  `mem:<key>` as memory pills that open it in the Memory view. */
+function paragraphs(p: Project, text: string): HTMLElement[] {
+  return markdown(
+    text,
+    (t) =>
+      // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
+      splitMemoryKeys(t).flatMap((m) =>
+        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
+      ),
+    runAction(p),
+  );
+}
+
+/** A bead as a pill: its status dot, its priority chiclet (unless `priority` is false, where
+ *  space is short) and its id; a click opens its card on the Board. */
+export function beadChip(id: string, project: string, { priority: showPriority = true } = {}): HTMLElement {
   const open = () => {
     setView("board");
     void openBead(id);
   };
-  const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${STATUS_COLOR[column]}` } : {}) }), id], open, "chip bead-pill");
-  if (column) pill.title = `${columnTitle(column)} · open on the board`;
+  const column = chat.beadColumns.get(project)?.get(id);
+  // Its column alone, until the marks are worked out from the project's beads.
+  const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
+  const mark = chat.beadMarks.get(project)?.get(id) ?? (column ? { epic: false, color: pillDot(column, needsYou), words: pillWords(column, needsYou) } : undefined);
+  const priority = chat.beadPriority.get(project);
+  const dot = markIcon(mark, column);
+  // Before the project's beads are read there's no priority to show.
+  const prio = showPriority && priority?.has(id) ? chiclet(priority.get(id) ?? null) : null;
+  const kids: (HTMLElement | SVGElement | string)[] = [dot];
+  if (prio) {
+    prio.setAttribute("aria-hidden", "true");
+    kids.push(prio);
+  }
+  kids.push(id);
+  const pill = button(kids, open, "chip bead-pill");
+  const name = priority?.has(id) ? (priorityLabel(priority.get(id) ?? null) ?? "No priority") : null;
+  if (mark) pill.title = `${mark.words}${name ? ` · ${name}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
+}
+
+/** A saved memory's pill: the memory icon in green and its key, with who defined it and when
+ *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
+ *  (nor the project's memories), so theirs is only a label. */
+export function memoryChip(key: string, project: string): HTMLElement {
+  const parts = [icon(Brain, 13), key];
+  if (state.role === "guest") return h("span", { class: "chip mem-pill", title: `Memory mem:${key}` }, ...parts);
+  const pill = button(parts, () => {
+    focusMemory(key);
+    setView("memory");
+  }, "chip mem-pill");
+  const m = savedMemory(project, key);
+  const trail = m && savedTrail(m);
+  pill.title = m ? `mem:${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem:${key}. Open in Memory.`;
+  return withContext(pill, controlContext(`Open memory mem:${key} in the Memory view`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

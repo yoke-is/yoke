@@ -3,7 +3,7 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room } from "../src/room";
+import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -17,6 +17,8 @@ const clerk = {
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
   orgs: new Map<string, Map<string, Seat>>(),
+  /** Org id -> the org's name in Clerk. */
+  names: new Map<string, string>(),
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -49,7 +51,7 @@ beforeEach(() => {
     const user = url.searchParams.get("user_id")!;
     const seat = org.get(user);
     const data = seat
-      ? [{ role: seat.role, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
+      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
       : [];
     return Response.json({ data, total_count: data.length });
   });
@@ -71,20 +73,70 @@ function seat(org: string, first = "Ada", role = "org:member"): string {
 const signingKey = importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
 async function token(
   user: string,
-  { exp = "1h", iss = env.CLERK_ISSUER, aud = env.CLERK_AUDIENCE, typ = "at+jwt", key }: { exp?: string | number; iss?: string; aud?: string; typ?: string; key?: CryptoKey } = {},
+  {
+    exp = "1h",
+    iss = env.CLERK_ISSUER,
+    client = env.CLERK_AUDIENCE,
+    azp,
+    aud,
+    typ = "at+jwt",
+    key,
+  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string | string[]; typ?: string; key?: CryptoKey } = {},
 ): Promise<string> {
-  return new SignJWT({})
+  // Shaped like Clerk's: the OAuth app in client_id, and aud only when the client asked for a resource.
+  const jwt = new SignJWT({ ...(client === null ? {} : { client_id: client }), ...(azp === undefined ? {} : { azp }) })
     .setProtectedHeader({ alg: "RS256", typ })
     .setSubject(user)
-    .setIssuer(iss)
-    .setAudience(aud)
+    .setIssuer(iss);
+  if (aud !== undefined) jwt.setAudience(aud);
+  return jwt
     .setIssuedAt()
     .setExpirationTime(exp)
     .sign(key ?? (await signingKey));
 }
 
-async function call(path: string, { method = "POST", token, body }: { method?: string; token?: string; body?: unknown } = {}) {
+describe("a refused token", () => {
+  it("logs which check failed and the claim names it had, never the token or a value", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cases: [string, Promise<string>][] = [
+      ["no client_id or azp", token("user_a", { client: null })],
+      ["azp isn't this app", token("user_a", { client: null, azp: "someone_else" })],
+      ["client_id isn't this app", token("user_a", { client: "someone_else" })],
+      ["aud doesn't name this app", token("user_a", { aud: "https://elsewhere.test" })],
+      ['"iss"', token("user_a", { iss: "https://other-issuer.test" })],
+      ['"typ"', token("user_a", { typ: "JWT" })],
+      ["expired", token("user_a", { exp: Math.floor(Date.now() / 1000) - 60 })],
+      ["bad signature", generateKeyPair("RS256").then(({ privateKey }) => token("user_a", { key: privateKey }))],
+      ['its claims: unreadable', Promise.resolve("not-a-jwt")],
+      [
+        "(+1 others)",
+        // A forged token whose claim name tries to write its own log line.
+        Promise.resolve(`e30.${btoa(JSON.stringify({ sub: "x", "\nrelay: accepted": 1 })).replace(/=+$/, "")}.x`),
+      ],
+    ];
+    for (const [i, [why, t]] of cases.entries()) {
+      warn.mockClear();
+      const jwt = await t;
+      // Its own address: room creation is rate-limited per address, and the other tests share one.
+      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" }, from: `203.0.113.${i + 1}` })).status).toBe(401);
+      const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
+      expect(logged).not.toContain("\n");
+      expect(logged, why).toContain(why);
+      expect(logged).not.toContain("Clerk's keys");
+      if (jwt !== "not-a-jwt") expect(logged).toContain("sub");
+      expect(logged).not.toContain(jwt.split(".")[1] ?? jwt);
+      expect(logged).not.toContain("user_a");
+      expect(logged).not.toContain("someone_else");
+    }
+  });
+});
+
+async function call(
+  path: string,
+  { method = "POST", token, body, from }: { method?: string; token?: string; body?: unknown; from?: string } = {},
+) {
   const headers: Record<string, string> = { "content-type": "application/json" };
+  if (from) headers["cf-connecting-ip"] = from;
   if (token) headers.authorization = `Bearer ${token}`;
   return SELF.fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
@@ -193,6 +245,15 @@ async function until(cond: () => boolean) {
   expect(cond()).toBe(true);
 }
 
+describe("health", () => {
+  it("names the service and its room protocol, without sign-in", async () => {
+    const res = await SELF.fetch(`${BASE}/api/health`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
+  });
+});
+
 describe("rooms", () => {
   it("any member of the org can create a room, and becomes its host; only POST", async () => {
     const org = newOrg();
@@ -250,7 +311,7 @@ describe("rooms", () => {
 });
 
 describe("Clerk tokens", () => {
-  it("refuses a bad signature, an expired token, the wrong iss or aud, and a typ other than at+jwt", async () => {
+  it("refuses a bad signature, an expired token, the wrong iss, client or aud, and a typ other than at+jwt", async () => {
     const org = newOrg();
     const user = seat(org);
     const { privateKey: wrongKey } = await generateKeyPair("RS256");
@@ -258,11 +319,21 @@ describe("Clerk tokens", () => {
       signature: await token(user, { key: wrongKey }),
       expired: await token(user, { exp: Math.floor(Date.now() / 1000) - 60 }),
       iss: await token(user, { iss: "https://evil.example" }),
+      client: await token(user, { client: "someone-else" }),
+      noClient: await token(user, { client: null }),
+      clientAsAudOnly: await token(user, { client: null, aud: env.CLERK_AUDIENCE }),
+      azpOther: await token(user, { client: null, azp: "someone-else" }),
+      clientRightAzpOther: await token(user, { azp: "someone-else" }),
+      clientOtherAzpRight: await token(user, { client: "someone-else", azp: env.CLERK_AUDIENCE }),
       aud: await token(user, { aud: "someone-else" }),
+      audIssuerOtherClient: await token(user, { client: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerOtherAzp: await token(user, { client: null, azp: "someone-else", aud: env.CLERK_ISSUER }),
+      audIssuerLookalike: await token(user, { aud: `${env.CLERK_ISSUER}.evil.example` }),
       typ: await token(user, { typ: "JWT" }),
     };
     for (const [why, tok] of Object.entries(bad)) {
-      expect([why, (await call("/api/rooms", { token: tok, body: { org } })).status]).toEqual([why, 401]);
+      const from = `203.0.113.${++ip % 250}`;
+      expect([why, (await call("/api/rooms", { token: tok, body: { org }, from })).status]).toEqual([why, 401]);
     }
     const r = await createRoom(org);
     for (const tok of Object.values(bad).map((t) => t.replace(user, r.host))) {
@@ -271,6 +342,81 @@ describe("Clerk tokens", () => {
       expect(await c.closed).toBe(4001);
     }
     expect((await call("/api/rooms", { token: await token(user), body: { org } })).status).toBe(201);
+  });
+
+  it("accepts an aud that is Clerk's own issuer, for our app only, and logs which aud matched", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const cases: [string | string[] | undefined, string | null][] = [
+      [env.CLERK_ISSUER, "the issuer"],
+      [`${env.CLERK_ISSUER}/`, "the issuer"],
+      [[env.CLERK_ISSUER, "https://other.example"], "the issuer"],
+      [env.CLERK_AUDIENCE, "this app"],
+      [undefined, null],
+    ];
+    for (const [aud, matched] of cases) {
+      info.mockClear();
+      const tok = await token(user, { client: null, azp: env.CLERK_AUDIENCE, aud });
+      expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
+      const logged = info.mock.calls.map((c) => c.join(" ")).join("\n");
+      if (matched) expect(logged).toContain(`aud matched ${matched}`);
+      else expect(logged).not.toContain("aud matched");
+    }
+  });
+
+  it("accepts our client named in client_id, in azp, or both, with or without an aud naming it", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const app = env.CLERK_AUDIENCE;
+    for (const tok of [
+      await token(user),
+      await token(user, { aud: app }),
+      await token(user, { client: null, azp: app }),
+      await token(user, { client: null, azp: app, aud: app }),
+      await token(user, { azp: app }),
+    ]) {
+      expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
+    }
+  });
+});
+
+describe("org names", () => {
+  const ask = (org: string, tok?: string, method = "GET") =>
+    call(`/api/orgs/${org}`, { method, token: tok, from: `198.18.0.${++ip % 250}` });
+
+  it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "  Hooli hackathon ");
+    const res = await ask(org, await token(seat(org)));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
+  });
+
+  it("answers null when Clerk gives the org no name", async () => {
+    const org = newOrg();
+    expect(await (await ask(org, await token(seat(org)))).json()).toEqual({ org, name: null });
+  });
+
+  it("limits lookups per person, not per address", async () => {
+    const org = newOrg();
+    const busy = await token(seat(org));
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await ask(org, busy)).status;
+    expect(last).toBe(429);
+    expect((await ask(org, await token(seat(org)))).status).toBe(200);
+  });
+
+  it("tells no one else: not signed in, not a member, a bad id, or Clerk down", async () => {
+    const org = newOrg();
+    clerk.names.set(org, "Secret org");
+    const outsider = seat(newOrg());
+    expect((await ask(org)).status).toBe(401);
+    expect((await ask(org, await token(outsider))).status).toBe(403);
+    expect((await ask("org_nope!", await token(outsider))).status).toBe(404);
+    expect((await ask(org, await token(seat(org)), "POST")).status).toBe(405);
+    clerk.down = true;
+    expect((await ask(org, await token(seat(org)))).status).toBe(503);
   });
 });
 
@@ -648,6 +794,65 @@ describe("sockets", () => {
       );
     }
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
+  });
+
+  it("yjs updates and other frames each keep their own backlog budget", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const host = await authed(room, hostToken);
+    // A few of each, then a burst of each: neither burst may evict the other class.
+    for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
+    for (let i = 0; i < 2; i++) host.send({ type: "yjs", body: `y${i}` });
+    for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
+    for (let i = 0; i < BACKLOG_MAX + 7; i++) host.send({ type: "event", body: String(i) });
+    const total = 3 + 2 + YJS_BACKLOG_MAX + 5 + BACKLOG_MAX + 7;
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    let hi = 0;
+    // The frames are stored as the socket delivers them; under load that takes well over a second.
+    for (const until = Date.now() + 15_000; Date.now() < until && hi !== total; ) {
+      await new Promise((r) => setTimeout(r, 20));
+      hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi as number);
+    }
+    expect(hi, "every frame was stored").toBe(total);
+    const kinds = await runInDurableObject(stub, (_: Room, state) => [
+      ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1"),
+    ]);
+    expect(kinds).toEqual([
+      { type: "event", n: BACKLOG_MAX, hi: total },
+      { type: "yjs", n: YJS_BACKLOG_MAX, hi: 3 + 2 + YJS_BACKLOG_MAX + 5 },
+    ]);
+  });
+
+  it("a room made before yjs had its own budget is upgraded when it starts", async () => {
+    const { room } = await createRoom();
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await runInDurableObject(stub, (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP INDEX frames_by_class");
+      sql.exec("DROP TABLE frames");
+      sql.exec("CREATE TABLE frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL)");
+      sql.exec("INSERT INTO frames VALUES (1, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "yjs", body: "" }));
+      sql.exec("INSERT INTO frames VALUES (2, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "event", body: "" }));
+      sql.exec("INSERT INTO frames VALUES (3, ?, ?)", Date.now(), "{ not json");
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', '3') ON CONFLICT (k) DO UPDATE SET v = '3'");
+    });
+    const rows = await runInDurableObject(stub, (_: Room, state) => {
+      // As the room would be on its next start; a second start finds nothing to do.
+      const fresh = new Room(state, env as never);
+      new Room(state, env as never);
+      (fresh as unknown as { store(f: Msg): number }).store({ v: 1, from: "u", type: "yjs", body: "" });
+      const index = state.storage.sql.exec("SELECT count(*) n FROM sqlite_master WHERE name = 'frames_by_class'").one().n;
+      return { index, frames: [...state.storage.sql.exec("SELECT seq, yjs FROM frames ORDER BY seq")] };
+    });
+    expect(rows).toEqual({
+      index: 1,
+      frames: [
+        { seq: 1, yjs: 1 },
+        { seq: 2, yjs: 0 },
+        { seq: 3, yjs: 0 },
+        { seq: 4, yjs: 1 },
+      ],
+    });
   });
 
   it("revoke also silences a socket that was already closing", async () => {

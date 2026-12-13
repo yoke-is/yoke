@@ -1,11 +1,13 @@
 // The sidebar's project status lights: every project's agents, read every
-// LIGHT_MS while the window is visible, and its board's blocked tasks, read on the
+// LIGHT_MS while the window is visible, and its beads (blocked, needs-you and in-progress tasks), read on the
 // first look and every BEADS_EVERY rounds (the chat view's own refresh only covers
 // the project on screen).
 
 import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
 import { chat, loadBeadIds } from "./chat";
+import { waitingOnYou } from "./thread";
+import { readPrompts, waitingNames } from "./agentPrompts";
 import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export const LIGHT_MS = 15000;
@@ -16,7 +18,15 @@ export const BEADS_EVERY = 4;
 const reading = new Set<string>();
 
 export function lightOf(p: Project): Light | null {
-  const facts = { blockedTasks: chat.blocked.get(p.id) ?? 0, kitchen: p.kitchen.name, sharedWith: sharers(p) };
+  const facts = {
+    waiting: waitingNames(p),
+    blockedTasks: chat.blocked.get(p.id) ?? 0,
+    needsYou: chat.needsYou.get(p.id) ?? 0,
+    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer),
+    inProgress: chat.inProgress.get(p.id),
+    kitchen: p.kitchen.name,
+    sharedWith: sharers(p),
+  };
   const st = state.status.get(p.id);
   if (!st || st === "loading" || ("kind" in st && !isUnreachable(st))) return statusLight(null, null, facts);
   if ("kind" in st) return statusLight(null, p.kitchen.host);
@@ -38,7 +48,9 @@ async function readAll() {
         reading.add(p.id);
         const publish = statusWriter(p.id);
         try {
-          publish(await call<KitchenStatus>("kitchen_status", { id: p.id }));
+          const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+          publish(st);
+          void readPrompts(p, st);
         } catch (e) {
           // A failed read shows only where nothing better is known, or where the host is gone.
           const had = state.status.get(p.id);
