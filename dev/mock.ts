@@ -493,6 +493,8 @@ mockIPC(async (cmd, args) => {
       comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw).${picture}`, created_at: new Date().toISOString() }]);
       return "linked";
     }
+    case "canvas_picture":
+      return null;
     case "open_in_app": {
       // `?apps=missing`: neither desktop app is installed.
       if (params.get("apps") === "missing") throw { kind: "invalid", message: `Yoke couldn't open ${a.app === "codex" ? "Codex" : "Grok Bot"}. Is it installed on this Mac? Install it and sign in once, then try again` };

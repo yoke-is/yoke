@@ -62,9 +62,9 @@ export interface ChatLinks {
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
 export const POLL_MS = 4000;
-/** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
+/** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
 const RANK_MENU_MAX = 320;
 const RANK_ROW = 28;
 /** Done can grow without end; show the most recent and count the rest. */
@@ -98,6 +98,8 @@ class Board {
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
   private readonly previewing = new Set<string>();
+  /** Bumped per `bead/canvas` when its picture goes stale, so a load already under way for it is dropped. */
+  private readonly previewGen = new Map<string, number>();
   /** The canvas editor's code, loaded once for every picture. */
   private adapter: Promise<CanvasAdapter> | null = null;
   /** A canvas whose code is still loading; a newer open or a close replaces it. */
@@ -184,6 +186,7 @@ class Board {
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
+    for (const key of [...this.previews.keys()]) this.forgetPreview(key);
   }
 
   async refresh() {
@@ -224,6 +227,8 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) this.mentionsOpen = false;
+    // A picture that couldn't be drawn last time is tried again.
+    for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -405,6 +410,8 @@ class Board {
   }
 
   private forgetPreview(key: string) {
+    this.previewGen.set(key, (this.previewGen.get(key) ?? 0) + 1);
+    this.previewing.delete(key);
     const url = this.previews.get(key);
     if (url) URL.revokeObjectURL(url);
     this.previews.delete(key);
@@ -431,6 +438,7 @@ class Board {
     const key = `${bead}/${canvas}`;
     if (this.previewing.has(key)) return;
     this.previewing.add(key);
+    const gen = this.previewGen.get(key);
     let url = "";
     try {
       const [adapter, scene] = await Promise.all([
@@ -445,10 +453,10 @@ class Board {
       if (scene) url = URL.createObjectURL(await adapter.preview(scene, PREVIEW_PX));
     } catch {
       /* "No picture": the canvas itself still opens and says what's wrong */
-    } finally {
-      this.previewing.delete(key);
     }
-    if (this.stopped) return URL.revokeObjectURL(url);
+    // The board went away, or the canvas was saved since: this picture is out of date.
+    if (this.stopped || gen !== this.previewGen.get(key)) return URL.revokeObjectURL(url);
+    this.previewing.delete(key);
     this.previews.set(key, url);
     this.render();
   }

@@ -46,6 +46,9 @@ export class CanvasPanel {
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
   private editor: CanvasEditor | null = null;
+  private lib: CanvasAdapter | null = null;
+  /** Pictures are written one after another, after the scene each shows. */
+  private pictures: Promise<void> = Promise.resolve();
   private attached: boolean;
   /** The newest scene of a canvas not added yet. */
   private draft: { text: string; empty: boolean } | null = null;
@@ -94,6 +97,7 @@ export class CanvasPanel {
       const [adapter, initial] = await Promise.all([this.adapter(), scene]);
       if (this.closed) return;
       this.host.replaceChildren();
+      this.lib = adapter;
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s));
     } catch (e) {
       if (this.closed) return;
@@ -149,7 +153,8 @@ export class CanvasPanel {
     this.status.textContent = "Adding…";
     this.status.classList.remove("error");
     try {
-      await this.call<Saved>("canvas_save", await this.args(draft.text, false, false));
+      const png = await this.png(draft.text);
+      await this.call<Saved>("canvas_save", { ...this.key(), scene: draft.text, ...(png ? { png } : {}), empty: false, linked: false });
       this.attached = true;
       this.add.hidden = true;
       this.discard.hidden = true;
@@ -167,14 +172,27 @@ export class CanvasPanel {
     }
   }
 
+  /** Save the scene at once (the page may be going away), then a picture of that same scene. */
   private async save(scene: string, empty: boolean) {
-    await this.call<Saved>("canvas_save", await this.args(scene, empty, true));
+    await this.call<Saved>("canvas_save", { ...this.key(), scene, empty, linked: true });
+    this.pictures = this.pictures.then(async () => {
+      // None for an empty canvas, or one that couldn't be drawn: the old picture goes, so it can't mislead.
+      const png = empty ? null : await this.png(scene);
+      await this.call("canvas_picture", { ...this.key(), png }).catch(() => {});
+    });
   }
 
-  /** A save's arguments; a canvas with something on it carries a picture of it. */
-  private async args(scene: string, empty: boolean, linked: boolean): Promise<Record<string, unknown>> {
-    const png = empty ? null : await this.editor?.picture().catch(() => null);
-    return { id: this.projectId, bead: this.bead, canvas: this.canvas, scene, ...(png ? { png } : {}), empty, linked };
+  private key() {
+    return { id: this.projectId, bead: this.bead, canvas: this.canvas };
+  }
+
+  /** A PNG of `scene`, base64, or null when it can't be drawn. */
+  private async png(scene: string): Promise<string | null> {
+    try {
+      return this.lib ? base64(await this.lib.preview(scene)) : null;
+    } catch {
+      return null;
+    }
   }
 
   private show(s: SaveState) {
@@ -182,4 +200,11 @@ export class CanvasPanel {
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }
+}
+
+async function base64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
 }
