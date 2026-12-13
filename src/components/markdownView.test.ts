@@ -19,3 +19,33 @@ describe("links in chat messages", () => {
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/13" });
   });
 });
+
+
+describe("images in persisted chat Markdown", () => {
+  it("shows embedded reply images and enlarges them without opening a URL", async () => {
+    const { markdown } = await import("./markdownView");
+    const src = "data:image/png;base64,aGVsbG8=";
+    const p = document.createElement("div");
+    p.append(...markdown(`Choose A:\n![Option A](${src})`));
+    document.body.append(p);
+    try {
+      expect(p.querySelector("img")?.getAttribute("src")).toBe(src);
+      expect(p.querySelector("img")?.alt).toBe("Option A");
+      p.querySelector<HTMLButtonElement>(".message-image")!.click();
+      const dialog = document.querySelector<HTMLDialogElement>(".image-dialog")!;
+      expect(dialog.querySelector("img")?.src).toBe(src);
+      dialog.querySelector<HTMLButtonElement>("button")!.click();
+      expect(document.querySelector(".image-dialog")).toBeNull();
+    } finally {
+      p.remove();
+      document.querySelector(".image-scrim")?.remove();
+    }
+  });
+
+  it("never loads remote, local-path, SVG or executable images", async () => {
+    const { markdown } = await import("./markdownView");
+    for (const src of ["https://tracker.test/a.png", "/private/tmp/a.png", "file:///etc/passwd", "data:image/svg+xml;base64,PHN2Zz4=", "javascript:alert(1)"]) {
+      expect(markdown(`![Option](${src})`).some((p) => p.querySelector("img"))).toBe(false);
+    }
+  });
+});
