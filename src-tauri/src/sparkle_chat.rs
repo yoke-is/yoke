@@ -62,6 +62,9 @@ struct Pending {
 }
 
 fn record_add_progress(state: &mut State, error: &AddError, conversation: &str) {
+    for id in &error.accepted {
+        state.held.remove(id);
+    }
     state.sent.extend(error.accepted.iter().cloned());
     let rejected: HashSet<&str> = error.rejected.iter().map(|(id, _)| id.as_str()).collect();
     state.held.extend(error.rejected.iter().map(|(id, status)| {
@@ -418,7 +421,12 @@ pub(crate) fn read(
             if !ended {
                 let count = error.rejected.len();
                 if count > 0 {
-                    return Err(format!("Sparkle rejected {count} chat {}. Those turns remain in local chat and are held aside for this conversation; they will be retried in the next conversation. Other unsent turns remain queued. {}", if count == 1 { "turn" } else { "turns" }, error.message));
+                    let queued = if state.pending.is_some() {
+                        " Other turns remain queued for retry."
+                    } else {
+                        ""
+                    };
+                    return Err(format!("Sparkle could not read {count} chat {}. Those turns remain in local chat and are held aside for this conversation; they will be retried in the next conversation.{queued}", if count == 1 { "turn" } else { "turns" }));
                 }
                 return Err(error.message);
             }
