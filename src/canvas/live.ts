@@ -139,6 +139,10 @@ const why = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
  *  with the ask are already in it), and hand it to Rust to freeze and ticket as the guest. */
 export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
   const ask = { id, member: a.member, ask: a.id };
+  // Offered again while a slow snapshot of it is still being taken: one is enough.
+  const key = `${id}/${a.member}/${a.id}`;
+  if (answering.has(key)) return;
+  answering.add(key);
   try {
     const scene = (await hostRoom(id, call).open(`${a.bead}/${a.canvas}`)).text();
     if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
@@ -151,8 +155,13 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
   } catch (e) {
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
     await call("room_canvas_refuse", { ...ask, error: `the host's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
+  } finally {
+    answering.delete(key);
   }
 }
+
+/** Guests' Sends this window is snapshotting now. */
+const answering = new Set<string>();
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(call: Call) {
