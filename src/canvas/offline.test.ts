@@ -32,14 +32,20 @@ describe("canvas controls that can't work in the app", () => {
 
   it("leaves no other way to the Web Embed tool", () => {
     // Its only other entry is the command palette's action, and the palette exists only if the host renders it.
-    expect(adapter).not.toContain("CommandPalette");
+    const code = adapter.replace(/\/\*[^]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    expect(code).not.toContain("CommandPalette");
   });
 
   for (const build of ["prod", "dev"]) {
     it(`match the ${build} editor's markup`, () => {
-      const js = editor(build).replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, "");
+      const raw = editor(build);
+      const js = raw.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, "");
       expect(js).toContain('className:"library-menu-browse-button"');
       expect(js).toMatch(/className:"library-menu-items__no-items__hint",children:[^]{0,80}"library\.hint_emptyLibrary"/);
+      // The replacement is Excalidraw's own English hint for a library with nothing to browse.
+      const hint = /hint_emptyPrivateLibrary:\s*"([^"]*)"/.exec(raw)?.[1];
+      expect(hint).toBeTruthy();
+      expect(css).toContain(`content: "${hint}"`);
       // The publish item carries the remove item's test id, and nothing else does.
       expect(js.split('"data-testid":"lib-dropdown--remove"').length - 1).toBe(1);
       expect(js).toMatch(/"data-testid":"lib-dropdown--remove",children:\w+\("buttons\.publishLibrary"\)/);
