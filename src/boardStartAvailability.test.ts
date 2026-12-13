@@ -7,17 +7,27 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
 async function setup(over = {}, working = false) {
-  const bead = { ...task, ...over };
+  let bead = { ...task, ...over };
   let why: string | null = "All agents are busy right now. The Concierge can queue the start request.";
-  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : cmd === "bead_show" ? { bead, comments: [] } : null);
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "beads_list") return [bead];
+    if (cmd === "bead_show") return { bead, comments: [] };
+    if (cmd === "bead_write") {
+      const write = args!.write as { kind: string; status: string };
+      if (write.kind === "status") bead = { ...bead, status: write.status };
+      return "me";
+    }
+    return null;
+  });
+  const tell = vi.fn(async () => true);
   const reason = () => why;
-  const draw = () => boardView(project as never, call as never, false, undefined, undefined, undefined, () => working ? new Map([["demo-1", [{ agent: "worker", owner: null }]]]) : new Map(), reason);
+  const draw = () => boardView(project as never, call as never, false, tell, undefined, undefined, () => working ? new Map([["demo-1", [{ agent: "worker", owner: null }]]]) : new Map(), reason);
   const el = draw();
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
-  return { el, draw, setReason: (value: string | null) => { why = value; } };
+  return { el, draw, tell, setReason: (value: string | null) => { why = value; } };
 }
 
 it("explains current agent availability beside an unassigned task's start control", async () => {
@@ -45,4 +55,15 @@ it("does not imply an agent is missing when a worker is already on the unassigne
   const { el } = await setup({ status: "in_progress" }, true);
   expect(el.querySelector(".drawer .worker")?.textContent).toContain("worker");
   expect(el.querySelector(".start-availability")).toBeNull();
+});
+
+it("keeps the Concierge request path available even when no agent is free now", async () => {
+  const { el, tell } = await setup();
+  const start = el.querySelector<HTMLButtonElement>(".start-task")!;
+  expect(start.textContent).toBe("Start now");
+  expect(start.disabled).toBe(false);
+  start.click();
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith(expect.stringContaining("Start it")));
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Waiting for an agent assignment"));
+  expect(el.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
 });

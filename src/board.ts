@@ -217,6 +217,7 @@ class Board {
       // An agent moving between cards redraws them too, not only a change in bd.
       const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
+      for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       this.land(beads);
@@ -294,27 +295,28 @@ class Board {
   async move(b: Bead, to: Column, reason = "") {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const from = columnOf(b, byId);
-    if (from === to) return;
+    if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
     if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
-      return;
+      return false;
     }
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] });
-    if (actor === null) return;
+    if (actor === null) return false;
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
     this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
-    this.reread();
+    await this.reread();
+    return true;
   }
 
   /** Poll now, dropping a poll that started before the write. */
   private reread() {
     this.generation += 1;
     this.inflight = null;
-    void this.refresh();
+    return this.refresh();
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1083,6 +1085,29 @@ class Board {
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
 
+  private readonly starting = new Set<string>();
+
+  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  private assigneeRow(b: Bead): Node | string {
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
+    const waiting = b.status === "in_progress";
+    const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
+    if (waiting && !this.room) return h("span", { class: "muted" }, why);
+    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
+    start.disabled = !!why || this.starting.has(b.id);
+    start.addEventListener("click", async () => {
+      if (this.starting.has(b.id)) return;
+      this.starting.add(b.id);
+      start.disabled = true;
+      try {
+        if (!(await this.move(b, "in_progress"))) this.starting.delete(b.id);
+      } finally {
+        this.render();
+      }
+    });
+    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+  }
+
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
@@ -1093,6 +1118,7 @@ class Board {
       const b = data.bead;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
+      const assignee = { ...known, assignee: b.assignee || known.assignee };
       const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
@@ -1111,7 +1137,7 @@ class Board {
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
           h("dt", {}, "Assignee"),
-          h("dd", {}, b.assignee || "nobody yet", this.startAvailability({ ...known, assignee: b.assignee || known.assignee })),
+          h("dd", {}, this.assigneeRow(assignee), this.startAvailability(assignee)),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
