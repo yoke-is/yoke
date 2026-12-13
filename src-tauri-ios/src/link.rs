@@ -100,7 +100,10 @@ pub enum Update {
 pub enum CommandState {
     /// On the phone: it can still be withdrawn.
     Queued,
-    /// The relay has it; the Mac acts on it when it reads it, so it can't be withdrawn.
+    /// Being written, or written on a connection that failed: it may be at the relay, so
+    /// it can't be withdrawn, and it goes again on the next connection.
+    Leaving,
+    /// Written to the relay; the Mac acts on it when it reads it.
     Sent,
     /// The Mac's ack, as it sent it: `{"status": ..}`.
     Acked { ack: serde_json::Value },
@@ -115,8 +118,10 @@ struct Command {
     room: String,
     id: String,
     op: serde_json::Value,
-    /// Sent on some connection: the relay holds it from then on.
+    /// A write has started: it may be at the relay from then on.
     out: bool,
+    /// A write has finished.
+    written: bool,
 }
 
 /// How a connection ended.
@@ -240,6 +245,7 @@ impl Link {
             id: id.clone(),
             op,
             out: false,
+            written: false,
         });
         id
     }
@@ -249,10 +255,10 @@ impl Link {
         // Both locks, in `settle`'s order, so a command being settled is found in one or the other.
         let cs = self.commands();
         if let Some(c) = cs.iter().find(|c| c.id == id) {
-            return Some(if c.out {
-                CommandState::Sent
-            } else {
-                CommandState::Queued
+            return Some(match (c.out, c.written) {
+                (_, true) => CommandState::Sent,
+                (true, false) => CommandState::Leaving,
+                (false, false) => CommandState::Queued,
             });
         }
         let settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,25 +278,43 @@ impl Link {
         self.commands.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The commands for `room` not yet sent on this connection (`sent` is per connection):
-    /// (id, sealed frame, whether this is its first time out). Each is marked out here,
-    /// before any byte is written, so it can't be withdrawn once it may be at the relay.
-    fn unsent(&self, room: &str, key: &RoomKey, sent: &[String]) -> Vec<(String, String, bool)> {
+    /// The ids of the commands for `room` not yet written on this connection (`sent` is per connection).
+    fn unsent(&self, room: &str, sent: &[String]) -> Vec<String> {
         self.commands()
-            .iter_mut()
+            .iter()
             .filter(|c| c.room == room && !sent.contains(&c.id))
-            .map(|c| {
-                let body = key.seal("control", room, &c.id, c.op.to_string().as_bytes());
-                let frame = serde_json::json!({"type": "control", "body": body}).to_string();
-                let first = !std::mem::replace(&mut c.out, true);
-                (c.id.clone(), frame, first)
-            })
+            .map(|c| c.id.clone())
             .collect()
     }
 
-    /// Unpaired: nothing queued for that pairing may go to a later one.
+    /// About to write command `id`: marks it out (no withdrawing it from here on) and
+    /// returns its sealed frame; `None` when it was withdrawn or settled meanwhile.
+    fn take_out(&self, id: &str, room: &str, key: &RoomKey) -> Option<String> {
+        let mut cs = self.commands();
+        let c = cs.iter_mut().find(|c| c.id == id)?;
+        c.out = true;
+        let body = key.seal("control", room, &c.id, c.op.to_string().as_bytes());
+        Some(serde_json::json!({"type": "control", "body": body}).to_string())
+    }
+
+    /// Command `id` was written. True the first time.
+    fn wrote(&self, id: &str) -> bool {
+        let mut cs = self.commands();
+        match cs.iter_mut().find(|c| c.id == id) {
+            Some(c) => !std::mem::replace(&mut c.written, true),
+            None => false,
+        }
+    }
+
+    /// Unpaired: nothing queued for that pairing may go to a later one, and no
+    /// answer about it is read back.
     pub fn forget_commands(&self) {
-        self.commands().clear();
+        let mut cs = self.commands();
+        cs.clear();
+        self.settled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// The Mac answered: the command is settled and its ack kept. True when it was one of ours.
@@ -534,12 +558,15 @@ fn session(
     let (mut greeted, mut sent) = (false, Vec::new());
     loop {
         if greeted {
-            for (id, frame, first) in link.unsent(&t.room, &reader.key, &sent) {
+            for id in link.unsent(&t.room, &sent) {
+                let Some(frame) = link.take_out(&id, &t.room, &reader.key) else {
+                    continue;
+                };
                 sent.push(id.clone());
-                if first {
+                ws.send(Message::text(frame)).map_err(|e| e.to_string())?;
+                if link.wrote(&id) {
                     on(Incoming::Out(id));
                 }
-                ws.send(Message::text(frame)).map_err(|e| e.to_string())?;
             }
         }
         if link.stopped() || link.take_wake() {
@@ -888,13 +915,30 @@ mod tests {
         let link = Link::default();
         let id = link.command(ROOM, serde_json::json!({"op": "stop"}));
         let key = RoomKey::random();
-        let frames = link.unsent(ROOM, &key, &[]);
-        assert_eq!(frames.len(), 1);
-        assert!(frames[0].2, "the first time out");
-        // Built, not yet written: the bytes may reach the relay, so it stays.
+        assert_eq!(link.unsent(ROOM, &[]), std::slice::from_ref(&id));
+        assert!(link.take_out(&id, ROOM, &key).is_some());
+        // Being written (or the write failed): the bytes may be at the relay, so it stays,
+        // but it isn't called sent.
         assert!(!link.withdraw(&id));
+        assert_eq!(link.command_state(&id), Some(CommandState::Leaving));
+        assert!(link.wrote(&id), "the first write is news");
         assert_eq!(link.command_state(&id), Some(CommandState::Sent));
-        assert!(!link.unsent(ROOM, &key, &[])[0].2, "a resend isn't news");
+        assert!(!link.wrote(&id), "a resend isn't");
+        // Withdrawn before its write began: nothing is written.
+        let other = link.command(ROOM, serde_json::json!({"op": "stop"}));
+        assert!(link.withdraw(&other));
+        assert_eq!(link.take_out(&other, ROOM, &key), None);
+    }
+
+    #[test]
+    fn unpairing_forgets_the_queue_and_the_answers_at_once() {
+        let link = Link::default();
+        let id = link.command(ROOM, serde_json::json!({"op": "stop"}));
+        let done = link.command(ROOM, serde_json::json!({"op": "stop"}));
+        assert!(link.settle(&done, &serde_json::json!({"status": "done"})));
+        link.forget_commands();
+        assert_eq!(link.command_state(&id), None);
+        assert_eq!(link.command_state(&done), None);
     }
 
     #[test]
