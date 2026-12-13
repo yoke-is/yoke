@@ -82,7 +82,7 @@ async function beads(): Promise<unknown[]> {
 const SAMPLE_BEADS = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
-  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
+  { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked"] },
   { id: "yoke-7k2.6", title: "Scale the countdown with transcript confidence", status: "open", issue_type: "task", parent: "yoke-7k2" },
   { id: "yoke-7k2.7", title: "Mock data for the board", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "mock" },
@@ -174,6 +174,17 @@ if (longThread && !thread(seed[0].id).length) {
 if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")) {
   const text = "**Research finished:** the relay holds 500 frames or 24 h per room.\n\n- Guests away longer lose what scrolled out\n- Filed as yoke-r2x";
   record(seed[0].id, { type: "posted", id: "01POSTED", at: Date.now(), file: "relay-research.md", text });
+}
+
+// `?filed`: an ask a bead cites though its reply names none (a "Filed as" pill), then one nothing cites.
+if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
+  const now = Date.now();
+  const ask = (id: string, at: number, text: string, answer: string) => {
+    record(seed[0].id, { type: "sent", id, at, text, to: seed[0].id, label: "AD" });
+    record(seed[0].id, { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
+  };
+  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it. The detector work is under way now, with the countdown next.");
+  ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
