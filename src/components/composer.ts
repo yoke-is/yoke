@@ -15,7 +15,7 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
 import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
-import { beadChip } from "./chatView";
+import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
 import { X } from "lucide";
 
@@ -108,9 +108,8 @@ function showRef(b: Built) {
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
-function withRef(project: string, text: string): string {
-  const id = refs.get(project);
-  return id ? `re: ${id} ${text}` : text;
+function withRef(id: string | undefined, text: string): string {
+  return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
 }
 
 /** Who the box writes to, by the Concierge's name as it is now. */
@@ -247,7 +246,9 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
-      const outgoing = messageFor(p.id, withRef(p.id, text));
+      // A task picked while this is on its way is the next message's.
+      const about = refs.get(p.id);
+      const outgoing = messageFor(p.id, withRef(about, text));
       try {
         ok = await sendMessage(p, outgoing.message);
       } catch (error) {
@@ -255,7 +256,7 @@ function build(): Built {
       }
       if (ok) {
         sentWith(p.id, outgoing);
-        refs.delete(p.id);
+        if (refs.get(p.id) === about) refs.delete(p.id);
         if (current?.id === p.id && built) showRef(built);
         render();
         return;
