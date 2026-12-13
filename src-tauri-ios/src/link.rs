@@ -1027,8 +1027,9 @@ mod tests {
         ))
         .unwrap();
         let cleared = p.mirror();
-        assert!(
-            cleared.asks.is_empty(),
+        assert_eq!(
+            (cleared.projects, cleared.asks.len()),
+            (None, 0),
             "what the relay lost isn't vouched for"
         );
         let m = p.mirror();
