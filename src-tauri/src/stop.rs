@@ -217,6 +217,9 @@ pub struct Stop {
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
     reopening: Mutex<Vec<KitchenStop>>,
+    /// Kitchens dropped from that list because no project uses them, named on the bar until
+    /// the next stop or Retry.
+    dropped: Mutex<Vec<String>>,
     watchers: Mutex<Vec<Watcher>>,
 }
 
@@ -280,6 +283,7 @@ impl Stop {
             kitchen_turn: Turn::default(),
             passing: AtomicUsize::new(0),
             reopening: Mutex::new(reopening),
+            dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
         }
     }
@@ -323,6 +327,7 @@ impl Stop {
                 .reopening()
                 .iter()
                 .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
+                .chain(self.dropped.lock().unwrap().iter().cloned())
                 .collect(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
@@ -385,6 +390,7 @@ impl Stop {
         };
         if first {
             eprintln!("stop: everything stopped ({by})");
+            self.dropped.lock().unwrap().clear();
             self.tell(true);
         }
         if let Some(k) = self.kitchens.get() {
@@ -688,7 +694,8 @@ impl Stop {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    // Still stopped: the list stays as it was.
+                    // Still stopped: the list stays as it was. Should this save fail too, the file
+                    // keeps the refused Resume's list and a relaunch reopens those as well.
                     if let Err(e) = self.save_reopening(&earlier) {
                         eprintln!("stop: couldn't save {REOPEN_FILE}: {e}");
                     }
@@ -740,6 +747,10 @@ impl Stop {
                     "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
                     e.name, e.host
                 );
+                self.dropped.lock().unwrap().push(format!(
+                    "{} on {}: no project uses it now, so Yoke won't reopen it ({why})",
+                    e.name, e.host
+                ));
                 self.reopened(e, Ok(()));
             } else {
                 self.reopened(e, Err(why));
@@ -815,6 +826,7 @@ impl Stop {
         if self.is_stopped() {
             return Err("Resume first: Resume reopens these kitchens too.".into());
         }
+        self.dropped.lock().unwrap().clear();
         let retry: Vec<KitchenStop> = {
             let mut list = self.reopening();
             let failed: Vec<KitchenStop> = list
@@ -2212,8 +2224,31 @@ mod tests {
         until("the retry ran", || {
             !gone.calls().is_empty() && s.kitchen_turn_free()
         });
-        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(s.state().not_reopened.len(), 1);
+        assert!(s.state().not_reopened[0]
+            .starts_with("yoke on local: no project uses it now, so Yoke won't reopen it"));
         assert!(!d.path().join(REOPEN_FILE).exists());
+        assert!(Stop::load(d.path()).state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_kitchen_is_kept_to_reopen_when_the_projects_cant_be_read() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        *fake.no_projects.lock().unwrap() = Some("projects.json: unreadable".into());
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().not_reopened[0].contains("no such folder"));
+        assert!(d.path().join(REOPEN_FILE).exists());
     }
 
     #[test]
