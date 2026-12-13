@@ -10,7 +10,7 @@ import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, saysSomething, roomConversationKeys, mayNameBeads, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -24,6 +24,8 @@ export const chat = {
   onRoomConversation: null as ((project: string) => void) | null,
   /** Each project's bead ids, so replies can show them as chips. */
   beadIds: new Map<string, Set<string>>(),
+  /** Absence of a filed task is unverified while reading, or after a failed read. */
+  beadReadPending: new Set<string>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
   /** Each project's chat messages that its beads cite, with the citing beads' ids. */
@@ -88,8 +90,12 @@ export async function loadBeadIds(projectId: string) {
     return;
   }
   loadingBeads.add(projectId);
+  chat.beadReadPending.add(projectId);
   try {
-    if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
+    const changed = noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }));
+    // A request queued during this read may refer to work filed after its snapshot.
+    if (beadsAgain.has(projectId)) chat.beadReadPending.add(projectId);
+    if (changed) render();
   } catch {
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
     // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
@@ -108,6 +114,7 @@ export async function loadBeadIds(projectId: string) {
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
+  const readCompleted = chat.beadReadPending.has(projectId);
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
@@ -146,7 +153,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
-  return !same;
+  chat.beadReadPending.delete(projectId);
+  return readCompleted || !same;
 }
 
 /** Drop the counts the project's status light reads; true if there were any. */
@@ -254,7 +262,8 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
     if (e.kind === "reply") {
       chat.live.delete(id);
       void record(p, line("bot", e.from, e.message.body));
-      if (mayNameBeads(e.message.body, chat.beadIds.get(p.id) ?? [])) void loadBeadIds(p.id);
+      // A reply can name a newly filed display alias; confirm it against bd once.
+      void loadBeadIds(p.id);
     } else if (!(e.kind === "sent" && !e.sent.outcome_unknown) && !(e.kind === "gave_up" && e.replies > 0)) {
       // Only lines worth keeping: a plain "sent" is the waiting indicator, and
       // "stopped listening" after replies says nothing new.
