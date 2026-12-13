@@ -47,7 +47,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { icon } from "./components/icons";
-import { codeChip, codeRuns } from "./components/codeSnippet";
+import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
@@ -58,6 +58,7 @@ import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
+import { taskMedia, type ChatImage } from "./taskMediaLogic";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
@@ -70,6 +71,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  media?: (id: string, sources: string[]) => ChatImage[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -152,6 +154,7 @@ class Board {
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions = "";
+  private drawnMedia = "";
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -1175,8 +1178,9 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, ...this.references(b.description)) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...this.mediaProse(b.description)) : h("p", { class: "muted" }, "No description."),
 
+        this.mediaSection(data),
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1184,7 +1188,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.references(c.text))),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
         this.room ? null : this.commentBox(b),
@@ -1259,6 +1263,40 @@ class Board {
       this.render();
     });
     return chip;
+  }
+
+  /** Pictures live together in Media; their captions never expose encoded bytes in the prose. */
+  private mediaProse(text: string): HTMLElement[] {
+    const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
+      if (x.kind === "text") return this.references(x.text);
+      if (x.kind === "code") return [codeChip(x.text)];
+      if (x.kind === "link") return inline(x.children);
+      return [h(x.kind, {}, ...inline(x.children))];
+    });
+    return parseMarkdown(text).flatMap((b): HTMLElement[] => {
+      if (b.kind === "image") return [];
+      if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code") return [codeBlock(b.text)];
+      const items = b.items.map((item) => h("li", {}, ...inline(item)));
+      return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
+    });
+  }
+
+  private mediaFor(data: BeadDetail): ChatImage[] {
+    const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
+    return this.links.media?.(data.bead.id, sources)
+      ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+  }
+
+  private mediaSection(data: BeadDetail): HTMLElement | null {
+    const images = this.mediaFor(data);
+    this.drawnMedia = JSON.stringify(images);
+    if (!images.length) return null;
+    return h("section", { class: "task-media" }, h("h3", {}, "Media"), h("div", { class: "task-media-grid" }, ...images.map((b) => {
+      const preview = messageImage(b.src, b.alt);
+      if (b.alt) preview.append(h("span", { class: "media-caption" }, b.alt));
+      return preview;
+    })));
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1355,7 +1393,9 @@ class Board {
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
-    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
+    const data = this.room ? this.shared(id) : this.detail?.data;
+    const media = data && !("kind" in data) ? JSON.stringify(this.mediaFor(data)) : "";
+    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions && media === this.drawnMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
