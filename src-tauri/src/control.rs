@@ -169,8 +169,11 @@ pub struct Control {
     note: Option<serde_json::Value>,
     /// Whether a look has run since launch; until then `asks` is empty, not known.
     looked: bool,
-    /// Answers to asks not yet seen, held for the first look (relay seq, command
-    /// id, sealed body). `last_seq` stays below them, so a relaunch replays them.
+    /// Projects the last look couldn't read.
+    unread: Vec<String>,
+    /// Answers to asks not seen yet, held until a look could know them (relay
+    /// seq, command id, sealed body); carried out after the commands that came
+    /// in meanwhile. `last_seq` stays below them, so a relaunch replays them.
     held: Vec<(Option<u64>, String, String)>,
     /// The highest relay seq handled, which `last_seq` catches up to once nothing is held.
     high: u64,
@@ -291,6 +294,7 @@ impl Control {
             log: log_path(app_dir),
             note: None,
             looked: false,
+            unread: Vec::new(),
             held: Vec::new(),
             high: rec.last_seq,
             rec,
@@ -438,7 +442,7 @@ impl Control {
             .iter()
             .filter_map(|(seq, _, _)| *seq)
             .min()
-            .map(|s| s - 1);
+            .map(|s| s.saturating_sub(1));
         let to = floor.map_or(self.high, |f| f.min(self.high));
         self.rec.last_seq = self.rec.last_seq.max(to);
     }
@@ -457,7 +461,7 @@ impl Control {
         }
         let op = serde_json::from_slice::<Op>(&plain);
         if let Ok(Op::Answer { ask, .. }) = &op {
-            if !self.looked && !self.asks.iter().any(|a| a.id == *ask) {
+            if self.unknown(ask) {
                 if !self.held.iter().any(|(_, h, _)| *h == id) {
                     self.held.push((seq, id, body.to_string()));
                 }
@@ -482,6 +486,20 @@ impl Control {
         }
         out.insert(0, self.ack(&id, &ack));
         out
+    }
+
+    /// An ask no look has been able to see yet: none has run since launch, or
+    /// the one it was announced in couldn't read its project.
+    fn unknown(&self, ask: &str) -> bool {
+        if self.asks.iter().any(|a| a.id == ask) {
+            return false;
+        }
+        !self.looked
+            || self
+                .rec
+                .announced
+                .iter()
+                .any(|(id, p)| id == ask && self.unread.contains(p))
     }
 
     fn ack(&self, id: &str, ack: &Ack) -> Wire {
@@ -683,6 +701,7 @@ impl Control {
         ));
         out.extend(self.reconcile(found, &unread));
         self.looked = true;
+        self.unread = unread;
         self.persist();
         out
     }
@@ -2126,6 +2145,46 @@ mod tests {
             &h,
         );
         assert_eq!(acks(&third, &out)[0]["status"], "already_handled");
+    }
+
+    #[test]
+    fn a_held_answer_waits_out_a_first_look_that_cant_read_its_project() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        assert!(again.on_frame(cmd(&again, 1, "a1", op), &h).is_empty());
+        *h.fail_screen.borrow_mut() = true;
+        let out = again.tick(&h);
+        assert!(acks(&again, &out).is_empty(), "still held");
+        assert_eq!(again.rec.last_seq, 0);
+        *h.fail_screen.borrow_mut() = false;
+        let out = again.tick(&h);
+        assert_eq!(acks(&again, &out), [serde_json::json!({"status": "done"})]);
+        assert_eq!(h.calls().len(), 1);
+    }
+
+    #[test]
+    fn other_commands_run_while_an_answer_is_held_and_the_backlog_waits_for_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let answer = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        assert!(again.on_frame(cmd(&again, 1, "a1", answer), &h).is_empty());
+        let send = serde_json::json!({"op": "send", "project": "P", "text": "hi"});
+        let out = again.on_frame(cmd(&again, 2, "s1", send), &h);
+        assert_eq!(acks(&again, &out), [serde_json::json!({"status": "done"})]);
+        assert_eq!(
+            again.rec.last_seq, 0,
+            "a relaunch now replays the held answer"
+        );
+        again.tick(&h);
+        assert_eq!(again.rec.last_seq, 2);
+        assert_eq!(h.calls().len(), 2);
     }
 
     #[test]
