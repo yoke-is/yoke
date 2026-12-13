@@ -40,6 +40,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod sparkle;
+pub mod sparkle_live;
 pub mod stop;
 pub mod store;
 pub mod team;

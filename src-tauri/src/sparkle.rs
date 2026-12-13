@@ -630,7 +630,7 @@ impl Http {
 pub const GONE: &str = "Sparkle couldn't find this chat's reading.";
 
 /// A failure in words a person can act on; never the response body, which could echo the request.
-fn why(e: ureq::Error) -> String {
+pub(crate) fn why(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(404 | 410, _) => GONE.into(),
         ureq::Error::Status(401 | 403, _) => {
@@ -645,7 +645,7 @@ fn why(e: ureq::Error) -> String {
 }
 
 /// A conversation id safe to put in a path, as Sparkle writes them (`cnv_…`).
-fn conversation_id(id: &str) -> bool {
+pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
