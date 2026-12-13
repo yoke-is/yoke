@@ -290,7 +290,30 @@ function eventKey(e: ChatEvent): string {
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
 export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
-export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
+
+/** An agent's message that begins with this asks the person something it can't go on without.
+ *  Until they write in the thread again, it waits on them. It never shows. */
+export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
+export const needsAnswer = (text: string) => text.trimStart().startsWith(NEEDS_ANSWER_MARKER);
+
+/** The text without the markers it begins with, which are for Yoke, not for reading. */
+export function stripMarkers(text: string): string {
+  let t = text;
+  for (;;) {
+    const s = t.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
+    if (!m) return t;
+    t = s.slice(m.length).trimStart();
+  }
+}
+
+/** Agents' messages marked as needing an answer and newer than anything `viewer` last wrote in
+ *  the thread: a final answer, a message posted unasked, or a bot's reply. */
+export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
+  const mine = (e: ChatEvent) => (e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer);
+  const last = Math.max(0, ...events.filter(mine).map((e) => e.at));
+  return events.filter((e) => e.at > last && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)).length;
+}
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
  *  messages (another's mic isn't theirs), each once. */
@@ -387,7 +410,7 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   for (const t of turns) {
     if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
     t.replies.forEach((r, n) => {
-      const text = stripRoomMarker(r.text);
+      const text = stripMarkers(r.text);
       if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
     });
   }

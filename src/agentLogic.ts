@@ -272,6 +272,8 @@ export interface LightFacts {
   blockedTasks?: number;
   /** Open beads labelled `needs-you`: waiting on the project's person. Unknown until its beads are read. */
   needsYou?: number;
+  /** Agents' messages in the project's thread that wait on the person's answer. */
+  questions?: number;
   /** The project's own in-progress beads. Unknown until its beads are read. */
   inProgress?: number;
   /** The kitchen's name, and the other projects that share it: its agents can't be told apart by project. */
@@ -283,7 +285,8 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
 
 /**
  * A project's light, red > amber > green > gray. Red: its kitchen can't be reached, its board
- * has blocked tasks, or an agent in its kitchen is blocked. Amber: a task waits on the person.
+ * has blocked tasks, or an agent in its kitchen is blocked. Amber: a bead or an agent's question
+ * waits on the person.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -292,7 +295,9 @@ export function statusLight(agents: Pick<AgentState, "state" | "blocked">[] | nu
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
   const blockedTasks = facts.blockedTasks ? tasks(facts.blockedTasks, "is blocked", "are blocked") : null;
   // Any open bead counts, epics too, so these are items rather than tasks.
-  const needsYou = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;
+  const items = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;
+  const asked = facts.questions ? (facts.questions === 1 ? "1 question waits on your answer" : `${facts.questions} questions wait on your answer`) : null;
+  const needsYou = items && asked ? `${items}; ${asked}` : (items ?? asked);
   const known = facts.inProgress !== undefined;
   const inProgress = facts.inProgress ? tasks(facts.inProgress, "is in progress", "are in progress") : known ? "Nothing is in progress" : null;
   const lead = blockedTasks ?? needsYou ?? inProgress;
