@@ -168,6 +168,15 @@ impl Store {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether some caller holds [`Store::lock`] now.
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(
+            self.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
     /// App support, or `YOKE_DATA_DIR` when set, so a second instance (a guest
     /// beside a host on one Mac) keeps its own projects, threads and rooms.
