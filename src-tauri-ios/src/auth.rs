@@ -305,11 +305,28 @@ impl Auth {
                 .set(refresh.as_bytes())
                 .map_err(AuthError::Failed)?;
         }
-        // No lifetime given: assume a short one that still outlasts EARLY.
-        let life = Duration::from_secs(t.expires_in.unwrap_or(300));
-        self.access = Some((t.access_token, Instant::now() + life));
+        // No lifetime given: the token's own `exp`, else none (refreshed at its next use).
+        let secs = t
+            .expires_in
+            .or_else(|| seconds_left(&t.access_token))
+            .unwrap_or(0);
+        self.access = Some((t.access_token, Instant::now() + Duration::from_secs(secs)));
         Ok(())
     }
+}
+
+/// Seconds until a JWT's `exp`, read without checking its signature: only to pace refreshes.
+fn seconds_left(jwt: &str) -> Option<u64> {
+    let payload = B64.decode(jwt.split('.').nth(1)?).ok()?;
+    let exp = serde_json::from_slice::<serde_json::Value>(&payload)
+        .ok()?
+        .get("exp")?
+        .as_u64()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(exp.saturating_sub(now))
 }
 
 /// A failed call, without its body (which can echo a token).
@@ -601,21 +618,30 @@ mod tests {
         assert_eq!(vault.text().as_deref(), Some("rt-someone-else"));
     }
 
+    fn jwt(exp_from_now: i64) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let claims = format!(r#"{{"sub":"user_1","exp":{}}}"#, now + exp_from_now);
+        format!("e30.{}.sig", B64.encode(claims))
+    }
+
     #[test]
-    fn a_token_without_a_lifetime_is_still_used_before_refreshing() {
-        let (cfg, log) = clerk(|path, _| match path {
-            "/oauth/token" => (
-                200,
-                r#"{"access_token":"at-1","refresh_token":"rt-2"}"#.into(),
-            ),
-            _ => (404, "{}".into()),
-        });
-        let vault = Memory::default();
-        vault.set(b"rt-1").unwrap();
-        let mut auth = Auth::new(cfg, Box::new(vault));
-        assert_eq!(auth.access_token().unwrap(), "at-1");
-        assert_eq!(auth.access_token().unwrap(), "at-1");
-        assert_eq!(log.lock().unwrap().len(), 1);
+    fn without_expires_in_the_tokens_own_expiry_paces_refreshes() {
+        for (at, refreshes) in [(jwt(3600), 1), (jwt(30), 2), ("opaque".to_string(), 2)] {
+            let body = format!(r#"{{"access_token":"{at}","refresh_token":"rt-2"}}"#);
+            let (cfg, log) = clerk(move |path, _| match path {
+                "/oauth/token" => (200, body.clone()),
+                _ => (404, "{}".into()),
+            });
+            let vault = Memory::default();
+            vault.set(b"rt-1").unwrap();
+            let mut auth = Auth::new(cfg, Box::new(vault));
+            auth.access_token().unwrap();
+            auth.access_token().unwrap();
+            assert_eq!(log.lock().unwrap().len(), refreshes, "{at}");
+        }
     }
 
     #[test]
