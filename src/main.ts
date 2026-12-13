@@ -6,6 +6,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
@@ -100,6 +101,7 @@ function draw(top: HTMLElement[]) {
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
+  else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else {

@@ -70,7 +70,7 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
-  it("puts the agent's task pill on its name row; a click opens that card on the Board", async () => {
+  it("puts the agent's complete task pill below its name; a click opens that card on the Board", async () => {
     const openBead = vi.fn();
     vi.doMock("../board", () => ({ openBead }));
     try {
@@ -85,10 +85,10 @@ describe("agents panel", () => {
       chat.beadClaims.set("p", new Map([["claimer", "yoke-9rp"]]));
       chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
-      const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
-      // The narrow name row: no priority chiclet, the priority in the tooltip.
-      expect(pill.textContent).toBe("task-131");
-      expect(pill.querySelector(".prio")).toBeNull();
+      const pill = row(el, "app").querySelector<HTMLButtonElement>(".task-pill")!;
+      // The task row includes the same priority badge as every other task pill.
+      expect(pill.querySelector(".pill-id")?.textContent).toBe("task-131");
+      expect(pill.querySelector(".prio")?.textContent).toBe("P1");
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
       expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.
