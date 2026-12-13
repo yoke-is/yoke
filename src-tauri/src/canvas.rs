@@ -80,6 +80,18 @@ mv -f "$t" "$2""#;
 /// The most a brief sent with a canvas may be.
 const MAX_BRIEF: usize = 1024 * 1024;
 
+/// Whether the scene has an element that isn't deleted.
+fn has_live_elements(scene: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(scene).unwrap_or_default();
+    v.get("elements")
+        .and_then(|e| e.as_array())
+        .is_some_and(|els| {
+            els.iter().any(|e| {
+                e.is_object() && e.get("isDeleted").and_then(|d| d.as_bool()) != Some(true)
+            })
+        })
+}
+
 /// `YYYYMMDDTHHMMSSZ` for epoch milliseconds: a snapshot folder's name, in UTC.
 pub fn send_stamp(ms: u64) -> String {
     let s = ms / 1000;
@@ -116,19 +128,7 @@ pub fn send(
         )));
     }
     check_scene(scene)?;
-    let drawn = serde_json::from_str::<serde_json::Value>(scene)
-        .ok()
-        .and_then(|v| {
-            v.get("elements")?.as_array().map(|els| {
-                els.iter().any(|e| {
-                    !e.get("isDeleted")
-                        .and_then(|d| d.as_bool())
-                        .unwrap_or(false)
-                })
-            })
-        })
-        .unwrap_or(false);
-    if !drawn {
+    if !has_live_elements(scene) {
         return Err(BridgeError::Invalid(
             "there's nothing on the canvas to send".into(),
         ));
@@ -700,6 +700,20 @@ esac
             w[1],
             ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
         );
+    }
+
+    #[test]
+    fn only_a_live_element_counts_as_drawn() {
+        assert!(has_live_elements(SCENE));
+        for blank in [
+            r#"{"elements":[]}"#,
+            r#"{"elements":[null,1]}"#,
+            r#"{"elements":[{"id":"x","isDeleted":true}]}"#,
+            r#"{"elements":{}}"#,
+            r#"{}"#,
+        ] {
+            assert!(!has_live_elements(blank), "{blank}");
+        }
     }
 
     #[test]
