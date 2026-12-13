@@ -20,6 +20,12 @@ await page.locator('[data-image="1"]').first().click();assert.equal(await page.l
 await page.locator('aside [data-expand]').click();await page.frameLocator('dialog iframe').locator('h1').waitFor();await page.keyboard.press('Escape');
 await page.locator('[data-share]').click();assert.match(await page.locator('.vp-status').textContent(),/Draw a stroke/);
 const box=await page.locator('canvas').boundingBox();
+const blank=await page.locator('canvas').evaluate(c=>c.toDataURL());
+await page.mouse.click(box.x+40,box.y+40,{button:'right'});
+assert.equal(await page.locator('canvas').evaluate(c=>c.toDataURL()),blank);
+await page.mouse.click(box.x+40,box.y+40);
+assert.notEqual(await page.locator('canvas').evaluate(c=>c.toDataURL()),blank);
+await page.locator('[data-clear]').click();
 await page.mouse.move(box.x+40,box.y+40);await page.mouse.down();await page.mouse.move(box.x+180,box.y+80,{steps:10});await page.mouse.up();
 const drawn=await page.locator('canvas').evaluate(c=>c.toDataURL());
 await page.locator('[data-undo]').click();assert.notEqual(await page.locator('canvas').evaluate(c=>c.toDataURL()),drawn);
@@ -31,9 +37,9 @@ assert.equal(await page.locator('.vp-attached').count(),1);assert.equal(await pa
 await page.locator('.vp-media button').last().click();assert.equal(await page.locator('dialog img').getAttribute('alt'),'Move the title here');await page.locator('[data-close]').click();
 await page.locator('[data-clear]').click();
 await page.screenshot({path:out+'/visual-desktop.png'});
-await page.setViewportSize({width:700,height:1000});
+await page.setViewportSize({width:700,height:2400});
 assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-await page.screenshot({path:out+'/visual-compact.png',fullPage:true});
+await page.screenshot({path:out+'/visual-compact.png'});
 await page.goto(`${process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5173'}/dev/mock.html`);await page.waitForSelector('#app > .window');
 assert.equal(await page.locator('.visual-prototype').count(),0);assert.deepEqual(errors,[]);
 console.log('PASS: live interaction/reload, image/task expansion, Escape, empty sketch, drawing/undo/clear, shared attachment/count, compact overflow, normal mock, no page errors.');
