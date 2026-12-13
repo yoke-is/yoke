@@ -8,6 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render, state } from "../app";
 import { h } from "../dom";
+import { registerTextSelection } from "../drag/textSelection";
 import type { Project } from "../logic";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { TALK_KEY } from "../voice/pushToTalk";
@@ -101,6 +102,18 @@ function newTab(p: Project): Tab {
   const fit = new FitAddon();
   term.loadAddon(fit);
   const host = h("div", { class: "term-host" });
+  registerTextSelection(host, () => term.getSelection());
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.metaKey || e.altKey || e.key.toLowerCase() !== "c" || !term.hasSelection()) return true;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      void navigator.clipboard.writeText(term.getSelection()).catch(() => setNote("Copy failed. Select the text and try again."));
+    } catch {
+      setNote("Copy failed. Select the text and try again.");
+    }
+    return false;
+  });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
   const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
