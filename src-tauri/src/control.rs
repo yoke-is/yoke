@@ -179,6 +179,8 @@ pub struct Control {
     held: Vec<(Option<u64>, String, String, u8)>,
     /// The highest relay seq handled, which `last_seq` catches up to once nothing is held.
     high: u64,
+    /// Unpaired: this room and key are forgotten, and nothing saves them again.
+    retired: bool,
 }
 
 /// One read of every project, taken without holding the control room.
@@ -323,6 +325,7 @@ impl Control {
             unread: Vec::new(),
             held: Vec::new(),
             high: rec.last_seq,
+            retired: false,
             rec,
         })
     }
@@ -358,6 +361,9 @@ impl Control {
     }
 
     fn persist(&self) {
+        if self.retired {
+            return;
+        }
         if let Err(e) = self.save() {
             eprintln!("yoke: saving the control room: {e}");
         }
@@ -430,6 +436,9 @@ impl Control {
 
     /// Handle one frame from the relay; returns the frames to send back.
     pub fn on_frame(&mut self, f: Wire, host: &dyn Host) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         match f.kind.as_str() {
             "hello" => {
                 self.owner = f.host;
@@ -688,6 +697,9 @@ impl Control {
 
     /// Carry out the held answers whose asks a look has now seen; the rest wait on.
     fn release(&mut self, host: &dyn Host) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         if self.held.is_empty() {
             return Vec::new();
         }
@@ -703,6 +715,9 @@ impl Control {
     /// Send what changed since the last look: the roster, each board, new
     /// thread events, and asks that opened (with a `notify`) or closed.
     pub fn take(&mut self, look: Look) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let mut roster = Vec::new();
         let mut found: Vec<Ask> = Vec::new();
@@ -919,18 +934,6 @@ pub mod api {
             .map_err(|e| e.to_string())?;
         Ok(l.devices)
     }
-
-    /// Stop pushing to a device. One already gone counts as done.
-    pub fn unpair(base: &str, room: &str, id: &str, token: &Token) -> Result<(), String> {
-        match agent()
-            .delete(&format!("{base}/api/rooms/{room}/devices/{id}"))
-            .set("Authorization", &bearer(token)?)
-            .call()
-        {
-            Ok(_) | Err(ureq::Error::Status(404, _)) => Ok(()),
-            Err(e) => Err(why(e)),
-        }
-    }
 }
 
 /// The pairing link as an SVG QR code.
@@ -1111,6 +1114,15 @@ pub struct Pairing {
 /// The running control room and its stop flag.
 type Running = (Arc<Mutex<Control>>, Arc<AtomicBool>);
 
+/// What Settings shows about phones.
+#[derive(Debug, Serialize)]
+pub struct Phones {
+    pub paired: bool,
+    pub devices: Vec<api::Device>,
+    /// Why the list couldn't be read; unpairing works without it.
+    pub error: Option<String>,
+}
+
 /// This Mac's control room, kept connected on its own thread once it exists.
 pub struct Controls {
     dir: PathBuf,
@@ -1238,29 +1250,59 @@ impl Controls {
         })
     }
 
-    fn room(&self) -> Result<(String, String), String> {
-        let c = Control::load(&self.dir)
-            .map_err(|e| e.to_string())?
-            .ok_or("No phone is paired with this Mac.")?;
-        Ok((c.rec.relay, c.rec.room))
-    }
-
-    /// The phones registered for pushes.
-    pub fn devices(&self) -> Result<Vec<api::Device>, String> {
-        let (relay, room) = match self.room() {
-            Ok(r) => r,
-            Err(_) => return Ok(Vec::new()),
+    /// Whether a pairing code has been made since the last unpair, and the phones that get alerts.
+    /// A phone that turned alerts off holds the key too, so `paired` doesn't wait on the list.
+    pub fn phones(&self) -> Result<Phones, String> {
+        let (relay, room) = match Control::load(&self.dir) {
+            Ok(Some(c)) => (c.rec.relay, c.rec.room),
+            Ok(None) => {
+                return Ok(Phones {
+                    paired: false,
+                    devices: Vec::new(),
+                    error: None,
+                })
+            }
+            // The key may still be on disk: keep Unpair on offer, which removes it.
+            // Not the error itself: a parse error can quote the file, which holds the key.
+            Err(_) => {
+                eprintln!("yoke: the saved control room couldn't be read");
+                return Ok(Phones {
+                    paired: true,
+                    devices: Vec::new(),
+                    error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
+                });
+            }
         };
-        api::devices(&relay, &room, &crate::relay::clerk_token())
+        let (devices, error) = match api::devices(&relay, &room, &crate::relay::clerk_token()) {
+            Ok(d) => (d, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        Ok(Phones {
+            paired: true,
+            devices,
+            error,
+        })
     }
 
-    /// Stop pushing to one phone.
-    pub fn unpair(&self, id: &str) -> Result<(), String> {
-        if id.len() != 16 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("No such phone.".into());
+    /// Cut off every paired phone. They all hold the one room key and sign in as this
+    /// Mac's owner, so the relay can't tell them apart: the room and key are forgotten,
+    /// and the next Pair iPhone makes new ones. A phone with the old key reaches a room
+    /// this Mac never joins again.
+    pub fn unpair(&self) -> Result<(), String> {
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ctl, stop)) = self.live.lock().unwrap().take() {
+            stop.store(true, Ordering::Relaxed);
+            // Under the room's own lock: once retired, the old connection carries out no
+            // command and sends nothing, even if it outlives the wait below, and can't save
+            // the room back.
+            ctl.lock().unwrap_or_else(|e| e.into_inner()).retired = true;
         }
-        let (relay, room) = self.room()?;
-        api::unpair(&relay, &room, id, &crate::relay::clerk_token())
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        match std::fs::remove_file(path(&self.dir)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("The pairing couldn't be forgotten: {e}")),
+        }
     }
 }
 
@@ -1423,7 +1465,8 @@ fn pump(
             Err(e) => return Err(e.to_string()),
         }
         if greeted.load(Ordering::Relaxed) {
-            while let Some(f) = queue.front() {
+            // Checked per frame: an unpair may stop the room during the read or the sends.
+            while let Some(f) = queue.front().filter(|_| !stop.load(Ordering::Relaxed)) {
                 ws.send(Message::text(
                     serde_json::to_string(f).expect("serializable"),
                 ))
@@ -1471,6 +1514,75 @@ mod tests {
         );
         cs.halt();
     }
+    #[test]
+    fn unpairing_forgets_the_room_key_so_no_phone_keeps_control() {
+        let d = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+            d.path().to_path_buf(),
+        )));
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            bridge,
+            Arc::new(Threads::new(d.path())),
+        );
+        let c = Control::new(
+            d.path(),
+            Record {
+                // Nothing listens here, so the test reaches no relay.
+                relay: "http://127.0.0.1:9".into(),
+                room: "r".into(),
+                key: RoomKey::random().encode(),
+                last_seq: 0,
+                done: VecDeque::new(),
+                announced: Vec::new(),
+                seen: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        c.save().unwrap();
+        let old = cs.start(c);
+        assert!(cs.phones().unwrap().paired);
+
+        cs.unpair().unwrap();
+        assert!(cs.running().is_none(), "the old room's connection ends");
+        assert!(Control::load(d.path()).unwrap().is_none(), "key forgotten");
+        old.lock().unwrap().persist();
+        assert!(
+            Control::load(d.path()).unwrap().is_none(),
+            "the old connection can't save the key back"
+        );
+        assert!(!cs.phones().unwrap().paired);
+        cs.unpair().unwrap();
+
+        std::fs::write(path(d.path()), "not json").unwrap();
+        let p = cs.phones().unwrap();
+        assert!(
+            p.paired && p.error.is_some(),
+            "an unreadable pairing can still be unpaired"
+        );
+        cs.unpair().unwrap();
+        assert!(!path(d.path()).exists());
+    }
+
+    #[test]
+    fn a_retired_room_carries_out_nothing_its_phones_send() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.retired = true;
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "c1",
+                serde_json::json!({"op": "send", "project": "P", "text": "@eng1 ship it"}),
+            ),
+            &h,
+        );
+        assert!(out.is_empty());
+        assert!(h.calls().is_empty());
+        assert!(c.tick(&h).is_empty(), "and sends nothing");
+    }
+
     use crate::chat::Author;
     use std::cell::RefCell;
 

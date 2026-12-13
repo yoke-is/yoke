@@ -246,6 +246,7 @@ const status: KitchenStatus = {
 /** Each project's room, once Invite people opens one. */
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
+let phonePaired = true;
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -692,14 +693,16 @@ mockIPC(async (cmd, args) => {
       return { parts: hostSent.splice(0), resync: false, cursors: hostCursors.splice(0) };
     // Your phone: a stand-in QR code (a real one is drawn by the Rust side), and one paired phone.
     case "phone_pair":
+      phonePaired = true;
       return {
         link: "yoke://pair/mock#k=mock",
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return phones;
+      return { paired: phonePaired, devices: phones, error: null };
     case "phone_unpair":
-      phones = phones.filter((d) => d.id !== a.device);
+      phones = [];
+      phonePaired = false;
       return null;
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
