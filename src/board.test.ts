@@ -115,7 +115,10 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const card = el.querySelector(".epic")!;
     expect(card.querySelector(".kind")!.textContent).toBe("Epic");
-    expect(card.querySelector(".kind svg")).not.toBeNull();
+    // Its layered icon in its status colour: a task under way, so on track.
+    const mark = card.querySelector<SVGElement>(".kind svg.epic-mark")!;
+    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     const groups = [...card.querySelectorAll(".strip .g")].map((g) => [g.className, g.querySelectorAll("i").length, g.querySelectorAll("i.empty").length]);
     expect(groups).toEqual([
       ["g g-backlog", 1, 1],

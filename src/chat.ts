@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { Project, UiError } from "./logic";
-import { citedMessages, columnOf, lightCounts, NEEDS_YOU, type Bead, type Column } from "./boardLogic";
+import { beadMark, citedMessages, columnOf, lightCounts, NEEDS_YOU, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { grokMessages, isGrok, runGrokExchange } from "./grok";
@@ -39,6 +39,8 @@ export const chat = {
   beadNeedsYou: new Map<string, Set<string>>(),
   /** Each project's bead priorities, for its pills' chiclets. */
   beadPriority: new Map<string, Map<string, number | null>>(),
+  /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
+  beadMarks: new Map<string, Map<string, BeadMark>>(),
   inProgress: new Map<string, number>(),
   /** Who is looking at the threads: their own messages are drawn as "me". */
   viewer: HOST as Author,
@@ -114,6 +116,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
+  const marks = new Map(beads.map((b) => [b.id, beadMark(b, beads, byId)]));
+  const oldMarks = chat.beadMarks.get(projectId);
   const same =
     !lightFactsChange(projectId, counts) &&
     old?.size === columns.size &&
@@ -125,13 +129,16 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
     oldPriority?.size === priority.size &&
-    [...priority].every(([id, p]) => oldPriority.get(id) === p);
+    [...priority].every(([id, p]) => oldPriority.get(id) === p) &&
+    oldMarks?.size === marks.size &&
+    [...marks].every(([id, m]) => JSON.stringify(oldMarks.get(id)) === JSON.stringify(m));
   chat.beadIds.set(projectId, new Set(byId.keys()));
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
   chat.beadNeedsYou.set(projectId, needs);
   chat.beadPriority.set(projectId, priority);
+  chat.beadMarks.set(projectId, marks);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
