@@ -271,3 +271,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
 }
 .board-view .board-filter button.clear:hover { border-color: #cfccc4; }
+
+/* An epic has its layered mark instead of the task status dot. */
+.board-view .chip[data-epic-pill]::before { content: none; }
