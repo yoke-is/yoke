@@ -39,7 +39,13 @@ it("refreshes pill status colors from the same task and live state as the agents
  app.state.projects = [project];
  app.state.status.set("p", { kitchen_id: "k", agents: [agent] });
  chat.threads.set("p", [{ type: "sent", id: "status", at: 1, text: "cx-g", to: "p", label: "AD" }] as never);
- const color = () => chatView(project).querySelector(".agent-pill")!.className;
+ const color = () => {
+  const pill = chatView(project).querySelector<HTMLButtonElement>(".agent-pill")!;
+  const live = app.state.status.get("p").agents[0];
+  expect(pill.title).toBe(markColor("p", live).why);
+  expect(pill.getAttribute("aria-description")).toBe(pill.title);
+  return pill.className;
+ };
  expect(markColor("p", agent).color).toBe("green");
  expect(color()).toContain("mark-green");
  chat.beadClaims.set("p", new Map([["cx-g", "yoke-work"]]));
