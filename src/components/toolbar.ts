@@ -19,7 +19,7 @@ export function toolbar(): HTMLElement {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Swarms to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "swarms-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
-    ));
+    ), h("span", { class: "spacer" }), stopButton());
   }
   if (state.mode.kind === "add" || state.mode.kind === "settings") {
     return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
