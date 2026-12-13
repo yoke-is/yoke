@@ -14,6 +14,7 @@ const ADDED_MS = 5000;
 const addedCache = new Map<string, { at: number; ids: Promise<string[]> }>();
 /** Counts the room's saves of each canvas, so a picture knows when its scene is no longer the latest. */
 const pictureTurn = new Map<string, number>();
+let turns = 0;
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
@@ -53,7 +54,8 @@ export function forgetAdded(id: string, bead: string) {
 async function saveShared(id: string, call: Call, doc: string, scene: string, empty: boolean) {
   const k = key(doc);
   const at = `${id}/${doc}`;
-  const turn = (pictureTurn.get(at) ?? 0) + 1;
+  // From one counter for every canvas, so a turn never repeats after a closed room forgets its own.
+  const turn = ++turns;
   pictureTurn.set(at, turn);
   await call("canvas_save", { id, ...k, scene, empty, linked: true });
   if (empty) return;
