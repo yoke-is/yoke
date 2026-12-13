@@ -404,6 +404,9 @@ impl Control {
 
     /// Handle one frame from the relay; returns the frames to send back.
     pub fn on_frame(&mut self, f: Wire, host: &dyn Host) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         match f.kind.as_str() {
             "hello" => {
                 self.owner = f.host;
@@ -662,6 +665,9 @@ impl Control {
 
     /// Carry out the held answers whose asks a look has now seen; the rest wait on.
     fn release(&mut self, host: &dyn Host) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         if self.held.is_empty() {
             return Vec::new();
         }
@@ -677,6 +683,9 @@ impl Control {
     /// Send what changed since the last look: the roster, each board, new
     /// thread events, and asks that opened (with a `notify`) or closed.
     pub fn take(&mut self, look: Look) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let mut roster = Vec::new();
         let mut found: Vec<Ask> = Vec::new();
@@ -1204,23 +1213,24 @@ impl Controls {
         })
     }
 
-    fn room(&self) -> Result<(String, String), String> {
-        let c = Control::load(&self.dir)
-            .map_err(|e| e.to_string())?
-            .ok_or("No phone is paired with this Mac.")?;
-        Ok((c.rec.relay, c.rec.room))
-    }
-
     /// Whether a pairing code has been made since the last unpair, and the phones that get alerts.
     /// A phone that turned alerts off holds the key too, so `paired` doesn't wait on the list.
     pub fn phones(&self) -> Result<Phones, String> {
-        let (relay, room) = match self.room() {
-            Ok(r) => r,
-            Err(_) => {
+        let (relay, room) = match Control::load(&self.dir) {
+            Ok(Some(c)) => (c.rec.relay, c.rec.room),
+            Ok(None) => {
                 return Ok(Phones {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
+                })
+            }
+            // The key may still be on disk: keep Unpair on offer, which removes it.
+            Err(e) => {
+                return Ok(Phones {
+                    paired: true,
+                    devices: Vec::new(),
+                    error: Some(format!("the pairing couldn't be read: {e}")),
                 })
             }
         };
@@ -1242,9 +1252,11 @@ impl Controls {
     pub fn unpair(&self) -> Result<(), String> {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ctl, stop)) = self.live.lock().unwrap().take() {
-            // Under the room's own lock: once retired, the old connection can't save it back.
-            ctl.lock().unwrap_or_else(|e| e.into_inner()).retired = true;
             stop.store(true, Ordering::Relaxed);
+            // Under the room's own lock: once retired, the old connection carries out no
+            // command and sends nothing, even if it outlives the wait below, and can't save
+            // the room back.
+            ctl.lock().unwrap_or_else(|e| e.into_inner()).retired = true;
         }
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
         match std::fs::remove_file(path(&self.dir)) {
@@ -1501,6 +1513,34 @@ mod tests {
         );
         assert!(!cs.phones().unwrap().paired);
         cs.unpair().unwrap();
+
+        std::fs::write(path(d.path()), "not json").unwrap();
+        let p = cs.phones().unwrap();
+        assert!(
+            p.paired && p.error.is_some(),
+            "an unreadable pairing can still be unpaired"
+        );
+        cs.unpair().unwrap();
+        assert!(!path(d.path()).exists());
+    }
+
+    #[test]
+    fn a_retired_room_carries_out_nothing_its_phones_send() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.retired = true;
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "c1",
+                serde_json::json!({"op": "send", "project": "P", "text": "@eng1 ship it"}),
+            ),
+            &h,
+        );
+        assert!(out.is_empty());
+        assert!(h.calls().is_empty());
+        assert!(c.tick(&h).is_empty(), "and sends nothing");
     }
 
     use crate::chat::Author;
