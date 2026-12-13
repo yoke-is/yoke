@@ -113,6 +113,11 @@ group("startsAsk: the cursor decides", () => {
     expect(startsAsk(at("textarea"), true)).toBe(false);
     expect(startsAsk(at(".yk-pop button"), true)).toBe(false);
   });
+  it("leaves the canvas to its editor, ⌥ or not: a drag there draws or selects shapes", () => {
+    document.body.insertAdjacentHTML("beforeend", `<aside class="canvas-panel"><div class="canvas-host"><div class="excalidraw"><canvas class="interactive"></canvas></div></div></aside>`);
+    expect(startsAsk(at(".canvas-host canvas"), false)).toBe(false);
+    expect(startsAsk(at(".canvas-host canvas"), true)).toBe(false);
+  });
 });
 
 group("text keeps its own selection", () => {
