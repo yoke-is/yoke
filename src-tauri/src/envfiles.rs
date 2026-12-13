@@ -173,10 +173,15 @@ fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
     // git looks from the real folder, so the walk does too (a project folder may be a symlink
     // into a repository). Only a sure "no .git anywhere above" skips git; a folder or `.git`
     // that can't be looked at leaves the answer to git.
-    let no_git_above = root.canonicalize().is_ok_and(|real| {
-        real.ancestors()
-            .all(|d| matches!(d.join(".git").try_exists(), Ok(false)))
-    });
+    // GIT_DIR and GIT_WORK_TREE reach git unscrubbed and point it elsewhere; then only git knows.
+    let redirected = ["GIT_DIR", "GIT_WORK_TREE"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    let no_git_above = !redirected
+        && root.canonicalize().is_ok_and(|real| {
+            real.ancestors()
+                .all(|d| matches!(d.join(".git").try_exists(), Ok(false)))
+        });
     if no_git_above {
         return Ok(false);
     }
