@@ -1,0 +1,38 @@
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+import { readFile, mkdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const out=process.env.SCREENSHOT_DIR || '/private/tmp/visual-prototype';
+await mkdir(out,{recursive:true});
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});
+try {
+const page=await browser.newPage({viewport:{width:1440,height:1100}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
+await page.route('**/*',async route=>{const r=await route.fetch();await route.fulfill({response:r,headers:{...r.headers(),'content-security-policy':csp}})});
+await page.goto(`${process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5173'}/dev/mock.html?visual-prototype=1`);
+await page.locator('.vp-options img').first().waitFor();
+assert.equal(await page.locator('.vp-media button').count(),4);
+await page.frameLocator('.vp-page iframe').locator('button').click();
+assert.equal(await page.frameLocator('.vp-page iframe').locator('button').textContent(),'You’re on the demo list');
+await page.locator('[data-refresh]').click();
+await page.frameLocator('.vp-page iframe').getByText('Try the demo',{exact:true}).waitFor();
+await page.locator('[data-image="1"]').first().click();assert.equal(await page.locator('dialog').evaluate(e=>e.open),true);await page.locator('[data-close]').click();
+await page.locator('aside [data-expand]').click();await page.frameLocator('dialog iframe').locator('h1').waitFor();await page.keyboard.press('Escape');
+await page.locator('[data-share]').click();assert.match(await page.locator('.vp-status').textContent(),/Draw a stroke/);
+const box=await page.locator('canvas').boundingBox();
+await page.mouse.move(box.x+40,box.y+40);await page.mouse.down();await page.mouse.move(box.x+180,box.y+80,{steps:10});await page.mouse.up();
+const drawn=await page.locator('canvas').evaluate(c=>c.toDataURL());
+await page.locator('[data-undo]').click();assert.notEqual(await page.locator('canvas').evaluate(c=>c.toDataURL()),drawn);
+await page.mouse.move(box.x+40,box.y+40);await page.mouse.down();await page.mouse.move(box.x+180,box.y+80,{steps:10});await page.mouse.up();
+await page.getByLabel('Sketch note').fill('Move the title here');await page.locator('[data-share]').click();
+assert.equal(await page.locator('.vp-attached').count(),1);assert.equal(await page.locator('.vp-media button').count(),5);assert.equal(await page.locator('[data-count]').textContent(),'5');
+await page.locator('.vp-media button').last().click();assert.equal(await page.locator('dialog img').getAttribute('alt'),'Move the title here');await page.locator('[data-close]').click();
+await page.locator('[data-clear]').click();
+await page.screenshot({path:out+'/visual-desktop.png',fullPage:true});
+await page.setViewportSize({width:700,height:1000});
+assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+await page.screenshot({path:out+'/visual-compact.png',fullPage:true});
+await page.goto(`${process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5173'}/dev/mock.html`);await page.waitForSelector('#app > .window');
+assert.equal(await page.locator('.visual-prototype').count(),0);assert.deepEqual(errors,[]);
+console.log('PASS: live interaction/reload, image/task expansion, Escape, empty sketch, drawing/undo/clear, shared attachment/count, compact overflow, normal mock, no page errors.');
+} finally {await browser.close();}
