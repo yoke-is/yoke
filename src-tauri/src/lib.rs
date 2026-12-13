@@ -643,7 +643,7 @@ async fn add_project(
         if host == store::LOCAL {
             return Ok(setup::open_named(b, folder.trim(), &name)?);
         }
-        Ok(b.store().add_project(
+        Ok(b.add_remote_project(
             &name,
             folder.trim(),
             KitchenRef {
