@@ -29,6 +29,14 @@ describe("the stop bar's errors", () => {
     expect(shown).toEqual(["Couldn't stop: no reply", "Couldn't read whether everything is stopped: no reply"]);
   });
 
+  it("shows both errors on the stopped bar too, and none when there are none", () => {
+    stop.state = { ...running, stopped: true, at: 1 };
+    expect(stopBar()!.querySelectorAll(".stop-error")).toHaveLength(0);
+    stop.error = "Couldn't resume: no reply";
+    stop.readError = "Couldn't read whether everything is stopped: no reply";
+    expect(stopBar()!.querySelectorAll(".stop-error")).toHaveLength(2);
+  });
+
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();
