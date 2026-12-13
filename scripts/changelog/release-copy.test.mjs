@@ -18,12 +18,12 @@ describe('release copy',()=>{
    expect(result.entries).toEqual([]);
    expect(result.held).toEqual([{sha:commit.sha,why:'an operational upgrade notice'}]);
   }
-  for(const summary of ['Everyone in the room must update.','All participants need to upgrade to v2.','Upgrade all devices together.','Update the host and every guest together.']){
+  for(const summary of ['Everyone in the room must update.','All participants need to upgrade to v2.','Upgrade all devices together.','Update the host and every guest together.','Everyone in the room\nmust update to keep working.','Everyone on v0.1.10 must update.','Everyone (e.g. guests) should update.']){
    expect(partition(JSON.stringify([{...entry,summary}]),[commit]).entries).toEqual([]);
   }
  });
  it('preserves unrelated sentences and bullets about everyone and automatic updates',()=>{
-  for(const notes of ['- Everyone sees live cursors.\n- The app should update automatically.','Everyone sees live cursors. The app should update automatically.'])expect(upgradeNotice(notes)).toBe(false);
+  for(const notes of ['- Everyone sees live cursors.\n- The app should update automatically.','- Everyone sees live cursors.\r\n- The app should update automatically.','Everyone sees live cursors. The app should update automatically.'])expect(upgradeNotice(notes)).toBe(false);
  });
  it('preserves useful room compatibility facts and feature updates',()=>{
   for(const summary of ['Rooms reject incompatible clients.','Everyone sees live updates in a room.','The updater downloads releases in the background.']){
@@ -35,6 +35,17 @@ describe('release copy',()=>{
    if(!file.endsWith('.md'))continue;
    expect(upgradeNotice(readFileSync(new URL('../../docs/releases/'+file,import.meta.url),'utf8'))).toBe(false);
   }
+ });
+ it('refuses bad local release notes before building or reading credentials',()=>{
+  const root=mkdtempSync(join(tmpdir(),'yoke-local-copy-'));
+  try{
+   const notes=join(root,'notes.md');writeFileSync(notes,nag);
+   let message='';
+   try{execFileSync('bash',['scripts/release-local.sh','--notes',notes],{env:{...process.env},stdio:'pipe',timeout:10000})}
+   catch(error){message=String(error.stderr)}
+   expect(message).toContain('coordinated upgrade notice');
+   expect(message).not.toContain('notarizing');
+  }finally{rmSync(root,{recursive:true,force:true})}
  });
  it('refuses bad updater notes before writing an archive or reading a signing key',()=>{
   const root=mkdtempSync(join(tmpdir(),'yoke-release-copy-'));

@@ -4,8 +4,13 @@ import {pathToFileURL} from 'node:url';
 // Group-wide upgrade instructions belong in setup guidance. Reject ambiguous curator
 // output for a rewrite rather than changing its meaning or publishing a rollout nag.
 export function upgradeNotice(text) {
-  const plain=String(text).replace(/[*_`]/g,'').replace(/[^\S\n]+/g,' ');
-  return /\b(?:everyone|everybody|all\s+(?:participants|members|people|users|clients|devices|endpoints|guests))\b[^.!?\n]{0,100}\b(?:must|has to|have to|needs? to|should)\s+(?:be\s+)?(?:update|upgrade)d?\b/i.test(plain)
+  const segments=String(text).split(/\r?\n\s*\r?\n|\r?\n(?=\s*(?:[-*+]\s|#{1,6}\s))/)
+    .flatMap(block=>block.replace(/[*_`]/g,'').replace(/\s+/g,' ').split(/(?<=[.!?])\s+(?=[A-Z])/));
+  return segments.some(plain=>matchesUpgrade(plain));
+}
+
+function matchesUpgrade(plain) {
+  return /\b(?:everyone|everybody|all\s+(?:participants|members|people|users|clients|devices|endpoints|guests))\b.{0,100}\b(?:must|has to|have to|needs? to|should)\s+(?:be\s+)?(?:update|upgrade)d?\b/i.test(plain)
     || /\b(?:update|upgrade)\s+(?:(?:all|every)\s+(?:participants?|members?|people|users?|clients?|devices?|endpoints?|guests?|hosts?)|everyone|everybody|the\s+host\s+and\s+(?:all|every)\s+guests?)\b/i.test(plain);
 }
 
