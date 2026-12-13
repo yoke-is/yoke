@@ -319,7 +319,17 @@ mod tests {
         let body = "Attached:\n- /work/a.png\n\n![A](data:image/png;base64,aGVsbG8=)";
         let ticket = render("01JTEST", "P", &host("Pat"), body);
         assert!(ticket.contains("/work/a.png"));
-        assert!(!ticket.contains("base64,"));
+        assert!(!ticket.contains("aGVsbG8="));
+    }
+
+    #[test]
+    fn choices_arrive_as_images_in_the_reply_and_task() {
+        let t = render("01JTEST", "P", &host("Pat"), "Show the options");
+        assert!(t.contains("attach a labeled image for every option"));
+        assert!(t.contains("in both your reply and the task's comment"));
+        assert!(t.contains("![Option A](data:image/png;base64,BASE64_BYTES)"));
+        assert!(t.contains("bd comment TASK_ID --file COMMENT_FILE"));
+        assert!(t.contains("Never substitute local file paths for the images"));
     }
 
     #[test]
