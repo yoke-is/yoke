@@ -111,7 +111,7 @@ function row(p: Project, a: AgentState): HTMLElement {
           kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
           menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
-          retire && !asking ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+          retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
       )
