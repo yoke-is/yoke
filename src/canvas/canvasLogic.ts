@@ -29,6 +29,11 @@ export function attachedCanvases(bead: string, comments: readonly { text: string
   return found;
 }
 
+/** The ticket that hands a canvas sent to agents in folder `dir` to the Concierge. */
+export function sendTicket(bead: string, dir: string, picture: boolean): string {
+  return `${bead}: work from the canvas at ${dir}/ (brief.md first${picture ? ", canvas.png for layout" : ""}). It's a snapshot: read it, not the live canvas.`;
+}
+
 /** A new canvas's id: sorts by when it was made, and is a valid canvas id. */
 export function newCanvasId(now = Date.now(), random = Math.random): string {
   return `${now.toString(36)}-${Math.floor(random() * 36 ** 4).toString(36).padStart(4, "0")}`;
