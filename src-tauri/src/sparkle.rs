@@ -457,6 +457,26 @@ pub struct Read {
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
+/// `got` placed in the chat and merged into `kept` by moment id.
+fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+    for m in place(got, origins) {
+        match kept.iter_mut().find(|k| k.id == m.id) {
+            // One whose lines have scrolled out keeps the credit and time it was placed with.
+            Some(k) if m.message.is_none() && k.message.is_some() => {
+                let (human, message, at) = (k.human.take(), k.message.take(), k.at);
+                *k = Moment {
+                    human,
+                    message,
+                    at,
+                    ..m
+                };
+            }
+            Some(k) => *k = m,
+            None => kept.push(m),
+        }
+    }
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then the
 /// conversation's stream is followed for what Sparkle found, for `wait` after sending and
@@ -519,12 +539,16 @@ pub fn read(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if cache
+    if let Some(old) = cache
         .open
-        .as_ref()
-        .is_some_and(|o| now.saturating_sub(o.added_at) > IDLE_MS)
+        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
     {
-        cache.open = None;
+        // What Sparkle found since the last read is collected before the conversation goes. If
+        // that fails, it goes anyway: those moments are not read again.
+        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
+            changed |= !got.moments.is_empty();
+            merge(&mut cache.moments, got.moments, &origins);
+        }
     }
     if new.is_empty() && cache.open.is_none() {
         if changed {
@@ -609,22 +633,7 @@ pub fn read(
     if got.ended {
         cache.open = None;
     }
-    for m in place(got.moments, &origins) {
-        match cache.moments.iter_mut().find(|k| k.id == m.id) {
-            // One whose lines have scrolled out keeps the credit and time it was placed with.
-            Some(k) if m.message.is_none() && k.message.is_some() => {
-                let (human, message, at) = (k.human.take(), k.message.take(), k.at);
-                *k = Moment {
-                    human,
-                    message,
-                    at,
-                    ..m
-                };
-            }
-            Some(k) => *k = m,
-            None => cache.moments.push(m),
-        }
-    }
+    merge(&mut cache.moments, got.moments, &origins);
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
@@ -973,6 +982,8 @@ mod tests {
         turn: &'static str,
         /// What the moment says.
         says: &'static str,
+        /// Sparkle has found nothing yet.
+        quiet: std::cell::Cell<bool>,
     }
     fn defined(name: &str, status: &str) -> CustomMoment {
         CustomMoment {
@@ -1067,6 +1078,7 @@ mod tests {
             follow_fails: std::cell::Cell::new(None),
             turn: "sent-m1",
             says: "Ship it at 5%",
+            quiet: std::cell::Cell::new(false),
         }
     }
     impl Fake {
@@ -1104,17 +1116,21 @@ mod tests {
                 return Err(e.into());
             }
             Ok(Followed {
-                moments: vec![RawMoment {
-                    id: "mom_1".into(),
-                    kind: "decision".into(),
-                    title: Some("Marcus Webb · Ship at 5%".into()),
-                    text: self.says.into(),
-                    speaker: Speaker {
-                        key: "person:Marcus Webb".into(),
-                        name: Some("Marcus Webb".into()),
-                    },
-                    turn_ids: vec![self.turn.into()],
-                }],
+                moments: if self.quiet.get() {
+                    vec![]
+                } else {
+                    vec![RawMoment {
+                        id: "mom_1".into(),
+                        kind: "decision".into(),
+                        title: Some("Marcus Webb · Ship at 5%".into()),
+                        text: self.says.into(),
+                        speaker: Speaker {
+                            key: "person:Marcus Webb".into(),
+                            name: Some("Marcus Webb".into()),
+                        },
+                        turn_ids: vec![self.turn.into()],
+                    }]
+                },
                 last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
                 ended: self.ends.get(),
             })
@@ -1261,6 +1277,33 @@ mod tests {
             (Some("Lena Ortiz"), Some("m1"), 1_000)
         );
         assert_eq!(m[0].text, "Ship it at 10%", "Sparkle's revision is taken");
+    }
+
+    #[test]
+    fn what_sparkle_found_after_the_last_read_is_collected_before_an_idle_conversation_goes() {
+        for with_new_line in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            assert!(go(&api, dir.path(), &events).unwrap().moments.is_empty());
+            let mut old = kept(dir.path());
+            old["open"]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+            std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+            api.quiet.set(false);
+            if with_new_line {
+                events.push(sent("m2", 9, "And the docs", Author::default(), None));
+            }
+            let r = go(&api, dir.path(), &events).unwrap();
+            assert_eq!(r.moments.len(), 1, "with a new line: {with_new_line}");
+            let followed = api.followed.borrow();
+            assert_eq!(
+                followed[1],
+                ("cnv_1".into(), Some("evt_1".into()), CATCH_UP)
+            );
+            let sent = api.sent_ids();
+            assert_eq!(sent.len(), 1 + with_new_line as usize, "no line goes twice");
+        }
     }
 
     #[test]

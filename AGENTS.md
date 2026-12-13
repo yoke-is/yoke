@@ -19,7 +19,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
 
-CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` job (build and UI tests) always runs; the macOS `build-and-test` legs (Rust, release scripts) run only when `scripts/ci/needs-macos.sh` says the PR touches what they check, and always on main and in the merge queue. `ci-gate` passes when every leg that should run passed.
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` and `relay` jobs always run; the macOS `build-and-test` legs (both Rust feature sets and release scripts) run in the merge queue, avoiding duplicate builds on scarce runners. `ci-gate` passes when every leg that should run passed; every merge group requires both macOS legs. Daily and manual CI runs on main seed caches shared by merge groups; after a Cargo manifest/lockfile, Rust toolchain or bundled-tmux build change, warm them with `gh workflow run ci.yml --ref main`. Queue runs restore caches but do not save temporary-ref copies.
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
@@ -85,6 +85,7 @@ For PR merges, the risk rule above determines when to ask. Other irreversible ac
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
+- In every message a person reads (replies, progress, outbox and comments), write ids by kind: `epic-xxxx`, `task-xxxx`, `task-760w.1` for children, `msg-<full message id>`, `mem-<key>`; never raw `yoke-xxxx`. Look up the actual bead type before choosing task or epic. Keep canonical bd ids for tool calls/storage and resolve display aliases before invoking bd.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
