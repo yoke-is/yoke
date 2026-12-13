@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 const PROBE: &str = r#"set -eu
 export LC_ALL=C
 sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level
-/usr/sbin/iostat -n 0 -c 2 -w 1 | awk '/^[[:space:]]*[0-9]/ { n++; if(n == 2) print $3 }'
+/usr/sbin/iostat -n 0 -c 2 -w 1 | awk '{ for (i=1; i<=NF; i++) if ($i == "id") idle=i } /^[[:space:]]*[0-9]/ { n++; if(n == 2 && idle) print $idle }'
 "#;
 
 #[derive(Debug, Serialize)]
@@ -104,6 +104,14 @@ mod tests {
             ),
             (
                 " cpu load average\n us sy id 1m 5m 15m\n 22 9 69 1 1 1\n",
+                None,
+            ),
+            (
+                " disk0 cpu load average\n KB/t tps MB/s us sy id 1m 5m 15m\n 10 2 1 22 9 69 1 1 1\n 10 2 0 5 5 90 1 1 1\n",
+                Some(8),
+            ),
+            (
+                " us sy missing 1m 5m 15m\n 1 2 3 1 1 1\n 1 2 3 1 1 1\n",
                 None,
             ),
         ] {
