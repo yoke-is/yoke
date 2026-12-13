@@ -56,6 +56,7 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
+import { decorateMessageReferences } from "./components/messageReference";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -1195,6 +1196,7 @@ class Board {
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
+    for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });

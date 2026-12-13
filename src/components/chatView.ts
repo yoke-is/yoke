@@ -1,3 +1,4 @@
+import { messageReferences } from "./messageReference";
 import { initBeads, setView, state } from "../app";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
@@ -234,9 +235,9 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 }
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
-function beadRuns(p: Project, text: string): (HTMLElement | string)[] {
+function beadRuns(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitBeadIds(text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text));
+  return messageReferences(text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)));
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
