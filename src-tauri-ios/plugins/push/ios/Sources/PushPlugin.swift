@@ -37,15 +37,17 @@ class PushPlugin: Plugin {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
                     DispatchQueue.main.async { reply(granted && error == nil) }
                 }
-            }, register: { UIApplication.shared.registerForRemoteNotifications() }, complete: { outcome in
+            }, register: { turn in
+                UIApplication.shared.registerForRemoteNotifications()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.registration.expire(turn) }
+            }, complete: { outcome in
                 switch outcome {
                 case .token(let token): invoke.resolve(["token": token, "name": UIDevice.current.name, "env": env])
                 case .denied: invoke.reject("Notification permission was not granted", code: "denied")
                 case .failed: invoke.reject("APNs registration did not finish", code: "registration_failed")
                 }
             })
-            guard let turn = turn else { invoke.reject("Registration is already running", code: "busy"); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.registration.expire(turn) }
+            guard turn != nil else { invoke.reject("Registration is already running", code: "busy"); return }
         }
     }
 }

@@ -10,7 +10,7 @@ public final class Registration {
 
     @discardableResult public func begin(
         permission: (@escaping (Bool) -> Void) -> Void,
-        register: @escaping () -> Void,
+        register: @escaping (Int) -> Void,
         complete: @escaping (Outcome) -> Void
     ) -> Int? {
         guard completion == nil else { return nil }
@@ -21,7 +21,7 @@ public final class Registration {
             guard let self = self, self.generation == turn, self.completion != nil else { return }
             guard allowed else { self.finish(.denied); return }
             self.awaitingToken = true
-            register()
+            register(turn)
         }
         return turn
     }
@@ -33,7 +33,7 @@ public final class Registration {
     }
     public func failed() { if awaitingToken { finish(.failed) } }
     public func expire(_ turn: Int) {
-        if generation == turn { finish(.failed) }
+        if generation == turn && awaitingToken { finish(.failed) }
     }
     private func finish(_ outcome: Outcome) {
         let done = completion
