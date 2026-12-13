@@ -533,8 +533,11 @@ pub fn run(
             Incoming::Mac(true) => show(View::Connected { mac: mac.clone() }),
             Incoming::Mac(false) => show(View::Away { mac: mac.clone() }),
             Incoming::Idle => publish(&mut unsaid, &mut said),
-            // `session` ends the connection on these before they get here.
-            Incoming::Restarted | Incoming::Present(_) => {}
+            // The relay lost its backlog, closes included: start over from what the Mac
+            // sends again when it comes back (its roster, boards and open asks).
+            Incoming::Restarted => forget_mirror(),
+            // `session` keeps the beat to itself.
+            Incoming::Present(_) => {}
             Incoming::Frame(f) if f.kind == "ack" => {
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
@@ -694,6 +697,7 @@ fn session(
                 *last_seq = reader.last_seq;
                 // The relay replays from the `since` this connection sent: ask again from 0.
                 if matches!(got, Some(Incoming::Restarted)) {
+                    on(Incoming::Restarted);
                     let _ = ws.close(None);
                     let _ = ws.flush();
                     return Ok(End::Woken);
@@ -994,9 +998,14 @@ mod tests {
             serde_json::json!({"project": "p1", "n": 1}),
         ))
         .unwrap();
+        let cleared = p.mirror();
+        assert!(
+            cleared.asks.is_empty(),
+            "what the relay lost isn't vouched for"
+        );
         let m = p.mirror();
         assert_eq!(m.boards["p1"], serde_json::json!({"project": "p1", "n": 1}));
-        assert_eq!(m.asks.len(), 1, "what it had heard before stays");
+        assert!(m.version > cleared.version);
         p.link.stop();
     }
 
