@@ -120,3 +120,11 @@ it("keeps keyboard focus on a thought when overflow disappears or Next becomes d
   next.focus(); next.click();
   await vi.waitFor(() => expect((document.activeElement as HTMLElement).dataset.memoryFocus).toBe("group:rules:select"));
 });
+
+it("renders blocked status in visible text and the accessible title", () => {
+  const graph = mapGraph([], [{ id: "blocked", title: "Crawl news", status: "open", labels: ["blocked"], issue_type: "task" }] as never, [], []);
+  const pane = memoryMap(graph, { focus: "project", history: [], contextOnly: false }, () => {}, () => {}, () => document.createElement("button"));
+  const task = pane.querySelector<HTMLButtonElement>('[data-node="bead:blocked"]')!;
+  expect(task.querySelector('.mem-node-status')?.textContent).toBe("blocked");
+  expect(task.getAttribute("aria-label")).toBe("task: Crawl news, blocked");
+});

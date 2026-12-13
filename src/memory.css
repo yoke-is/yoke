@@ -144,5 +144,5 @@
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }
 
-.memory .mem-node-status { flex: none; font-size: 9px; font-weight: 400; color: var(--muted); }
+.memory .mem-node-status { flex: none; font-size: 11px; font-weight: 400; color: var(--muted); }
 .memory .mem-node-blocked { color: var(--danger); }

@@ -139,7 +139,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     }
     if (focusKey && !previousControl?.isConnected && document.activeElement === document.body) {
       const same = section.querySelector<HTMLButtonElement>(`[data-memory-focus="${CSS.escape(focusKey)}"]`);
-      const target = same && !same.disabled ? same : section.querySelector<HTMLButtonElement>('[aria-current="true"]');
+      const target = same && !same.disabled ? same : section.querySelector<HTMLButtonElement>('.mem-plex-focus[aria-current="true"]');
       target?.focus({ preventScroll: true });
     }
   });
