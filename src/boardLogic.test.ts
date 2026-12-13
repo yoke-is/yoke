@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -325,5 +325,34 @@ describe("a bead's mark", () => {
     expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+  });
+});
+
+describe("the label filter", () => {
+  const beads = [
+    bead("e-1", { issue_type: "epic", labels: ["ui"] }),
+    bead("e-1.1", { parent: "e-1", labels: ["ui", "size:S"] }),
+    bead("e-1.2", { parent: "e-1", labels: ["site"] }),
+    bead("t-3", { labels: ["ui"], status: "closed" }),
+    bead("t-4"),
+  ];
+  const ids = (m: ReturnType<typeof buildBoard>) => Object.values(m.columns).flat().map((b) => b.id).sort();
+
+  it("keeps only the tasks with that label in the lanes, done ones too, and every epic on the left", () => {
+    const m = buildBoard(beads, null, "ui");
+    expect(ids(m)).toEqual(["e-1.1", "t-3"]);
+    expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
+  });
+
+  it("narrows an epic filter further rather than replacing it", () => {
+    expect(ids(buildBoard(beads, "e-1", "site"))).toEqual(["e-1.2"]);
+    expect(ids(buildBoard(beads, null, null))).toEqual(["e-1.1", "e-1.2", "t-3", "t-4"]);
+  });
+});
+
+describe("plainLabels", () => {
+  it("leaves out the size labels the Size row shows, and keeps the rest in order", () => {
+    expect(plainLabels(bead("a", { labels: ["size:M", "ui", "size:S", "needs-you"] }))).toEqual(["ui", "needs-you"]);
+    expect(plainLabels(bead("a", { labels: ["size:huge"] }))).toEqual(["size:huge"]);
   });
 });

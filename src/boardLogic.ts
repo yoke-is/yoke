@@ -242,9 +242,9 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 /**
  * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children.
+ * epic's children; with a label too, only those of them carrying the label.
  */
-export function buildBoard(all: Bead[], filter: string | null): BoardModel {
+export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
@@ -257,6 +257,7 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   for (const b of all) {
     if (isEpic(b)) continue;
     if (filter && b.parent !== filter) continue;
+    if (label !== null && !b.labels.includes(label)) continue;
     columns[columnOf(b, byId)].push(b);
   }
   columns.backlog.sort(byPriorityThenAge);
@@ -306,6 +307,14 @@ export function sizeOf(b: Bead): { code: string; meaning: string } | null {
     if (code && SIZES[code]) return { code, meaning: SIZES[code] };
   }
   return null;
+}
+
+/** A bead's labels as the panel lists them: the size labels the Size row shows left out. */
+export function plainLabels(b: Bead): string[] {
+  return b.labels.filter((l) => {
+    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
+    return !(code && SIZES[code]);
+  });
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */
