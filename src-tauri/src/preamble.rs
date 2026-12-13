@@ -174,6 +174,7 @@ fn scope(id: &str) -> Scope {
 
 /// The full ticket text for message `id` to project `project` from `author`, sent at `at`
 /// (epoch ms), with the host's guidelines (blank: none) in the preamble.
+#[cfg(test)]
 pub fn render_with(
     id: &str,
     project: &Scope,

@@ -33,6 +33,7 @@ interface SettingsData {
   tools: ToolPaths;
   auto_update: boolean;
   guidelines: string;
+  risk_levels_error?: string | null;
   risk_levels?: { low: string; medium: string; high: string; very_high: string };
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
@@ -162,7 +163,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
   };
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
-  const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", "aria-label": `${name} risk definition` }) }));
+  const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
   let risksLoaded = false;
   let risksSaving = false;
   let guidelinesLoaded = false;
@@ -365,6 +366,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       h("section", {},
         h("h2", {}, "Risk levels"),
         h("p", { class: "help" }, "Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
+        d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
         ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
         h("div", { class: "row" }, btn("Save risk levels", async () => {
           if (risksSaving) return;

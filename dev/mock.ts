@@ -893,7 +893,7 @@ mockIPC(async (cmd, args) => {
       signin = null;
       return null;
     case "set_risk_levels":
-      if (Object.values(a.definitions).some((value) => typeof value !== "string" || !value.trim() || value.length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
+      if (Object.values(a.definitions).some((value) => typeof value !== "string" || !value.trim() || [...value].length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(a.definitions));
       return null;
     case "get_settings":
