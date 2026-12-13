@@ -2,7 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { AgentRequestState } from "./agentRequestLogic";
-import { requestActions } from "./agentRequestLogic";
+import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
 import { beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
@@ -182,7 +182,7 @@ export async function loadThreads(projects: Project[]) {
           baseline(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
-          if (events.some(e => e.type === "agent_chat" && e.request_hash)) await poll(p.id);
+          if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
         } catch (e) {
           chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
         }
@@ -323,9 +323,9 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     chat.agentRequests.set(p.id, state.role === "guest" ? [] : snapshot.agent_requests ?? []);
     replaceThread(p.id, mergePolled(snapshot.events, chat.threads.get(p.id) ?? []).thread);
     return null;
-  } catch {
+  } catch (error) {
     await poll(p.id);
-    return "Couldn’t confirm this action. Check the recipient before trying again.";
+    return agentActionError(error);
   } finally {
     agentActions.delete(key);
     render();

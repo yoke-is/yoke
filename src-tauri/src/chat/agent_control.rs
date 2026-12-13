@@ -262,7 +262,7 @@ mod tests {
             AgentAction::Cancel,
             true,
             false,
-            &|| true,
+            &|| false,
         )
         .unwrap();
         t.agent_action(
@@ -481,8 +481,22 @@ mod tests {
                 &|| true,
             )
             .unwrap();
-        assert_eq!(state(&reopened, &p, &id).resend_id, Some(new));
+        assert_eq!(state(&reopened, &p, &id).resend_id, Some(new.clone()));
         assert_eq!(tickets(&rig), 2);
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(state(&reopened, &p, &id).state, "cancel_requested");
+        assert!(state(&reopened, &p, &new).can_cancel);
+        assert_eq!(tickets(&rig), 3);
     }
 
     #[test]
