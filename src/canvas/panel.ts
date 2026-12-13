@@ -5,6 +5,7 @@
 import "./canvas.css";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
+import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -53,6 +54,9 @@ export interface CanvasOptions {
   onAttached?: () => void;
   /** "Close without saving" (or "without adding") was pressed. */
   onDiscard?: () => void;
+  /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
+   *  Concierge, answering whether it was told. Without it there is no Send button. */
+  onSent?: (dir: string, picture: boolean) => Promise<boolean>;
   /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
   live?: LivePanel | null;
 }
@@ -63,6 +67,15 @@ export class CanvasPanel {
   private readonly host = h("div", { class: "canvas-host" });
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
+  private readonly send: HTMLButtonElement;
+  /** The scene as drawn now, for Send to agents. */
+  private scene: string | null = null;
+  private sending: Promise<void> | null = null;
+  /** The last Send failed. */
+  private sendFailed = false;
+  /** Settles when a close is forced, so a Send that never ends can't keep the canvas open. */
+  private force: () => void = () => {};
+  private readonly forced = new Promise<void>((r) => (this.force = r));
   /** Shown when closing couldn't save: drops the unsaved edit. */
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
@@ -106,13 +119,16 @@ export class CanvasPanel {
     this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
     this.add.hidden = this.attached;
     this.add.addEventListener("click", () => void this.attach());
+    this.send = h("button", { type: "button", class: "send-canvas", title: "Freezes it with a picture and a brief, comments on the card, and tells the Concierge" }, "Send to agents");
+    this.send.hidden = !this.sends();
+    this.send.addEventListener("click", () => void this.sendToAgents());
     this.queue = new SaveQueue((s) => this.save(s.text, s.empty), (s) => this.show(s));
     this.discard.addEventListener("click", () => {
       this.queue.dispose();
       this.draft = null;
       (this.opts.onDiscard ?? (() => {}))();
     });
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.add, this.discard), this.host);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.add, this.send, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -130,6 +146,7 @@ export class CanvasPanel {
       if (this.closed) return;
       this.host.replaceChildren();
       this.lib = adapter;
+      this.scene = initial;
       this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
@@ -142,10 +159,19 @@ export class CanvasPanel {
   close(force = false): Promise<boolean> {
     if (this.closed) return Promise.resolve(true);
     this.forcing ||= force;
+    if (force) this.force();
     this.closing ??= (async () => {
       await this.queue.flush();
       // A picture still to be written would land after a reopened canvas's own.
       await this.pictures;
+      // A Send under way finishes first, so its outcome is seen: one that fails while this
+      // waits keeps the canvas open saying why, until it is closed again.
+      const sending = this.sending;
+      if (sending && !this.forcing) await Promise.race([sending, this.forced]);
+      if (sending && this.sendFailed && !this.forcing) {
+        this.closing = null;
+        return false;
+      }
       if (this.draft && !this.draft.empty && !this.forcing) {
         this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
         this.status.classList.remove("error");
@@ -175,6 +201,7 @@ export class CanvasPanel {
   }
 
   private edited(s: { text: string; empty: boolean }) {
+    this.scene = s.text;
     // A guest's edit reaches the host's file through the room.
     if (this.live && !this.live.saves) return;
     if (this.attached) return this.queue.push(s);
@@ -195,6 +222,7 @@ export class CanvasPanel {
       this.picture(draft.text, false);
       this.attached = true;
       this.add.hidden = true;
+      this.send.hidden = !this.sends();
       this.discard.hidden = true;
       // An edit made while it was being added is saved like any later one.
       if (this.draft !== draft && this.draft) this.queue.push(this.draft);
@@ -207,6 +235,47 @@ export class CanvasPanel {
       this.add.disabled = false;
     } finally {
       this.adding = false;
+    }
+  }
+
+  /** Send to agents is offered on an added canvas this Mac keeps, once there's someone to tell. */
+  private sends(): boolean {
+    return this.attached && !!this.opts.onSent && !(this.live && !this.live.saves);
+  }
+
+  /** Save what's drawn, freeze it with a picture and a brief, and tell the Concierge. */
+  private sendToAgents(): Promise<void> {
+    if (this.sending || this.closing || !this.opts.onSent) return this.sending ?? Promise.resolve();
+    this.sending = this.sendNow().finally(() => {
+      this.sending = null;
+      this.send.disabled = false;
+    });
+    return this.sending;
+  }
+
+  private async sendNow() {
+    const onSent = this.opts.onSent!;
+    this.sendFailed = false;
+    this.send.disabled = true;
+    this.status.textContent = "Sending to agents…";
+    this.status.classList.remove("error");
+    try {
+      await this.queue.flush();
+      const scene = this.scene;
+      if (this.queue.unsaved || scene === null) throw new Error("it isn't saved yet, so nothing was sent");
+      if (!hasDrawing(scene)) throw new Error("there's nothing on it. Draw something first");
+      const brief = canvasBrief(scene, this.bead, this.canvas);
+      if (!brief) throw new Error("it couldn't be put into words for agents");
+      const png = await this.png(scene);
+      const dir = await this.call<string>("canvas_send", { ...this.key(), scene, png, brief });
+      const told = await onSent(dir, png !== null).catch(() => false);
+      this.sendFailed = !told;
+      this.status.textContent = told ? `Sent to agents: ${dir}/` : `Saved for agents in ${dir}/, but couldn't tell the Concierge.`;
+      this.status.classList.toggle("error", !told);
+    } catch (e) {
+      this.sendFailed = true;
+      this.status.textContent = `Couldn't send it: ${message(e)}`;
+      this.status.classList.add("error");
     }
   }
 
