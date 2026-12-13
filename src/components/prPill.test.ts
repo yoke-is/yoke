@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { prPill, prText } from "./prPill";
 import { markdown } from "./markdownView";
-const app = vi.hoisted(() => ({ call: vi.fn(async () => null) }));
+const app = vi.hoisted(() => ({ call: vi.fn(async () => null), state: { role: "host" } }));
 vi.mock("../app", () => app);
 const ref = { kind: "pr" as const, text: "PR #326", repo: null, number: 326 };
 it("resolves shorthand to a clickable merged pill and shares duplicate reads", async () => {
@@ -11,7 +11,7 @@ it("resolves shorthand to a clickable merged pill and shares duplicate reads", a
   const invoke = vi.fn((cmd: string) => cmd === "pull_request" ? request : Promise.resolve(null));
   const first = prPill(ref, "p", invoke as never) as HTMLButtonElement;
   const second = prPill(ref, "p", invoke as never) as HTMLButtonElement;
-  expect(invoke).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
   expect(first.disabled).toBe(true);
   finish({ repo: "team/app", url: "https://github.com/team/app/pull/326", state: "merged" });
   await vi.waitFor(() => expect(first.dataset.state).toBe("merged"));
@@ -47,4 +47,54 @@ it("keeps PR context across emphasis without taking it from code", () => {
   h.append(...markdown("PR **#337** and _#338_.\n\n`PR` issue #339", undefined, undefined, "p"));
   expect(h.querySelectorAll(".pr-pill")).toHaveLength(2);
   expect(h.querySelector("strong .pr-pill")).not.toBeNull();
+});
+
+it("bounds distinct automatic reads to four concurrent commands", async () => {
+  const gates: (() => void)[] = [];
+  let released = false;
+  const info = { repo: "team/app", url: "https://github.com/team/app/pull/1", state: "merged" };
+  const invoke = vi.fn(() => released ? Promise.resolve(info) : new Promise(resolve => gates.push(() => resolve(info))));
+  try {
+    const pills = Array.from({length: 8}, (_, i) => prPill({ ...ref, number: i + 100 }, "p", invoke as never));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+    gates.splice(0).forEach(done => done());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(8));
+    gates.splice(0).forEach(done => done());
+    await vi.waitFor(() => expect(pills.every(p => p.dataset.state === "merged")).toBe(true));
+  } finally {
+    released = true;
+    gates.splice(0).forEach(done => done());
+  }
+});
+it("retries a stopped refusal on the next render instead of caching it", async () => {
+  const invoke = vi.fn().mockRejectedValueOnce({kind: "stopped"}).mockResolvedValue({repo: "team/app", url: "https://github.com/team/app/pull/326", state: "open"});
+  const first = prPill(ref, "p", invoke as never);
+  await vi.waitFor(() => expect(first.textContent).toContain("state unavailable"));
+  const second = prPill(ref, "p", invoke as never);
+  await vi.waitFor(() => expect(second.dataset.state).toBe("open"));
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("does not query the host GitHub login for guests", async () => {
+  app.state.role = "guest";
+  app.call.mockClear();
+  try {
+    const pill = prPill({ ...ref, number: 999, repo: "team/app" }, "guest");
+    await vi.waitFor(() => expect(pill.textContent).toContain("state unavailable"));
+    expect(app.call).not.toHaveBeenCalled();
+    expect(pill.dataset.href).toBe("https://github.com/team/app/pull/999");
+  } finally { app.state.role = "host"; }
+});
+it("refreshes an expired state instead of retaining it indefinitely", async () => {
+  const invoke = vi.fn(async () => ({repo: "team/app", url: "https://github.com/team/app/pull/1000", state: "open"}));
+  const r = { ...ref, number: 1000 };
+  const first = prPill(r, "p", invoke as never);
+  await vi.waitFor(() => expect(first.dataset.state).toBe("open"));
+  const realNow = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_001);
+  try {
+    const pill = prPill(r, "p", invoke as never);
+    await vi.waitFor(() => expect(pill.dataset.state).toBe("open"));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally { clock.mockRestore(); }
 });

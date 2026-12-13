@@ -7,6 +7,7 @@ import "./board.css";
 import { prPill, prText } from "./components/prPill";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
+import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
@@ -964,7 +965,10 @@ class Board {
     return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      if (run.kind === "pr") return prPill({ ...run, repo: new URL(run.url).pathname.split("/").slice(1, 3).join("/"), number: Number(run.url.split("/").pop()) }, this.project.id, this.call);
+      if (run.kind === "pr") {
+        const ref = prReferences(run.url).find(r => r.kind === "pr");
+        return ref?.kind === "pr" ? prPill({ ...ref, text: run.text }, this.project.id, this.call) : run.text;
+      }
       const mark = beadMark(byId.get(run.text)!, beads, byId);
       const label = beadLabel(run.text, mark.epic);
       const pill = h("button", { type: "button", class: "chip task-reference bead-pill", title: `${run.text} · ${mark.words} · open on the board` }, markIcon(mark), label);

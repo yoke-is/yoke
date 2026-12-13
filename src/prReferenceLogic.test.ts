@@ -15,9 +15,15 @@ it("leaves ambiguous hashes, paths, code-file fragments and non-GitHub URLs alon
 });
 
 it("accepts qualified repository names containing dots", () => {
-  expect(prReferences("vercel/next.js#42", true)).toEqual([{ kind: "pr", text: "vercel/next.js#42", repo: "vercel/next.js", number: 42 }]);
+  expect(prReferences("vercel/next.js#42")).toEqual([{ kind: "pr", text: "vercel/next.js#42", repo: "vercel/next.js", number: 42 }]);
 });
 
 it("treats a compact PR prefix as context rather than a repository name", () => {
   expect(prReferences("PR#326")).toEqual([{ kind: "pr", text: "PR#326", repo: null, number: 326 }]);
+});
+
+it("does not reinterpret language versions or explicitly named issues and tasks as PRs", () => {
+  for (const t of ["C#5", "issue#12", "PR #12 and bead #14 and issue #15"]) {
+    expect(prReferences(t).filter(r=>r.kind === "pr").map(r=>r.number)).toEqual(t.startsWith("PR") ? [12] : []);
+  }
 });
