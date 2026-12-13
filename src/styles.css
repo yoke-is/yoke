@@ -165,6 +165,7 @@ input, select { font: inherit; color: inherit; }
 .dialog .key-link .code-chip code { font-size: 12px; }
 .dialog .key-link .btn { flex: none; white-space: nowrap; }
 .dialog .key-link .help { margin: 0; }
+.dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
@@ -218,6 +219,19 @@ input, select { font: inherit; color: inherit; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
 .msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
+.msg .msg-menu { position: relative; align-self: center; }
+.msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .msg-menu > summary::-webkit-details-marker { display: none; }
+.msg .msg-menu > summary:hover { color: var(--ink); background: var(--side); }
+.msg:hover > .who .msg-menu > summary, .msg.me:hover .msg-menu > summary, .msg .msg-menu > summary:focus-visible, .msg .msg-menu[open] > summary { opacity: 1; }
+.msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; min-width: 150px; display: grid; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
+.msg .msg-menu .item { padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
+.msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
+.msg.me .bubble .msg-menu { position: absolute; top: -9px; right: 18px; }
+.msg.me .bubble .msg-menu > summary { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble .msg-menu .items { left: auto; right: 0; }
+/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
+.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
