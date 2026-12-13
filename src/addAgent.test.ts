@@ -163,6 +163,17 @@ describe("Add agent's account picker", () => {
     ).toEqual({ work: 2, home: 1, "claude-default": 1, "codex-default": 1 });
   });
 
+  it("counts a shared kitchen's agent on its account even when another project's copy of it comes first", () => {
+    const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "busy", active: null, ...over });
+    // Only the project that hired eng1 knows its account; the other lists it plainly.
+    expect(
+      busyByAccount([
+        { kitchen_id: "k1", agents: [ag("eng1"), ag("sous")] },
+        { kitchen_id: "k1", agents: [ag("eng1", { account: "work" }), ag("sous")] },
+      ]),
+    ).toEqual({ work: 1, "claude-default": 1 });
+  });
+
   it("weighs busy agents against usage: an idle account can win over one with less usage", () => {
     const pair = [acc("claude-default", "claude", { meter: meter([30, 2000]) }), acc("spare", "claude", { meter: meter([40, 2000]) })];
     const choices = accountChoices(pair, "claude", now);

@@ -178,18 +178,26 @@ export const BUSY_AGENT_POINTS = 10;
 /** Agents with work in progress or queued, counted by the account they run on: the saved
  * account they were hired on, else this Mac's login for their kind (`claude-default`). Give it
  * this Mac's kitchens only: a remote kitchen's agents use that machine's logins. Projects that
- * share a kitchen list the same agents, so each kitchen counts once. */
-export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<AgentState, "state" | "active" | "queued" | "backend" | "account">[] }[]): Record<string, number> {
-  const busy: Record<string, number> = {};
-  const seen = new Set<string>();
+ * share a kitchen list the same agents, and only the project that hired one knows its account,
+ * so each agent of a kitchen counts once, on the account any copy names. */
+export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<AgentState, "name" | "state" | "active" | "queued" | "backend" | "account">[] }[]): Record<string, number> {
+  const agents = new Map<string, { busy: boolean; account: string; backend: string }>();
   for (const k of kitchens) {
-    if (seen.has(k.kitchen_id)) continue;
-    seen.add(k.kitchen_id);
     for (const a of k.agents) {
-      if (!hasWork(a)) continue;
-      const id = a.account || `${a.backend || "claude"}-default`;
-      busy[id] = (busy[id] ?? 0) + 1;
+      const key = `${k.kitchen_id}/${a.name}`;
+      const seen = agents.get(key);
+      agents.set(key, {
+        busy: (seen?.busy ?? false) || hasWork(a),
+        account: seen?.account || a.account || "",
+        backend: seen?.backend || a.backend || "claude",
+      });
     }
+  }
+  const busy: Record<string, number> = {};
+  for (const a of agents.values()) {
+    if (!a.busy) continue;
+    const id = a.account || `${a.backend}-default`;
+    busy[id] = (busy[id] ?? 0) + 1;
   }
   return busy;
 }
