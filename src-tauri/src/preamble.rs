@@ -261,6 +261,16 @@ mod tests {
     }
 
     #[test]
+    fn connects_filed_work_to_the_message_and_reply() {
+        let t = render("01JTEST", "P", &host("Pat"), "x");
+        assert!(t.contains("Name every bead you filed or touched by its id in your reply"));
+        assert!(t.contains("Yoke msg 01JTEST"));
+        assert!(t.contains("bd create -d"));
+        assert!(t.contains("bd comment"));
+        assert!(!t.contains("Yoke msg {{id}}"));
+    }
+
+    #[test]
     fn asks_for_a_priority_and_size_on_each_bead() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("bd create -p N -l size:M"));
