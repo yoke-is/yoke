@@ -106,6 +106,43 @@ describe("live view", () => {
     lv.closeLive();
   });
 
+  it("names the owner and actual machine in the live header", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: false } }] });
+    const { lv, el } = await open();
+    try {
+      expect(el.querySelector(".live-name")!.textContent).toContain("app · DROdio's agent on this Mac");
+      lv.closeLive();
+      lv.openLive({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never, "app");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.textContent).toContain("app · DROdio's agent on imac");
+      lv.closeLive();
+    } finally { lv.closeLive(); app.state.status.delete("p"); }
+  });
+
+  it("renders safe Markdown links in the status line and keeps the focused link across clock updates", async () => {
+    const report = "Finished **site** [PR #58](https://example.com/pull/58).";
+    call.mockImplementation(async (cmd: string) => cmd === "agent_brief" ? { tickets: {}, last_reports: { app: report } } : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null);
+    const { lv, el } = await open();
+    try {
+      await vi.waitFor(() => { lv.liveOverlay(); expect(el.querySelector(".live-line a")).not.toBeNull(); });
+      const link = el.querySelector<HTMLAnchorElement>(".live-line a")!;
+      expect(link.textContent).toBe("PR #58");
+      expect(el.querySelector(".live-line strong")!.textContent).toBe("site");
+      expect(link.hasAttribute("href")).toBe(false);
+      link.focus();
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Finished another thing. " + report } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line a")).toBe(link);
+      expect(document.activeElement).toBe(link);
+      link.click();
+      expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://example.com/pull/58" });
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Unsafe [link](javascript:alert(1)) <img src=x onerror=alert(1)>" } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line a, .live-line img")).toBeNull();
+    } finally { lv.closeLive(); }
+  });
+
+
   it("opens at the end of the screen and stays there when a render moves it", async () => {
     const { lv, el, screen } = await open();
     await flush();
