@@ -47,7 +47,7 @@ import {
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
-import { icon } from "./components/icons";
+import { CanvasIcon, icon } from "./components/icons";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -583,7 +583,7 @@ class Board {
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
     const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
       b.addEventListener("click", go);
       return b;
     };
