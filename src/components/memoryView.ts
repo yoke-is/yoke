@@ -201,7 +201,7 @@ function explore(project: string, id: string, focus = true) {
 }
 
 function destination(p: Project, node: Thought): HTMLElement {
-  if (node.bead) return beadChip(node.bead, p.id, { priority: false });
+  if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
