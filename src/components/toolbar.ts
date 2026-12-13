@@ -1,4 +1,6 @@
-import { selectedProject, setView, state } from "../app";
+import { showsAgentChats, saveAgentChats } from "../agentChatLogic";
+import { chatPreferencePerson } from "../agentChatPreference";
+import { render, selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
@@ -10,6 +12,25 @@ import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
 import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
+
+// Keeping the checkbox itself lets the app's focus keeper restore it after polling redraws.
+const chatChecks = new Map<string, HTMLInputElement>();
+
+function chatCheckbox(person: string): HTMLInputElement {
+  let check = chatChecks.get(person);
+  if (!check) {
+    const made = h("input", { type: "checkbox" });
+    made.addEventListener("change", () => {
+      const focused = document.activeElement === made;
+      saveAgentChats(person, made.checked);
+      render();
+      if (focused) made.focus({ preventScroll: true });
+    });
+    chatChecks.set(person, (check = made));
+  }
+  check.checked = showsAgentChats(person);
+  return check;
+}
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -39,7 +60,12 @@ export function toolbar(): HTMLElement {
     const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
-    toggle.append(b);
+    if (v === "chat") {
+      const person = chatPreferencePerson();
+      const check = chatCheckbox(person);
+      toggle.append(h("span", { class: "chat-tab", "data-active": String(state.view === "chat") }, b,
+        h("label", { class: "agent-chat-toggle" }, check, "Show agent chats")));
+    } else toggle.append(b);
   }
 
   return h(
