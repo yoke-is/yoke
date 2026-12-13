@@ -11,6 +11,7 @@ export interface ProjectAction {
   before?: KitchenRef;
   after: KitchenRef;
   undone: boolean;
+  dismissed?: boolean;
 }
 
 /** Whose Concierge `p` shares: the other project on its kitchen, else the kitchen's name. */
