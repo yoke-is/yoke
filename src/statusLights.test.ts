@@ -8,7 +8,7 @@ const app = vi.hoisted(() => {
 vi.mock("./app", () => app);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
-const { chat } = await import("./chat");
+const { chat, loadBeadIds } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
 function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () => []) {
@@ -73,6 +73,14 @@ describe("status lights", () => {
     beads = () => Promise.reject({ kind: "failed", message: "bd broke" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(chat.beadClaims.has("p")).toBe(false);
+  });
+
+  it("redraws when a failed board read drops only task claims", async () => {
+    chat.beadClaims.set("q", new Map([["a", "w"]]));
+    answer([], () => Promise.reject({ kind: "failed", message: "bd broke" }));
+    app.render.mockClear();
+    await loadBeadIds("q");
+    expect([chat.beadClaims.has("q"), app.render.mock.calls.length > 0]).toEqual([false, true]);
   });
 
   it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
