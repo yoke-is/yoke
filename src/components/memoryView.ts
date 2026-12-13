@@ -205,7 +205,7 @@ function explore(project: string, id: string, focus = true) {
 }
 
 function destination(p: Project, node: Thought): HTMLElement {
-  if (node.bead) return beadChip(node.bead, p.id, { priority: false });
+  if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
@@ -431,7 +431,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
-    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];
 }
