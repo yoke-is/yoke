@@ -282,12 +282,18 @@ impl Stop {
         let _ = self.kitchens.set(k);
     }
 
+    /// The saved stop, even after a panic while it was held: a broken pass must not take the
+    /// bar or Resume down with it.
+    fn saved(&self) -> std::sync::MutexGuard<'_, Option<Stopped>> {
+        self.saved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
     }
 
     pub fn state(&self) -> StopState {
-        let saved = self.saved.lock().unwrap().clone();
+        let saved = self.saved().clone();
         let kitchens = saved
             .as_ref()
             .map(|s| s.kitchens.clone())
@@ -314,7 +320,7 @@ impl Stop {
 
     /// Whether `k` (by name or id) is a kitchen this stop has suspended.
     pub fn suspended(&self, k: &KitchenRef) -> bool {
-        self.saved.lock().unwrap().as_ref().is_some_and(|s| {
+        self.saved().as_ref().is_some_and(|s| {
             s.kitchens
                 .iter()
                 .any(|e| e.names(k) && e.result == Outcome::Suspended)
@@ -349,7 +355,7 @@ impl Stop {
     /// be written: stopping must not fail.
     pub fn stop(self: &Arc<Self>, by: &str) -> StopState {
         let first = {
-            let mut saved = self.saved.lock().unwrap();
+            let mut saved = self.saved();
             if saved.is_none() {
                 let s = Stopped {
                     at: now(),
@@ -385,7 +391,7 @@ impl Stop {
                             .downcast_ref::<&str>()
                             .map(|s| s.to_string())
                             .or_else(|| e.downcast_ref::<String>().cloned())
-                            .unwrap_or_default();
+                            .unwrap_or_else(|| "unknown cause".into());
                         eprintln!("stop: the pass over the kitchens failed: {why}");
                         me.failed_check();
                     }
@@ -400,7 +406,7 @@ impl Stop {
 
     /// A pass that broke off has checked nothing it can vouch for.
     fn failed_check(&self) {
-        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = false;
             s.kitchens_problem = Some("Yoke's check of the kitchens broke off".into());
@@ -411,7 +417,7 @@ impl Stop {
     /// After a pass: a kitchen still waiting for an answer won't get one, so Retry may ask again
     /// and Resume isn't held forever.
     fn unanswered(&self) {
-        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = self.saved();
         let Some(s) = saved.as_mut() else { return };
         let mut any = false;
         for k in s
@@ -446,7 +452,7 @@ impl Stop {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("stop: couldn't find the project kitchens: {e}");
-                let mut saved = self.saved.lock().unwrap();
+                let mut saved = self.saved();
                 if let Some(s) = saved.as_mut() {
                     s.kitchens_problem = Some(e);
                     s.checked = false;
@@ -456,7 +462,7 @@ impl Stop {
             }
         };
         self.suspend_targets(k, &targets);
-        let mut saved = self.saved.lock().unwrap();
+        let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = true;
             s.kitchens_problem = None;
@@ -466,7 +472,7 @@ impl Stop {
 
     fn suspend_targets(&self, k: &dyn Kitchens, targets: &[KitchenRef]) {
         let todo: Vec<KitchenStop> = {
-            let mut saved = self.saved.lock().unwrap();
+            let mut saved = self.saved();
             let Some(s) = saved.as_mut() else { return };
             for t in targets {
                 if !s.kitchens.iter().any(|e| e.is(t)) {
@@ -578,7 +584,7 @@ impl Stop {
         problem: Option<String>,
     ) {
         {
-            let mut saved = self.saved.lock().unwrap();
+            let mut saved = self.saved();
             let Some(s) = saved.as_mut() else { return };
             let Some(e) = s.kitchens.iter_mut().find(|e| e.is(&m.kitchen())) else {
                 return;
@@ -614,7 +620,7 @@ impl Stop {
     pub fn resume(self: &Arc<Self>, ticked: &[KitchenRef]) -> Result<StopState, String> {
         let reopen: Vec<KitchenStop>;
         {
-            let mut saved = self.saved.lock().unwrap();
+            let mut saved = self.saved();
             let Some(s) = saved.as_ref() else {
                 drop(saved);
                 return Ok(self.state());
@@ -1729,6 +1735,13 @@ mod tests {
         let st = s.state();
         assert!(!st.checked && st.kitchens_problem.is_some());
         *fake.panic_targets.lock().unwrap() = false;
+        s.stop("button");
+        until("the next retry ended", || {
+            s.state().settled && s.kitchen_turn_free()
+        });
+        let st = s.state();
+        assert!(st.checked && st.kitchens_problem.is_none());
+        assert_eq!(result_of(&s, "yoke").1, Outcome::Suspended);
         assert!(!s.resume(&[]).unwrap().stopped);
     }
 
