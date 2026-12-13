@@ -2,17 +2,43 @@
 //! sends and asks the Mac to act; it never runs agents itself.
 
 pub mod auth;
+mod link;
 mod pairing;
+/// Sealing and opening room frames: the Mac's own code, so the two can't drift.
+/// Only opening is used until the phone sends commands.
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/seal.rs"]
+mod seal;
 mod store;
 
 use auth::{Attempt, Auth, AuthError, Config, Person};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use store::Secret;
+use tauri::Emitter;
 use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
 
 /// The app's pairing store.
-struct Pairing(Box<dyn Secret>);
+#[derive(Clone)]
+struct Pairing(Arc<dyn Secret>);
+
+/// The connection to the paired Mac, kept by its own thread.
+struct Wire(Arc<link::Link>);
+
+/// What the link connects to: the saved pairing, if there is one.
+/// A Keychain that can't be read is an error, not "unpaired"; a saved pairing that
+/// can't be decoded is as good as none (pairing again replaces it).
+fn target(s: &dyn Secret) -> Result<Option<link::Target>, String> {
+    let saved = s
+        .get()?
+        .and_then(|b| serde_json::from_slice::<pairing::Paired>(&b).ok());
+    Ok(saved.map(|p| link::Target {
+        relay: p.relay,
+        room: p.room,
+        key: p.key,
+        mac: p.mac,
+    }))
+}
 
 /// What the page is told about the pairing. Never the key.
 #[derive(Debug, PartialEq, Serialize)]
@@ -44,18 +70,44 @@ fn pair_with(s: &dyn Secret, link: &str) -> Result<PairedView, String> {
 }
 
 #[tauri::command]
-fn pair(link: String, s: tauri::State<'_, Pairing>) -> Result<PairedView, String> {
-    pair_with(s.0.as_ref(), &link)
+fn pair(
+    link: String,
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+) -> Result<PairedView, String> {
+    let v = pair_with(s.0.as_ref(), &link)?;
+    w.0.wake();
+    Ok(v)
 }
 
 #[tauri::command]
-fn paired(s: tauri::State<'_, Pairing>) -> Result<Option<PairedView>, String> {
-    Ok(store::load(s.0.as_ref())?.as_ref().map(view))
+fn unpair(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<(), String> {
+    store::forget(s.0.as_ref())?;
+    w.0.wake();
+    Ok(())
 }
 
+/// Where the link stands, before its first `link` event reaches the page.
 #[tauri::command]
-fn unpair(s: tauri::State<'_, Pairing>) -> Result<(), String> {
-    store::forget(s.0.as_ref())
+fn link_state(w: tauri::State<'_, Wire>) -> Option<link::View> {
+    w.0.view()
+}
+
+/// The app came back to the foreground: connect again and catch up.
+#[tauri::command]
+fn link_wake(w: tauri::State<'_, Wire>) {
+    w.0.wake();
+}
+
+impl link::Tokens for Session {
+    fn token(&self, fresh: bool) -> Result<String, AuthError> {
+        with(self, |a| {
+            if fresh {
+                a.forget_access();
+            }
+            a.access_token()
+        })
+    }
 }
 
 /// The sign-in session; `None` when this build has no Clerk settings. Shared, so the
@@ -119,9 +171,19 @@ async fn account_state(session: tauri::State<'_, Session>) -> Result<Account, ()
 async fn sign_in(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
+    w: tauri::State<'_, Wire>,
 ) -> Result<Account, String> {
+    let r = sign_in_with(app, &session).await;
+    // A cancelled or failed sign-in changed nothing: the connection stays as it is.
+    if r.is_ok() {
+        w.0.wake();
+    }
+    r
+}
+
+async fn sign_in_with(app: tauri::AppHandle, session: &Session) -> Result<Account, String> {
     let attempt = Attempt::new();
-    let url = with(&session, |a| Ok(attempt.url(a.config()))).map_err(|e| e.to_string())?;
+    let url = with(session, |a| Ok(attempt.url(a.config()))).map_err(|e| e.to_string())?;
     // The sheet blocks until the person finishes with it.
     let redirect = tauri::async_runtime::spawn_blocking(move || {
         app.web_auth().authenticate(&url, auth::SCHEME)
@@ -129,13 +191,13 @@ async fn sign_in(
     .await
     .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?;
     let finished = match redirect {
-        Ok(r) => off_thread(&session, move |a| a.finish(&attempt, &r)).await,
+        Ok(r) => off_thread(session, move |a| a.finish(&attempt, &r)).await,
         Err(WebAuthError::Cancelled) => Err(AuthError::Cancelled),
         Err(WebAuthError::Failed(why)) => Err(AuthError::Failed(why)),
     };
     match settle(finished) {
         Settled::Now(a) => Ok(a),
-        Settled::AsBefore => Ok(account(off_thread(&session, Auth::person).await)),
+        Settled::AsBefore => Ok(account(off_thread(session, Auth::person).await)),
         Settled::Failed(why) => Err(why),
     }
 }
@@ -156,10 +218,13 @@ fn settle(finished: Result<Person, AuthError>) -> Settled {
 }
 
 #[tauri::command]
-async fn sign_out(session: tauri::State<'_, Session>) -> Result<Account, String> {
-    off_thread(&session, Auth::sign_out)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn sign_out(
+    session: tauri::State<'_, Session>,
+    w: tauri::State<'_, Wire>,
+) -> Result<Account, String> {
+    let r = off_thread(&session, Auth::sign_out).await;
+    w.0.wake();
+    r.map_err(|e| e.to_string())?;
     Ok(Account::SignedOut)
 }
 
@@ -169,20 +234,40 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     let auth = Config::built_in().map(|cfg| Auth::new(cfg, auth::keychain()));
+    let session = Session(Arc::new(Mutex::new(auth)));
+    let pairing = Pairing(Arc::new(store::Keychain {
+        service: "is.yoke.ios",
+        account: "pairing",
+    }));
+    let wire = Arc::new(link::Link::default());
     builder
         .plugin(tauri_plugin_yoke_web_auth::init())
-        .manage(Session(std::sync::Arc::new(Mutex::new(auth))))
-        .manage(Pairing(Box::new(store::Keychain {
-            service: "is.yoke.ios",
-            account: "pairing",
-        })))
+        .manage(session.clone())
+        .manage(pairing.clone())
+        .manage(Wire(Arc::clone(&wire)))
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                link::run(&wire, &|| target(pairing.0.as_ref()), &session, &|u| {
+                    let _ = match u {
+                        link::Update::View(v) => handle.emit("link", v),
+                        // Nothing on the page reads these yet, and one sent before the page
+                        // listens is gone for this run: whatever shows them must ask the
+                        // core for what it missed rather than rely on this event alone.
+                        link::Update::Frame(f) => handle.emit("control-frame", f),
+                    };
+                })
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             pair,
-            paired,
             unpair,
             account_state,
             sign_in,
-            sign_out
+            sign_out,
+            link_state,
+            link_wake
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");
@@ -270,6 +355,29 @@ mod tests {
         fn delete(&self) -> Result<(), String> {
             self.0.delete()
         }
+    }
+
+    #[test]
+    fn the_link_tells_a_locked_keychain_from_no_pairing_and_treats_a_damaged_one_as_none() {
+        let locked = Locked(store::fake::Memory::default());
+        assert_eq!(
+            target(&locked).err().as_deref(),
+            Some("The Keychain couldn't be read.")
+        );
+        let s = store::fake::Memory::default();
+        assert!(target(&s).unwrap().is_none());
+        s.set(b"not json").unwrap();
+        assert!(target(&s).unwrap().is_none());
+        pair_with(
+            &s,
+            "yoke://pair/r2#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&r=https://yoke.is&n=imac",
+        )
+        .unwrap();
+        let t = target(&s).unwrap().unwrap();
+        assert_eq!(
+            (t.room.as_str(), t.relay.as_str(), t.mac.as_deref()),
+            ("r2", "https://yoke.is", Some("imac"))
+        );
     }
 
     #[test]
