@@ -370,6 +370,11 @@ pub fn read(
         .ok()
         .flatten()
         .filter(|c| c.turn_ids == ids);
+    // Turned off: what was kept goes, and the read ends.
+    let off = || -> Result<(), String> {
+        forget(dir, project);
+        Err("Memory was turned off for this project.".into())
+    };
     let keep = |c: &Cache| -> Result<(), String> {
         if still_on() {
             write_json(&path, c).map_err(|e| e.to_string())?;
@@ -378,8 +383,7 @@ pub fn read(
         if still_on() {
             Ok(())
         } else {
-            forget(dir, project);
-            Err("Memory was turned off for this project.".into())
+            off()
         }
     };
     let resumed = matches!(
@@ -421,9 +425,9 @@ pub fn read(
         None if turns.is_empty() => return Ok(Vec::new()),
         None => {
             // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
+            // An untick between this check and the upload can still let one upload through.
             if !still_on() {
-                forget(dir, project);
-                return Err("Memory was turned off for this project.".into());
+                off()?;
             }
             let conv = api.import(title, &turns)?;
             keep(&Cache {
@@ -982,16 +986,20 @@ mod tests {
         // Another read of the project holds its slot, so this one waits in line.
         let busy = Reading::take("p-queued");
         let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
+        let (started, waiting) = std::sync::mpsc::channel();
         let queued = std::thread::spawn(move || {
             let api = fake();
             let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
             let still_on = || flag.load(Ordering::SeqCst);
+            started.send(()).unwrap();
             let r = read(&api, &d, "p-queued", "Search", &events, "", WAIT, &still_on);
             let imports = *api.imports.borrow();
             (r.is_err(), imports)
         });
-        std::thread::sleep(Duration::from_millis(300));
-        // Turned off while it waits; then the slot frees up.
+        // The read has started while the project was on, and is waiting in line (the slot is
+        // polled every 200 ms) when the project is turned off; then the slot frees up.
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
         on.store(false, Ordering::SeqCst);
         drop(busy);
         let (failed, imports) = queued.join().unwrap();
