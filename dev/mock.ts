@@ -128,6 +128,7 @@ if (params.has("epics")) {
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
+  ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
