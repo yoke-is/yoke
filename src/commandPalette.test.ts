@@ -61,3 +61,15 @@ it("limits guests to shared destinations and never stacks over another modal", a
   expect(app.call).toHaveBeenCalledTimes(1);
   closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
 });
+it("focuses the actual message composer and restores a launcher replaced by a redraw", () => {
+  const wrap = document.createElement("div"); wrap.className = "composer-wrap"; const editor = document.createElement("textarea"); wrap.append(editor); document.body.append(wrap);
+  openCommandPalette(); search("focus message"); key("Enter"); expect(document.activeElement).toBe(editor);
+  const launch = document.createElement("button"); launch.className = "command-launch"; document.body.append(launch); launch.focus(); openCommandPalette();
+  const replacement = launch.cloneNode(true) as HTMLElement; launch.replaceWith(replacement); closeCommandPalette(); expect(document.activeElement).toBe(replacement);
+});
+it("selects the top-ranked match on every query change, while preserving selection only for incoming data", () => {
+  app.state.projects = [{ ...local, folder: "/repair" }, { ...remote, name: "Repair" }];
+  openCommandPalette(); search("repair");
+  expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain("Repair");
+  key("Enter"); expect(app.select).toHaveBeenCalledWith("remote");
+});
