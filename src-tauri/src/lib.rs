@@ -1,3 +1,5 @@
+pub mod account_launch;
+pub mod account_signin;
 pub mod accounts;
 pub mod agents;
 pub mod applog;
@@ -9,6 +11,7 @@ pub mod bridge;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod desktop;
 pub mod devserver;
 pub mod exec;
 pub mod grok;
@@ -111,6 +114,11 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    "account_signin_start",
+    "account_signin_poll",
+    "account_signin_code",
+    "account_signin_name",
+    "account_signin_cancel",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -145,6 +153,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "open_in_app",
     "get_settings",
     "set_guidelines",
     "set_replacements",
@@ -688,6 +697,20 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
     .await
 }
 
+/// Open the Grok or Codex desktop app, with `text` in its composer when its deep link carries it.
+#[tauri::command]
+async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop::open_in(app, text.as_deref(), desktop::system_open)
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(Into::into)
+}
+
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
@@ -907,6 +930,42 @@ async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
 }
 
+/// Add agent: sign in to a new Claude or Codex subscription, with the CLI's own sign-in.
+#[tauri::command]
+async fn account_signin_start(b: State<'_, Bridge>, provider: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| {
+        let path = b.local_search_path()?;
+        Ok(account_signin::start(b.store(), &provider, &path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_signin_poll(b: State<'_, Bridge>) -> R<account_signin::Signin> {
+    blocking(&b, |b| Ok(account_signin::poll(b.store())?)).await
+}
+
+/// The code a sign-in page showed, for Claude's sign-in to finish.
+#[tauri::command]
+async fn account_signin_code(b: State<'_, Bridge>, code: String) -> R<()> {
+    blocking(&b, move |_| Ok(account_signin::code(&code)?)).await
+}
+
+/// The name of a signed-in account whose email Yoke couldn't read.
+#[tauri::command]
+async fn account_signin_name(b: State<'_, Bridge>, label: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| Ok(account_signin::name(b.store(), &label)?)).await
+}
+
+#[tauri::command]
+async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |_| {
+        account_signin::cancel();
+        Ok(())
+    })
+    .await
+}
+
 /// Take the email an account's folder logs in as now as the expected one.
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -1110,6 +1169,7 @@ async fn agent_hire(
     name: String,
     folder: String,
     backend: String,
+    account: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
         Ok(agents::hire(
@@ -1118,6 +1178,7 @@ async fn agent_hire(
             &name,
             &folder,
             &backend,
+            account.as_deref(),
         )?)
     })
     .await
@@ -1381,6 +1442,7 @@ pub fn run() {
             canvas_load,
             canvas_save,
             open_url,
+            open_in_app,
             get_settings,
             set_guidelines,
             set_replacements,
@@ -1400,6 +1462,11 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_signin_start,
+            account_signin_poll,
+            account_signin_code,
+            account_signin_name,
+            account_signin_cancel,
             set_auto_update,
             updater::app_version,
             report::report_preview,

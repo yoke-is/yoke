@@ -78,21 +78,18 @@ fn applies(agent: &AgentState) -> String {
 
 const OLD_KITCHEN: &str = "This agent's kitchen can't change an agent's instructions after it starts. Update kitchen, or add the agent again from Yoke.";
 
-/// Start a cook with `text`: kitchen's `hire --instructions`, or on an older kitchen, a role
-/// file of the agent's own and `hire --role`.
+/// Start cook `name` with `text`: `hire` is the rest of kitchen's hire command (`["hire",
+/// "--cwd", ..., "--", name]`), to which this adds `--instructions`, or on an older kitchen, a
+/// role file of the agent's own and `--role`.
 pub fn hire(
     b: &KitchenBridge,
     k: &KitchenRef,
     name: &str,
-    folder: &str,
-    backend: &str,
+    hire: &[&str],
     text: &str,
 ) -> Result<()> {
-    let mut args = vec!["hire", "--instructions", "{file}", "--cwd", folder];
-    if backend != "claude" {
-        args.extend(["--backend", backend]);
-    }
-    args.extend(["--", name]);
+    let mut args = hire.to_vec();
+    args.splice(1..1, ["--instructions", "{file}"]);
     match with_text(b, k, &args, text) {
         Err(e) if older(&e) => {
             let role = role_name(k, name);
@@ -412,8 +409,7 @@ mod tests {
             &rig.bridge,
             &k,
             "mine",
-            "/work/chef",
-            "claude",
+            &["hire", "--cwd", "/work/chef", "--", "mine"],
             "Hired text.\n",
         )
         .unwrap();
@@ -481,7 +477,7 @@ mod tests {
             host: "down".into(),
             name: "chef".into(),
         };
-        let err = hire(&rig.bridge, &k, "mine", "/w", "claude", "x").unwrap_err();
+        let err = hire(&rig.bridge, &k, "mine", &["hire", "--", "mine"], "x").unwrap_err();
         assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
         assert!(matches!(
             set(&rig.bridge, &p, "mine", "x").unwrap_err(),
