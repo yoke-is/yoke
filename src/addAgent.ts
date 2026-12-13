@@ -93,7 +93,7 @@ export type HireBackend = "claude" | "codex";
 export interface AgentType {
   key: string;
   label: string;
-  /** Initials drawn in a circle, the same as the agent's mark once added: no product logos. */
+  /** Initials drawn in a circle on the tile. */
   glyph: string;
   blurb: string;
   action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "grok" } | { kind: "soon" };
