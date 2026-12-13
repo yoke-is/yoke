@@ -19,8 +19,10 @@ describe("owner line", () => {
   });
 });
 
-it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
-  expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", "user_signed_in")).toBe("Dan Rodio's agent · this Mac");
+describe("row owner line", () => {
+  it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", "user_signed_in")).toBe("Dan Rodio's agent · this Mac");
+  });
 });
 
 describe("who works on a bead", () => {

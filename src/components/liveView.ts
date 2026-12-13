@@ -172,7 +172,7 @@ function paint() {
   live.clock = live.fresh ? tickClock(live.clock, a?.active ?? null, a?.active_seconds, Date.now()) : null;
   const seconds = busy && live.clock ? clockSeconds(live.clock, Date.now()) : null;
   // Both fields summarize kitchen messages, so use the same Markdown renderer as chat.
-  const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null });
+  const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
   if (line !== live.headerText) {
     const header = live.header;
     const next = h("div", {}, ...markdown(line));
