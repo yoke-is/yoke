@@ -130,3 +130,6 @@ It starts its own Vite server on a free localhost port and passes the dev-mock U
 command in `YOKE_MOCK_URL`. Its server and timed-out checker are stopped on success, failure,
 timeout or interruption. A port collision fails startup; it never adopts or stops an existing
 listener. Use a headless browser command, with no Yoke app windows.
+The check command must close its own browser and any detached children. The wrapper does not
+signal a process group after reaping its leader, because a reused group could belong to someone
+else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.

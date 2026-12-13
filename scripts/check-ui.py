@@ -6,12 +6,12 @@ import argparse
 import os
 from pathlib import Path
 import re
-import selectors
 import signal
 import socket
 import subprocess
 import sys
 import time
+import tempfile
 
 
 def stop(child):
@@ -32,24 +32,23 @@ def stop(child):
         child.wait(timeout=3)
 
 
-def wait_ready(child, port, timeout):
-    os.set_blocking(child.stdout.fileno(), False)
-    with selectors.DefaultSelector() as select:
-        select.register(child.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + timeout
-        output = b""
-        while time.monotonic() < deadline:
-            if child.poll() is not None:
-                raise RuntimeError("Vite exited before announcing its own listening URL")
-            for _key, _event in select.select(min(0.1, max(0, deadline - time.monotonic()))):
-                chunk = os.read(child.stdout.fileno(), 4096)
-                output = (output + chunk)[-16384:]
-                # Readiness comes from this child's stdout, never an HTTP response from a port
-                # that might have been taken by someone else between choosing it and binding.
-                plain = re.sub(rb"\x1b\[[0-9;]*m", b"", output)
-                if re.search(rb"\bLocal:\s+http://127\.0\.0\.1:" + str(port).encode() + rb"(?:/|\s)", plain):
-                    return
-        raise TimeoutError("Vite did not announce readiness before the startup deadline")
+def wait_ready(child, log, port, timeout):
+    deadline = time.monotonic() + timeout
+    output, offset = b"", 0
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            raise RuntimeError("Vite exited before announcing its own listening URL")
+        # pread leaves the child's write offset alone. A file cannot fill a pipe buffer,
+        # and it keeps readiness tied to this child rather than a preexisting listener.
+        chunk = os.pread(log.fileno(), 4096, offset)
+        offset += len(chunk)
+        output = (output + chunk)[-16384:]
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", output)
+        if re.search(rb"\bLocal:\s+http://127\.0\.0\.1:" + str(port).encode() + rb"(?:/|\s)", plain):
+            return
+        if not chunk:
+            time.sleep(min(0.02, max(0, deadline - time.monotonic())))
+    raise TimeoutError("Vite did not announce readiness before the startup deadline")
 
 
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None):
@@ -64,16 +63,18 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         "--port", str(port), "--strictPort",
     ]
     server = checker = None
+    log = tempfile.TemporaryFile()
     try:
         server = subprocess.Popen(argv, cwd=repo, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
-        wait_ready(server, port, startup_timeout)
+        wait_ready(server, log, port, startup_timeout)
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
         checker = subprocess.Popen(command, cwd=repo, env={**os.environ, "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, start_new_session=True)
-        return checker.wait(timeout=timeout)
+        result = checker.wait(timeout=timeout)
+        return result if result >= 0 else 128 - result
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         return 124
@@ -83,8 +84,7 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
     finally:
         stop(checker)
         stop(server)
-        if server and server.stdout:
-            server.stdout.close()
+        log.close()
 
 
 def main():
@@ -99,7 +99,7 @@ def main():
         parser.error("a check command and positive timeouts are required")
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
-    previous = {signum: signal.signal(signum, interrupted) for signum in (signal.SIGINT, signal.SIGTERM)}
+    previous = {signum: signal.signal(signum, interrupted) for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:

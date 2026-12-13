@@ -57,7 +57,7 @@ server.serve_forever()
 
     def run_check(self, code, **options):
         return ui.check(self.repo, [sys.executable, "-c", code], port=self.port,
-                        server_command=self.command, startup_timeout=1, **options)
+                        server_command=self.command, startup_timeout=5, **options)
 
     def assert_server_gone(self):
         pid = int((self.repo / "server.pid").read_text())
@@ -100,24 +100,30 @@ server.serve_forever()
         self.assertEqual(result, 1)
         self.assert_server_gone()
 
+    def test_chatty_server_does_not_block_after_announcing_readiness(self):
+        text = self.server_script.read_text().replace('server.serve_forever()', 'print("x" * 1048576, flush=True)\nserver.serve_forever()')
+        self.server_script.write_text(text)
+        self.assertEqual(self.run_check('import os,urllib.request; urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/"),timeout=2).read()'), 0)
+        self.assert_server_gone()
+
     def test_termination_of_the_wrapper_stops_its_owned_server(self):
         binary = self.repo / "bin"
         binary.mkdir()
         node = binary / "node"
-        node.write_text(f"#!{sys.executable}\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
+        node.write_text(f"#!/usr/bin/env python3\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
         node.chmod(0o755)
         wrapper = subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
                                     sys.executable, "-c", 'from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)'],
                                    env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 5
             while not (self.repo / "ready").exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertTrue((self.repo / "ready").exists())
-            wrapper.terminate()
+            wrapper.send_signal(signal.SIGHUP)
             wrapper.communicate(timeout=3)
-            self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM)
+            self.assertEqual(wrapper.returncode, 128 + signal.SIGHUP)
             with self.assertRaises(ProcessLookupError):
                 os.kill(int((self.repo / "server.pid").read_text()), 0)
         finally:

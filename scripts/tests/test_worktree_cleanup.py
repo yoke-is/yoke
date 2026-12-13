@@ -22,6 +22,7 @@ class FakeReader:
                      "tickets": set(), "paths": []}
         self.on_snapshot = lambda n: None
         self.calls = 0
+        self.retired = set()
         self.dirty = False
         self.activity = 0
 
@@ -224,6 +225,31 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(self.actions(True)[0]["reason"], "main checkout")
         self.assertTrue(self.artifact.exists())
 
+    def test_partial_removal_failure_restores_the_remaining_artifact_and_reports_error(self):
+        def partial(path):
+            (Path(path) / "cache").unlink()
+            raise OSError("injected partial failure")
+        with patch.object(cleanup.shutil, "rmtree", side_effect=partial) as remove:
+            remove.avoids_symlink_attacks = True
+            row = self.actions(True)[0]
+        self.assertEqual(row["action"], "error")
+        self.assertTrue(self.artifact.is_dir())
+        self.assertFalse(list(self.path.glob(".yoke-cleanup-*")))
+        self.assertEqual((self.path / "source.ts").read_text(), "keep this source")
+
+    def test_concurrent_replacement_is_kept_alongside_the_claimed_artifact(self):
+        expected = cleanup.artifact_info(self.artifact)["inode"]
+        def replaced(_quarantine):
+            self.artifact.mkdir()
+            (self.artifact / "replacement").write_text("new output")
+            return False
+        with self.assertRaisesRegex(RuntimeError, "concurrent replacement"):
+            cleanup.remove_artifact(self.artifact, expected, replaced)
+        self.assertEqual((self.artifact / "replacement").read_text(), "new output")
+        retained = list(self.path.glob(".yoke-cleanup-*"))
+        self.assertEqual(len(retained), 1)
+        self.assertEqual((retained[0] / "cache").read_text(), "generated")
+
     def test_worktree_parser_preserves_spaces_and_locks(self):
         rows = cleanup.worktrees("worktree /work/old project\0HEAD " + "1" * 40 + "\0branch refs/heads/old\0locked retained\0\0")
         self.assertEqual(rows[0]["path"], "/work/old project")
@@ -247,12 +273,12 @@ class ReaderTest(unittest.TestCase):
                 return "worktree /work/old\0HEAD " + "1" * 40 + "\0branch refs/heads/old\0\0"
             raise AssertionError(args)
         json_metadata = ['{"tickets":[{"id":"abcdef12","state":"paused"},{"id":"12345678","state":"completed"}]}']
-        result = SimpleNamespace(returncode=0, stderr="", stdout="p424242\nn/work/old/source.ts\n")
+        result = SimpleNamespace(returncode=0, stderr="", stdout="p424242\nfcwd\nn/work/old\nf3\nn/work/old/source.ts\n")
         with patch.object(cleanup, "run", side_effect=command), patch.object(cleanup.subprocess, "run", return_value=result):
             snapshot = reader.snapshot()
             self.assertEqual(snapshot["tickets"], {"abcdef12"})
-            self.assertEqual(snapshot["paths"], ["/work/old/source.ts"])
-            result.stdout = "p424242\n"
+            self.assertEqual(snapshot["paths"], ["/work/old", "/work/old/source.ts"])
+            result.stdout = "p424242\nf3\nn/work/old/source.ts\n"
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 reader.snapshot()
             result.stderr = "permission denied"
@@ -276,6 +302,12 @@ class ReaderTest(unittest.TestCase):
             self.assertIsNotNone(reader.checkout(root))
             (root / "foreign.txt").write_text("real user work")
             self.assertIsNone(reader.checkout(root))
+
+    def test_generated_directory_names_do_not_authorize_removing_tracked_files(self):
+        reader = cleanup.Reader(Path("/work"), Path("/work/repo"), "org/repo")
+        with patch.object(cleanup, "run", side_effect=["", "src-tauri/target/kept.txt\0", "/work/git"]), patch.object(Path, "lstat", return_value=SimpleNamespace(st_mtime=0, st_ctime=0)):
+            with self.assertRaisesRegex(ValueError, "tracked files"):
+                reader.checkout(Path("/work/old"))
 
     def test_foreign_cook_or_unparseable_process_table_is_not_assumed_idle(self):
         with self.assertRaises(RuntimeError):
