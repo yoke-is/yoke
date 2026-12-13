@@ -288,6 +288,13 @@ mod tests {
             attach(&rig.bridge, &here, &link),
             Err(BridgeError::Invalid(_))
         ));
+        // A link to an ordinary file is fine, and the agents get the file it points to.
+        let plain = d.path().join("plain.txt");
+        fs::write(&plain, "x").unwrap();
+        let ok = d.path().join("ok.txt");
+        std::os::unix::fs::symlink(&plain, &ok).unwrap();
+        let a = attach(&rig.bridge, &here, &ok).unwrap();
+        assert_eq!(Path::new(&a.path), fs::canonicalize(&plain).unwrap());
     }
 
     #[test]
