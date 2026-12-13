@@ -126,14 +126,16 @@ describe("the board's layout", () => {
     expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
     expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
-    const cols = [...card.querySelectorAll(".epic-board .col")].map((g) => [g.className, g.querySelectorAll(".bar").length, g.querySelectorAll("i.empty").length]);
+    const cols = [...card.querySelectorAll(".epic-board .col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.empty").length]);
     expect(cols).toEqual([
       ["col col-backlog", 0, 1],
       ["col col-blocked", 0, 1],
       ["col col-in_progress", 1, 0],
       ["col col-done", 2, 0],
     ]);
-    expect(card.querySelector<HTMLElement>(".col-done .bar")!.title).toBe("e-1.1: Make the button blue");
+    expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("e-1.1: Make the button blue");
+    // The card is a button; its drawing is hidden from assistive tech, whose way in is the panel.
+    expect(card.querySelector(".epic-board")!.getAttribute("aria-hidden")).toBe("true");
     expect(card.textContent).toContain("2 of 3 done");
   });
 
@@ -142,8 +144,8 @@ describe("the board's layout", () => {
       cmd === "beads_list" ? [epic, ...kids] : cmd === "bead_show" ? { bead: [epic, ...kids].find((b) => b.id === args!.bead), comments: [] } : null,
     );
     const el = boardView({ ...room, folder: "/work" }, show as never, false);
-    await vi.waitFor(() => expect(el.querySelector(".epic .bar")).not.toBeNull());
-    el.querySelector<HTMLElement>('.epic .col-in_progress .bar')!.click();
+    await vi.waitFor(() => expect(el.querySelector(".epic .task-bar")).not.toBeNull());
+    el.querySelector<HTMLElement>('.epic .col-in_progress .task-bar')!.click();
     await vi.waitFor(() => expect(el.querySelector(".drawer .chip")?.textContent).toBe("e-1.3"));
     expect(el.querySelector(".epic.on")).toBeNull();
   });
@@ -164,7 +166,7 @@ describe("the board's layout", () => {
     const order = [...panel().children].map((c) => c.className || c.tagName);
     expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
     expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
-    const bar = board.querySelector<HTMLButtonElement>(".col-done button.bar")!;
+    const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
     expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
     bar.click();
     await vi.waitFor(() => expect(panel().querySelector(".chip")?.textContent).toBe("e-1.1"));
