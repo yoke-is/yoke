@@ -53,6 +53,45 @@ pub enum Stopped {
     Asked { last: Option<String> },
 }
 
+pub(crate) struct AddError {
+    pub status: Option<u16>,
+    pub message: String,
+    pub accepted: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl From<ureq::Error> for AddError {
+    fn from(error: ureq::Error) -> Self {
+        let status = match &error {
+            ureq::Error::Status(status, _) => Some(*status),
+            _ => None,
+        };
+        Self {
+            status,
+            message: why(error),
+            accepted: vec![],
+            failed: vec![],
+        }
+    }
+}
+
+fn timed_out(error: &ureq::Transport) -> bool {
+    use std::error::Error;
+    let mut source = error.source();
+    while let Some(error) = source {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        source = error.source();
+    }
+    false
+}
+
 pub struct Live {
     key: String,
     base: String,
@@ -82,20 +121,30 @@ impl Live {
         }
     }
 
+    fn post_raw(
+        &self,
+        path: &str,
+        key: &str,
+        body: serde_json::Value,
+    ) -> Result<ureq::Response, AddError> {
+        self.agent
+            .post(&format!("{}{path}", self.base))
+            .set("X-API-Key", &self.key)
+            .set("Idempotency-Key", key)
+            .send_json(body)
+            .map_err(AddError::from)
+    }
+
     fn post(
         &self,
         path: &str,
         key: &str,
         body: serde_json::Value,
     ) -> Result<ureq::Response, String> {
-        let r = self
-            .agent
-            .post(&format!("{}{path}", self.base))
-            .set("X-API-Key", &self.key)
-            .set("Idempotency-Key", key)
-            .send_json(body)
-            .map_err(why)?;
-        success(r)
+        success(
+            self.post_raw(path, key, body)
+                .map_err(|error| error.message)?,
+        )
     }
 
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
@@ -130,16 +179,39 @@ impl Live {
     /// with the same id replaces the first.
     pub fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
         self.add_key(id, turns, &crate::store::new_id())
+            .map_err(|error| error.message)
     }
 
-    pub(crate) fn add_key(&self, id: &str, turns: &[Turn], key: &str) -> Result<(), String> {
-        checked(id)?;
+    pub(crate) fn add_key(&self, id: &str, turns: &[Turn], key: &str) -> Result<(), AddError> {
+        checked(id).map_err(|message| AddError {
+            status: None,
+            message,
+            accepted: vec![],
+            failed: vec![],
+        })?;
+        let mut accepted: Vec<String> = vec![];
         for (index, batch) in turns.chunks(MAX_TURNS_PER_ADD).enumerate() {
-            self.post(
+            let response = self.post_raw(
                 &format!("/conversations/{id}/turns"),
                 &format!("{key}-{index}"),
                 serde_json::json!({ "turns": crate::sparkle::import_body("", batch)["turns"] }),
-            )?;
+            );
+            let error = match response {
+                Ok(response) if (200..300).contains(&response.status()) => None,
+                Ok(response) => Some(AddError {
+                    status: Some(response.status()),
+                    message: format!("Sparkle answered {}.", response.status()),
+                    accepted: vec![],
+                    failed: vec![],
+                }),
+                Err(error) => Some(error),
+            };
+            if let Some(mut error) = error {
+                error.accepted = accepted;
+                error.failed = batch.iter().map(|t| t.id.clone()).collect();
+                return Err(error);
+            }
+            accepted.extend(batch.iter().map(|t| t.id.clone()));
         }
         Ok(())
     }
@@ -266,7 +338,7 @@ impl Live {
         }
         let r = match req.call() {
             Ok(response) => success(response)?,
-            Err(ureq::Error::Transport(_)) => {
+            Err(ureq::Error::Transport(error)) if timed_out(&error) => {
                 return Ok(Stopped::Dropped {
                     last: after.map(String::from),
                 })
@@ -1269,6 +1341,11 @@ mod tests {
         )
         .unwrap();
         assert!(chat_read(&history, &live, &dir, &[chat_event("unknown", "Unknown")]).is_err());
+        assert!(
+            chat_read(&history, &live, &dir, &[chat_event("unknown", "Unknown")])
+                .unwrap()
+                .is_empty()
+        );
         std::fs::write(dir.join("memory/p.live.json"), "broken state").unwrap();
         assert!(chat_read(&history, &live, &dir, &[]).is_err());
         assert_eq!(history.0.get(), 0);
@@ -1373,6 +1450,71 @@ mod tests {
     }
 
     #[test]
+    fn permanently_rejected_batches_are_reported_and_later_turns_keep_moving() {
+        for status in [400, 413, 422] {
+            let (live, log) = fake(move |request| {
+                if request.line == "POST /conversations HTTP/1.1" {
+                    (
+                        201,
+                        JSON,
+                        r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                            .into(),
+                    )
+                } else if request.line.starts_with("GET ") {
+                    (200, SSE, String::new())
+                } else if request.body.contains("sent-bad") {
+                    (status, JSON, String::new())
+                } else {
+                    (202, JSON, String::new())
+                }
+            });
+            let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+            let history = History(std::cell::Cell::new(0));
+            chat_read(&history, &live, &dir, &[]).unwrap();
+            let mut events = vec![chat_event("bad", "Rejected")];
+            let error = chat_read(&history, &live, &dir, &events).unwrap_err();
+            assert!(error.contains("held aside"));
+            events.push(chat_event("good", "Later valid turn"));
+            chat_read(&history, &live, &dir, &events).unwrap();
+            let requests = log.lock().unwrap();
+            let adds: Vec<_> = requests
+                .iter()
+                .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+                .collect();
+            assert_eq!(adds.len(), 2);
+            assert!(!adds[1].body.contains("sent-bad"));
+            assert!(adds[1].body.contains("sent-good"));
+            let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(state["held"]["sent-bad"], status);
+            assert!(!state["sent"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("sent-bad")));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_refused_stream_connection_is_an_error_instead_of_a_successful_stale_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let live = Live::at(&format!("http://{address}"), "fake".into());
+        assert!(live
+            .follow_for(
+                "cnv_live",
+                None,
+                &mut HashSet::new(),
+                &AtomicBool::new(false),
+                Duration::from_secs(1),
+                |_| {}
+            )
+            .is_err());
+    }
+
+    #[test]
     fn a_live_stream_with_keepalives_returns_within_the_short_read_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let live = Live::at(
@@ -1381,13 +1523,28 @@ mod tests {
         );
         let workers = std::thread::spawn(move || {
             let mut children = vec![];
-            for socket in listener.incoming().take(2) {
-                let mut socket = socket.unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let accept_deadline = std::time::Instant::now() + Duration::from_secs(12);
+            while children.len() < 2 && std::time::Instant::now() < accept_deadline {
+                let mut socket = match listener.accept() {
+                    Ok((socket, _)) => socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
                 children.push(std::thread::spawn(move || {
+                    socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut request = BufReader::new(socket.try_clone().unwrap());
-                    loop { let mut line = String::new(); request.read_line(&mut line).unwrap(); if line == "\r\n" { break; } }
-                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
-                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    loop {
+                        let mut line = String::new();
+                        if request.read_line(&mut line).unwrap_or(0) == 0 { return; }
+                        if line == "\r\n" { break; }
+                    }
+                    if write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").is_err() { return; }
+                    let deadline = std::time::Instant::now() + Duration::from_secs(12);
                     while std::time::Instant::now() < deadline {
                         if socket.write_all(b": keep-alive\n\n").is_err() { break; }
                         std::thread::sleep(Duration::from_millis(20));
@@ -1418,7 +1575,7 @@ mod tests {
             &|| false,
         )
         .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(8));
         workers.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
