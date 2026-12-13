@@ -69,8 +69,10 @@ describe("the phone's Stop in the header", () => {
     const el = shellView(state({ link, stop: { kind: "sent", id: "c1", phase: "sent" } }), actions());
     expect(el.querySelector(".stop-bar")!.textContent).toBe("Stop sent. imac stops as soon as it reads it.");
     expect(el.querySelectorAll("button.stop-button")).toHaveLength(0);
-    const done = shellView(state({ link, stop: { kind: "stopped" } }), actions());
-    expect(done.querySelector(".stop-bar")!.textContent).toBe("imac stopped everything. Start it again on the Mac.");
+    const done = shellView(state({ link, stop: { kind: "received" } }), actions());
+    expect(done.querySelector(".stop-bar")!.textContent).toBe(
+      "imac got the stop and is stopping everything. Check on the Mac that it all stopped; only the Mac can start it again.",
+    );
   });
 });
 
