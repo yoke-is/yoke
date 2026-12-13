@@ -87,21 +87,25 @@ export interface UnblockPlan {
 
 /** Agents write "Unblock: <what to do>" on a blocked task; the latest one is its instructions,
  *  up to the first blank line. */
-const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*((?:.+\n?)+)/im;
+const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
 
-/** `comments`: false for a guest, whose snapshot carries none and who can't comment. */
+/** What the Approve button posts; a later comment that says exactly this has approved. */
+export const APPROVED = "Approved. Go ahead.";
+
+/** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
 export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
   if (columnOf(b, byId) !== "blocked") return null;
   const blockers = openBlockers(b, byId);
   const why = needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
-  let at = comments.length - 1;
-  while (at >= 0 && !UNBLOCK.test(comments[at].text)) at--;
+  const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
+  let at = texts.length - 1;
+  while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
-    const how = UNBLOCK.exec(comments[at].text)![1].trim();
-    // Only instructions that start with "approve" ask the person for a one-click approval, and
-    // only until someone has approved after them.
-    const approved = comments.slice(at + 1).some((c) => /^\s*approved\b/i.test(c.text));
-    return { why, how, blockers, approve: /^approve\b/i.test(how) && !approved };
+    const how = UNBLOCK.exec(texts[at])![1].trim();
+    // Only instructions that start with the word "approve" ask the person for a one-click
+    // approval, and only until the button's own approval follows them.
+    const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
+    return { why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
