@@ -4,11 +4,17 @@ import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
+let saved = [{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "never-idle", text: "No agent is idle", priority: null }];
 const setMode = vi.fn();
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
     if (cmd === "memory_read") return memory;
+    if (cmd === "memories_list") return saved;
+    if (cmd === "memory_save") {
+      saved = saved.map((m) => (m.key === a?.key ? { key: m.key, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
+      return null;
+    }
     if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
     return null;
   }),
@@ -16,7 +22,7 @@ vi.mock("../app", () => ({
   setMode: (m: unknown) => setMode(m),
 }));
 
-const { memoryView, resetMemory } = await import("./memoryView");
+const { focusMemory, memoryView, resetMemory } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [] });
@@ -37,10 +43,11 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
-  it("says it's off and points to Settings when the project isn't opted in", async () => {
+  it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
     memory = { state: "off" };
     const el = await drawn();
-    expect(el.textContent).toContain("Memory is off for this project");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sparkle is off for this project");
+    expect([...el.querySelectorAll(".mem-saved .mem-text")].map((t) => t.textContent)).toEqual(["Cap srch-44 at 4x", "No agent is idle"]);
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Open Settings")!.click();
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
   });
@@ -57,12 +64,17 @@ describe("the Memory view", () => {
     };
     const el = await drawn();
     expect(el.querySelectorAll(".mem-hub")).toHaveLength(1);
-    expect([...el.querySelectorAll(".mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved", "Start srch-44 with 500 sites", "Infra caps the crawl at 4x"]);
-    expect(el.querySelector(".mem-row")!.textContent).toContain("crawler");
+    expect([...el.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved", "Start srch-44 with 500 sites", "Infra caps the crawl at 4x"]);
+    expect(el.querySelector(".mem-timeline .mem-row")!.textContent).toContain("crawler");
+    // A saved memory that names a task is in the graph too, marked as saved; Sparkle's memory as found.
+    const saved = el.querySelector<HTMLElement>('.mem-node[data-id="mem:crawl-cap"]')!;
+    expect(saved.textContent).toContain("Saved");
+    expect(el.querySelector<HTMLElement>('.mem-node[data-id="m"]')!.textContent).toContain("Found");
 
     [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
     const agents = memoryView(p);
-    expect([...agents.querySelectorAll(".mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved"]);
+    expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved"]);
+    expect(agents.querySelectorAll(".mem-saved .mem-row")).toHaveLength(0);
   });
 
   it("credits Sparkle with a link to sparkle.ai, opened outside the app", async () => {
@@ -83,5 +95,30 @@ describe("the Memory view", () => {
     leaveMemory();
     await drawn();
     expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
+  });
+
+  it("opens a memory a chat pill asked for, ready to edit, and saves its text and priority", async () => {
+    memory = { state: "no_key" };
+    focusMemory("never-idle");
+    const el = await drawn();
+    const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+    expect(editor).not.toBeNull();
+    const text = editor.querySelector("textarea")!;
+    expect(text.value).toBe("No agent is idle");
+    text.value = "No agent is ever idle";
+    editor.querySelector("select")!.value = "0";
+    [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+    await flush();
+    expect(calls).toContainEqual(["memory_save", { id: "p1", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
+    const after = memoryView(p);
+    expect(after.querySelector(".mem-edit")).toBeNull();
+    expect(after.querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("says so when a pill names a memory the project doesn't have", async () => {
+    memory = { state: "no_key" };
+    focusMemory("gone");
+    const el = await drawn();
+    expect(el.textContent).toContain("Nothing is saved as mem:gone in this project.");
   });
 });
