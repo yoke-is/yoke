@@ -5,7 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
-import { agentMock, conciergeAtPrompt, defaultInstructions, setDefaultInstructions } from "./mockAgents";
+import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -145,7 +145,7 @@ let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; s
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? "key" : undefined,
-  running: ["Agents and their schedules", "Rooms and the guest connection already open", "The phone connection", "Voice already listening", "Update downloads", "Terminals"],
+  running: ["Agents and their schedules", "Terminals"],
   saved: true,
 };
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
@@ -173,16 +173,23 @@ const seed: Project[] = [
 // labelled needs-you: amber).
 /** Parts the mock host sent the guest, until it takes them. */
 const hostSent: Part[] = [];
+/** Cursors the mock host passed on, until the guest takes them. `window.__hostPoint("bead/canvas", x, y, sel?, name?)`
+ *  has someone point there (`sel: ["mock-box"]` selects the box); a null `doc` takes them off every canvas. */
+const hostCursors: { from: string; name: string; cursor: { doc: string | null; x: number; y: number; sel: string[] } }[] = [];
+(window as unknown as { __hostPoint: (doc: string | null, x: number, y: number, sel?: string[], name?: string) => void }).__hostPoint = (doc, x, y, sel = [], name = "Host") => {
+  hostCursors.push({ from: name === "Host" ? "host" : name, name, cursor: { doc, x, y, sel } });
+  void emit("guest-canvas", "");
+};
 let host: Promise<{ room: CanvasRoom }> | null = null;
 function mockHost() {
   host ??= (async () => {
     const { CanvasRoom } = await import("../src/canvas/canvasSync");
     const { convertToExcalidrawElements } = await import("@excalidraw/excalidraw");
-    const shapes = (s: Parameters<typeof convertToExcalidrawElements>[0]) => convertToExcalidrawElements(s) as unknown as El[];
+    const shapes = (s: Parameters<typeof convertToExcalidrawElements>[0]) => convertToExcalidrawElements(s, { regenerateIds: false }) as unknown as El[];
     const scene = JSON.stringify({
       type: "excalidraw",
       // No label: text is measured as it's made, and the hand-drawn face isn't loaded until an editor opens.
-      elements: shapes([{ type: "rectangle", x: 120, y: 120, width: 260, height: 140, backgroundColor: "#FFB200", fillStyle: "solid" }]),
+      elements: shapes([{ type: "rectangle", id: "mock-box", x: 120, y: 120, width: 260, height: 140, backgroundColor: "#FFB200", fillStyle: "solid" }]),
       appState: {},
       files: {},
     });
@@ -669,9 +676,11 @@ mockIPC(async (cmd, args) => {
       return "https://yoke.is/join#mock-invite";
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
+    case "room_canvas_cursor":
+    case "guest_canvas_cursor":
       return null;
     case "room_canvas_take":
-      return [];
+      return { parts: [], cursors: [] };
     // As a guest (?mode=guest), the mock plays the host: every task has two canvases, each
     // with a box on it, and `window.__hostDraw("bead/canvas")` has the host draw another
     // while the tab is open.
@@ -679,7 +688,7 @@ mockIPC(async (cmd, args) => {
       await (await mockHost()).room.receive((a.parts as unknown as Part[]).map((p) => ({ ...p, from: "user_sam" })));
       return null;
     case "guest_canvas_take":
-      return { parts: hostSent.splice(0), resync: false };
+      return { parts: hostSent.splice(0), resync: false, cursors: hostCursors.splice(0) };
     // Your phone: a stand-in QR code (a real one is drawn by the Rust side), and one paired phone.
     case "phone_pair":
       return {
@@ -817,6 +826,12 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
+    case "instruction_updates":
+      return instructionUpdates.list();
+    case "instruction_update_accept":
+    case "instruction_update_skip":
+    case "instruction_update_undo":
+      return instructionUpdates.act(cmd, String(a.id));
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;

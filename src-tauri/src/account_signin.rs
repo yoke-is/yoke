@@ -389,6 +389,7 @@ pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
     };
     let out = Arc::new(Mutex::new(Vec::new()));
     let sink = out.clone();
+    // one-shot: reads one sign-in's output until its CLI exits
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         while let Ok(n) = reader.read(&mut buf) {

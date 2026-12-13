@@ -22,6 +22,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
+pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
@@ -65,6 +66,7 @@ const HOST_ONLY: &[&str] = &[
     // The host's window keeps the room's canvases and their files.
     "room_canvas_take",
     "room_canvas_send",
+    "room_canvas_cursor",
     // Attaching reads the host's files and screen.
     "chat_attach",
     "screenshot_access",
@@ -120,6 +122,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_updates",
+    "instruction_update_accept",
+    "instruction_update_skip",
+    "instruction_update_undo",
     "agent_paste_image",
     "agent_attach_command",
     "room_view",
@@ -184,6 +190,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_dismiss",
     "guest_canvas_take",
     "guest_canvas_send",
+    "guest_canvas_cursor",
     "take_join_link",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
@@ -271,6 +278,7 @@ async fn blocking<T: Send + 'static>(
     f: impl FnOnce(&KitchenBridge) -> R<T> + Send + 'static,
 ) -> R<T> {
     let b = Arc::clone(b.inner());
+    // one-shot: one kitchen call for the window
     tauri::async_runtime::spawn_blocking(move || f(&b))
         .await
         .map_err(|e| UiError {
@@ -326,6 +334,7 @@ fn resume_all(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
 /// Whether the room relay answers; the window hides room controls until it does.
 #[tauri::command]
 async fn relay_up() -> bool {
+    // one-shot: one relay health check
     tauri::async_runtime::spawn_blocking(|| relay::answers(&relay::base()))
         .await
         .unwrap_or(false)
@@ -358,6 +367,7 @@ impl From<auth::AuthError> for UiError {
 async fn on_auth<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, auth::AuthError> + Send + 'static,
 ) -> R<T> {
+    // one-shot: one sign-in call
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| UiError {
@@ -494,6 +504,12 @@ fn guest_canvas_send(g: GuestState<'_>, parts: Vec<canvas_room::Part>) -> R<()> 
     from_room(g.send_canvas(&parts))
 }
 
+/// Send this window's cursor to the host, which passes it on to the room.
+#[tauri::command]
+fn guest_canvas_cursor(g: GuestState<'_>, cursor: canvas_room::Cursor) -> R<()> {
+    from_room(g.send_cursor(&cursor))
+}
+
 /// Forget a message the host refused, or one that failed.
 #[tauri::command]
 fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
@@ -576,6 +592,7 @@ async fn remove_project(
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
+        // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
@@ -834,6 +851,7 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
 /// Open the Grok or Codex desktop app, with `text` in its composer when its deep link carries it.
 #[tauri::command]
 async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Opened> {
+    // one-shot: opens one app
     tauri::async_runtime::spawn_blocking(move || {
         desktop::open_in(app, text.as_deref(), desktop::system_open)
     })
@@ -848,6 +866,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
+    // one-shot: opens one link
     tauri::async_runtime::spawn_blocking(move || links::open(&url))
         .await
         .map_err(|e| UiError {
@@ -1095,6 +1114,7 @@ async fn op_status(b: State<'_, Bridge>) -> R<onepassword::Status> {
 /// The vaults `account` can see, to pick one for backups.
 #[tauri::command]
 async fn op_vaults(account: String) -> R<Vec<onepassword::Vault>> {
+    // one-shot: one 1Password call
     let r = tauri::async_runtime::spawn_blocking(move || {
         if !onepassword::is_id(&account) {
             return Err("that isn't a 1Password account id".to_string());
@@ -1381,6 +1401,7 @@ async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> 
 
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
+    // one-shot: saves one key in the Keychain
     let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
         .await
         .map_err(|e| e.to_string())
@@ -1663,6 +1684,7 @@ async fn on_rooms<T: Send + 'static>(
     f: impl FnOnce(&rooms::Rooms) -> Result<T, String> + Send + 'static,
 ) -> R<T> {
     let r = Arc::clone(r.inner());
+    // one-shot: one room call for the window
     tauri::async_runtime::spawn_blocking(move || f(&r))
         .await
         .map_err(|e| UiError {
@@ -1686,9 +1708,9 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
     on_rooms(r, move |r| Ok(r.view(&id))).await
 }
 
-/// Canvas parts from the room's guests since the last call.
+/// Canvas parts and the newest cursors from the room's guests since the last call.
 #[tauri::command]
-async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<Vec<canvas_room::Incoming>> {
+async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
     on_rooms(r, move |r| {
         r.with(&id, |h, _, _| (Ok(h.take_canvas()), Vec::new()))
     })
@@ -1709,6 +1731,18 @@ async fn room_canvas_send(r: RoomsState<'_>, id: String, parts: Vec<canvas_room:
     .await
 }
 
+/// Send the host's cursor to every guest.
+#[tauri::command]
+async fn room_canvas_cursor(r: RoomsState<'_>, id: String, cursor: canvas_room::Cursor) -> R<()> {
+    on_rooms(r, move |r| {
+        r.with(&id, |h, _, _| match h.cursor_frame(&cursor) {
+            Ok(f) => (Ok(()), vec![f]),
+            Err(e) => (Err(e), Vec::new()),
+        })
+    })
+    .await
+}
+
 type ControlsState<'a> = State<'a, Arc<control::Controls>>;
 
 async fn on_controls<T: Send + 'static>(
@@ -1716,6 +1750,7 @@ async fn on_controls<T: Send + 'static>(
     f: impl FnOnce(&control::Controls) -> Result<T, String> + Send + 'static,
 ) -> R<T> {
     let c = Arc::clone(c.inner());
+    // one-shot: one control-room call for the window
     tauri::async_runtime::spawn_blocking(move || f(&c))
         .await
         .map_err(|e| UiError {
@@ -1882,6 +1917,39 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
+/// Recommended updates from the weekly instructions scan, for Settings → Agents.
+#[tauri::command]
+async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, |b| Ok(instruction_updates::list(b.store())?)).await
+}
+
+#[tauri::command]
+async fn instruction_update_accept(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| {
+        Ok(instruction_updates::accept(b.store(), &id)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn instruction_update_skip(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| Ok(instruction_updates::skip(b.store(), &id)?)).await
+}
+
+#[tauri::command]
+async fn instruction_update_undo(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| Ok(instruction_updates::undo(b.store(), &id)?)).await
+}
+
 /// An agent's own instructions, or the default to start from (its ⋯ menu).
 #[tauri::command]
 async fn agent_instructions(
@@ -1943,6 +2011,7 @@ fn screenshot_access() -> &'static str {
 /// Ask macOS for Screen Recording, which lists Yoke in System Settings; the same three words.
 #[tauri::command]
 async fn screenshot_request_access() -> &'static str {
+    // one-shot: one Screen Recording request
     tauri::async_runtime::spawn_blocking(capture::request_screen_access)
         .await
         .unwrap_or("not_granted")
@@ -1952,6 +2021,7 @@ async fn screenshot_request_access() -> &'static str {
 /// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
 #[tauri::command]
 async fn screenshot_take() -> R<Option<String>> {
+    // one-shot: takes one screenshot
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
         .await
         .map_err(|e| UiError {
@@ -1987,6 +2057,7 @@ async fn drawing_save(png: String) -> R<String> {
             kind: "invalid".into(),
             message: "That drawing couldn't be read.".into(),
         })?;
+    // one-shot: saves one drawing
     let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
         .await
         .map_err(|e| UiError {
@@ -1998,6 +2069,7 @@ async fn drawing_save(png: String) -> R<String> {
 
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
+    // one-shot: opens System Settings
     tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
         .await
         .map_err(|e| UiError {
@@ -2126,6 +2198,7 @@ pub fn run() {
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
+        // one-shot: looks up the tools once
         std::thread::spawn(move || b.resolve_tools());
     } else {
         // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
@@ -2147,6 +2220,7 @@ pub fn run() {
     let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
@@ -2173,9 +2247,23 @@ pub fn run() {
             app.deep_link()
                 .on_open_url(move |e| keep_join_link(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
-            updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
+            let held = Arc::clone(&stop);
+            updater::spawn_checks(
+                app.handle().clone(),
+                move || !b.config().no_auto_update,
+                move || held.is_stopped(),
+            );
+            // Before anything connects, so a launch while stopped connects nothing.
+            stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
+            #[cfg(feature = "voice")]
+            stop.govern(
+                Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
+            );
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
+            // one-shot: connects the saved control room, whose loop stop::spawn runs
             std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
             let told = app.clone();
@@ -2189,6 +2277,7 @@ pub fn run() {
             // Whatever the mode: a guest who leaves, or a first launch, may host in
             // this same run, and its rooms need the callback. A guest has no
             // projects or saved rooms, so this starts nothing for one.
+            // one-shot: connects the saved rooms, whose loops stop::spawn runs
             std::thread::spawn(move || {
                 let c = app.clone();
                 started.start_saved(
@@ -2309,11 +2398,16 @@ pub fn run() {
             agent_instructions_set,
             agent_instructions_reset,
             set_default_instructions,
+            instruction_updates,
+            instruction_update_accept,
+            instruction_update_skip,
+            instruction_update_undo,
             agent_paste_image,
             agent_attach_command,
             room_view,
             room_canvas_take,
             room_canvas_send,
+            room_canvas_cursor,
             room_create,
             room_invite,
             room_act,
@@ -2328,6 +2422,7 @@ pub fn run() {
             guest_dismiss,
             guest_canvas_take,
             guest_canvas_send,
+            guest_canvas_cursor,
             take_join_link,
             terminal::terminal_open,
             terminal::terminal_write,

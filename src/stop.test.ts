@@ -6,6 +6,7 @@ vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn()
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { loadStop, stop, stopAll, stopBar } = await import("./stop");
+const { onStop } = await import("./stopSignal");
 const running = { stopped: false, running: ["Terminals"], saved: true };
 
 describe("the stop bar's errors", () => {
@@ -35,6 +36,17 @@ describe("the stop bar's errors", () => {
     stop.error = "Couldn't resume: no reply";
     stop.readError = "Couldn't read whether everything is stopped: no reply";
     expect(stopBar()!.querySelectorAll(".stop-error")).toHaveLength(2);
+  });
+
+  it("tells the window's pieces once when everything stops, not on each refresh", async () => {
+    const told = vi.fn();
+    const off = onStop(told);
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await stopAll("key");
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await loadStop();
+    off();
+    expect(told).toHaveBeenCalledTimes(1);
   });
 
   it("drops a failed read once a read works", async () => {
