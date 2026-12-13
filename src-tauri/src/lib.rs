@@ -1608,7 +1608,7 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(moments) => {
+                Ok(sparkle::Read { moments, reading }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
                     // memory kind. Asked only while none are found; a check that fails, or a list
                     // it can't read whole, says nothing rather than guess.
@@ -1619,7 +1619,11 @@ async fn memory_read(
                             .map(|d| sparkle::missing_kinds(&d))
                             .unwrap_or_default()
                     };
-                    sparkle::MemoryState::Ready { moments, missing }
+                    sparkle::MemoryState::Ready {
+                        moments,
+                        missing,
+                        reading,
+                    }
                 }
                 Err(message) => sparkle::MemoryState::Error { message },
             },

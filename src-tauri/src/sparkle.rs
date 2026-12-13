@@ -7,10 +7,10 @@ use crate::chat::Event;
 use crate::store::{read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
 const KEYCHAIN_SERVICE: &str = "is.yoke.app.sparkle";
@@ -18,16 +18,21 @@ const KEYCHAIN_ACCOUNT: &str = "api-key";
 /// errSecItemNotFound.
 const NOT_FOUND: i32 = -25300;
 
-/// Only the latest turns go: Sparkle meters an import by the span of its turn times.
+/// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
 /// Longest text of one turn, in characters.
 const MAX_TEXT: usize = 8000;
-/// How long one read waits for Sparkle to finish an import; a later read picks the same import up.
-pub const WAIT: Duration = Duration::from_secs(90);
-/// One read per project at a time, so two views or a retry never import the same chat twice.
+/// How long a read that sent new lines follows the conversation for what Sparkle finds in them;
+/// what comes later is collected by the next read.
+pub const WAIT: Duration = Duration::from_secs(30);
+/// How long a read with nothing new to send follows the conversation for moments found since.
+const CATCH_UP: Duration = Duration::from_secs(3);
+/// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
+const IDLE_MS: u64 = 55 * 60 * 1000;
+/// One read per project at a time, so two views or a retry never send the same line twice.
 static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Holds `project`'s read slot until dropped.
@@ -200,18 +205,36 @@ pub enum MemoryState {
         moments: Vec<Moment>,
         /// Kinds Sparkle can't find for this key's organization: it defines no live moment for them.
         missing: Vec<String>,
+        /// Lines were just sent and Sparkle may find more in them than it has so far.
+        reading: bool,
     },
 }
 
-/// One project's last read, kept in `memory/<project>.json`.
+/// One project's reading, kept in `memory/<project>.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {
-    /// The turns it was read from, by id, so a changed chat is read again.
+    /// The lines already sent to Sparkle, by turn id: each goes once.
     turn_ids: Vec<String>,
-    /// An import of these turns Sparkle hadn't finished, to wait on instead of importing again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// An import from before lines were sent live, that Sparkle hadn't finished. Only read: its
+    /// lines are sent again, live.
+    #[serde(default, skip_serializing)]
     pending: Option<String>,
     moments: Vec<Moment>,
+    /// The conversation new lines go to, while Sparkle keeps it open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open: Option<Open>,
+}
+
+/// A live conversation of the project's chat.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Open {
+    id: String,
+    /// The last event read from its stream, to continue after.
+    last_event: Option<String>,
+    /// The slot the next line takes: line times count from the conversation's start.
+    next_slot: u64,
+    /// When a line was last added (epoch ms).
+    added_at: u64,
 }
 
 /// Where a turn came from in the chat: its time (epoch ms), its Yoke message, and the human
@@ -406,18 +429,39 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
 
 /// Sparkle's API, as the Memory view uses it.
 pub trait Api {
-    /// Import `turns`; the new conversation's id.
-    fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String>;
-    /// Whether the conversation has been read to the end.
-    fn ended(&self, conversation: &str) -> Result<bool, String>;
-    fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String>;
+    /// Open a live conversation for `title`; its id.
+    fn open(&self, title: &str) -> Result<String, String>;
+    /// Add `turns` to conversation `id`.
+    fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String>;
+    /// Conversation `id`'s moments after event `after`, following its stream for up to `wait`.
+    fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String>;
+}
+
+/// What a stretch of a conversation's stream brought.
+#[derive(Debug, Default)]
+pub struct Followed {
+    pub moments: Vec<RawMoment>,
+    /// The last event id seen, to continue after.
+    pub last: Option<String>,
+    /// The conversation ended: the next line opens another.
+    pub ended: bool,
+}
+
+/// A project's moments, and whether Sparkle may still be reading lines this read sent.
+#[derive(Debug)]
+pub struct Read {
+    pub moments: Vec<Moment>,
+    pub reading: bool,
 }
 
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
-/// The project's moments: from the cache while the chat is unchanged, else read again. An
-/// import that outlasts `wait` is kept as pending, and the next read waits on it instead.
+/// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
+/// (a new one when there is none, or Sparkle has ended it), each line once; then the
+/// conversation's stream is followed for what Sparkle found, for `wait` after sending and
+/// briefly otherwise. A project with nothing to send and no open conversation is served from
+/// what was kept.
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     api: &dyn Api,
@@ -428,15 +472,14 @@ pub fn read(
     host: &str,
     wait: Duration,
     still_on: StillOn,
-) -> Result<Vec<Moment>, String> {
+) -> Result<Read, String> {
     let _one = Reading::take(project);
     let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
-    let ids: Vec<String> = turns.iter().map(|t| t.id.clone()).collect();
-    let cached = read_json::<Cache>(&path)
-        .ok()
-        .flatten()
-        .filter(|c| c.turn_ids == ids);
+    let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    if cache.pending.take().is_some() {
+        cache.turn_ids.clear();
+    }
     // Turned off: what was kept goes, and the read ends.
     let off = || -> Result<(), String> {
         forget(dir, project);
@@ -453,82 +496,111 @@ pub fn read(
             off()
         }
     };
-    let resumed = matches!(
-        cached,
-        Some(Cache {
-            pending: Some(_),
-            ..
-        })
-    );
-    let conv = match cached {
-        Some(Cache {
-            pending: None,
-            mut moments,
-            ..
-        }) => {
-            // A read kept from before moments carried their human is credited now, and kept so.
-            // Only when that changes something: a moment whose lines have scrolled out stays untraced.
-            let mut changed = false;
-            for m in moments.iter_mut().filter(|m| m.message.is_none()) {
-                if let Some(o) = first_origin(&m.turn_ids, &origins) {
-                    m.human = o.human.clone();
-                    m.message = Some(o.message.clone());
-                    changed = true;
+    // A moment kept from before moments carried their human is credited now. Only when that
+    // changes something: a moment whose lines have scrolled out stays untraced.
+    let mut changed = false;
+    for m in cache.moments.iter_mut().filter(|m| m.message.is_none()) {
+        if let Some(o) = first_origin(&m.turn_ids, &origins) {
+            m.human = o.human.clone();
+            m.message = Some(o.message.clone());
+            changed = true;
+        }
+    }
+    let sent: HashSet<String> = cache.turn_ids.iter().cloned().collect();
+    let new: Vec<Turn> = turns
+        .iter()
+        .filter(|t| !sent.contains(&t.id))
+        .cloned()
+        .collect();
+    // Only lines still in the chat's window are remembered: one that scrolled out never returns.
+    cache.turn_ids = turns
+        .iter()
+        .filter(|t| sent.contains(&t.id))
+        .map(|t| t.id.clone())
+        .collect();
+    let now = crate::chat::now_ms();
+    if cache
+        .open
+        .as_ref()
+        .is_some_and(|o| now.saturating_sub(o.added_at) > IDLE_MS)
+    {
+        cache.open = None;
+    }
+    if new.is_empty() && cache.open.is_none() {
+        if changed {
+            keep(&cache)?;
+        }
+        return Ok(Read {
+            moments: cache.moments,
+            reading: false,
+        });
+    }
+    if !new.is_empty() {
+        // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
+        // An untick between this check and the send can still let one send through.
+        if !still_on() {
+            off()?;
+        }
+        let reused = cache.open.is_some();
+        let mut open = match cache.open.take() {
+            Some(o) => o,
+            None => Open {
+                id: api.open(title)?,
+                last_event: None,
+                next_slot: 0,
+                added_at: now,
+            },
+        };
+        let lines: Vec<Turn> = new
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let start = (open.next_slot + i as u64) as f64 * SLOT;
+                Turn {
+                    start,
+                    end: start + SLOT / 2.0,
+                    ..t.clone()
                 }
-            }
-            if changed {
-                keep(&Cache {
-                    turn_ids: ids,
-                    pending: None,
-                    moments: moments.clone(),
-                })?;
-            }
-            return Ok(moments);
+            })
+            .collect();
+        let added = api.add(&open.id, &lines);
+        if added.is_ok() {
+            open.next_slot += lines.len() as u64;
+            open.added_at = now;
+            cache.turn_ids.extend(new.iter().map(|t| t.id.clone()));
         }
-        Some(Cache {
-            pending: Some(conv),
-            ..
-        }) => conv,
-        None if turns.is_empty() => return Ok(Vec::new()),
-        None => {
-            // The read may have waited for the project's slot: turned off meanwhile, nothing goes.
-            // An untick between this check and the upload can still let one upload through.
-            if !still_on() {
-                off()?;
-            }
-            let conv = api.import(title, &turns)?;
-            keep(&Cache {
-                turn_ids: ids.clone(),
-                pending: Some(conv.clone()),
-                moments: Vec::new(),
-            })?;
-            conv
-        }
+        // A conversation Sparkle opened is used again rather than opened twice. One that took
+        // lines before and now refuses them may have been ended by Sparkle (a plan limit, say):
+        // the next read opens another, and these lines, not marked sent, go there.
+        cache.open = (added.is_ok() || !reused).then_some(open);
+        keep(&cache)?;
+        added?;
+    }
+    let Some(open) = cache.open.as_mut() else {
+        unreachable!("a conversation is open once lines were added or one was kept")
     };
-    let finish = || -> Result<Vec<RawMoment>, String> {
-        let started = Instant::now();
-        while !api.ended(&conv)? {
-            if started.elapsed() >= wait {
-                return Err("Sparkle is still reading this chat. Try again in a minute.".into());
-            }
-            std::thread::sleep(Duration::from_secs(2));
+    let got = api.follow(
+        &open.id,
+        open.last_event.as_deref(),
+        if new.is_empty() { CATCH_UP } else { wait },
+    )?;
+    if got.last.is_some() {
+        open.last_event = got.last;
+    }
+    if got.ended {
+        cache.open = None;
+    }
+    for m in place(got.moments, &origins) {
+        match cache.moments.iter_mut().find(|k| k.id == m.id) {
+            Some(k) => *k = m,
+            None => cache.moments.push(m),
         }
-        api.moments(&conv)
-    };
-    let raw = finish().inspect_err(|e| {
-        // A kept import Sparkle no longer has is dropped, so the next read sends the chat again;
-        // any other failure keeps it, to be waited on again.
-        if resumed && e == GONE {
-            forget(dir, project);
-        }
-    })?;
-    let moments = place(raw, &origins);
-    keep(&Cache {
-        turn_ids: ids,
-        pending: None,
-        moments: moments.clone(),
-    })?;
-    Ok(moments)
+    }
+    keep(&cache)?;
+    Ok(Read {
+        reading: !new.is_empty() && !got.ended,
+        moments: cache.moments,
+    })
 }
 
 /// Forget a project's kept moments (when it is opted out).
@@ -587,11 +659,13 @@ pub fn set_key(key: &str) -> Result<(), String> {
 pub struct Http {
     key: String,
     agent: ureq::Agent,
+    live: crate::sparkle_live::Live,
 }
 
 impl Http {
     pub fn new(key: String) -> Http {
         Http {
+            live: crate::sparkle_live::Live::new(key.clone()),
             key,
             agent: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(30))
@@ -649,90 +723,51 @@ pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-// Screen user-authored fields. Protocol IDs must stay stable so returned moments
-// still map to their local turns; random IDs can resemble high-entropy secrets.
-fn import_body(title: &str, turns: &[Turn]) -> serde_json::Value {
-    let safe_turns: Vec<serde_json::Value> = turns
+/// `turns` as they leave the Mac: names and text screened for secrets. Turn ids stay as they
+/// are, so moments still map to their lines; random ids can look like high-entropy secrets.
+fn screened(turns: &[Turn]) -> Vec<Turn> {
+    turns
         .iter()
-        .map(|turn| {
-            let mut value = serde_json::to_value(turn).expect("a turn serializes");
-            for field in ["text", "name", "speaker"] {
-                if let Some(text) = value[field].as_str() {
-                    value[field] = crate::secrets::redact(text).into();
-                }
-            }
-            value
+        .map(|t| Turn {
+            name: crate::secrets::redact(&t.name),
+            speaker: crate::secrets::redact(&t.speaker),
+            text: crate::secrets::redact(&t.text),
+            ..t.clone()
         })
-        .collect();
-    serde_json::json!({ "title": crate::secrets::redact(title), "turns": safe_turns, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } })
+        .collect()
 }
 
 impl Api for Http {
-    fn import(&self, title: &str, turns: &[Turn]) -> Result<String, String> {
-        let body = import_body(title, turns);
-        let v: serde_json::Value = self
-            .agent
-            .post(&format!("{BASE}/conversations/import"))
-            .set("X-API-Key", &self.key)
-            .set("Idempotency-Key", &crate::store::new_id())
-            .send_json(body)
-            .map_err(why)?
-            .into_json()
-            .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
-        v.pointer("/conversation/id")
-            .and_then(|i| i.as_str())
-            .filter(|i| conversation_id(i))
-            .map(String::from)
-            .ok_or_else(|| "Sparkle didn't return a conversation.".into())
+    fn open(&self, title: &str) -> Result<String, String> {
+        Ok(self.live.open(&crate::secrets::redact(title))?.id)
     }
 
-    fn ended(&self, conversation: &str) -> Result<bool, String> {
-        Ok(ended(
-            &self.get(&format!("/conversations/{conversation}"), &[])?,
-        ))
+    fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+        self.live.add(id, &screened(turns))
     }
 
-    fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String> {
-        let mut all = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut query = vec![("limit", "100")];
-            if let Some(c) = &cursor {
-                query.push(("cursor", c));
-            }
-            let (items, next) =
-                page(&self.get(&format!("/conversations/{conversation}/moments"), &query)?)?;
-            all.extend(items);
-            match next {
-                Some(c) => cursor = Some(c),
-                None => return Ok(all),
-            }
-        }
+    fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
+        let mut moments = Vec::new();
+        let stopped = self
+            .live
+            .follow(id, after, &mut HashSet::new(), wait, |e| {
+                if let crate::sparkle_live::Event::Moment(m) = e {
+                    moments.push(m);
+                }
+            })?;
+        Ok(match stopped {
+            crate::sparkle_live::Stopped::Ended => Followed {
+                moments,
+                last: None,
+                ended: true,
+            },
+            crate::sparkle_live::Stopped::Dropped { last } => Followed {
+                moments,
+                last,
+                ended: false,
+            },
+        })
     }
-}
-
-/// Whether a conversation Sparkle sent (`GET /conversations/{id}`) has been read to the end.
-/// Sparkle puts `status` at the top; an object under `conversation` is read too.
-fn ended(v: &serde_json::Value) -> bool {
-    v.get("status")
-        .or_else(|| v.pointer("/conversation/status"))
-        .and_then(|s| s.as_str())
-        == Some("ended")
-}
-
-/// One page of moments, and the cursor for the next page when there is one.
-fn page(v: &serde_json::Value) -> Result<(Vec<RawMoment>, Option<String>), String> {
-    let items: Vec<RawMoment> = serde_json::from_value(v.get("items").cloned().unwrap_or_default())
-        .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
-    let more = v
-        .pointer("/page_info/has_next_page")
-        .and_then(|b| b.as_bool())
-        .unwrap_or(false);
-    let cursor = v
-        .pointer("/page_info/end_cursor")
-        .and_then(|c| c.as_str())
-        .map(String::from);
-    Ok((items, cursor.filter(|_| more)))
 }
 
 #[cfg(test)]
@@ -765,18 +800,21 @@ mod tests {
     }
 
     #[test]
-    fn import_payload_screens_names_and_text_without_changing_local_turns() {
+    fn lines_leave_with_names_and_text_screened_and_their_ids_unchanged() {
         let key = format!("spk_live_{}", "a".repeat(40));
         let events = vec![sent("m1", 1000, &key, Author::default(), None)];
         let (mut out, _) = turns(&events, &key);
         out[0].text = key.clone();
         out[0].id = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL".into();
-        let body = import_body(&key, &out);
-        assert!(!body.to_string().contains(&key));
-        assert_eq!(body["title"], crate::secrets::MARKER);
-        assert_eq!(body["turns"][0]["id"], out[0].id);
-        assert_eq!(body["turns"][0]["text"], crate::secrets::MARKER);
-        assert_eq!(out[0].text, key);
+        let gone = screened(&out);
+        assert!(!serde_json::to_string(&gone).unwrap().contains(&key));
+        assert_eq!(gone[0].text, crate::secrets::MARKER);
+        assert_eq!(gone[0].name, crate::secrets::MARKER);
+        assert_eq!(gone[0].id, out[0].id);
+        assert_eq!(
+            out[0].text, key,
+            "the chat's own lines are left as they are"
+        );
     }
 
     #[test]
@@ -877,9 +915,18 @@ mod tests {
         assert_eq!(t[0].start, 0.0);
     }
 
+    /// A fake Sparkle: it records what it is sent, and each stretch of a stream brings one
+    /// moment, found in line `turn`.
     struct Fake {
-        imports: RefCell<u32>,
-        done: std::cell::Cell<bool>,
+        opened: RefCell<u32>,
+        /// Each add: the conversation and its lines.
+        added: RefCell<Vec<(String, Vec<Turn>)>>,
+        /// Each follow: the conversation, the event it continued after, and how long it waited.
+        followed: RefCell<Vec<(String, Option<String>, Duration)>>,
+        /// The stream says the conversation ended.
+        ends: std::cell::Cell<bool>,
+        /// Adding lines fails.
+        refuses: std::cell::Cell<bool>,
         turn: &'static str,
     }
     fn defined(name: &str, status: &str) -> CustomMoment {
@@ -901,7 +948,10 @@ mod tests {
         assert_eq!(missing_kinds(&[defined("memory", "disabled")]), ["memory"]);
         assert!(missing_kinds(&[defined("memory", "live")]).is_empty());
         for k in CUSTOM_KINDS {
-            assert!(MOMENT_TYPES.contains(&k), "{k} is asked for on import");
+            assert!(
+                MOMENT_TYPES.contains(&k),
+                "{k} is asked for when a conversation opens"
+            );
         }
     }
 
@@ -964,41 +1014,72 @@ mod tests {
 
     fn fake() -> Fake {
         Fake {
-            imports: RefCell::new(0),
-            done: std::cell::Cell::new(true),
+            opened: RefCell::new(0),
+            added: RefCell::new(Vec::new()),
+            followed: RefCell::new(Vec::new()),
+            ends: std::cell::Cell::new(false),
+            refuses: std::cell::Cell::new(false),
             turn: "sent-m1",
         }
     }
+    impl Fake {
+        fn sent_ids(&self) -> Vec<Vec<String>> {
+            self.added
+                .borrow()
+                .iter()
+                .map(|(_, t)| t.iter().map(|t| t.id.clone()).collect())
+                .collect()
+        }
+    }
     impl Api for Fake {
-        fn import(&self, _: &str, turns: &[Turn]) -> Result<String, String> {
-            *self.imports.borrow_mut() += 1;
+        fn open(&self, _: &str) -> Result<String, String> {
+            *self.opened.borrow_mut() += 1;
+            Ok(format!("cnv_{}", self.opened.borrow()))
+        }
+        fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+            if self.refuses.get() {
+                return Err("Sparkle answered 409.".into());
+            }
             assert!(turns.iter().all(|t| !t.text.is_empty()));
-            Ok("cnv_1".into())
+            self.added.borrow_mut().push((id.into(), turns.to_vec()));
+            Ok(())
         }
-        fn ended(&self, _: &str) -> Result<bool, String> {
-            Ok(self.done.get())
-        }
-        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
-            Ok(vec![RawMoment {
-                id: "mom_1".into(),
-                kind: "decision".into(),
-                title: Some("Marcus Webb · Ship at 5%".into()),
-                text: "Ship it at 5%".into(),
-                speaker: Speaker {
-                    key: "person:Marcus Webb".into(),
-                    name: Some("Marcus Webb".into()),
-                },
-                turn_ids: vec![self.turn.into()],
-            }])
+        fn follow(
+            &self,
+            id: &str,
+            after: Option<&str>,
+            wait: Duration,
+        ) -> Result<Followed, String> {
+            self.followed
+                .borrow_mut()
+                .push((id.into(), after.map(String::from), wait));
+            Ok(Followed {
+                moments: vec![RawMoment {
+                    id: "mom_1".into(),
+                    kind: "decision".into(),
+                    title: Some("Marcus Webb · Ship at 5%".into()),
+                    text: "Ship it at 5%".into(),
+                    speaker: Speaker {
+                        key: "person:Marcus Webb".into(),
+                        name: Some("Marcus Webb".into()),
+                    },
+                    turn_ids: vec![self.turn.into()],
+                }],
+                last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
+                ended: self.ends.get(),
+            })
         }
     }
     const ON: StillOn = &|| true;
-    fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Vec<Moment>, String> {
+    fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Read, String> {
         read(api, dir, "p1", "Search", events, "Marcus Webb", WAIT, ON)
+    }
+    fn kept(dir: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("memory/p1.json")).unwrap()).unwrap()
     }
 
     #[test]
-    fn moments_land_at_their_turns_chat_time_and_are_read_again_only_when_the_chat_changes() {
+    fn each_line_goes_once_to_the_open_conversation_and_moments_land_at_their_chat_time() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let mut events = vec![sent(
@@ -1008,20 +1089,94 @@ mod tests {
             Author::default(),
             None,
         )];
-        let m = go(&api, dir.path(), &events).unwrap();
-        assert_eq!(m[0].at, 1_700_000_000_000);
-        assert_eq!(m[0].speaker.name, "Marcus Webb");
-        go(&api, dir.path(), &events).unwrap();
+        let r = go(&api, dir.path(), &events).unwrap();
+        assert_eq!(r.moments[0].at, 1_700_000_000_000);
+        assert_eq!(r.moments[0].speaker.name, "Marcus Webb");
+        assert!(r.reading, "Sparkle may find more in the line just sent");
+        assert_eq!(api.followed.borrow()[0], ("cnv_1".into(), None, WAIT));
+        // Nothing new: nothing is sent, and the stream is read on from where it was left.
+        let r = go(&api, dir.path(), &events).unwrap();
+        assert!(!r.reading);
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
         assert_eq!(
-            *api.imports.borrow(),
-            1,
-            "an unchanged chat is served from memory/"
+            api.followed.borrow()[1],
+            ("cnv_1".into(), Some("evt_1".into()), CATCH_UP)
         );
+        assert_eq!(r.moments.len(), 1, "a moment seen again replaces itself");
+        // A new line goes alone, to the same conversation, in the next slot.
         events.push(reply("m1", 1_700_000_001_000, "Done.", true));
         go(&api, dir.path(), &events).unwrap();
-        assert_eq!(*api.imports.borrow(), 2);
+        assert_eq!(*api.opened.borrow(), 1);
+        let added = api.added.borrow();
+        assert_eq!(added[1].0, "cnv_1");
+        assert_eq!(added[1].1.len(), 1);
+        assert_eq!(added[1].1[0].id, "reply-m1-m1-1700000001000.md");
+        assert_eq!(added[1].1[0].start, SLOT);
+        drop(added);
         forget(dir.path(), "p1");
         assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_conversation_sparkle_ended_takes_no_more_lines_and_the_next_line_opens_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        api.ends.set(true);
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let r = go(&api, dir.path(), &events).unwrap();
+        assert!(!r.reading, "an ended conversation has sent all it found");
+        // Nothing new and nothing open: served from memory/, Sparkle isn't asked.
+        assert_eq!(go(&api, dir.path(), &events).unwrap().moments.len(), 1);
+        assert_eq!(api.followed.borrow().len(), 1);
+        events.push(sent("m2", 9, "And the docs", Author::default(), None));
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(*api.opened.borrow(), 2);
+        let added = api.added.borrow();
+        assert_eq!((added[1].0.as_str(), added[1].1[0].start), ("cnv_2", 0.0));
+    }
+
+    #[test]
+    fn a_conversation_quiet_for_an_hour_is_taken_as_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        let mut old = kept(dir.path());
+        old["open"]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+        std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+        events.push(sent("m2", 9, "And the docs", Author::default(), None));
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(*api.opened.borrow(), 2);
+        assert_eq!(api.added.borrow()[1].0, "cnv_2");
+    }
+
+    #[test]
+    fn lines_a_kept_conversation_refuses_go_to_a_new_one_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        api.refuses.set(true);
+        events.push(sent("m2", 9, "And the docs", Author::default(), None));
+        assert!(go(&api, dir.path(), &events).is_err());
+        assert!(kept(dir.path()).get("open").is_none());
+        api.refuses.set(false);
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(*api.opened.borrow(), 2);
+        assert_eq!(api.sent_ids(), [vec!["sent-m1"], vec!["sent-m2"]]);
+    }
+
+    #[test]
+    fn a_new_conversation_whose_first_lines_failed_is_used_again_not_opened_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        api.refuses.set(true);
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        assert!(go(&api, dir.path(), &events).is_err());
+        api.refuses.set(false);
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(*api.opened.borrow(), 1);
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
     }
 
     #[test]
@@ -1029,6 +1184,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut api = fake();
         api.turn = "reply-m1-m1-2000.md";
+        api.ends.set(true);
         let events = vec![
             sent(
                 "m1",
@@ -1039,56 +1195,32 @@ mod tests {
             ),
             reply("m1", 2_000, "Shipping at 5%.", true),
         ];
-        let m = go(&api, dir.path(), &events).unwrap();
+        let m = go(&api, dir.path(), &events).unwrap().moments;
         assert_eq!(
             (m[0].human.as_deref(), m[0].message.as_deref(), m[0].at),
             (Some("Lena Ortiz"), Some("m1"), 2_000)
         );
         // A cache written before moments carried them: credited on the next read, and kept.
         let path = dir.path().join("memory/p1.json");
-        let mut old: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut old = kept(dir.path());
         for m in old["moments"].as_array_mut().unwrap() {
             m.as_object_mut().unwrap().remove("human");
             m.as_object_mut().unwrap().remove("message");
         }
         std::fs::write(&path, old.to_string()).unwrap();
-        let m = go(&api, dir.path(), &events).unwrap();
+        let m = go(&api, dir.path(), &events).unwrap().moments;
         assert_eq!(
             (m[0].human.as_deref(), m[0].message.as_deref()),
             (Some("Lena Ortiz"), Some("m1"))
         );
         assert_eq!(
-            *api.imports.borrow(),
+            api.added.borrow().len(),
             1,
             "served from memory/, not sent again"
         );
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("Lena Ortiz"));
-    }
-
-    #[test]
-    fn an_import_still_running_is_waited_on_next_time_not_sent_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let api = fake();
-        api.done.set(false);
-        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
-        let e = read(
-            &api,
-            dir.path(),
-            "p1",
-            "Search",
-            &events,
-            "",
-            Duration::ZERO,
-            ON,
-        )
-        .unwrap_err();
-        assert!(e.contains("still reading"), "{e}");
-        api.done.set(true);
-        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
-        assert_eq!(*api.imports.borrow(), 1);
     }
 
     #[test]
@@ -1099,6 +1231,7 @@ mod tests {
         let off: StillOn = &|| false;
         assert!(read(&api, dir.path(), "p1", "Search", &events, "", WAIT, off).is_err());
         assert!(!dir.path().join("memory/p1.json").exists());
+        assert!(api.added.borrow().is_empty());
     }
 
     #[test]
@@ -1112,81 +1245,7 @@ mod tests {
             sent("m1", 5_000, "a", Author::default(), None),
             sent("m2", 9_000, "b", Author::default(), None),
         ];
-        assert_eq!(go(&api, dir.path(), &events).unwrap()[0].at, 9_000);
-    }
-
-    struct Gone;
-    impl Api for Gone {
-        fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
-            unreachable!("the kept import is tried first")
-        }
-        fn ended(&self, _: &str) -> Result<bool, String> {
-            Err(GONE.into())
-        }
-        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
-            unreachable!()
-        }
-    }
-
-    #[test]
-    fn a_kept_import_sparkle_no_longer_has_is_dropped_so_the_next_read_sends_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let api = fake();
-        api.done.set(false);
-        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
-        assert!(read(
-            &api,
-            dir.path(),
-            "p1",
-            "Search",
-            &events,
-            "",
-            Duration::ZERO,
-            ON
-        )
-        .is_err());
-        assert!(dir.path().join("memory/p1.json").exists());
-        assert!(read(&Gone, dir.path(), "p1", "Search", &events, "", WAIT, ON).is_err());
-        assert!(!dir.path().join("memory/p1.json").exists());
-        api.done.set(true);
-        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
-        assert_eq!(*api.imports.borrow(), 2);
-    }
-
-    struct Offline;
-    impl Api for Offline {
-        fn import(&self, _: &str, _: &[Turn]) -> Result<String, String> {
-            unreachable!("the kept import is tried first")
-        }
-        fn ended(&self, _: &str) -> Result<bool, String> {
-            Err("Couldn't reach Sparkle (Dns).".into())
-        }
-        fn moments(&self, _: &str) -> Result<Vec<RawMoment>, String> {
-            unreachable!()
-        }
-    }
-
-    #[test]
-    fn a_kept_import_survives_a_failure_that_isnt_sparkle_losing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let api = fake();
-        api.done.set(false);
-        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
-        assert!(read(
-            &api,
-            dir.path(),
-            "p1",
-            "Search",
-            &events,
-            "",
-            Duration::ZERO,
-            ON
-        )
-        .is_err());
-        assert!(read(&Offline, dir.path(), "p1", "Search", &events, "", WAIT, ON).is_err());
-        api.done.set(true);
-        assert_eq!(go(&api, dir.path(), &events).unwrap().len(), 1);
-        assert_eq!(*api.imports.borrow(), 1, "no second import");
+        assert_eq!(go(&api, dir.path(), &events).unwrap().moments[0].at, 9_000);
     }
 
     #[test]
@@ -1205,8 +1264,8 @@ mod tests {
             let still_on = || flag.load(Ordering::SeqCst);
             started.send(()).unwrap();
             let r = read(&api, &d, "p-queued", "Search", &events, "", WAIT, &still_on);
-            let imports = *api.imports.borrow();
-            (r.is_err(), imports)
+            let asked = *api.opened.borrow() as usize + api.added.borrow().len();
+            (r.is_err(), asked)
         });
         // The read has started while the project was on, and is waiting in line (the slot is
         // polled every 200 ms) when the project is turned off; then the slot frees up.
@@ -1214,9 +1273,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         on.store(false, Ordering::SeqCst);
         drop(busy);
-        let (failed, imports) = queued.join().unwrap();
+        let (failed, asked) = queued.join().unwrap();
         assert_eq!(
-            imports, 0,
+            asked, 0,
             "nothing may go to Sparkle after the project is turned off"
         );
         assert!(failed);
@@ -1247,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_written_before_pending_existed_still_serves() {
+    fn lines_read_before_they_were_sent_live_are_not_sent_again() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("memory")).unwrap();
         std::fs::write(
@@ -1257,73 +1316,33 @@ mod tests {
         .unwrap();
         let api = fake();
         let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
-        assert!(go(&api, dir.path(), &events).unwrap().is_empty());
-        assert_eq!(*api.imports.borrow(), 0);
+        assert!(go(&api, dir.path(), &events).unwrap().moments.is_empty());
+        assert_eq!(*api.opened.borrow(), 0);
+        assert!(api.followed.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_import_from_before_that_never_finished_sends_its_lines_again_live() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("memory")).unwrap();
+        std::fs::write(
+            dir.path().join("memory/p1.json"),
+            r#"{"turn_ids":["sent-m1"],"pending":"cnv_old","moments":[]}"#,
+        )
+        .unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        assert!(kept(dir.path()).get("pending").is_none());
     }
 
     #[test]
     fn an_empty_chat_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
-        assert!(go(&api, dir.path(), &[]).unwrap().is_empty());
-        assert_eq!(*api.imports.borrow(), 0);
-    }
-
-    /// A moment as api.sparkle.ai sends it: its keys as seen on a real read (the values made up).
-    fn real_moment(kind: &str, title: Option<&str>) -> serde_json::Value {
-        serde_json::json!({
-            "id": "mom_01", "object": "moment", "conversation_id": "cnv_01", "kind": kind,
-            "title": title, "text": "We're going with Postgres.",
-            "speaker": { "key": "person:Host", "name": "Host" },
-            "at": 12, "confidence": 1, "turn_ids": ["sent-m1"], "settled_ms": 900,
-            "classifier": "llm", "definition": null, "created_at": "2026-12-13T06:00:00Z"
-        })
-    }
-
-    #[test]
-    fn a_moments_page_as_sparkle_sends_it_reads_with_or_without_a_title() {
-        let v = serde_json::json!({
-            "items": [real_moment("decision", None), real_moment("request.do", Some("Host · Plan by Thursday"))],
-            "page_info": { "end_cursor": null, "start_cursor": "c0", "has_next_page": false, "has_previous_page": false }
-        });
-        let (items, next) = page(&v).unwrap();
-        assert_eq!(next, None);
-        assert_eq!(items.len(), 2);
-        assert_eq!(
-            (items[0].kind.as_str(), items[0].title.as_deref()),
-            ("decision", None)
-        );
-        assert_eq!(items[1].title.as_deref(), Some("Host · Plan by Thursday"));
-        assert_eq!(items[0].turn_ids, ["sent-m1"]);
-        assert_eq!(items[0].speaker.name.as_deref(), Some("Host"));
-    }
-
-    #[test]
-    fn a_moments_page_names_the_next_page_only_when_sparkle_says_there_is_one() {
-        let at = |more: bool, cursor: Option<&str>| {
-            page(&serde_json::json!({ "items": [], "page_info": { "end_cursor": cursor, "has_next_page": more } }))
-                .unwrap()
-                .1
-        };
-        assert_eq!(at(true, Some("c1")), Some("c1".into()));
-        assert_eq!(at(false, Some("c1")), None);
-        assert_eq!(at(true, None), None);
-    }
-
-    #[test]
-    fn a_conversation_is_ended_by_its_top_level_status_as_sparkle_sends_it() {
-        let conv = |status: &str| {
-            serde_json::json!({
-                "id": "cnv_01", "environment": "test", "origin": "import", "status": status,
-                "progress": { "turns_done": 8, "turns_total": 8 }, "moments_count": 6
-            })
-        };
-        assert!(ended(&conv("ended")));
-        assert!(!ended(&conv("processing")));
-        assert!(ended(
-            &serde_json::json!({ "conversation": { "status": "ended" } })
-        ));
-        assert!(!ended(&serde_json::json!({})));
+        assert!(go(&api, dir.path(), &[]).unwrap().moments.is_empty());
+        assert_eq!(*api.opened.borrow(), 0);
     }
 
     #[test]

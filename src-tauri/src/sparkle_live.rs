@@ -10,7 +10,6 @@ use crate::sparkle::{conversation_id, why, RawMoment, Turn, MOMENT_TYPES};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -45,10 +44,9 @@ pub enum Event {
 pub enum Stopped {
     /// `conversation.ended` arrived.
     Ended,
-    /// The connection closed or went silent; continue from `last` (the last event id seen).
+    /// The connection closed, went silent or ran out of time; continue from `last` (the last
+    /// event id seen).
     Dropped { last: Option<String> },
-    /// The caller asked it to stop.
-    Asked { last: Option<String> },
 }
 
 pub struct Live {
@@ -137,14 +135,13 @@ impl Live {
 
     /// Follow conversation `id`'s stream from after event `after` (from the start when None),
     /// handing each new event to `on`. Events whose id is in `seen` are skipped, since Sparkle
-    /// may send one twice. `stop` is checked between lines, so it takes effect at the next line
-    /// or keep-alive.
+    /// may send one twice. It stops after `wait` at the latest, as a drop.
     pub fn follow(
         &self,
         id: &str,
         after: Option<&str>,
         seen: &mut HashSet<String>,
-        stop: &AtomicBool,
+        wait: Duration,
         mut on: impl FnMut(Event),
     ) -> Result<Stopped, String> {
         checked(id)?;
@@ -152,7 +149,8 @@ impl Live {
             .stream_agent
             .get(&format!("{}/conversations/{id}/stream", self.base))
             .set("X-API-Key", &self.key)
-            .set("Accept", "text/event-stream");
+            .set("Accept", "text/event-stream")
+            .timeout(wait);
         if let Some(a) = after {
             req = req.set("Last-Event-ID", a);
         }
@@ -164,9 +162,6 @@ impl Live {
         let mut last = after.map(String::from);
         let mut frames = Frames::new(reader);
         loop {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(Stopped::Asked { last });
-            }
             let frame = match frames.next() {
                 Some(Ok(f)) => f,
                 // Reconnecting wouldn't help with a line Sparkle would send the same way again.
@@ -264,8 +259,8 @@ impl Frame {
     }
 }
 
-/// Reads frames off a stream. Each item is a frame, or None for a line that didn't end one
-/// (so the caller can check `stop` between lines), or the read error that ended the stream.
+/// Reads frames off a stream. Each item is a frame, or None for a line that didn't end one,
+/// or the read error that ended the stream.
 struct Frames<R> {
     reader: BufReader<R>,
     frame: Frame,
@@ -397,6 +392,8 @@ mod tests {
 
     const JSON: &str = "application/json";
     const SSE: &str = "text/event-stream";
+    /// Longer than any test stream takes.
+    const LONG: Duration = Duration::from_secs(10);
 
     fn turn(i: usize) -> Turn {
         Turn {
@@ -424,9 +421,7 @@ mod tests {
     ) -> (Vec<Event>, Stopped) {
         let mut got = Vec::new();
         let stopped = live
-            .follow("cnv_1", after, seen, &AtomicBool::new(false), |e| {
-                got.push(e)
-            })
+            .follow("cnv_1", after, seen, LONG, |e| got.push(e))
             .unwrap();
         (got, stopped)
     }
@@ -608,26 +603,49 @@ mod tests {
     }
 
     #[test]
-    fn asked_to_stop_it_stops_at_the_next_line() {
-        let stream = format!(
+    fn a_stream_that_stays_open_is_left_once_its_time_is_up_with_what_came() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let frame = format!(
             "id: evt_1\ndata: {}\n\n",
             moment_event("evt_1", "mom_1", "m1")
         );
-        let (live, _) = fake(move |_| (200, SSE, stream.clone()));
-        let stop = AtomicBool::new(true);
-        let mut got = 0;
+        std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let _ = std::io::Read::read(&mut c, &mut head);
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{frame}"
+            );
+            // Then nothing, and the connection stays open.
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let live = Live::at(&base, "spk_test_fake".into());
+        let started = std::time::Instant::now();
+        let mut got = Vec::new();
         let stopped = live
-            .follow("cnv_1", Some("evt_0"), &mut HashSet::new(), &stop, |_| {
-                got += 1
-            })
+            .follow(
+                "cnv_1",
+                None,
+                &mut HashSet::new(),
+                Duration::from_millis(800),
+                |e| got.push(e),
+            )
             .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(
             stopped,
-            Stopped::Asked {
-                last: Some("evt_0".into())
+            Stopped::Dropped {
+                last: Some("evt_1".into())
             }
         );
-        assert_eq!(got, 0);
+        assert!(matches!(&got[..], [Event::Moment(m)] if m.id == "mom_1"));
     }
 
     #[test]
@@ -639,14 +657,10 @@ mod tests {
         );
         assert_eq!(live.end("cnv_1"), Err("Sparkle answered 302.".into()));
         let mut seen = HashSet::new();
-        let stop = AtomicBool::new(false);
-        assert!(live
-            .follow("cnv_1", None, &mut seen, &stop, |_| {})
-            .is_err());
+        assert!(live.follow("cnv_1", None, &mut seen, LONG, |_| {}).is_err());
         let (live, _) = fake(|_| (200, JSON, "{}".into()));
         assert!(
-            live.follow("cnv_1", None, &mut seen, &stop, |_| {})
-                .is_err(),
+            live.follow("cnv_1", None, &mut seen, LONG, |_| {}).is_err(),
             "not an event stream"
         );
     }
@@ -682,13 +696,7 @@ mod tests {
     fn a_line_too_long_to_read_is_an_error_not_a_drop() {
         let stream = format!("data: {}\n\n", "x".repeat(MAX_LINE));
         let (live, _) = fake(move |_| (200, SSE, stream.clone()));
-        let r = live.follow(
-            "cnv_1",
-            None,
-            &mut HashSet::new(),
-            &AtomicBool::new(false),
-            |_| {},
-        );
+        let r = live.follow("cnv_1", None, &mut HashSet::new(), LONG, |_| {});
         assert_eq!(
             r,
             Err("Sparkle sent an event stream Yoke can't read.".into())
@@ -747,16 +755,10 @@ mod tests {
             ],
         )
         .unwrap();
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let s = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(60));
-            s.store(true, Ordering::Relaxed);
-        });
         let mut moments = Vec::new();
         let mut seen = HashSet::new();
         let stopped = live
-            .follow(&opened.id, None, &mut seen, &stop, |e| {
+            .follow(&opened.id, None, &mut seen, Duration::from_secs(60), |e| {
                 if let Event::Moment(m) = e {
                     eprintln!("moment {} {:?} turns {:?}", m.kind, m.title, m.turn_ids);
                     moments.push(m);
