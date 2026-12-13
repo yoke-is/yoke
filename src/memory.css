@@ -142,3 +142,6 @@
   .memory .mem-history-head h2 { font-size: 12px; }
   .memory .mem-history-head button { padding: 3px 5px; font-size: 11px; }
 }
+
+.memory .mem-head { flex-wrap: wrap; }
+.memory .mem-kind-filter { max-width: 100%; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--white); color: var(--ink); font: inherit; }

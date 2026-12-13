@@ -1,8 +1,10 @@
 // The focused thought and its recorded context; destination pills route independently.
-import { ArrowLeft, Gavel, Layers, MessageSquare, SquareCheckBig } from "lucide";
+import { ArrowLeft, Layers, MessageSquare, SquareCheckBig } from "lucide";
 import { button, h } from "../dom";
 import { neighborhood, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
-import { icon, MemoryIcon } from "./icons";
+import { icon } from "./icons";
+import { momentIcon } from "./memoryKind";
+import { momentLabel } from "../memory/momentCatalogLogic";
 
 let resize: ResizeObserver | null = null;
 let frame: number | null = null;
@@ -11,8 +13,8 @@ export function disposeMemoryMap() {
   if (frame !== null) cancelAnimationFrame(frame);
   frame = null;
 }
-const glyph = (n: Thought) => n.kind === "chat" ? MessageSquare : n.kind === "epic" ? Layers : n.kind === "task" || n.kind === "action" ? SquareCheckBig : n.kind === "decision" ? Gavel : MemoryIcon;
-const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in chat` : n.kind === "chat" ? "Source message" : n.kind;
+const glyph = (n: Thought) => n.item ? momentIcon(n.item.kind ?? n.item.category) : n.kind === "chat" ? MessageSquare : n.kind === "epic" ? Layers : n.kind === "task" || n.kind === "action" ? SquareCheckBig : momentIcon(n.kind);
+const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${momentLabel(n.item.kind ?? n.item.category)} · Found in chat` : n.kind === "chat" ? "Source message" : n.kind;
 
 export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, back: () => void, destination: (node: Thought) => HTMLElement): HTMLElement {
   const previousControl = document.activeElement instanceof HTMLElement && document.activeElement.closest(".mem-map") ? document.activeElement : null;

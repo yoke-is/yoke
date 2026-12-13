@@ -2,12 +2,12 @@
 // remembered and agreed to do as Sparkle found it in the chat. Recorded connections
 // surround one thought above its chronological history.
 import "../memory.css";
-import { Bot, Gavel, SquareCheckBig, User } from "lucide";
+import { Bot, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -15,15 +15,12 @@ import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
 import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
-import { icon, MemoryIcon, type Icon } from "./icons";
+import { icon } from "./icons";
+import { momentIcon } from "./memoryKind";
+import { momentLabel } from "../memory/momentCatalogLogic";
 import { memoryPill } from "./memoryReference";
 import { showInChat } from "./chatView";
 
-const KIND: Record<Category, { icon: Icon; word: string }> = {
-  decision: { icon: Gavel, word: "Decision" },
-  memory: { icon: MemoryIcon, word: "Memory" },
-  action: { icon: SquareCheckBig, word: "Action" },
-};
 const FILTERS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "people", label: "People" },
@@ -41,6 +38,7 @@ interface Loaded {
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
+let kindFilter = "all";
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
 let focusKey: string | null = null;
@@ -72,6 +70,7 @@ export function focusMemory(key: string) {
   requestedKey = key;
   edit(key);
   filter = "all";
+  kindFilter = "all";
 }
 /** The project the view was last drawn for; leaving and coming back reads again. */
 let shown: string | null = null;
@@ -206,6 +205,7 @@ function destination(p: Project, node: Thought): HTMLElement {
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
     if (!passes(node.item!.source, filter)) filter = "all";
+    if (kindFilter !== (node.item!.kind ?? node.item!.category)) kindFilter = "all";
     if (node.item!.key) { edit(node.item!.key); focusKey = node.item!.key; }
     setView("memory");
     if (node.item!.key) revealFocus();
@@ -224,6 +224,7 @@ export function memoryView(p: Project): HTMLElement {
       edit(null);
     }
     shown = p.id;
+    kindFilter = "all";
     // This draw already shows "Reading the chat…".
     void load(p, false);
   }
@@ -233,9 +234,12 @@ export function memoryView(p: Project): HTMLElement {
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
-  const saved = allSaved.filter((item) => passes(item.source, filter));
+  const matchesKind = (it: Item) => kindFilter === "all" || (it.kind ?? it.category) === kindFilter;
+  const saved = allSaved.filter((item) => passes(item.source, filter) && matchesKind(item));
+  const kinds = new Set<string>([...found, ...allSaved].map((it) => it.kind ?? it.category));
+  if (kindFilter !== "all") kinds.add(kindFilter);
   const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
-  const historyItems = graph.items.filter((item) => passes(item.source, filter));
+  const historyItems = graph.items.filter((item) => passes(item.source, filter) && matchesKind(item));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
   if (requestedKey) {
@@ -263,12 +267,13 @@ export function memoryView(p: Project): HTMLElement {
     savedNotes(got, saved),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
   const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading"): string {
   if (m === "loading") return "Reading the chat…";
+  if (m.state === "ready" && kindFilter !== "all") return "No moments match these filters.";
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided, remembered or assigned yet.";
@@ -297,7 +302,7 @@ function savedNotes(got: Loaded, items: Item[]): HTMLElement {
   const list = h("div", { class: "mem-saved-notes" });
   if (raw === "loading") list.append(h("p", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("p", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("p", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  else if (!items.length) list.append(h("p", { class: "mem-empty" }, kindFilter !== "all" ? "No saved memories match these filters." : filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
   if (focusKey && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
@@ -360,7 +365,7 @@ function editor(p: Project, it: Item): HTMLElement {
   );
 }
 
-function head(): HTMLElement {
+function head(kinds: Set<string>): HTMLElement {
   const group = h("div", { class: "mem-filter", role: "group", "aria-label": "History author" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
@@ -370,12 +375,17 @@ function head(): HTMLElement {
     b.setAttribute("aria-pressed", String(filter === f.key));
     group.append(b);
   }
+  const kind = h("select", { "aria-label": "Moment kind", class: "mem-kind-filter" },
+    h("option", { value: "all" }, "All kinds"),
+    ...[...kinds].sort((a, b) => momentLabel(a).localeCompare(momentLabel(b))).map((k) => h("option", { value: k }, momentLabel(k))));
+  kind.value = kindFilter;
+  kind.addEventListener("change", () => { kindFilter = kind.value; render(); });
   const by = h("a", { class: "mem-by", href: "https://sparkle.ai" }, "Powered by Sparkle");
   by.addEventListener("click", (e) => {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, by);
+  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kind, by);
 }
 
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
@@ -451,12 +461,12 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       row.classList.toggle("on", selected === `item:${it.id}`);
       list.append(row); continue;
     }
-    const k = KIND[it.category];
+    const kind = it.kind ?? it.category;
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
       h("article", { class: "mem-card" },
-        h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
+        h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(momentIcon(kind), 14), momentLabel(kind))),
         button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"),
         it.category === "memory" ? memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
@@ -478,6 +488,7 @@ export function resetMemory() {
   requestedKey = null;
   loaded.clear();
   filter = "all";
+  kindFilter = "all";
   shown = null;
   focusKey = null;
   edit(null);

@@ -557,3 +557,62 @@ it("keeps the focused thought while the history author filter changes", async ()
   pane = draw();
   expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
 });
+
+it("shows catalog labels and distinct starter icons, and combines kind with speaker filters", async () => {
+  memory = { state: "ready", moments: [
+    moment("rule", "coding_rule", "Use prepared queries", "person:Pat", 1000, "Pat", "m1"),
+    moment("trap", "gotcha", "Bash 3.2 lacks maps", "agent:Scout", 2000, null, "m2"),
+    moment("fix", "human_correction", "It is queued, not merged", "person:Pat", 3000, "Pat", "m3"),
+  ] };
+  let el = await drawn();
+  expect(el.querySelector('[data-id="rule"] .mem-kind')?.textContent).toBe("Coding rule");
+  expect(el.querySelector('[data-id="trap"] .mem-kind')?.textContent).toBe("Gotcha");
+  expect(el.querySelector('[data-id="fix"] .mem-kind')?.textContent).toBe("Human correction");
+  expect(new Set([...el.querySelectorAll(".mem-timeline .mem-kind svg")].map((x) => x.innerHTML)).size).toBe(3);
+  el.querySelector<HTMLButtonElement>('[data-id="rule"] .mem-history-select')!.click();
+  el = memoryView(p);
+  expect(el.querySelector('.mem-thought-active .mem-thought-kind')?.textContent).toBe("Coding rule · Found in chat");
+  expect(el.querySelector('.mem-thought-active svg')?.innerHTML).toBe(el.querySelector('[data-id="rule"] .mem-kind svg')?.innerHTML);
+  const select = el.querySelector<HTMLSelectElement>('select[aria-label="Moment kind"]')!;
+  expect(select).not.toBeNull();
+  select.value = "gotcha";
+  select.dispatchEvent(new Event("change"));
+  el = memoryView(p);
+  expect([...el.querySelectorAll(".mem-timeline .mem-row")].map((x) => x.getAttribute("data-id"))).toEqual(["trap"]);
+  expect(el.querySelectorAll(".mem-timeline .saved")).toHaveLength(0);
+  [...el.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "People")!.click();
+  el = memoryView(p);
+  expect(el.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(0);
+  expect(el.textContent).toContain("No moments match these filters.");
+  el.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  el = memoryView(p);
+  expect(el.querySelector('[data-id="rule"]')).not.toBeNull();
+  expect(el.querySelector<HTMLSelectElement>('select[aria-label="Moment kind"]')?.value).toBe("all");
+});
+
+it("gives every enabled catalog kind its label and a distinct icon", async () => {
+  const { default: catalog } = await import("../memory/momentCatalog.json");
+  const enabled = catalog.moments.filter((m) => m.enabled);
+  memory = { state: "ready", moments: enabled.map((m, i) => moment(m.name, m.name, m.label, "person:Pat", i, "Pat", `message-${i}`)) };
+  const el = await drawn();
+  const icons = new Set<string>();
+  for (const m of enabled) {
+    const label = el.querySelector(`[data-id="${m.name}"] .mem-kind`)!;
+    expect(label.textContent).toBe(m.label);
+    icons.add(label.querySelector("svg")!.innerHTML);
+  }
+  expect(icons.size).toBe(enabled.length);
+});
+
+it("preserves exact action kinds in labels and filter options", async () => {
+  memory = { state: "ready", moments: [
+    moment("ask", "request.do", "Please write tests", "person:Pat", 1),
+    moment("work", "work_item", "Write tests", "person:Pat", 2),
+    moment("next", "next_steps", "Next run the tests", "person:Pat", 3),
+  ] };
+  const el = await drawn();
+  for (const [id, label] of [["ask", "Action request"], ["work", "Work item"], ["next", "Next steps"]]) {
+    expect(el.querySelector(`[data-id="${id}"] .mem-kind`)?.textContent).toBe(label);
+    expect([...el.querySelectorAll('select[aria-label="Moment kind"] option')].map((o) => o.textContent)).toContain(label);
+  }
+});
