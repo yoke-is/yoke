@@ -560,6 +560,7 @@ pub fn read(
         .open
         .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
     {
+        changed = true;
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
@@ -1022,6 +1023,16 @@ mod tests {
             serde_json::json!(crate::chat::now_ms().saturating_sub(IDLE_MS + 1));
         write_json(&dir.path().join("memory/p1.json"), &cache).unwrap();
         assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), Some(1));
+        for failed in [false, true] {
+            write_json(&dir.path().join("memory/p1.json"), &cache).unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            api.follow_fails.set(failed.then_some("stream unavailable"));
+            go(&api, dir.path(), &events).unwrap();
+            assert_eq!(api.followed.borrow().len(), 1);
+            assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), None);
+            assert!(kept(dir.path())["open"].is_null());
+        }
     }
 
     #[test]
