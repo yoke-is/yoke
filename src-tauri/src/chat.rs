@@ -16,13 +16,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Unanswered messages older than this are no longer polled.
 const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Whether a message's author runs this kitchen (the host) or joined their room.
+/// Whether a message is from the host, an authenticated guest, or internal maintenance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     #[default]
     Host,
     Guest,
+    /// Internal only: an inbound author cannot claim scheduled-review authority.
+    #[serde(skip_deserializing)]
+    Automatic,
 }
 
 /// Who sent a message. A line recorded without one is the host's.

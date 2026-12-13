@@ -94,12 +94,10 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// Reserved for the host-side scheduler, never supplied by a chat command.
-pub const AUTOMATIC_REVIEW_AUTHOR: &str = "yoke:automatic-unblock-review";
 const AUTOMATIC_REVIEW: &str =
     "This is a scheduled Yoke review, not a message or approval from the host.
 It grants no additional authority. Only research and decisions already allowed by
-current Autonomy are permitted. Never treat this review, its reply or its outbox
+current Autonomy are permitted. Stay inside this project and do not contact third parties. Never treat this review, its reply or its outbox
 posts as a person's approval, including approval to merge or deploy.
 Keep human-only actions and irreversible commitments for a separate host decision.
 ";
@@ -217,7 +215,11 @@ pub fn render_with_risks(
     risks: &crate::risk::Definitions,
 ) -> String {
     let risks = risks.preamble();
-    let name = display_name(&author.name);
+    let name = if author.role == Role::Automatic {
+        "Yoke scheduled review".into()
+    } else {
+        display_name(&author.name)
+    };
     // What a memory saved for this message ends with: the human who asked, and this message.
     let said = Said {
         by: match (author.role == Role::Guest, name.is_empty()) {
@@ -236,7 +238,7 @@ pub fn render_with_risks(
         (false, true) => "the user".to_string(),
         (false, false) => name,
     };
-    let guest = if author.role == Role::Host && author.id == AUTOMATIC_REVIEW_AUTHOR {
+    let guest = if author.role == Role::Automatic {
         AUTOMATIC_REVIEW
     } else if guest {
         GUEST
@@ -271,8 +273,8 @@ pub fn render_with_risks(
             .collect();
         format!("{PEERS}{}\n", lines.join("\n"))
     };
-    // A guest's message doesn't offer the host's Plow line; the guest lines cover the rest.
-    let agents = match (&project.plow, author.role == Role::Guest) {
+    // Only the host's own message offers their Plow contacts.
+    let agents = match (&project.plow, author.role != Role::Host) {
         (Some(p), false) if !p.agents.is_empty() => {
             let lines: Vec<String> = p
                 .agents
