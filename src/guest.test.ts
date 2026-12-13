@@ -134,8 +134,13 @@ describe("watching for invite links", () => {
     const { listen } = await import("@tauri-apps/api/event");
     const { watchJoinLinks } = await import("./guest");
     let listening!: () => void;
-    let onLink!: () => void;
-    vi.mocked(listen).mockImplementationOnce((_, handler) => new Promise((ok) => ((onLink = handler as () => void), (listening = () => ok(() => {})))));
+    let onLink!: (e: never) => void;
+    vi.mocked(listen).mockImplementationOnce((_, handler) => {
+      onLink = handler;
+      return new Promise((ok) => {
+        listening = () => ok(() => {});
+      });
+    });
     app.call.mockReset();
     app.call.mockResolvedValue(null);
     const watched = watchJoinLinks();
@@ -144,7 +149,7 @@ describe("watching for invite links", () => {
     listening();
     await watched;
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
-    onLink();
-    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]);
+    onLink({ payload: "" } as never);
+    await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
   });
 });
