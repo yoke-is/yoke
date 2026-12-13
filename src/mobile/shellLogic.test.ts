@@ -23,8 +23,15 @@ describe("the phone shell", () => {
 
   it("says plainly when the phone is signed in as someone else", () => {
     const e = emptyState("projects", { kind: "mismatch", mac: "imac" })!;
-    expect(e.title).toContain("someone else's");
+    expect(e.title).toBe("Signed in as someone else");
+    expect(e.body).toContain("imac");
     expect(linkLine({ kind: "mismatch", mac: "imac" })).toBe("Signed in as someone else");
+  });
+
+  it("says when it is connecting and when it can't reach the Mac", () => {
+    expect(linkLine({ kind: "connecting", mac: "imac" })).toBe("Connecting to imac");
+    expect(emptyState("projects", { kind: "connecting", mac: "imac" })!.title).toBe("Connecting to imac…");
+    expect(emptyState("waiting", { kind: "offline", mac: "imac" })!.title).toBe("Can't reach imac");
   });
 
   it("has no empty state for Settings", () => {

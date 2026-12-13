@@ -2,6 +2,8 @@ name: iOS
 
 # Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
 # there and keep a screenshot. Signing and TestFlight upload come later, with the team's keys.
+# Not part of ci-gate on purpose: a slow or flaky simulator must not hold up the merge queue
+# for the desktop app. A red run here still shows on the PR.
 on:
   pull_request:
     paths:
@@ -44,13 +46,14 @@ jobs:
         with:
           workspaces: src-tauri-ios
       - run: npm ci
+      # Built first: the Rust build embeds it (tauri::generate_context! reads dist-mobile/).
+      - name: Phone page
+        run: npm run build:mobile
       - name: Rust format and clippy
         working-directory: src-tauri-ios
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
-      - name: Phone page
-        run: npm run build:mobile
       - name: Xcode project
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen

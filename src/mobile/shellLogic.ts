@@ -33,13 +33,13 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
       };
     case "mismatch":
       return {
-        title: `Connected, but ${link.mac} is someone else's`,
-        body: "This phone is signed in as a different person from the one who paired it. Sign in as the Mac's owner.",
+        title: "Signed in as someone else",
+        body: `${link.mac} was paired by a different person from the one signed in on this phone. Sign in as the Mac's owner.`,
       };
     case "connecting":
       return { title: `Connecting to ${link.mac}…`, body: "This takes a moment." };
     case "offline":
-      return { title: `Can't reach ${link.mac}`, body: "Yoke tries again on its own. What you saw last stays here." };
+      return { title: `Can't reach ${link.mac}`, body: "Check that the Mac is awake, online and has Yoke open." };
     case "connected":
       return tab === "waiting"
         ? { title: "Nothing is waiting on you", body: "When an agent needs your answer, it shows here." }
