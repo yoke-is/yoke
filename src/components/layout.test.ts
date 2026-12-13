@@ -7,6 +7,8 @@ let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let started: unknown = null;
 let aliasFails = "";
+/** What `setup_install` fails with, if anything. */
+let setupFails = "";
 let accounts: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
@@ -45,6 +47,10 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   if (cmd === "grok_add") {
     if (a!.alias in bots) throw { kind: "invalid", message: `@${a!.alias} is already taken` };
     return void (bots[a!.alias] = "xai");
+  }
+  if (cmd === "setup_install") {
+    if (setupFails) throw { kind: "failed", message: setupFails };
+    return null;
   }
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
@@ -88,6 +94,7 @@ beforeEach(() => {
   Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
   bots = {};
   aliasFails = "";
+  setupFails = "";
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   app.state.status = new Map();
@@ -407,6 +414,24 @@ describe("toolbar", () => {
     withText(d, "Sign in to Claude…")!.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Sign in in the Terminal window that opened, then click Add again."));
     expect(call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+  });
+
+  it("keeps the install button to try again when Host setup's step fails", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Install Claude Code didn't work: Claude Code's installer failed: offline"));
+    const again = withText(d, "Install Claude Code") as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    setupFails = "";
+    again.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Claude Code is installed. Click Add again."));
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "claude" });
   });
 
   it("shows plow setup in its own block when Plow isn't installed", async () => {

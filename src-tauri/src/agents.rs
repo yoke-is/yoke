@@ -439,7 +439,7 @@ fn check_problem(
     };
     // Host setup installs Claude Code and opens its sign-in on this Mac, so Add agent offers
     // that step as a button instead of a command.
-    let in_app = local && label == "Claude Code";
+    let in_app = local && backend != "codex";
     let (message, commands, setup) = match code {
         Some(0) => return None,
         Some(NO_FOLDER) => (

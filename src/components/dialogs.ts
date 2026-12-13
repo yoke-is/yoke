@@ -190,6 +190,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   // Host setup's own step, run from here: the person types no command.
   const fixButton = (step: SetupFix) => {
     const t = setupFixText(step);
+    const why = h("p", { class: "notice" });
     const b = button(t.label, async () => {
       b.disabled = true;
       b.textContent = t.busy;
@@ -197,7 +198,11 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         await call("setup_install", { step });
         say(t.done);
       } catch (e) {
-        say(`${t.label} didn't work: ${(e as UiError).message}`);
+        // The button stays, so the person can try the step again.
+        why.textContent = `${t.label} didn't work: ${(e as UiError).message}`;
+        b.disabled = false;
+        b.textContent = t.label;
+        if (!why.isConnected) b.parentElement!.before(why);
       }
     }, "btn");
     return h("div", { class: "actions" }, b);
