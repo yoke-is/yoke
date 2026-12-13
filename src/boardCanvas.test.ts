@@ -98,7 +98,7 @@ describe("a card's Canvas tab", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_canvas_send", { parts: [expect.objectContaining({ doc: "t-1", op: "sync1" })] }));
     editor.mounts[0].onChange({ text: '{"type":"excalidraw","elements":[{}]}', empty: false });
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the room. The host's Mac keeps the file.");
-    editor.mounts[0].link!.edit([{ id: "x", version: 1, versionNonce: 1 }], {});
+    editor.mounts[0].link!.edit([{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 }], {});
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_canvas_send", { parts: [expect.objectContaining({ doc: "t-1", op: "update" })] }));
     el.querySelector<HTMLElement>(".canvas-panel button.close")!.click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
@@ -115,7 +115,7 @@ describe("a card's Canvas tab", () => {
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(editor.mounts[0].link).toBeDefined();
     expect(JSON.parse(editor.mounts[0].initial!).elements.map((e: { id: string }) => e.id)).toEqual(["a"]);
-    editor.mounts[0].link!.edit([{ id: "b", version: 1, versionNonce: 1 }], {});
+    editor.mounts[0].link!.edit([{ id: "b", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 }], {});
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("room_canvas_send", { id: "p1", parts: [expect.objectContaining({ doc: "t-1", op: "update" })] }));
     editor.mounts[0].onChange({ text: '{"type":"excalidraw","elements":[{}]}', empty: false });
     el.querySelector<HTMLElement>(".canvas-panel button.close")!.click();

@@ -79,6 +79,9 @@ export function merge(view: readonly El[], remote: readonly El[]): { elements: E
   return { elements: [...byId.values()], writeBack };
 }
 
+/** Canvases a bad part was already logged for, so a stream of them logs once. */
+const warned = new Set<string>();
+
 const LOCAL = "local";
 const REMOTE = "remote";
 const SEED = "seed";
@@ -95,6 +98,8 @@ export class SharedCanvas {
   edit(elements: readonly El[], files: Files, origin: string = LOCAL) {
     this.doc.transact(() => {
       for (const e of elements) {
+        // One no peer could draw stays out of the document, so it isn't silently left out of the file either.
+        if (!isElement(e)) continue;
         const cur = this.elements.get(e.id);
         if (!cur || wins(e, cur)) this.elements.set(e.id, e);
       }
@@ -140,10 +145,10 @@ export class SharedCanvas {
           if (type === this.elements) {
             const e = this.elements.get(key);
             // A copy: the editor changes what it's given (its z-order index), and the document's own must only change in a transaction.
-            if (isElement(e, key)) els.push({ ...e });
+            if (isElement(e, key)) els.push(structuredClone(e));
           } else if (type === this.files) {
             const file = this.files.get(key);
-            if (file && typeof file === "object" && file.id === key) files[key] = { ...file };
+            if (file && typeof file === "object" && file.id === key) files[key] = structuredClone(file);
           }
         }
       }
@@ -292,7 +297,8 @@ export class CanvasRoom {
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
       } catch (e) {
-        console.warn("yoke: a canvas part couldn't be read; the next sync brings its canvas back in step", e);
+        if (!warned.has(p.doc)) console.warn(`yoke: a canvas part for ${p.doc} from ${"from" in p ? p.from : "the host"} couldn't be read; the next sync brings it back in step`, e);
+        warned.add(p.doc);
       }
     }
   }
