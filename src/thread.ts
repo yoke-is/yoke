@@ -1,3 +1,4 @@
+import { beadReferences } from "./beadReferenceLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { conciergeName } from "./agentLogic";
@@ -271,12 +272,15 @@ export function splitMentions(text: string, known: Mentionable[]): { text: strin
 
 /** Text split into plain runs and the known bead ids it names, for chips. */
 export function splitBeadIds(text: string, known: Set<string>): { text: string; bead: boolean }[] {
-  const ids = beadIdsIn(text, known);
-  if (!ids.length) return [{ text, bead: false }];
-  const esc = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
-  // Whole ids only: not the front of a longer id (yoke-7k2 inside yoke-7k2.4).
-  const parts = text.split(new RegExp(`(?<![\\w.-])(${esc.join("|")})(?![\\w-]|\\.\\d)`));
-  return parts.map((t, i) => ({ text: t, bead: i % 2 === 1 })).filter((r) => r.text);
+  const runs: { text: string; bead: boolean }[] = [];
+  let at = 0;
+  for (const reference of beadReferences(text, known)) {
+    if (reference.at > at) runs.push({ text: text.slice(at, reference.at), bead: false });
+    runs.push({ text: reference.id, bead: true });
+    at = reference.at + reference.text.length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), bead: false });
+  return runs.length ? runs : [{ text, bead: false }];
 }
 
 function eventKey(e: ChatEvent): string {
@@ -387,7 +391,8 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   const ids = new Set(known);
   const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
   for (const t of beadTokens(text)) {
-    if (ids.has(t)) continue;
+    if (beadReferences(t, ids).length) continue;
+    if (/^(?:task|epic)-[a-z0-9]+(?:\.[0-9]+)*$/.test(t)) return true;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;

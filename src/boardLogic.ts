@@ -1,3 +1,4 @@
+import { beadReferences } from "./beadReferenceLogic";
 // Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
 
 export interface Dep {
@@ -391,12 +392,7 @@ export function beadTokens(text: string): string[] {
  * first mention: the chat renders each as a chip that opens its card.
  */
 export function beadIdsIn(text: string, known: Iterable<string>): string[] {
-  const ids = new Set(known);
-  const found: string[] = [];
-  for (const t of beadTokens(text)) {
-    if (ids.has(t) && !found.includes(t)) found.push(t);
-  }
-  return found;
+  return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
 // A chat message id is a ULID: 26 Crockford base-32 characters.

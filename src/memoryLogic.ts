@@ -226,7 +226,7 @@ export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
 }
 
 // A key starts and ends with a letter or digit, so "mem:a-b." ends before the full stop.
-const MEM_KEY = /(^|[^\w:-])mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
+const MEM_KEY = /(^|[^\w:-])mem[:-]([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
 
 /** `text` split around its `mem:<key>` references. */
 export function splitMemoryKeys(text: string): { text: string; key?: string }[] {

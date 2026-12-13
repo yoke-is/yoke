@@ -1,0 +1,36 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Bead } from "../boardLogic";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+const openBead = vi.fn();
+vi.mock("../board", () => ({ openBead }));
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const bead = (id: string, issue_type = "task"): Bead => ({ id, issue_type, title: id, description: "", status: "open", priority: 1, labels: ["size:S"], parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+beforeEach(() => { app.state.projects = [project]; openBead.mockClear(); });
+it("renders typed and stray canonical ids by looked-up kind, even inside bold prose", async () => {
+ const { chat, noteBeads } = await import("../chat");
+ const { chatView } = await import("./chatView");
+ noteBeads("p", [bead("yoke-760w", "epic"), bead("yoke-760w.1")]);
+ chat.threads.set("p", [{ type: "sent", id: "ask", at: 1, text: "Status", to: "p", label: "Concierge" }, { type: "reply", id: "ask", at: 2, file: "ask.md", seq: null, is_final: true, text: "**task-760w.1** belongs to epic-760w. Stray yoke-760w and yoke-760w.1. Unknown task-missing. `task-760w.1`" }] as never);
+ const view = chatView(project as never);
+ const pills = [...view.querySelectorAll<HTMLButtonElement>('[data-msg="ask#0"] .bead-pill')];
+ expect(pills).toHaveLength(4);
+ expect(pills.map(p=>p.textContent?.match(/(?:task|epic)-[\w.]+/)?.[0])).toEqual(["task-760w.1", "epic-760w", "epic-760w", "task-760w.1"]);
+ expect(view.querySelector("strong .bead-pill")).not.toBeNull();
+ expect(pills[1].querySelector("svg.epic-mark")).not.toBeNull();
+ expect(pills[0].querySelector(".prio")?.textContent).toBe("P1");
+ expect(view.textContent).toContain("Unknown task-missing");
+ expect(view.querySelector("code .bead-pill")).toBeNull();
+ pills[0].click(); expect(openBead).toHaveBeenCalledWith("yoke-760w.1");
+ pills[1].click(); expect(openBead).toHaveBeenCalledWith("yoke-760w");
+});
+it("renders typed memory and full message references as clickable pills", async () => {
+ const { chat } = await import("../chat");
+ const { chatView } = await import("./chatView");
+ const id="01M9R1DFEHMFYJGSZP7BT3DPGM";
+ chat.threads.set("p", [{ type:"sent",id,at:1,text:`See **mem-release-rule** and msg-${id}.`,to:"p",label:"Concierge" }] as never);
+ const view=chatView(project as never);
+ expect(view.querySelector("strong .mem-pill")?.textContent).toBe("mem-release-rule");
+ expect(view.querySelector(".msg-pill")?.textContent).toBe("msg-BT3DPGM");
+});
