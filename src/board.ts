@@ -109,6 +109,8 @@ class Board {
   private flash: string | null = null;
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
+  /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
+  private drawnMentions = "";
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -888,6 +890,7 @@ class Board {
   /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
+    this.drawnMentions = mentionKeys(found);
     if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
     const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
     toggle.addEventListener("click", () => {
@@ -908,6 +911,15 @@ class Board {
         )
       : null;
     return h("section", { class: "mentions-in-chat" }, toggle, list);
+  }
+
+  /** The chat may have changed: redraw the open panel if the messages naming its card did. */
+  chatChanged() {
+    const id = this.detail?.id;
+    if (!id || !this.el.querySelector(".drawer") || mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
+    const onToggle = document.activeElement?.classList.contains("mentions-toggle");
+    this.render();
+    if (onToggle) this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
@@ -997,13 +1009,17 @@ function when(iso: string): string {
 
 let current: Board | null = null;
 
+function mentionKeys(found: BeadMention[]): string {
+  return JSON.stringify(found.map((m) => [m.key, m.snippet]));
+}
+
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */
 export function boardView(project: Project, call: Call, room = false, tell?: Tell, onBeads?: (beads: Bead[]) => void, links?: ChatLinks): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder)) stopBoard();
   if (!current) {
     current = new Board(project, call, room, tell, onBeads, links);
     current.start();
-  }
+  } else current.chatChanged();
   return current.el;
 }
 
