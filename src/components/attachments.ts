@@ -1,8 +1,10 @@
-// The composer's Attach file and Screenshot icons, what is attached to the next message (inside
+// The composer's Attach file, Screenshot and Canvas icons, what is attached to the next message (inside
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { Paperclip, SquareDashed, X } from "lucide";
+import { Paperclip, PenLine, SquareDashed, X } from "lucide";
+import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
+import { closeX } from "./closeX";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment } from "../attachLogic";
 import { button, h } from "../dom";
@@ -109,13 +111,89 @@ async function capture(p: Project) {
   }
 }
 
-/** The composer's Attach file and Screenshot icons; `project` is the chat on screen. */
+let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
+/** Test hook: the canvas editor the Canvas dialog draws with. */
+export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
+  canvasAdapter = a;
+}
+
+/** The PNG's bytes as base64, the way drawing_save takes them. */
+async function base64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it. */
+export async function draw(p: Project) {
+  if (document.querySelector(".draw-scrim")) return;
+  const host = h("div", { class: "draw-host" });
+  const status = h("p", { class: "draw-status", role: "status" });
+  const done = button("Done", () => void finish(), "btn primary") as HTMLButtonElement;
+  done.disabled = true;
+  const cancel = button("Cancel", () => close(), "btn");
+  const dialog = h(
+    "div",
+    { class: "whats-new dialog draw-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Canvas" },
+    closeX(() => close()),
+    h("h2", {}, "Canvas"),
+    host,
+    h("div", { class: "draw-foot" }, status, cancel, done),
+  );
+  const scrim = h("div", { class: "whats-new-scrim draw-scrim" }, dialog);
+  let editor: CanvasEditor | null = null;
+  let busy = false;
+  const onKey = (e: KeyboardEvent) => {
+    // Escape inside the canvas belongs to the canvas (it ends a tool); outside it, it cancels.
+    if (e.key === "Escape" && !host.contains(e.target as Node)) close();
+  };
+  function close() {
+    if (busy) return;
+    document.removeEventListener("keydown", onKey, true);
+    editor?.destroy();
+    scrim.remove();
+  }
+  async function finish() {
+    if (!editor || busy) return;
+    busy = true;
+    done.disabled = cancel.disabled = true;
+    status.textContent = "Attaching…";
+    try {
+      const path = await call<string>("drawing_save", { png: await base64(await editor.toPng()) });
+      busy = false;
+      close();
+      await add(p, path);
+    } catch (e) {
+      busy = false;
+      done.disabled = cancel.disabled = false;
+      status.textContent = `Couldn't attach the drawing: ${(e as UiError).message ?? String(e)}`;
+    }
+  }
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(scrim);
+  status.textContent = "Opening the canvas…";
+  try {
+    const adapter = await canvasAdapter();
+    if (!scrim.isConnected) return;
+    status.textContent = "";
+    editor = adapter.mount(host, null, (scene) => (done.disabled = busy || scene.empty));
+  } catch (e) {
+    status.textContent = `Couldn't open the canvas: ${(e as Error).message ?? String(e)}`;
+  }
+}
+
+/** The composer's Attach file, Screenshot and Canvas icons; `project` is the chat on screen. */
 export function attachIcons(project: () => Project | null): HTMLButtonElement[] {
   const on = (f: (p: Project) => Promise<void>) => () => {
     const p = project();
     if (p) void f(p);
   };
-  return [iconButton(Paperclip, "Attach a file", on(attachFile), "vc-tool"), iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool")];
+  return [
+    iconButton(Paperclip, "Attach a file", on(attachFile), "vc-tool"),
+    iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool"),
+    iconButton(PenLine, "Draw on a canvas", on(draw), "vc-tool"),
+  ];
 }
 
 /** A guest's window attaches nothing: the host's files and screen aren't theirs to send. */

@@ -99,7 +99,7 @@ group("mayStartDrag", () => {
 });
 
 group("startsAsk: the cursor decides", () => {
-  document.body.innerHTML = `<div class="lane"><p class="empty">Nothing here</p><button class="card" data-drag><p class="t">Card</p></button></div><div class="pane-handle"></div><textarea></textarea><div class="yk-pop"><button>Send</button></div>`;
+  document.body.innerHTML = `<div class="lane"><p class="empty">Nothing here</p><button class="card" data-drag><p class="t">Card</p></button></div><div class="pane-handle"></div><textarea></textarea><div class="yk-pop"><button>Send</button></div><div class="excalidraw"><canvas class="interactive"></canvas></div>`;
   const at = (sel: string) => document.querySelector(sel)!;
   it("moves a draggable card or pane edge (grab hand), and starts drag-to-ask on empty space or text", () => {
     expect(startsAsk(at(".card .t"), false)).toBe(false);
@@ -112,6 +112,10 @@ group("startsAsk: the cursor decides", () => {
     expect(startsAsk(at(".pane-handle"), true)).toBe(true);
     expect(startsAsk(at("textarea"), true)).toBe(false);
     expect(startsAsk(at(".yk-pop button"), true)).toBe(false);
+  });
+  it("leaves a canvas's drawing surface to the canvas, ⌥ or not", () => {
+    expect(startsAsk(at(".excalidraw canvas"), false)).toBe(false);
+    expect(startsAsk(at(".excalidraw canvas"), true)).toBe(false);
   });
 });
 

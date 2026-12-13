@@ -53,7 +53,7 @@ describe("composer attachments", () => {
   const chips = () => [...document.querySelectorAll(".attach-name")].map((e) => e.textContent);
 
   it("sit in the composer as Attach a file and Take a screenshot", () => {
-    expect(icons().map((b) => b.getAttribute("aria-label"))).toEqual(["Attach a file", "Take a screenshot"]);
+    expect(icons().map((b) => b.getAttribute("aria-label"))).toEqual(["Attach a file", "Take a screenshot", "Draw on a canvas"]);
     expect(icons().every((b) => b.classList.contains("vc-tool"))).toBe(true);
   });
 
@@ -88,6 +88,82 @@ describe("composer attachments", () => {
     document.querySelector<HTMLButtonElement>(".attach-image .attach-x")!.click();
     expect(document.querySelector(".attach-image")).toBeNull();
     expect(at.messageFor("A", "Look").message).toBe("Look\n\nAttached:\n- /Users/me/AGENTS.md");
+  });
+
+  describe("the Canvas", () => {
+    let onChange: (s: { text: string; empty: boolean }) => void = () => {};
+    const destroy = vi.fn();
+    const png = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], { type: "image/png" });
+    beforeEach(() => {
+      destroy.mockReset();
+      at.useCanvasAdapter(async () => ({
+        mount: (_host, initial, change) => {
+          expect(initial).toBeNull();
+          onChange = change;
+          return { destroy, toPng: async () => png };
+        },
+      }));
+      const base = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: { path?: string; png?: string }) => {
+        if (cmd === "drawing_save") return "/tmp/yoke-shots/Drawing-1.png";
+        if (cmd === "chat_attach") return { path: a.path, name: "Drawing-1.png", thumb: "data:image/png;base64,AAAA" };
+        return base(cmd, a);
+      });
+    });
+    const dialog = () => document.querySelector<HTMLElement>(".draw-scrim [role=dialog]");
+    const btn = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+
+    it("opens a canvas; Done, once something is drawn, attaches the drawing as a thumbnail", async () => {
+      icons()[2].click();
+      await flush();
+      expect(dialog()!.getAttribute("aria-label")).toBe("Canvas");
+      expect(btn("Done").disabled).toBe(true);
+      onChange({ text: "{}", empty: false });
+      expect(btn("Done").disabled).toBe(false);
+      // Everything erased again: nothing to attach.
+      onChange({ text: "{}", empty: true });
+      expect(btn("Done").disabled).toBe(true);
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      // The PNG's own bytes go to the Mac, then it is attached like a screenshot.
+      expect(calls("drawing_save").map(([, a]) => a)).toEqual([{ png: btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 1, 2, 3)) }]);
+      expect(calls("chat_attach").map(([, a]) => a)).toEqual([{ id: "A", path: "/tmp/yoke-shots/Drawing-1.png" }]);
+      expect(dialog()).toBeNull();
+      expect(destroy).toHaveBeenCalled();
+      expect(document.querySelector<HTMLImageElement>(".attach-strip img.attach-thumb")!.alt).toBe("Drawing-1.png");
+      expect(at.messageFor("A", "This").message).toBe("This\n\nAttached:\n- /tmp/yoke-shots/Drawing-1.png");
+    });
+
+    it("Cancel, or Escape outside the drawing, drops it and attaches nothing", async () => {
+      for (const how of ["cancel", "escape"]) {
+        icons()[2].click();
+        await flush();
+        onChange({ text: "{}", empty: false });
+        if (how === "cancel") btn("Cancel").click();
+        else document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        expect(dialog()).toBeNull();
+      }
+      expect(destroy).toHaveBeenCalledTimes(2);
+      expect(calls("drawing_save")).toHaveLength(0);
+      expect(at.messageFor("A", "This").message).toBe("This");
+    });
+
+    it("keeps the drawing open and says why when it can't be attached", async () => {
+      call.mockImplementation(async (cmd: string) => {
+        if (cmd === "drawing_save") throw { kind: "invalid", message: "That drawing is too big to attach: at most 20 MB." };
+        return null;
+      });
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Done").click();
+      await flush();
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Couldn't attach the drawing: That drawing is too big to attach: at most 20 MB.");
+      expect(btn("Done").disabled).toBe(false);
+      expect(destroy).not.toHaveBeenCalled();
+      btn("Cancel").click();
+    });
   });
 
   it("keep what was attached while a message was on its way", async () => {
