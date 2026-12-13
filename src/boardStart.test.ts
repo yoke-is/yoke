@@ -37,6 +37,22 @@ it("starts an unassigned task using the same status, comment and Concierge ticke
   await vi.waitFor(() => expect(el.textContent).toContain("Waiting for an agent assignment"));
 });
 
+it("keeps Start now disabled until the move's refreshed status arrives", async () => {
+  const { start, call, tell } = await setup();
+  const original = call.getMockImplementation()!;
+  let release: (v: unknown) => void = () => {};
+  const poll = new Promise((r) => { release = r; });
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? poll : original(cmd, args)) as never);
+  start().click();
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(start().disabled).toBe(true);
+  start().click();
+  expect(tell).toHaveBeenCalledTimes(1);
+  release([{ ...task, status: "in_progress" }]);
+  await vi.waitFor(() => expect(start()).toBeNull());
+});
+
 it("says why a blocked task cannot start, without writing or sending a ticket", async () => {
   const { start, call, tell, el } = await setup({ labels: ["stalled"] });
   start().click();
