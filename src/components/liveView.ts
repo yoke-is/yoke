@@ -4,7 +4,7 @@
 // renders so the scroll position and a half-typed line survive them.
 
 import { call, refreshProject, render, state } from "../app";
-import { X } from "lucide";
+import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
@@ -13,6 +13,9 @@ import { h } from "../dom";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { withoutStatusLine } from "../previewLogic";
+import { attachCommand } from "../terminalLogic";
+import { runInTerminal } from "./terminalDrawer";
 
 export const PEEK_MS = 2000;
 const BRIEF_MS = 15000;
@@ -70,15 +73,18 @@ export function openLive(p: Project, cook: string) {
   const header = h("p", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
+  // The pop-out's own note: each screen read clears `error`, which would wipe it.
+  const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
       "section",
       // Re-renders move this element; only opening slides it in.
       { class: "live-view entering", "aria-label": `Live view of ${who}` },
-      h("header", {}, title, iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
+      h("header", {}, title, popOut(p, cook, who, popNote), iconButton(X, "Close the live view", () => { closeLive(); render(); }, "live-close"), header),
       screen,
       error,
+      popNote,
       control,
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
@@ -171,7 +177,7 @@ async function peek() {
   try {
     const s = await call<Screen>("agent_peek", { id: l.project.id, cook: l.cook, full: true });
     if (live !== l) return;
-    const text = trimBlankTail(s.lines).join("\n");
+    const text = withoutStatusLine(s.lines).join("\n");
     if (l.screen.textContent !== text) l.screen.textContent = text;
     restoreScroll(l);
     if (l.lastState !== null && l.lastState !== s.state) {
@@ -190,10 +196,27 @@ async function peek() {
   }
 }
 
-function trimBlankTail(lines: string[]): string[] {
-  let n = lines.length;
-  while (n > 0 && !lines[n - 1].trim()) n--;
-  return lines.slice(0, n);
+/**
+ * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
+ * for it at the prompt, and the person presses Return. A guest has no drawer, so no button.
+ * The command is made at the click, from the project as Yoke knows it then: its kitchen may
+ * have been found since the view opened.
+ */
+function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
+  if (state.role === "guest") return "";
+  return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
+    const p = state.projects.find((x) => x.id === opened.id) ?? opened;
+    const command = attachCommand(p, cook);
+    if (!command) {
+      note.textContent = p.kitchen.name
+        ? "Couldn't open the terminal: this agent's or Mac's name has characters Yoke won't paste into a shell."
+        : "Couldn't open the terminal: Yoke hasn't found this project's kitchen yet. Try again in a moment.";
+      return;
+    }
+    void runInTerminal(p, command).then((r) => {
+      note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
+    });
+  }, "live-close live-popout");
 }
 
 /**
