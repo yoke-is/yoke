@@ -1297,19 +1297,20 @@ mod tests {
             dir.path().join("memory/local_busy.json"),
         )
         .unwrap();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let reader = std::thread::spawn(move || {
-            let _held = Reading::take("local_busy");
-            ready_tx.send(()).unwrap();
-            let _ = release_rx.recv_timeout(Duration::from_millis(500));
+        let held = Reading::take("local_busy");
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let local_dir = dir.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            let rates = noise(&local_dir, &["local_busy".into()]);
+            let result = feedback(&local_dir, "local_busy", "mom_1", true, None, "Ada", ON);
+            let _ = result_tx.send((rates, result));
         });
-        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let rates = noise(dir.path(), &["local_busy".into()]);
+        // Release even on regression/timeout, so a blocked worker can finish before asserting.
+        let got = result_rx.recv_timeout(Duration::from_secs(10));
+        drop(held);
+        worker.join().unwrap();
+        let (rates, result) = got.expect("local operations waited for the stream lock");
         assert_eq!(rates.rates[0].fires, 1);
-        let result = feedback(dir.path(), "local_busy", "mom_1", true, None, "Ada", ON);
-        let _ = release_tx.send(());
-        reader.join().unwrap();
         assert!(result.unwrap_err().contains("still reading"));
         std::fs::write(dir.path().join("memory/bad.json"), "bad cache").unwrap();
         let mixed = noise(dir.path(), &["local_busy".into(), "bad".into()]);
