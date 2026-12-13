@@ -22,6 +22,9 @@ describe('release copy',()=>{
    expect(partition(JSON.stringify([{...entry,summary}]),[commit]).entries).toEqual([]);
   }
  });
+ it('preserves unrelated sentences and bullets about everyone and automatic updates',()=>{
+  for(const notes of ['- Everyone sees live cursors.\n- The app should update automatically.','Everyone sees live cursors. The app should update automatically.'])expect(upgradeNotice(notes)).toBe(false);
+ });
  it('preserves useful room compatibility facts and feature updates',()=>{
   for(const summary of ['Rooms reject incompatible clients.','Everyone sees live updates in a room.','The updater downloads releases in the background.']){
    expect(partition(JSON.stringify([{...entry,summary}]),[commit]).entries).toHaveLength(1);
