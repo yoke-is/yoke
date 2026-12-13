@@ -583,8 +583,8 @@ impl Threads {
                         Ok((plow, chat)) => match plow.send_if(&chat, body, can_send) {
                             Ok(None) => "Not sent: Stop interrupted this handoff. After resuming, request a new handoff if it is still needed.",
                             Ok(Some(sent)) if !sent.outcome_unknown => "Sent through Plow. The chat's participants can read this work; delivered messages cannot be recalled.",
-                            Err(crate::bots::SendFailure::Before(_)) => "Not sent: Yoke couldn't read the Plow chat before sending. Check the connection, then request a new handoff.",
-                            Err(crate::bots::SendFailure::After(BridgeError::Invalid(_) | BridgeError::MissingTool(_) | BridgeError::Failed(_))) => "Not sent: Plow refused the request or isn't available. Check Settings, then request a new handoff.",
+                            Err(crate::bots::SendFailure::Before(_)) => "Not sent: Plow couldn't prepare this handoff. Check Settings and the connection, then request a new handoff.",
+                            Err(crate::bots::SendFailure::After(BridgeError::Invalid(_) | BridgeError::MissingTool(_))) => "Not sent: Plow refused the request or isn't available. Check Settings, then request a new handoff.",
                             _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
                         },
                     };
@@ -1082,14 +1082,35 @@ exit 5
                 "echo broken",
                 "exit 0",
                 99,
-                "Not sent: Yoke couldn't read",
+                "Not sent: Plow couldn't prepare",
                 false,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "echo '{\"error\":{\"code\":\"no_such_chat\",\"message\":\"gone\"}}' >&2; exit 2",
+                99,
+                "Not sent: Plow refused",
+                true,
             ),
             (
                 "echo '{\"messages\":[]}'",
                 "exit 2",
                 99,
-                "Not sent: Plow refused",
+                "Yoke can't confirm",
+                true,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "echo broken",
+                99,
+                "Yoke can't confirm",
+                true,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "kill -KILL $$",
+                99,
+                "Yoke can't confirm",
                 true,
             ),
             (
@@ -1132,9 +1153,11 @@ exit 5
                     .any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with(expected))),
                 "{events:?}"
             );
-            assert!(!events
-                .iter()
-                .any(|e| matches!(e, Event::Bot { text, .. } if text.contains("can't confirm"))));
+            if !expected.starts_with("Yoke can't confirm") {
+                assert!(!events.iter().any(
+                    |e| matches!(e, Event::Bot { text, .. } if text.contains("can't confirm"))
+                ));
+            }
             assert_eq!(sent.exists(), attempted);
             assert!(outbox.join("sent/work.md").exists());
         }
