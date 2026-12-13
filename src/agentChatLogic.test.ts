@@ -1,0 +1,49 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { saveAgentChats, showsAgentChats, visibleChatEvents, type AgentChat } from "./agentChatLogic";
+import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
+import { itemsIn } from "./attention";
+
+const agent: AgentChat = { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check delivery" };
+const sent: ChatEvent = { type: "sent", id: "a", at: 1, to: "p", label: "AD", text: "Coordinate this" };
+const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: null, is_final: true, text: "Done" };
+
+vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
+
+beforeEach(() => {
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
+});
+
+describe("agent chat visibility", () => {
+  it("keeps every human-facing event with the filter off, and both directions with it on", () => {
+    const back = { ...agent, id: "back", from: agent.to, to: agent.from };
+    const posted: ChatEvent = { type: "posted", id: "post", at: 4, file: "post.md", text: "Update for you" };
+    const events = [sent, agent, reply, back, posted];
+    expect(visibleChatEvents(events, false)).toEqual([sent, reply, posted]);
+    expect(visibleChatEvents(events, true)).toEqual(events);
+    expect(events).toHaveLength(5);
+  });
+
+  it("keeps agent lines out of human turns and attention, even when ids overlap", () => {
+    const human = turns([sent, agent, reply]);
+    expect(human).toHaveLength(1);
+    expect(human[0].replies.map((r) => r.text)).toEqual(["Done"]);
+    expect(isMine(human[0], HOST)).toBe(true);
+    expect(itemsIn([agent], HOST)).toEqual([]);
+    expect(mergePolled([sent], [agent]).thread).toEqual([sent, agent]);
+  });
+
+  it("defaults off and remembers the explicit choice separately for each person", async () => {
+    expect(showsAgentChats("Pat")).toBe(false);
+    saveAgentChats("Pat", true);
+    expect(showsAgentChats("Pat")).toBe(true);
+    expect(showsAgentChats("Sam")).toBe(false);
+    // Re-read through a fresh module, with only the persisted browser storage left.
+    vi.resetModules();
+    const fresh = await import("./agentChatLogic");
+    expect(fresh.showsAgentChats("Pat")).toBe(true);
+    fresh.saveAgentChats("Pat", false);
+    expect(showsAgentChats("Pat")).toBe(false);
+  });
+});
