@@ -752,7 +752,8 @@ pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `turns` as they leave the Mac: names and text screened for secrets. Turn ids stay as they
+/// The last upload guard, even for turns built outside `turns`; strip before clipping there
+/// so clipping cannot leave part of an image payload. Names and text are screened for secrets. Turn ids stay as they
 /// are, so moments still map to their lines; random ids can look like high-entropy secrets.
 fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
