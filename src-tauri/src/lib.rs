@@ -1,12 +1,14 @@
 pub mod accounts;
 pub mod agents;
 pub mod applog;
+pub mod asks;
 pub mod attention;
 pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
 pub mod chat;
+pub mod control;
 pub mod devserver;
 pub mod exec;
 pub mod guest;
@@ -79,6 +81,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_act",
+    "phone_pair",
+    "phone_devices",
+    "phone_unpair",
     "setup_status",
     "setup_install",
     "setup_open",
@@ -909,6 +914,43 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
     on_rooms(r, move |r| Ok(r.view(&id))).await
 }
 
+type ControlsState<'a> = State<'a, Arc<control::Controls>>;
+
+async fn on_controls<T: Send + 'static>(
+    c: ControlsState<'_>,
+    f: impl FnOnce(&control::Controls) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let c = Arc::clone(c.inner());
+    tauri::async_runtime::spawn_blocking(move || f(&c))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+}
+
+/// Pair a phone: the control room's link and QR code (they carry its key: show, never log).
+#[tauri::command]
+async fn phone_pair(c: ControlsState<'_>) -> R<control::Pairing> {
+    on_controls(c, |c| c.pair()).await
+}
+
+/// The phones registered for this Mac's pushes.
+#[tauri::command]
+async fn phone_devices(c: ControlsState<'_>) -> R<Vec<control::api::Device>> {
+    on_controls(c, |c| c.devices()).await
+}
+
+/// Stop pushing to phone `device`.
+#[tauri::command]
+async fn phone_unpair(c: ControlsState<'_>, device: String) -> R<()> {
+    on_controls(c, move |c| c.unpair(&device)).await
+}
+
 /// Open a room for project `id` on the relay, so guests can be invited.
 #[tauri::command]
 async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
@@ -1101,11 +1143,17 @@ pub fn run() {
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
-        store_dir,
+        store_dir.clone(),
         Arc::clone(&bridge),
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let controls = Arc::new(control::Controls::new(
+        store_dir,
+        Arc::clone(&bridge),
+        Arc::clone(&threads),
+    ));
+    let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
@@ -1114,6 +1162,7 @@ pub fn run() {
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
+        .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
@@ -1129,6 +1178,7 @@ pub fn run() {
             // Whatever the mode: a guest who leaves, or a first launch, may host in
             // this same run, and its rooms need the callback. A guest has no
             // projects or saved rooms, so this starts nothing for one.
+            std::thread::spawn(move || paired.start_saved());
             std::thread::spawn(move || {
                 started.start_saved(Arc::new(move |project: &str| {
                     drop(app.emit("room-changed", project))
@@ -1141,6 +1191,9 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             relay_up,
+            phone_pair,
+            phone_devices,
+            phone_unpair,
             auth_person,
             auth_available,
             auth_sign_in,
