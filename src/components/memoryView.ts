@@ -140,7 +140,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
 
 function revealFocus() {
   if (!focusKey) return;
-  const row = document.querySelector(`.memory [data-id="${CSS.escape(picked ?? `mem:${focusKey}`)}"]`);
+  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"], .memory [data-id="${CSS.escape(focusKey)}"]`);
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -164,10 +164,6 @@ export function memoryView(p: Project): HTMLElement {
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
-  if (focusKey && found.some((it) => it.id === focusKey)) {
-    if (editing === focusKey) edit(null);
-    picked = focusKey;
-  }
   const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
   const body = h(
     "div",
@@ -339,11 +335,11 @@ function timeline(items: Item[]): HTMLElement {
     const k = KIND[it.category];
     const row = h(
       "li",
-      { class: `mem-row ${it.category}${picked === it.id ? " on" : ""}`, "data-id": it.id },
+      { class: `mem-row ${it.category}${(picked === it.id || picked === `mem:${it.id}`) ? " on" : ""}`, "data-id": it.id },
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         h("p", { class: "mem-text" }, it.text),
-        memoryPill(it.id, () => { focusMemory(it.id); render(); revealFocus(); }),
+        it.category === "memory" ? memoryPill(it.id, () => { focusMemory(it.id); render(); revealFocus(); }) : null,
         ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
         credit(it, true),
       ),

@@ -1230,7 +1230,7 @@ describe("memory references on the board", () => {
   it("opens the full memory key from description and comment pills", async () => {
     const bead = { ...beads[0], description: "See mem:crawl-cap." };
     const memory = vi.fn();
-    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "AD", text: "mem-crawl-cap", created_at: null }] });
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "AD", text: "mem:crawl-cap", created_at: null }] });
     const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, memory });
     await openBead(bead.id);
     const pills = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mem-pill")];
