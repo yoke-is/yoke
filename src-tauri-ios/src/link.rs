@@ -1,14 +1,14 @@
 //! The phone's connection to its Mac: the control room on the relay, joined as
 //! the owner's `remote` device. Frames are opened here with the room key, which
-//! never reaches the page. The last relay seq seen is kept on disk, so each new
-//! connection (at launch, and on coming back to the foreground) catches up from it.
+//! never reaches the page. A launch catches up from the start of the relay's
+//! backlog; within a run, each new connection (on coming back to the foreground,
+//! say) catches up from the last seq this run saw.
 
 use crate::auth::AuthError;
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -63,6 +63,10 @@ pub enum View {
     Mismatch {
         mac: String,
     },
+    /// The relay no longer recognizes the account signed in here (4004).
+    Removed {
+        mac: String,
+    },
     /// The Mac unpaired its phones: this pairing no longer opens anything.
     Retired {
         mac: String,
@@ -111,7 +115,7 @@ fn ended(code: Option<u16>) -> End {
 
 /// A relay frame as the phone reads it.
 #[derive(Deserialize)]
-struct Wire {
+struct RelayFrame {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -136,8 +140,12 @@ struct Reader {
 
 impl Reader {
     fn on_text(&mut self, text: &str) -> Option<Incoming> {
-        let w: Wire = serde_json::from_str(text).ok()?;
+        let w: RelayFrame = serde_json::from_str(text).ok()?;
         if w.kind == "hello" {
+            // A relay whose count is behind ours started again: take its frames from here.
+            if w.seq.is_some_and(|s| s < self.last_seq) {
+                self.last_seq = 0;
+            }
             return Some(Incoming::Hello);
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
@@ -155,35 +163,6 @@ impl Reader {
             kind: w.kind,
             body: serde_json::from_slice(&plain).ok()?,
         }))
-    }
-}
-
-/// The last seq seen, per room, in a plain file: a pairing with a new room starts again.
-#[derive(Default, Serialize, Deserialize)]
-struct Seen {
-    room: String,
-    last_seq: u64,
-}
-
-fn read_seen(path: &Path, room: &str) -> u64 {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Seen>(&b).ok())
-        .filter(|s| s.room == room)
-        .map_or(0, |s| s.last_seq)
-}
-
-fn write_seen(path: &Path, room: &str, last_seq: u64) {
-    let s = Seen {
-        room: room.into(),
-        last_seq,
-    };
-    let tmp = path.with_extension("tmp");
-    let wrote = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-        .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(&s).unwrap_or_default()))
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(e) = wrote {
-        eprintln!("yoke: keeping the relay's place: {e}");
     }
 }
 
@@ -253,9 +232,8 @@ impl Link {
 /// Keep the phone connected to its Mac until `link.stop()`.
 pub fn run(
     link: &Link,
-    target: &dyn Fn() -> Option<Target>,
+    target: &dyn Fn() -> Result<Option<Target>, String>,
     tokens: &dyn Tokens,
-    seen: &Path,
     emit: &dyn Fn(Update),
 ) {
     let show = |v: View| {
@@ -269,12 +247,27 @@ pub fn run(
     let mut backoff = Duration::from_secs(1);
     // The token was just refreshed: a second refusal is about who, not the token.
     let mut fresh = false;
+    // This run's place on the relay: (room, last seq seen).
+    let mut place = (String::new(), 0u64);
     while !link.stopped() {
-        let Some(t) = target() else {
-            show(View::Unpaired);
-            link.park(None);
-            continue;
+        let t = match target() {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                show(View::Unpaired);
+                link.park(None);
+                continue;
+            }
+            // The Keychain couldn't be read (the phone is locked, say): not "unpaired".
+            Err(e) => {
+                eprintln!("yoke: reading the pairing: {e}");
+                link.park(Some(backoff));
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
         };
+        if place.0 != t.room {
+            place = (t.room.clone(), 0);
+        }
         let mac = t.name();
         let token = match tokens.token(fresh) {
             Ok(tok) => tok,
@@ -292,7 +285,7 @@ pub fn run(
         };
         show(View::Connecting { mac: mac.clone() });
         let mut greeted = false;
-        let end = session(link, &t, &token, seen, &mut |i| match i {
+        let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
             Incoming::Hello => {
                 greeted = true;
                 show(View::Connected { mac: mac.clone() });
@@ -313,7 +306,7 @@ pub fn run(
             }
             End::Token(_) if !was_fresh => fresh = true,
             End::NotMember => {
-                show(View::Mismatch { mac });
+                show(View::Removed { mac });
                 link.park(None);
             }
             End::Retired => {
@@ -371,14 +364,14 @@ fn session(
     link: &Link,
     t: &Target,
     token: &str,
-    seen: &Path,
+    last_seq: &mut u64,
     on: &mut dyn FnMut(Incoming),
 ) -> Result<End, String> {
     let key = RoomKey::decode(&t.key).ok_or("the saved room key is damaged")?;
     let mut reader = Reader {
         room: t.room.clone(),
         key,
-        last_seq: read_seen(seen, &t.room),
+        last_seq: *last_seq,
     };
     let mut ws = connect(&t.url())?;
     let auth = serde_json::json!({"type": "auth", "token": token, "device": "remote", "since": reader.last_seq});
@@ -406,11 +399,8 @@ fn session(
         match ws.read() {
             Ok(Message::Text(text)) => {
                 heard = Instant::now();
-                let before = reader.last_seq;
                 let got = reader.on_text(&text);
-                if reader.last_seq != before {
-                    write_seen(seen, &t.room, reader.last_seq);
-                }
+                *last_seq = reader.last_seq;
                 if let Some(i) = got {
                     on(i);
                 }
@@ -425,11 +415,6 @@ fn session(
             Err(_) => return Ok(End::Retry),
         }
     }
-}
-
-/// Where the relay's place is kept.
-pub fn seen_path(app_dir: &Path) -> PathBuf {
-    app_dir.join("relay-place.json")
 }
 
 #[cfg(test)]
@@ -478,17 +463,10 @@ mod tests {
         frames: mpsc::Receiver<Opened>,
         tokens: Arc<FakeTokens>,
         key: RoomKey,
-        _dir: tempfile::TempDir,
-        seen: PathBuf,
     }
 
     impl Phone {
         fn start(relay: &str, signed_in: bool) -> Phone {
-            let dir = tempfile::tempdir().unwrap();
-            Phone::start_in(relay, signed_in, dir)
-        }
-
-        fn start_in(relay: &str, signed_in: bool, dir: tempfile::TempDir) -> Phone {
             let key = RoomKey::decode("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
             let link = Arc::new(Link::default());
             let tokens = Arc::new(FakeTokens(
@@ -501,20 +479,18 @@ mod tests {
             ));
             let (vt, views) = mpsc::channel();
             let (ft, frames) = mpsc::channel();
-            let seen = seen_path(dir.path());
             let target = Target {
                 relay: relay.into(),
                 room: ROOM.into(),
                 key: key.encode(),
                 mac: Some("imac".into()),
             };
-            let (l, tk, sp) = (Arc::clone(&link), Arc::clone(&tokens), seen.clone());
+            let (l, tk) = (Arc::clone(&link), Arc::clone(&tokens));
             std::thread::spawn(move || {
                 run(
                     &l,
-                    &|| Some(target.clone()),
+                    &|| Ok(Some(target.clone())),
                     tk.as_ref(),
-                    &sp,
                     &|u| match u {
                         Update::View(v) => {
                             let _ = vt.send(v);
@@ -531,8 +507,6 @@ mod tests {
                 frames,
                 tokens,
                 key,
-                _dir: dir,
-                seen,
             }
         }
 
@@ -612,20 +586,13 @@ mod tests {
         p.link.wake();
         let (auth, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(auth["since"], 6);
-        assert_eq!(read_seen(&p.seen, ROOM), 6);
-        assert_eq!(read_seen(&p.seen, "another-room"), 0);
-        hello(&mut ws);
-        p.link.stop();
-    }
-
-    #[test]
-    fn a_relaunch_resumes_from_the_kept_place() {
-        let (url, conns) = relay();
-        let dir = tempfile::tempdir().unwrap();
-        write_seen(&seen_path(dir.path()), ROOM, 41);
-        let p = Phone::start_in(&url, true, dir);
-        let (auth, _ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(auth["since"], 41);
+        // A relay that started counting again: its frames are taken from where it is.
+        ws.send(Message::text(r#"{"v":1,"type":"hello","seq":1}"#))
+            .unwrap();
+        ws.send(p.sealed(2, "host", "beads", serde_json::json!({"n": 2})))
+            .unwrap();
+        let f = p.frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((f.seq, f.kind.as_str()), (2, "beads"));
         p.link.stop();
     }
 
@@ -655,6 +622,37 @@ mod tests {
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|v| v == View::Connected { mac: mac() })
         );
+        p.link.stop();
+    }
+
+    #[test]
+    fn an_expired_token_is_fetched_fresh_once_then_it_is_offline_not_someone_else() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4002);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4002);
+        let views: Vec<View> =
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .take_while(|v| *v != View::Offline { mac: mac() })
+                .collect();
+        assert!(!views.contains(&View::Mismatch { mac: mac() }));
+        assert_eq!(*p.tokens.0.lock().unwrap(), [false, true]);
+        p.link.stop();
+    }
+
+    #[test]
+    fn someone_no_longer_in_the_owners_organization_is_not_let_in() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4004);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Removed { mac: mac() })
+        );
+        assert_eq!(*p.tokens.0.lock().unwrap(), [false], "no retry");
         p.link.stop();
     }
 

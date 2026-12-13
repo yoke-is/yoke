@@ -13,6 +13,7 @@ import {
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
+import { followLink } from "./linkLogic";
 import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
 
@@ -125,17 +126,14 @@ getVersion().then(
   () => {},
 );
 // The app core says where the link stands, now and whenever it changes.
-listen<Link>("link", (e) => {
-  state.link = e.payload;
-  render();
-}).catch(() => {});
-invoke<Link | null>("link_state").then(
-  (l) => {
-    if (l) state.link = l;
+followLink({
+  listen: (on) => listen<Link>("link", (e) => on(e.payload)),
+  read: () => invoke<Link | null>("link_state"),
+  apply: (l) => {
+    state.link = l;
     render();
   },
-  () => {},
-);
+}).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") invoke("link_wake").catch(() => {});

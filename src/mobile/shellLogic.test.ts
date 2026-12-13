@@ -23,6 +23,14 @@ describe("the phone shell", () => {
     expect(emptyState("waiting", link)).toEqual(e);
   });
 
+  it("tells an account the relay no longer knows apart from someone else's", () => {
+    const link = { kind: "removed", mac: "imac" } as const;
+    expect(linkLine(link)).toBe("Can't reach imac");
+    const e = emptyState("projects", link)!;
+    expect(e.title).toBe("This account can't reach imac");
+    expect(e.title).not.toBe(emptyState("projects", { kind: "mismatch", mac: "imac" })!.title);
+  });
+
   it("says when the Mac unpaired this phone, and what to do", () => {
     const link = { kind: "retired", mac: "imac" } as const;
     expect(linkLine(link)).toBe("Unpaired by imac");

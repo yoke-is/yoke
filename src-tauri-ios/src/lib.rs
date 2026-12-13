@@ -15,7 +15,7 @@ use auth::{Attempt, Auth, AuthError, Config, Person};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use store::Secret;
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
 
 /// The app's pairing store.
@@ -26,16 +26,16 @@ struct Pairing(Arc<dyn Secret>);
 struct Wire(Arc<link::Link>);
 
 /// What the link connects to: the saved pairing, if there is one.
-fn target(p: &Pairing) -> Option<link::Target> {
-    store::load(p.0.as_ref())
-        .ok()
-        .flatten()
-        .map(|p| link::Target {
-            relay: p.relay,
-            room: p.room,
-            key: p.key,
-            mac: p.mac,
-        })
+/// A Keychain that can't be read is an error, not "unpaired"; a saved pairing that
+/// can't be decoded is as good as none (pairing again replaces it).
+fn target(p: &Pairing) -> Result<Option<link::Target>, String> {
+    let saved = store::load(p.0.as_ref()).or_else(|e| p.0.get().map(|_| None).map_err(|_| e))?;
+    Ok(saved.map(|p| link::Target {
+        relay: p.relay,
+        room: p.room,
+        key: p.key,
+        mac: p.mac,
+    }))
 }
 
 /// What the page is told about the pairing. Never the key.
@@ -76,11 +76,6 @@ fn pair(
     let v = pair_with(s.0.as_ref(), &link)?;
     w.0.wake();
     Ok(v)
-}
-
-#[tauri::command]
-fn paired(s: tauri::State<'_, Pairing>) -> Result<Option<PairedView>, String> {
-    Ok(store::load(s.0.as_ref())?.as_ref().map(view))
 }
 
 #[tauri::command]
@@ -177,7 +172,10 @@ async fn sign_in(
     w: tauri::State<'_, Wire>,
 ) -> Result<Account, String> {
     let r = sign_in_with(app, &session).await;
-    w.0.wake();
+    // A cancelled or failed sign-in changed nothing: the connection stays as it is.
+    if r.is_ok() {
+        w.0.wake();
+    }
     r
 }
 
@@ -246,10 +244,9 @@ pub fn run() {
         .manage(pairing.clone())
         .manage(Wire(Arc::clone(&wire)))
         .setup(move |app| {
-            let seen = link::seen_path(&app.path().app_data_dir()?);
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                link::run(&wire, &|| target(&pairing), &session, &seen, &|u| {
+                link::run(&wire, &|| target(&pairing), &session, &|u| {
                     let _ = match u {
                         link::Update::View(v) => handle.emit("link", v),
                         link::Update::Frame(f) => handle.emit("control-frame", f),
@@ -260,7 +257,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pair,
-            paired,
             unpair,
             account_state,
             sign_in,

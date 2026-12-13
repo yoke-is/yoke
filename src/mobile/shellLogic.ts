@@ -18,6 +18,8 @@ export type Link =
   /** Signed in as someone other than the Mac's owner: the relay won't let this phone in. */
   | { kind: "mismatch"; mac: string }
   | { kind: "offline"; mac: string }
+  /** The relay no longer recognizes the account signed in on the phone. */
+  | { kind: "removed"; mac: string }
   /** The Mac unpaired its phones, so this pairing opens nothing. */
   | { kind: "retired"; mac: string };
 
@@ -39,6 +41,11 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
       return {
         title: `Sign in to reach ${link.mac}`,
         body: "In Settings, sign in as the person who paired this phone.",
+      };
+    case "removed":
+      return {
+        title: `This account can't reach ${link.mac}`,
+        body: "Yoke no longer recognizes the account signed in here. Sign out, then sign in as the Mac's owner.",
       };
     case "retired":
       return {
@@ -72,6 +79,8 @@ export function linkLine(link: Link): string {
       return `Signed out, paired with ${link.mac}`;
     case "retired":
       return `Unpaired by ${link.mac}`;
+    case "removed":
+      return `Can't reach ${link.mac}`;
     case "connecting":
       return `Connecting to ${link.mac}`;
     case "connected":
