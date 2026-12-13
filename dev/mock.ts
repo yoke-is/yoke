@@ -644,6 +644,10 @@ mockIPC(async (cmd, args) => {
     }
     case "canvas_picture":
       return null;
+    // The mock writes no files and shows no save panel: it answers as if Downloads were picked.
+    case "canvas_export":
+      (window as unknown as { exported?: unknown[] }).exported = [...((window as unknown as { exported?: unknown[] }).exported ?? []), a];
+      return `/Users/me/Downloads/${a.name}`;
     case "canvas_send": {
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
       const dir = `.yoke/canvas/${a.bead}/sends/${stamp}-${a.canvas}`;
@@ -729,7 +733,7 @@ mockIPC(async (cmd, args) => {
       return r;
     }
     case "room_invite":
-      return "https://yoke.is/join#mock-invite";
+      return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

@@ -18,7 +18,7 @@ vi.mock("./canvas/adapter", () => ({
       const m = { initial, onChange, link, destroyed: false };
       editor.mounts.push(m);
       host.append(Object.assign(document.createElement("div"), { className: "fake-editor" }));
-      return { destroy: () => (m.destroyed = true) };
+      return { destroy: () => (m.destroyed = true), toPng: async () => new Blob(["png"]), toScene: () => '{"type":"excalidraw","elements":[]}' };
     },
     preview: async (scene: string, size?: number) => {
       await editor.drawn;
@@ -30,7 +30,12 @@ vi.mock("./canvas/adapter", () => ({
   }),
 }));
 
-import { boardView, openBead, stopBoard } from "./board";
+const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
+vi.mock("./components/dialogs", () => dialogs);
+/** Where the backend's save panel says to export; null is Cancel. */
+const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
+
+import { boardView, landOn, openBead, stopBoard } from "./board";
 import type { Project } from "./logic";
 
 const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
@@ -73,6 +78,7 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
     return "linked";
   }
   if (cmd === "canvas_picture") return null;
+  if (cmd === "canvas_export") return picked.next.shift() ?? null;
   if (cmd === "canvas_send") {
     if (failSave) throw { kind: "failed", message: failSave };
     return `.yoke/canvas/${a.bead}/sends/20261213T090000Z-${a.canvas}`;
@@ -703,5 +709,99 @@ describe("a card's canvases in a room", () => {
     expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_send");
+  });
+});
+
+describe("Share and Export on a canvas", () => {
+  const shareButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .share-canvas")!;
+  const exportItem = (el: HTMLElement, label: string) => {
+    el.querySelector<HTMLButtonElement>(".canvas-panel .export-canvas")!.click();
+    [...el.querySelectorAll<HTMLButtonElement>(".export-menu button")].find((b) => b.textContent === label)!.click();
+  };
+  const exports = () => call.mock.calls.filter((c) => c[0] === "canvas_export").map((c) => c[1] as Record<string, unknown>);
+
+  it("Share is on the host's added canvas and opens Invite people for that card; not on a new one or a guest's", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(shareButton(el).hidden).toBe(true);
+    tab(el, "Details").click();
+    await openAdded(el, "c1");
+    expect(shareButton(el).hidden).toBe(false);
+    shareButton(el).click();
+    await vi.waitFor(() => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "p1", "t-1"));
+  });
+
+  it("Export hands what's drawn to the backend's save panel as a picture or an .excalidraw file, and says where it went", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    const status = () => el.querySelector(".canvas-status")!.textContent;
+    picked.next = ["/Users/a/t-1-c1.png", "/Users/a/t-1-c1.excalidraw", null];
+    exportItem(el, "Picture (.png)");
+    await vi.waitFor(() => expect(status()).toBe("Exported to /Users/a/t-1-c1.png"));
+    expect(exports()[0]).toEqual({ name: "t-1-c1.png", png: btoa("png") });
+    exportItem(el, "Excalidraw file (.excalidraw)");
+    await vi.waitFor(() => expect(status()).toBe("Exported to /Users/a/t-1-c1.excalidraw"));
+    expect(exports()[1]).toEqual({ name: "t-1-c1.excalidraw", scene: '{"type":"excalidraw","elements":[]}' });
+    // Cancelled in the panel: nothing more is said.
+    exportItem(el, "Picture (.png)");
+    await vi.waitFor(() => expect(exports()).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(status()).toBe("Exported to /Users/a/t-1-c1.excalidraw");
+  });
+
+  it("the Export menu closes on a click elsewhere or Escape", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    const menu = () => el.querySelector<HTMLElement>(".export-menu")!;
+    el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
+    expect(menu().hidden).toBe(false);
+    // A press inside the menu leaves it open; one anywhere else on the page closes it.
+    menu().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(menu().hidden).toBe(false);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(menu().hidden).toBe(true);
+    el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
+    // Escape with nothing focused in the panel.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(menu().hidden).toBe(true);
+  });
+
+  it("a guest invited to a card lands on it with its canvas open; an unknown card leaves them on the board", async () => {
+    const { guestTake } = await import("./canvas/live");
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const toGuest: Part[] = [];
+    const host = new CanvasRoom({ send: async (parts) => void toGuest.push(...parts) }, "host", async () => null, undefined, undefined, true, async (b) => (b === "t-1" ? ["c1"] : []));
+    hostAnswers = async (parts) => {
+      await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
+      await new Promise((r) => setTimeout(r, 0));
+      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+    };
+    landOn("t-1");
+    let el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(el.querySelector(".drawer .chip")?.textContent).toBe("t-1");
+    // The room is the host's to invite to.
+    expect(el.querySelector<HTMLElement>(".share-canvas")!.hidden).toBe(true);
+    stopBoard();
+    // The guest's first list can be empty, before the host's snapshot: the landing waits for it.
+    const all = beads;
+    beads = [];
+    landOn("t-1");
+    el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
+    beads = all;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(2));
+    stopBoard();
+    landOn("nope-9");
+    el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(el.querySelector(".drawer")).toBeNull();
+    expect(editor.mounts).toHaveLength(2);
   });
 });

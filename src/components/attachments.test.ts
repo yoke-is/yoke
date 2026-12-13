@@ -102,7 +102,7 @@ describe("composer attachments", () => {
         mount: (_host, initial, change) => {
           expect(initial).toBeNull();
           onChange = change;
-          return { destroy, toPng: async () => png };
+          return { destroy, toPng: async () => png, toScene: () => "" };
         },
         preview: async () => png,
       }));

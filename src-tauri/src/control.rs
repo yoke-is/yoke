@@ -4,6 +4,7 @@
 //! a few commands, which the Mac carries out as the host. The Mac is the
 //! authority: it acts only on a `control` frame from its owner's `remote`
 //! device, only on the commands below, and on each command id at most once.
+//! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, KitchenBridge};
@@ -61,6 +62,8 @@ pub trait Host {
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
+    /// The global stop, as the phone asked for it. It halts this control room too.
+    fn stop_all(&self);
 }
 
 /// A relay frame as the control room reads and writes it.
@@ -105,6 +108,8 @@ enum Op {
         #[serde(default)]
         text: Option<String>,
     },
+    /// Stop everything, once its `done` ack has gone out. Braced, so a field is refused.
+    Stop {},
 }
 
 /// What the Mac tells the phone about one command.
@@ -140,6 +145,10 @@ pub struct Record {
     /// Thread events already looked at, per project.
     #[serde(default)]
     seen: BTreeMap<String, usize>,
+    /// The phone asked to stop everything and its ack is recorded; cleared once the stop has
+    /// run, so a quit in between still stops at the next launch.
+    #[serde(default)]
+    stop_pending: bool,
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -505,6 +514,7 @@ impl Control {
             return vec![self.ack(&id, &ack)];
         }
         let op = serde_json::from_slice::<Op>(&plain);
+        let stopping = matches!(op, Ok(Op::Stop {}));
         let unknown = matches!(&op, Ok(Op::Answer { ask, .. }) if self.unknown(ask));
         if unknown && wait > 0 {
             if !self.held.iter().any(|(_, h, _, _)| *h == id) {
@@ -530,7 +540,14 @@ impl Control {
         };
         let note = self.note.take();
         self.write_log(&plain, &ack, note);
-        self.rec.done.push_back((id.clone(), ack.clone()));
+        // Asked again (the phone never saw this ack), a stop has already been handled: the Mac
+        // only gets the message once it has resumed.
+        let remembered = if stopping && ack == Ack::Done {
+            Ack::AlreadyHandled
+        } else {
+            ack.clone()
+        };
+        self.rec.done.push_back((id.clone(), remembered));
         while self.rec.done.len() > DONE_MAX {
             self.rec.done.pop_front();
         }
@@ -606,6 +623,10 @@ impl Control {
                     }));
                 }
                 done(r)
+            }
+            Op::Stop {} => {
+                self.rec.stop_pending = true;
+                (Ack::Done, Vec::new())
             }
             Op::Answer { ask, option, text } => {
                 let Some(a) = self.asks.iter().find(|a| a.id == ask).cloned() else {
@@ -861,6 +882,17 @@ impl Control {
         out
     }
 
+    /// Whether the phone asked to stop everything and the stop hasn't run yet.
+    pub fn stop_pending(&self) -> bool {
+        self.rec.stop_pending
+    }
+
+    /// The phone's stop has run: saved, so a relaunch doesn't run it again.
+    pub fn stop_done(&mut self) {
+        self.rec.stop_pending = false;
+        self.persist();
+    }
+
     /// The open asks, as the Mac's own window could show them.
     pub fn asks(&self) -> &[Ask] {
         &self.asks
@@ -950,6 +982,7 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
 pub struct AppHost {
     pub bridge: Arc<KitchenBridge>,
     pub threads: Arc<Threads>,
+    pub stop: Arc<crate::stop::Stop>,
 }
 
 impl AppHost {
@@ -985,6 +1018,9 @@ impl AppHost {
 }
 
 impl Host for AppHost {
+    fn stop_all(&self) {
+        self.stop.stop("phone");
+    }
     fn projects(&self) -> Result<Vec<(String, String)>, String> {
         Ok(self
             .bridge
@@ -1128,6 +1164,7 @@ pub struct Controls {
     dir: PathBuf,
     bridge: Arc<KitchenBridge>,
     threads: Arc<Threads>,
+    stop: Arc<crate::stop::Stop>,
     live: Mutex<Option<Running>>,
     /// Held while the room is being made, so two clicks make one room.
     creating: Mutex<()>,
@@ -1138,11 +1175,17 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Controls {
+    pub fn new(
+        dir: PathBuf,
+        bridge: Arc<KitchenBridge>,
+        threads: Arc<Threads>,
+        stop: Arc<crate::stop::Stop>,
+    ) -> Controls {
         Controls {
             dir,
             bridge,
             threads,
+            stop,
             live: Mutex::new(None),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
@@ -1168,6 +1211,7 @@ impl Controls {
         let host = AppHost {
             bridge: Arc::clone(&self.bridge),
             threads: Arc::clone(&self.threads),
+            stop: Arc::clone(&self.stop),
         };
         let mut live = self.live.lock().unwrap();
         // Under the lock `halt` takes, so a start racing the stop stays stopped.
@@ -1195,6 +1239,13 @@ impl Controls {
     pub fn start_saved(&self) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
+            // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
+            // stopped changes nothing, so one that did run is harmless. Nothing connects now:
+            // the Mac is stopped, and Resume starts the room again through `Halt::resume`.
+            Ok(Some(mut c)) if c.stop_pending() => {
+                self.stop.stop("phone");
+                c.stop_done();
+            }
             Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
                 if self.running().is_none() {
                     self.start(c);
@@ -1230,6 +1281,7 @@ impl Controls {
                             done: VecDeque::new(),
                             announced: Vec::new(),
                             seen: BTreeMap::new(),
+                            stop_pending: false,
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -1340,6 +1392,8 @@ pub fn run(
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(ctl, host, token, url, stop, &mut queue);
+        // A stop whose ack couldn't be sent still stops; the phone's retry gets already_handled.
+        stop_if_asked(ctl, host);
         if let Err(e) = r {
             eprintln!("yoke: control room connection: {e}");
         }
@@ -1411,6 +1465,16 @@ fn session(
     })
 }
 
+/// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it).
+fn stop_if_asked(ctl: &Mutex<Control>, host: &(dyn Host + Sync)) {
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let asked = lock().stop_pending();
+    if asked {
+        host.stop_all();
+        lock().stop_done();
+    }
+}
+
 fn pump(
     ws: &mut crate::relay::Socket,
     ctl: &Mutex<Control>,
@@ -1473,6 +1537,8 @@ fn pump(
                 .map_err(|e| e.to_string())?;
                 queue.pop_front();
             }
+            // After its ack went out: the stop halts this room, which closes the socket.
+            stop_if_asked(ctl, host);
         }
     }
 }
@@ -1507,6 +1573,7 @@ mod tests {
             d.path().to_path_buf(),
             bridge,
             Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
         );
         let rec = || Record {
             // Nothing listens here, so the test reaches no relay.
@@ -1517,6 +1584,7 @@ mod tests {
             done: VecDeque::new(),
             announced: Vec::new(),
             seen: BTreeMap::new(),
+            stop_pending: false,
         };
         cs.start(Control::new(d.path(), rec()).unwrap());
         assert!(cs.running().is_some());
@@ -1539,6 +1607,7 @@ mod tests {
             d.path().to_path_buf(),
             bridge,
             Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
         );
         let c = Control::new(
             d.path(),
@@ -1551,6 +1620,7 @@ mod tests {
                 done: VecDeque::new(),
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
+                stop_pending: false,
             },
         )
         .unwrap();
@@ -1694,6 +1764,9 @@ mod tests {
                 .push(format!("press {p} {agent} {key} expect={expect}"));
             Ok(())
         }
+        fn stop_all(&self) {
+            self.calls.borrow_mut().push("stop".into());
+        }
     }
 
     fn control(dir: &Path) -> Control {
@@ -1707,6 +1780,7 @@ mod tests {
                 done: VecDeque::new(),
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
+                stop_pending: false,
             },
         )
         .unwrap();
@@ -1755,6 +1829,214 @@ mod tests {
 
     fn kinds(out: &[Wire]) -> Vec<&str> {
         out.iter().map(|f| f.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn a_stop_from_the_phone_is_acked_done_then_stops_and_a_retry_is_already_handled() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        assert_eq!(acks(&c, &out), [serde_json::json!({"status": "done"})]);
+        assert!(
+            !h.calls().contains(&"stop".to_string()),
+            "not while handling the frame: the ack goes out first"
+        );
+        assert!(
+            c.stop_pending(),
+            "the connection stops once the ack is sent"
+        );
+        c.stop_done();
+        // After Resume the phone retries the same id.
+        let again = c.on_frame(cmd(&c, 2, "s1", serde_json::json!({"op": "stop"})), &h);
+        assert_eq!(
+            acks(&c, &again),
+            [serde_json::json!({"status": "already_handled"})]
+        );
+        assert!(!c.stop_pending(), "a retry stops nothing");
+        // Kept across a relaunch, like every other command.
+        c.save().unwrap();
+        let mut back = Control::load(d.path()).unwrap().unwrap();
+        back.on_frame(hello(), &h);
+        let replay = back.on_frame(cmd(&back, 3, "s1", serde_json::json!({"op": "stop"})), &h);
+        assert_eq!(
+            acks(&back, &replay),
+            [serde_json::json!({"status": "already_handled"})]
+        );
+    }
+
+    #[test]
+    fn a_stop_with_anything_else_in_it_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "s2",
+                serde_json::json!({"op": "stop", "resume": true}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert!(!c.stop_pending());
+    }
+
+    #[test]
+    fn a_phone_stop_acked_just_before_a_quit_still_stops_at_the_next_launch() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        // Yoke quits here: the ack is recorded and saved, the stop never ran.
+        drop(c);
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::clone(&stop),
+        );
+        cs.start_saved();
+        assert_eq!(stop.state().by.as_deref(), Some("phone"));
+        assert!(
+            !Control::load(d.path()).unwrap().unwrap().stop_pending(),
+            "once"
+        );
+        // After Resume the next launch doesn't stop again.
+        stop.resume(&[]).unwrap();
+        cs.start_saved();
+        assert!(!stop.is_stopped());
+    }
+
+    /// The Mac as the control loop sees it: no projects, and a stop that is the real one,
+    /// halting this loop the way `Controls::halt` does.
+    struct StopHost {
+        stop: Arc<crate::stop::Stop>,
+        halt: Arc<AtomicBool>,
+    }
+
+    impl Host for StopHost {
+        fn projects(&self) -> Result<Vec<(String, String)>, String> {
+            Ok(Vec::new())
+        }
+        fn name(&self) -> String {
+            "Pat".into()
+        }
+        fn agents(&self, _: &str) -> Result<Vec<AgentState>, String> {
+            Ok(Vec::new())
+        }
+        fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
+            Ok(Vec::new())
+        }
+        fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
+            Ok(Vec::new())
+        }
+        fn send(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn move_card(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn comment(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop_all(&self) {
+            self.stop.stop("phone");
+            self.halt.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A relay stand-in: greets as the owner's room, sends `frame`, and returns every frame
+    /// the Mac sent until the socket closed. With `end`, it ends the Mac's loop itself once
+    /// an ack has arrived, as nothing else would.
+    fn relay_once(l: &std::net::TcpListener, frame: Wire, end: Option<&AtomicBool>) -> Vec<Wire> {
+        let (tcp, _) = l.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        let _auth = ws.read().unwrap();
+        ws.send(Message::text(serde_json::to_string(&hello()).unwrap()))
+            .unwrap();
+        ws.send(Message::text(serde_json::to_string(&frame).unwrap()))
+            .unwrap();
+        let mut got: Vec<Wire> = Vec::new();
+        loop {
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    got.push(serde_json::from_str(&t).unwrap());
+                    if let (Some(e), true) = (end, got.iter().any(|f| f.kind == "ack")) {
+                        e.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => return got,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn the_phones_stop_is_acked_before_the_control_room_disconnects_and_the_mac_stops() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = Mutex::new(control(d.path()));
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let halt = Arc::new(AtomicBool::new(false));
+        let host = StopHost {
+            stop: Arc::clone(&stop),
+            halt: Arc::clone(&halt),
+        };
+        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
+        let frame = cmd(
+            &ctl.lock().unwrap(),
+            1,
+            "s1",
+            serde_json::json!({"op": "stop"}),
+        );
+        // Only the stop itself can end this loop: the stand-in never does.
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| relay_once(&l, frame, None));
+            run(&ctl, &host, &token, &url, &halt);
+            relay.join().unwrap()
+        });
+        assert_eq!(
+            acks(&ctl.lock().unwrap(), &got),
+            [serde_json::json!({"status": "done"})],
+            "the ack reached the phone before the socket closed"
+        );
+        let st = stop.state();
+        assert!(st.stopped);
+        assert_eq!(st.by.as_deref(), Some("phone"));
+        assert!(
+            !Control::load(d.path()).unwrap().unwrap().stop_pending(),
+            "saved as done, so the next launch doesn't stop again"
+        );
+
+        // Resume reconnects; the phone retries the same id and hears it was handled.
+        stop.resume(&[]).unwrap();
+        halt.store(false, Ordering::Relaxed);
+        let retry = cmd(
+            &ctl.lock().unwrap(),
+            2,
+            "s1",
+            serde_json::json!({"op": "stop"}),
+        );
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| relay_once(&l, retry, Some(&halt)));
+            run(&ctl, &host, &token, &url, &halt);
+            relay.join().unwrap()
+        });
+        assert_eq!(
+            acks(&ctl.lock().unwrap(), &got),
+            [serde_json::json!({"status": "already_handled"})]
+        );
+        assert!(!stop.is_stopped(), "a retry doesn't stop the Mac again");
     }
 
     #[test]
