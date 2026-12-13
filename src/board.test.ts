@@ -463,6 +463,24 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
 
+  it("draws code in the description, the Needs you box and comments as chat does: a code chip with a copy button", async () => {
+    const description = "Run `npm test` first.\n\n```sh\ncargo fmt --check\n```\nThen ship.";
+    const { el, comments } = setup("open", { labels: ["needs-you"], description });
+    comments.push({ author: "ops", text: "Unblock: run `gh auth login` on the Mac.", created_at: null });
+    comments.push({ author: "AD", text: "Fixed with `bd close yoke-9`.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    const chips = (sel: string) => [...drawer(el)!.querySelectorAll(`${sel} .code-chip`)].map((c) => [c.querySelector("code")!.textContent, !!c.querySelector("button.code-copy")]);
+    expect(chips(".unblock .how")).toEqual([["gh auth login", true]]);
+    expect(chips(".desc")).toEqual([["npm test", true]]);
+    const block = drawer(el)!.querySelector(".desc .code-block")!;
+    expect([block.querySelector("pre")!.textContent, !!block.querySelector("button.code-copy")]).toEqual(["cargo fmt --check", true]);
+    expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Then ship.");
+    expect(drawer(el)!.querySelector(".desc")!.textContent).not.toContain("`");
+    expect(chips(".comment")).toContainEqual(["bd close yoke-9", true]);
+  });
+
   it("links a card waiting on another task to that task", async () => {
     const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
     const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
