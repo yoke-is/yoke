@@ -23,6 +23,8 @@ describe("an agent's status line", () => {
     // Codex's, with its own bullet and footer.
     expect(statusLine(["• Ran npx vitest", "", "◦ Working (6s • esc to interrupt)", "", "› ", "  ⏎ send   ⌃J newline   82% context left"])).toBe("◦ Working (6s)");
     expect(statusLine(["✶ Hatching… (esc to interrupt)"])).toBe("✶ Hatching…");
+    expect(statusLine(["✻ Booping… (ctrl+c to interrupt)"])).toBe("✻ Booping…");
+    expect(statusLine(["✻ Running 3 agents… (2m 5s)"])).toBe("✻ Running 3 agents… (2m 5s)");
     // Hyphens and apostrophes in the word, and several words when they end in "…".
     expect(statusLine(["✻ Razzle-dazzling… (3s)"])).toBe("✻ Razzle-dazzling… (3s)");
     expect(statusLine(["✻ Beboppin'… (3s)"])).toBe("✻ Beboppin'… (3s)");
@@ -50,7 +52,8 @@ describe("an agent's status line", () => {
     // One word of prose too: only a spinner's "…" word, or Codex's "Working", is a status.
     expect(statusLine(["* Retry (30s timeout)"])).toBeNull();
     expect(statusLine(["• Done (3s)"])).toBeNull();
-    expect(statusLine(["• Done… (ctrl+c to exit)"])).toBe("• Done…");
+    expect(statusLine(["* Working (30s timeout)"])).toBeNull();
+    expect(statusLine(["· Working (5m max)"])).toBeNull();
     expect(statusLine(["* Waited… (esc key does nothing)"])).toBeNull();
     expect(statusLine(["✻ Booping… (12s · ↓ 1k tokens)", "* Bump the timeout to 30s (default 10s)"])).toBe("✻ Booping… (12s · ↓ 1k tokens)");
   });
