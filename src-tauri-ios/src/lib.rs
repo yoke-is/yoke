@@ -83,6 +83,7 @@ fn pair(
 #[tauri::command]
 fn unpair(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<(), String> {
     store::forget(s.0.as_ref())?;
+    w.0.forget_commands();
     w.0.wake();
     Ok(())
 }

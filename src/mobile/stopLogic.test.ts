@@ -38,6 +38,8 @@ describe("the phone's Stop", () => {
     expect(o.line).toBe("Stop sent. imac stops as soon as it reads it.");
     expect(o.actions).toEqual([]);
     expect(afterState(queued, "c1", { state: "sent" })).toEqual(out);
+    // A read from before it left, answered after the event that says it did.
+    expect(afterState(out, "c1", { state: "queued" })).toBe(out);
   });
 
   it("says stopped only once the Mac acks this stop", () => {
