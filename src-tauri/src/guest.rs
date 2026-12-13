@@ -372,7 +372,7 @@ impl GuestRoom {
         match std::fs::read_to_string(dir.join(FILE)) {
             Ok(s) => Ok(Some(GuestRoom::open(
                 dir,
-                serde_json::from_str(&s).map_err(io::Error::other)?,
+                serde_json::from_str(&s).map_err(|e| crate::seal::unreadable(FILE, e))?,
             )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -1281,6 +1281,19 @@ mod tests {
                 f
             })
             .collect()
+    }
+
+    #[test]
+    fn a_joined_room_that_wont_parse_never_echoes_its_values() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = "s3cr3t-room-key-CCCC";
+        std::fs::write(
+            d.path().join(FILE),
+            format!(r#"{{"relay":"r","room":"x","key":"{secret}","member":"m","name":"n","last_seq":"{secret}"}}"#),
+        )
+        .unwrap();
+        let e = GuestRoom::load(d.path()).err().expect("unreadable");
+        assert!(!format!("{e} {e:?}").contains(secret), "leaked in: {e:?}");
     }
 
     #[test]

@@ -334,7 +334,7 @@ impl Control {
         match std::fs::read_to_string(path(app_dir)) {
             Ok(s) => Ok(Some(Control::new(
                 app_dir,
-                serde_json::from_str(&s).map_err(io::Error::other)?,
+                serde_json::from_str(&s).map_err(|e| crate::seal::unreadable("control.json", e))?,
             )?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -1480,6 +1480,21 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_file_that_wont_parse_never_echoes_its_values() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = "s3cr3t-room-key-AAAA";
+        for body in [
+            format!(r#"{{"relay":"r","room":"x","key":"{secret}","last_seq":"{secret}"}}"#),
+            format!(r#"{{"relay":"r","room":"x","key":{{"{secret}":1}}}}"#),
+            format!(r#"{{"relay":"r","room":"x","key":"{secret}""#),
+        ] {
+            std::fs::write(path(d.path()), body).unwrap();
+            let e = Control::load(d.path()).err().expect("unreadable");
+            assert!(!format!("{e} {e:?}").contains(secret), "leaked in: {e:?}");
+        }
+    }
 
     #[test]
     fn the_stop_disconnects_the_phone_and_keeps_its_pairing() {
