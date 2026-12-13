@@ -34,6 +34,9 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
+  needsYou,
+  pillDot,
+  pillWords,
 } from "./boardLogic";
 import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
@@ -767,7 +770,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${STATUS_COLOR[column]}` }, b.id),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needsYou(b))}`, title: pillWords(column, needsYou(b)) }, b.id),
         this.pill(b),
         ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,

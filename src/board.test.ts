@@ -57,15 +57,21 @@ describe("a task card", () => {
       [{ labels: ["blocked"] }, "var(--bad, #a61b1b)"],
       [{ status: "in_progress" }, "var(--ok, #2f9e5b)"],
       [{ status: "closed" }, "var(--ink, #15140f)"],
+      // The chat pills' four states: needing you is amber, unless it's blocked or done.
+      [{ labels: ["needs-you"] }, "var(--warn, #e07b00)"],
+      [{ status: "in_progress", labels: ["needs-you"] }, "var(--warn, #e07b00)"],
+      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)"],
+      [{ status: "closed", labels: ["needs-you"] }, "var(--ink, #15140f)"],
     ];
     const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));
     const el = boardView(room, vi.fn(async () => all) as never, true);
-    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(4));
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(statuses.length));
     statuses.forEach(([, color], i) => {
       const card = el.querySelector<HTMLElement>(`[data-bead-id="s-${i}"]`)!;
       expect(card.className).toBe("card");
       expect(card.querySelector<HTMLElement>(".chip")!.style.getPropertyValue("--dot")).toBe(color);
     });
+    expect(el.querySelector<HTMLElement>('[data-bead-id="s-5"] .chip')!.title).toBe("In progress, needs you");
     const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
     expect(css).toMatch(/\.chip::before\s*\{[^}]*background:\s*var\(--dot/);
     expect(css).not.toMatch(/\.card[.\w-]*\s*\{[^}]*background:\s*var\(--b-wash/);
