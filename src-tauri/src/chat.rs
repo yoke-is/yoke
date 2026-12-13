@@ -533,12 +533,14 @@ impl Threads {
                 .first()
                 .is_some_and(|p| p.id == project.id)
         });
+        let mut held_back = false;
         for post in bridge.poll_outbox(project)? {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !can_send() {
                     continue;
                 }
                 let Some(concierge) = concierge.as_ref().ok().copied() else {
+                    held_back = true;
                     continue;
                 };
                 let id = format!("plow-outbox-{}", post.file);
@@ -554,19 +556,22 @@ impl Threads {
                         ..Default::default()
                     },
                 };
+                let request = format!("@{alias} {body}");
                 if !concierge {
+                    // Keyed by request, so a new request under the same name is refused aloud too.
+                    let refused = format!("{id}-refused-{}", short_hash(&request));
                     {
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                         // A failed move re-reads the file; it was already explained.
                         if !self
                             .load(thread)?
                             .iter()
-                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id))
+                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &refused))
                         {
                             self.append(
                                 thread,
                                 &[event(
-                                    &id,
+                                    &refused,
                                     "note",
                                     "Not sent: only the Concierge can hand off Plow work.".into(),
                                 )],
@@ -576,7 +581,6 @@ impl Threads {
                     bridge.ack_outbox(project, &[post.file])?;
                     continue;
                 }
-                let request = format!("@{alias} {body}");
                 let fresh = {
                     let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                     let events = self.load(thread)?;
@@ -642,7 +646,10 @@ impl Threads {
             // Every file read is recorded now; one a failed move leaves won't show twice.
             bridge.ack_outbox(project, &files)?;
         }
-        concierge.map(|_| ()).map_err(Into::into)
+        match concierge {
+            Err(e) if held_back => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
@@ -1315,16 +1322,24 @@ exit 5
         let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
         fs::create_dir_all(&outbox).unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        for _ in 0..2 {
-            fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let poll = |text: &str| {
+            fs::write(outbox.join("work.md"), text).unwrap();
             t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
-        }
-        let events = t.load(&p.id).unwrap();
-        assert_eq!(
-            notes(&events, "Not sent: only the Concierge"),
-            1,
-            "{events:?}"
-        );
+            notes(&t.load(&p.id).unwrap(), "Not sent: only the Concierge")
+        };
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nwork"), 1);
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nwork"), 1);
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nother work"), 2);
+    }
+
+    #[test]
+    fn an_unreadable_project_list_is_not_an_outbox_error_without_a_handoff() {
+        let (rig, p, outbox, _) = plow_rig();
+        fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
+        fs::write(outbox.join("note.md"), "Research finished.").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        assert!(outbox.join("sent/note.md").exists());
     }
 
     #[test]
