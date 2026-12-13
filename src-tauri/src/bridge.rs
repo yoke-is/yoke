@@ -727,6 +727,20 @@ impl KitchenBridge {
             .map(|_| ())
     }
 
+    /// Withdraw a scheduled review without attributing the request to a person.
+    pub fn cancel_background_review(&self, project: &Project, id: &str) -> Result<()> {
+        check_id(id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
     fn send_ticket_id_with(
         &self,
         project: &Project,
