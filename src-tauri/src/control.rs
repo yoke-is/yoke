@@ -1240,7 +1240,8 @@ impl Controls {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
             // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
-            // stopped changes nothing, so one that did run is harmless.
+            // stopped changes nothing, so one that did run is harmless. Nothing connects now:
+            // the Mac is stopped, and Resume starts the room again through `Halt::resume`.
             Ok(Some(mut c)) if c.stop_pending() => {
                 self.stop.stop("phone");
                 c.stop_done();
@@ -2010,6 +2011,10 @@ mod tests {
         let st = stop.state();
         assert!(st.stopped);
         assert_eq!(st.by.as_deref(), Some("phone"));
+        assert!(
+            !Control::load(d.path()).unwrap().unwrap().stop_pending(),
+            "saved as done, so the next launch doesn't stop again"
+        );
 
         // Resume reconnects; the phone retries the same id and hears it was handled.
         stop.resume(&[]).unwrap();
