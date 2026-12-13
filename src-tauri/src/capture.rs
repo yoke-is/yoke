@@ -122,9 +122,18 @@ fn message_preview(file: &Path) -> Option<String> {
         })
         .max()?;
     let dir = private_dir("yoke-images").ok()?;
-    [1600, 800, 400]
+    let mut sizes = [1600, 800, 400].map(|px| px.min(longest)).to_vec();
+    sizes.dedup();
+    sizes
         .into_iter()
-        .find_map(|px| image_in(file, &dir, px.min(longest), 4 << 20))
+        .find_map(|px| image_in(file, &dir, px, 4 << 20))
+}
+
+/// Keep a small preview even when the larger conversion cannot be produced.
+fn previews(file: &Path) -> (Option<String>, Option<String>) {
+    let thumb = thumbnail(file);
+    let image = message_preview(file).or_else(|| thumb.clone());
+    (thumb, image)
 }
 
 /// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
@@ -174,11 +183,12 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
     if project.is_local() {
+        let (thumb, image) = previews(&resolved);
         return Ok(Attachment {
             path: resolved.to_string_lossy().into_owned(),
             name,
-            thumb: thumbnail(&resolved),
-            image: message_preview(&resolved).or_else(|| thumbnail(&resolved)),
+            thumb,
+            image,
         });
     }
     let too_big = || {
@@ -205,11 +215,12 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         &format!("yoke-attach-{}-{}", ulid::Ulid::new(), safe_name(&name)),
         &bytes,
     )?;
+    let (thumb, image) = previews(&resolved);
     Ok(Attachment {
         path,
         name,
-        thumb: thumbnail(&resolved),
-        image: message_preview(&resolved).or_else(|| thumbnail(&resolved)),
+        thumb,
+        image,
     })
 }
 
