@@ -23,6 +23,10 @@ Confidence follows the cost of a false positive:
 | Concrete engineering, workflow and customer observations | 0.65–0.85 |
 | Cheap exploratory ideas, analogies, naming and parking-lot notes | 0.50–0.60 |
 
+Sparkle applies `min_confidence` per definition: `custom.go:108` assigns it to
+the gate's `MinProbability`. Yoke renders returned moments without an additional
+confidence cutoff.
+
 These are initial detector thresholds, not measured precision guarantees. Tune
 from actual false positives without granting broader authority. Near neighbors
 have explicit boundaries: `preference` applies across collaborators;
