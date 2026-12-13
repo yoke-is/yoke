@@ -7,7 +7,7 @@ import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, graphOf, memoryItems, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, graphOf, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
 import { threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
@@ -186,7 +186,11 @@ function emptyNote(m: MemoryState | "loading", anySaved: boolean): string {
 
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
-  if (m === "loading" || m.state === "ready") return null;
+  if (m === "loading") return null;
+  if (m.state === "ready") {
+    const missing = missingNote(m.missing);
+    return missing ? h("div", { class: "mem-notice" }, h("span", {}, missing)) : null;
+  }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
     m.state === "off"

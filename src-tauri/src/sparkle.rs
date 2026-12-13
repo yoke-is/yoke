@@ -65,6 +65,26 @@ pub const MOMENT_TYPES: [&str; 5] = [
     "memory",
 ];
 
+/// The kinds in `MOMENT_TYPES` that Sparkle doesn't build in: an organization finds them only
+/// once it defines a live custom moment by that name.
+pub const CUSTOM_KINDS: [&str; 1] = ["memory"];
+
+/// One of an organization's custom moments, as `GET /moments` lists it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomMoment {
+    pub name: String,
+    pub status: String,
+}
+
+/// The kinds of `CUSTOM_KINDS` that no live custom moment in `defined` provides.
+pub fn missing_kinds(defined: &[CustomMoment]) -> Vec<String> {
+    CUSTOM_KINDS
+        .iter()
+        .filter(|k| !defined.iter().any(|d| d.name == **k && d.status == "live"))
+        .map(|k| k.to_string())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Turn {
     pub id: String,
@@ -136,6 +156,8 @@ pub enum MemoryState {
     },
     Ready {
         moments: Vec<Moment>,
+        /// Kinds Sparkle can't find for this key's organization: it defines no live moment for them.
+        missing: Vec<String>,
     },
 }
 
@@ -546,6 +568,34 @@ impl Http {
             .into_json()
             .map_err(|e| format!("Sparkle sent something unexpected ({e})"))
     }
+
+    /// Every custom moment the key's organization defines, in any status.
+    pub fn custom_moments(&self) -> Result<Vec<CustomMoment>, String> {
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut query = vec![("limit", "100")];
+            if let Some(c) = &cursor {
+                query.push(("cursor", c));
+            }
+            let v = self.get("/moments", &query)?;
+            let page: Vec<CustomMoment> =
+                serde_json::from_value(v.get("items").cloned().unwrap_or_default())
+                    .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
+            all.extend(page);
+            let next = v
+                .pointer("/page_info/has_next_page")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            cursor = v
+                .pointer("/page_info/end_cursor")
+                .and_then(|c| c.as_str())
+                .map(String::from);
+            if !next || cursor.is_none() {
+                return Ok(all);
+            }
+        }
+    }
 }
 
 /// What `Api` reports for a 404 or 410: Sparkle doesn't have what was asked for.
@@ -750,6 +800,37 @@ mod tests {
         done: std::cell::Cell<bool>,
         turn: &'static str,
     }
+    fn defined(name: &str, status: &str) -> CustomMoment {
+        CustomMoment {
+            name: name.into(),
+            status: status.into(),
+        }
+    }
+
+    #[test]
+    fn a_custom_kind_counts_only_once_a_live_moment_defines_it() {
+        assert_eq!(missing_kinds(&[]), ["memory"]);
+        let others = [
+            defined("prospective_customer", "live"),
+            defined("angry_customer", "live"),
+        ];
+        assert_eq!(missing_kinds(&others), ["memory"]);
+        assert_eq!(missing_kinds(&[defined("memory", "draft")]), ["memory"]);
+        assert_eq!(missing_kinds(&[defined("memory", "disabled")]), ["memory"]);
+        assert!(missing_kinds(&[defined("memory", "live")]).is_empty());
+        for k in CUSTOM_KINDS {
+            assert!(MOMENT_TYPES.contains(&k), "{k} is asked for on import");
+        }
+    }
+
+    #[test]
+    fn a_custom_moment_reads_from_sparkles_list_shape() {
+        let page = serde_json::json!({"items": [{"id": "mom_1", "name": "memory", "label": "Memory",
+            "status": "live", "version": 2}], "page_info": {"has_next_page": false}});
+        let got: Vec<CustomMoment> = serde_json::from_value(page["items"].clone()).unwrap();
+        assert!(missing_kinds(&got).is_empty());
+    }
+
     fn fake() -> Fake {
         Fake {
             imports: RefCell::new(0),
