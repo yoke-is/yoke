@@ -539,14 +539,12 @@ pub fn read(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if cache
+    if let Some(old) = cache
         .open
-        .as_ref()
-        .is_some_and(|o| now.saturating_sub(o.added_at) > IDLE_MS)
+        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
     {
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
-        let old = cache.open.take().expect("checked just above");
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
             changed |= !got.moments.is_empty();
             merge(&mut cache.moments, got.moments, &origins);
