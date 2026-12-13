@@ -9,6 +9,8 @@ let started: unknown = null;
 let aliasFails = "";
 /** What `setup_install` fails with, if anything. */
 let setupFails = "";
+/** Holds `setup_install` until it settles, for a step still running. */
+let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
@@ -49,6 +51,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return void (bots[a!.alias] = "xai");
   }
   if (cmd === "setup_install") {
+    await setupGate;
     if (setupFails) throw { kind: "failed", message: setupFails };
     return null;
   }
@@ -95,6 +98,7 @@ beforeEach(() => {
   bots = {};
   aliasFails = "";
   setupFails = "";
+  setupGate = null;
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   app.state.status = new Map();
@@ -432,6 +436,33 @@ describe("toolbar", () => {
     again.click();
     await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Claude Code is installed. Click Add again."));
     expect(call).toHaveBeenCalledWith("setup_install", { step: "claude" });
+  });
+
+  it("leaves a newer result in place when an earlier setup step fails late", async () => {
+    hired = { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
+    let release!: () => void;
+    setupGate = new Promise((r) => (release = r));
+    setupFails = "Claude Code's installer failed: offline";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
+    withText(d, "Install Claude Code")!.click();
+    hired = { state: "hired" };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      release();
+      await flush();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 
   it("shows plow setup in its own block when Plow isn't installed", async () => {
