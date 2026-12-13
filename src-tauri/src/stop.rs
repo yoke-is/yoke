@@ -64,8 +64,10 @@ impl Stop {
                 eprintln!("stop: {e}; counted as stopped");
                 // An earlier unreadable copy is kept too.
                 let mut keep = dir.join(format!("{FILE}.unreadable"));
-                if keep.exists() {
-                    keep = dir.join(format!("{FILE}.{}.unreadable", now()));
+                let mut n = 1;
+                while keep.exists() {
+                    n += 1;
+                    keep = dir.join(format!("{FILE}.{n}.unreadable"));
                 }
                 let _ = std::fs::rename(&path, keep);
                 let s = Stopped {
@@ -194,9 +196,13 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
     ("update_check", "check for updates"),
+    ("setup_install", "install setup tools"),
+    ("account_add", "sign in an account"),
+    ("account_signin_start", "sign in an account"),
+    ("bd_init", "set up beads"),
 ];
 
-/// What still runs while stopped: reading, settings, sign-ins, the person's own terminals and
+/// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "stop_state",
@@ -219,7 +225,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_kitchens",
     "kitchen_status",
     "has_beads",
-    "bd_init",
     "kitchens_overview",
     "team_offer",
     "last_project_action",
@@ -258,11 +263,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_plow_home",
     "set_tool_path",
     "accounts_list",
-    "account_add",
     "account_remove",
     "account_meter_on",
     "account_accept",
-    "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
     "account_signin_name",
@@ -292,7 +295,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "app_mode",
     "choose_host",
     "setup_status",
-    "setup_install",
     "setup_open",
     "guest_view",
     "guest_leave",
@@ -406,13 +408,13 @@ mod tests {
 
     #[test]
     fn resume_is_refused_while_the_saved_stop_cant_be_removed() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let s = Stop::load(d.path());
         s.stop("key");
-        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        // A folder where the file was: removing it fails, as root too.
+        std::fs::remove_file(d.path().join(FILE)).unwrap();
+        std::fs::create_dir_all(d.path().join(FILE).join("inside")).unwrap();
         let r = s.resume();
-        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(r.unwrap_err().starts_with("Couldn't resume"));
         assert!(s.is_stopped());
     }
@@ -438,13 +440,15 @@ mod tests {
         Stop::load(d.path());
         std::fs::write(d.path().join(FILE), "second").unwrap();
         Stop::load(d.path());
+        std::fs::write(d.path().join(FILE), "third").unwrap();
+        Stop::load(d.path());
         let mut kept: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
             .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
-            .filter(|t| t == "first" || t == "second")
+            .filter(|t| ["first", "second", "third"].contains(&t.as_str()))
             .collect();
         kept.sort();
-        assert_eq!(kept, ["first", "second"]);
+        assert_eq!(kept, ["first", "second", "third"]);
     }
 
     #[test]
