@@ -89,7 +89,7 @@ function addSwarm(): HTMLElement {
       h("li", {}, "On the other Mac, open Yoke, choose to host, and open the project's folder."),
       h("li", {}, "On that Mac, turn on Remote Login in System Settings → General → Sharing."),
       h("li", {}, "Add the project here using that Mac's SSH host and the project's folder; Yoke finds its swarm.")),
-    h("p", { class: "muted" }, "One Mac can run several swarms, one for each project."),
+    h("p", { class: "muted" }, "One Mac can run several swarms."),
     button("Connect a project", () => setMode({ kind: "add" }), "btn"));
   steps.hidden = !adding;
   return h("li", { class: "swarm-add-node" }, toggle, steps);
