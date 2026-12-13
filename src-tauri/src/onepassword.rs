@@ -68,8 +68,12 @@ pub static GATE: Gate = Gate::new();
 /// stopped, and on each stop and resume after. Each change sets the gate from the
 /// stop's state as it is then, not from the order the changes were told in.
 pub fn follow(stop: &std::sync::Arc<crate::stop::Stop>, gate: &'static Gate) {
-    let sync = move |s: &crate::stop::Stop| {
-        if s.is_stopped() {
+    // One look-and-set at a time, so a late one can't undo a newer one.
+    let turn = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let sync = move |s: Option<&crate::stop::Stop>| {
+        let _one = turn.lock().unwrap_or_else(|e| e.into_inner());
+        // A stop that's gone can't say resume: the gate stays shut.
+        if s.is_none_or(|s| s.is_stopped()) {
             gate.stop()
         } else {
             gate.resume()
@@ -77,12 +81,9 @@ pub fn follow(stop: &std::sync::Arc<crate::stop::Stop>, gate: &'static Gate) {
     };
     // Subscribed before the first look, so a stop between the two isn't missed.
     let weak = std::sync::Arc::downgrade(stop);
-    stop.subscribe(move |_| {
-        if let Some(s) = weak.upgrade() {
-            sync(&s)
-        }
-    });
-    sync(stop);
+    let told = sync.clone();
+    stop.subscribe(move |_| told(weak.upgrade().as_deref()));
+    sync(Some(stop));
 }
 
 #[derive(Debug, Clone, PartialEq)]
