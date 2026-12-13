@@ -1,0 +1,51 @@
+// Scroll containers rebuilt by the desktop render. Other scrolled descendants (including
+// embedded editors) are restored by element identity when their DOM is retained.
+const BOXES = [
+  "main", ".projects", ".panel", ".epics", ".lane-cards", ".drawer", ".rank-menu",
+  ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
+  ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
+  "pre", "textarea", "input",
+];
+
+const scopeOf = (el: HTMLElement) => el.closest<HTMLElement>("[data-scroll-scope]")?.dataset.scrollScope ?? "window";
+
+/** Match rebuilt containers only within the same screen, project or dialog. Code blocks
+ *  belong to their message, or their unchanged text outside chat, so a new reply
+ *  never inherits another's scroll and streaming can extend the current one. */
+function keys(root: HTMLElement): Map<HTMLElement, string> {
+  const found = new Map<HTMLElement, string>();
+  const counts = new Map<string, number>();
+  const boxes = [...(root.matches(BOXES.join(",")) ? [root] : []), ...root.querySelectorAll<HTMLElement>(BOXES.join(","))];
+  for (const el of boxes) {
+    if (!(el instanceof HTMLElement)) continue;
+    const kind = BOXES.find((selector) => el.matches(selector))!;
+    const scope = scopeOf(el);
+    const owner = el.closest("[data-msg], [data-column]");
+    const field = el.getAttribute("name") ?? el.getAttribute("aria-label") ?? el.id;
+    const base = JSON.stringify([scope, kind, owner?.getAttribute("data-msg") ?? owner?.getAttribute("data-column"), field, kind === "pre" && !owner?.hasAttribute("data-msg") ? el.textContent : null]);
+    const occurrence = counts.get(base) ?? 0;
+    counts.set(base, occurrence + 1);
+    found.set(el, `${base}:${occurrence}`);
+  }
+  return found;
+}
+
+/** Read scroll before building anything (building can detach retained nodes), then restore
+ *  after attachment. Synchronous restoration leaves chat/live follow and explicit jumps to
+ *  their own queued post-render logic. Owner-managed synchronous scrolling opts out
+ *  with data-scroll-managed="true" on the scroller or an ancestor. No positions survive into a later render or screen. */
+export function keepingScroll(root: HTMLElement, render: () => void) {
+  const scrolled = [root, ...root.querySelectorAll<HTMLElement>("*")]
+    .filter((el) => el instanceof HTMLElement && (el.scrollTop !== 0 || el.scrollLeft !== 0));
+  const before = scrolled.length ? keys(root) : new Map<HTMLElement, string>();
+  const saved = scrolled.map((el) => ({ el, key: before.get(el), scope: scopeOf(el), top: el.scrollTop, left: el.scrollLeft }));
+  render();
+  if (!saved.length) return;
+  const after = new Map([...keys(root)].map(([el, key]) => [key, el]));
+  for (const s of saved) {
+    const el = root.contains(s.el) && scopeOf(s.el) === s.scope ? s.el : s.key ? after.get(s.key) : undefined;
+    if (!el || el.closest('[data-scroll-managed="true"]')) continue;
+    el.scrollTop = s.top;
+    el.scrollLeft = s.left;
+  }
+}
