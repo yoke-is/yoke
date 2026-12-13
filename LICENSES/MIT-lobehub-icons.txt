@@ -10,10 +10,6 @@ trademarks (Anthropic, OpenAI, Google, xAI and Meta), used to identify products.
 plow.svg has separate provenance and rights recorded in NOTICE-agent-icons;
 it is not covered by this MIT license.
 
-MIT License below. The marks themselves are trademarks of
-their owners (Anthropic, OpenAI, Google, xAI) and are used only to say which
-tool runs an agent.
-
 MIT License
 
 Copyright (c) 2023 LobeHub

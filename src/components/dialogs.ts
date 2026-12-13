@@ -174,7 +174,7 @@ function addAgentForm(p: Project): HTMLElement {
     const b = button(
       [agentTypeIcon(t.key), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
       () => choose(t, b),
-      `type-tile ${t.action.kind}`,
+      `type-tile type-${t.action.kind}`,
     );
     if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => {
       choose(t, b);
@@ -192,7 +192,7 @@ function addAgentForm(p: Project): HTMLElement {
     const accountTile = button(
       [mark, h("span", { class: "label" }, "Add a Claude account"), h("span", { class: "blurb" }, "Sign in to another plan")],
       addClaudeAccount,
-      "type-tile account",
+      "type-tile type-account",
     );
     accountTile.setAttribute("aria-label", "Add a Claude account");
     kinds.push(h("li", {}, accountTile));
