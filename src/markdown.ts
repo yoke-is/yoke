@@ -10,6 +10,7 @@ export type Inline =
   | { kind: "link"; href: string; children: Inline[] };
 
 export type Block =
+  | { kind: "image"; src: string; alt: string }
   | { kind: "p"; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
@@ -144,6 +145,15 @@ function parseBlocks(src: string): Block[] {
         const next = lines[n];
         if (!(next !== undefined && listItem(next)?.kind === list.kind)) flushList();
       }
+      continue;
+    }
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/.exec(line.trim());
+    if (image) {
+      flushPara();
+      flushList();
+      blocks.push(image[2].length <= 6 * 1024 * 1024
+        ? { kind: "image", alt: image[1], src: image[2] }
+        : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;
     }
     const fence = FENCE.exec(line);
