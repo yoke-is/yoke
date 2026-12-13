@@ -4,7 +4,7 @@
 import { state } from "./app";
 import { accountLabel, CLI_URL, opStep, type OpChoice, type OpStatus, type OpStep, type OpVault } from "./onePasswordLogic";
 import type { Call } from "./settings";
-import { envBackupsSection } from "./envBackups";
+import { envBackupsSection, type EnvBackups } from "./envBackups";
 
 /** After this long a check is probably waiting on a Touch ID prompt, so say so. */
 export const WAITING_MS = 1500;
@@ -45,7 +45,9 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   const accountSelect = h("select", { name: "op_account", "aria-label": "1Password account" });
   const vaultSelect = h("select", { name: "op_vault", "aria-label": "Vault" });
   /** Kept across redraws, so a project's rows and history survive them. */
-  let envs: HTMLElement | null = null;
+  let envs: EnvBackups | null = null;
+  /** The account and vault `envs` was read from. */
+  let envsFor: { key: string; name: string } | null = null;
 
   /** `p`, saying to approve the request in 1Password while it takes longer than WAITING_MS. */
   async function watched<T>(p: Promise<T>): Promise<T> {
@@ -199,7 +201,13 @@ export function onePasswordSection(call: Call): HTMLElement | null {
           h("div", { class: "row" }, vaultSelect, use, list === "failed" ? again : null, back),
         ];
       }
-      case "ready":
+      case "ready": {
+        // Rows read from another vault would claim backups this one doesn't hold. Every way the
+        // choice changes (a save, Undo, another Mac's save seen on a check) ends in this step, and
+        // envsFor makes a redraw of the same choice a no-op.
+        const key = `${step.choice.account}/${step.choice.vault.id}`;
+        if (envs && envsFor && envsFor.key !== key) envs.vaultChanged(envsFor.name);
+        envsFor = { key, name: step.choice.vault.name };
         return [
           h("p", { class: "op-ready" }, "Backups go to the vault ", h("b", {}, step.choice.vault.name), ` in ${accountLabel(step.account)}.`),
           h("div", { class: "row" }, btn("Change", () => {
@@ -208,6 +216,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
           })),
           (envs ??= envBackupsSection(call)),
         ];
+      }
     }
   }
 

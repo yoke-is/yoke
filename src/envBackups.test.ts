@@ -122,6 +122,83 @@ describe("Settings > 1Password > projects' .env files", () => {
     expect(button(el, "Undo the backup of api/.env")).toBeDefined();
   });
 
+  it("after a vault change, drops the rows and the old vault's Undo but keeps this Mac's", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    button(el, "Back up .env")!.click();
+    await flush();
+    button(el, "Restore new/.env")!.click();
+    await flush();
+    button(el, "Undo the backup of .env")!.click();
+    el.vaultChanged("Private");
+    expect(el.querySelector("li")).toBeNull();
+    expect(button(el, "Check .env files")).toBeDefined();
+    expect(el.textContent).toContain("Backups go to another vault now. The notes below were about Private.");
+    expect(el.textContent).not.toContain("Archive the backup of .env in 1Password?");
+    expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    expect(button(el, "Undo the restore of new/.env")).toBeDefined();
+  });
+
+  it("names only the first vault when it changes twice with nothing done between", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    button(el, "Back up .env")!.click();
+    await flush();
+    el.vaultChanged("Private");
+    el.vaultChanged("Backups");
+    expect(el.textContent).toContain("The notes below were about Private.");
+    expect(el.textContent).not.toContain("The notes below were about Backups.");
+  });
+
+  it("closes a restore's confirm on a vault change", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    button(el, "Restore api/.env")!.click();
+    expect(el.textContent).toContain("Restore api/.env from 1Password over the file here?");
+    el.vaultChanged("Private");
+    expect(el.textContent).not.toContain("Restore api/.env from 1Password over the file here?");
+  });
+
+  it("drops a check that answers after a vault change", async () => {
+    const el = envBackupsSection(call as never);
+    let finish = () => {};
+    call.mockImplementationOnce(async (cmd, args) => {
+      calls.push([cmd, args]);
+      await new Promise<void>((r) => (finish = r));
+      return { git: "repo", rows: [{ path: ".env", state: "backed_up", ignored: true, updated_at: null }] };
+    });
+    button(el, "Check .env files")!.click();
+    await flush();
+    el.vaultChanged("Private");
+    finish();
+    await flush();
+    expect(el.querySelector("li")).toBeNull();
+    expect(button(el, "Check .env files")).toBeDefined();
+  });
+
+  it("gives a backup that finishes after a vault change no Undo, and reads the rows afresh", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    let finish = () => {};
+    call.mockImplementationOnce(async (cmd, args) => {
+      calls.push([cmd, args]);
+      await new Promise<void>((r) => (finish = r));
+      return [{ path: ".env", outcome: { kind: "created", item: "NEW1", version: 2 } }];
+    });
+    button(el, "Back up .env")!.click();
+    await flush();
+    el.vaultChanged("Private");
+    finish();
+    await flush();
+    expect(el.textContent).toContain(".env");
+    expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    expect(calls.filter(([c]) => c === "env_list")).toHaveLength(2);
+  });
+
   it("restores a vault-only file at once, and Undo takes it and its rule out again", async () => {
     const el = envBackupsSection(call as never);
     button(el, "Check .env files")!.click();
