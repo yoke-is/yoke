@@ -11,7 +11,7 @@ describe("Settings guidelines", () => {
   it("shows the saved guidelines and saves an edit", async () => {
     let saved = "Lead with what needs me.";
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved, sparkle: { projects: [], has_key: false } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: saved, instructions: "", sparkle: { projects: [], has_key: false } };
       if (cmd === "set_guidelines") saved = String(a?.text);
       if (cmd === "accounts_list") return [];
       return null;
@@ -40,7 +40,7 @@ describe("Settings text replacements", () => {
       { heard: "Judeo", write: "DROdio" },
     ];
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: saved };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", replacements: saved };
       if (cmd === "set_replacements") saved = (a?.rows as typeof saved).map((r) => ({ ...r }));
       if (cmd === "accounts_list") return [];
       return null;
@@ -94,7 +94,7 @@ describe("Settings text replacements, edge cases", () => {
   it("says where an unreadable replacements file was set aside", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings")
-        return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: [], replacements_moved: "/x/replacements.json.1.bad" };
+        return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", replacements: [], replacements_moved: "/x/replacements.json.1.bad" };
       if (cmd === "accounts_list") return [];
       return null;
     }) as never;
@@ -111,7 +111,7 @@ describe("Settings text replacements, edge cases", () => {
     const order: string[] = [];
     let release: () => void = () => {};
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", replacements: [{ heard: "a", write: "b" }] };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", replacements: [{ heard: "a", write: "b" }] };
       if (cmd === "set_replacements") {
         const rows = a?.rows as { heard: string }[];
         order.push(`start ${rows.length}`);
@@ -141,7 +141,7 @@ describe("Settings: Memory", () => {
   it("sends no project's chat until its box is ticked, and keeps the key out of the page", async () => {
     const sparkle = { projects: [] as string[], has_key: false };
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", sparkle: { ...sparkle } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { ...sparkle } };
       if (cmd === "set_sparkle") sparkle.projects = a?.on ? [String(a.id)] : [];
       if (cmd === "set_sparkle_key") sparkle.has_key = !!a?.key;
       if (cmd === "accounts_list") return [];
