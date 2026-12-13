@@ -32,6 +32,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const EXPECT_MAX: usize = 200;
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
 const ANSWERED_LOOKS: u8 = 5;
+/// Looks (about 4 s each) an answer waits for its ask's project to be read.
+const HELD_LOOKS: u8 = 15;
 
 /// The board columns a card can be moved to, and the status each one writes.
 const COLUMNS: [(&str, &str, &str); 4] = [
@@ -172,9 +174,9 @@ pub struct Control {
     /// Projects the last look couldn't read.
     unread: Vec<String>,
     /// Answers to asks not seen yet, held until a look could know them (relay
-    /// seq, command id, sealed body); carried out after the commands that came
-    /// in meanwhile. `last_seq` stays below them, so a relaunch replays them.
-    held: Vec<(Option<u64>, String, String)>,
+    /// seq, command id, sealed body, looks left); carried out after the commands
+    /// that came in meanwhile. `last_seq` stays below them, so a relaunch replays them.
+    held: Vec<(Option<u64>, String, String, u8)>,
     /// The highest relay seq handled, which `last_seq` catches up to once nothing is held.
     high: u64,
 }
@@ -419,7 +421,7 @@ impl Control {
                     && self.owner.is_some()
                     && f.from == self.owner =>
             {
-                self.on_control(f.seq, f.body.as_deref().unwrap_or(""), host)
+                self.on_control(f.seq, f.body.as_deref().unwrap_or(""), HELD_LOOKS, host)
             }
             "presence" => Vec::new(),
             other => {
@@ -440,14 +442,16 @@ impl Control {
         let floor = self
             .held
             .iter()
-            .filter_map(|(seq, _, _)| *seq)
+            .filter_map(|(seq, _, _, _)| *seq)
             .min()
             .map(|s| s.saturating_sub(1));
         let to = floor.map_or(self.high, |f| f.min(self.high));
         self.rec.last_seq = self.rec.last_seq.max(to);
     }
 
-    fn on_control(&mut self, seq: Option<u64>, body: &str, host: &dyn Host) -> Vec<Wire> {
+    /// Carry out one command; an answer to an ask no look has seen yet waits
+    /// up to `wait` more looks.
+    fn on_control(&mut self, seq: Option<u64>, body: &str, wait: u8, host: &dyn Host) -> Vec<Wire> {
         let (id, plain) = match self.key.open("control", &self.rec.room, body) {
             Ok(x) => x,
             Err(e) => {
@@ -460,16 +464,21 @@ impl Control {
             return vec![self.ack(&id, &ack)];
         }
         let op = serde_json::from_slice::<Op>(&plain);
-        if let Ok(Op::Answer { ask, .. }) = &op {
-            if self.unknown(ask) {
-                if !self.held.iter().any(|(_, h, _)| *h == id) {
-                    self.held.push((seq, id, body.to_string()));
-                }
-                return Vec::new();
+        let unknown = matches!(&op, Ok(Op::Answer { ask, .. }) if self.unknown(ask));
+        if unknown && wait > 0 {
+            if !self.held.iter().any(|(_, h, _, _)| *h == id) {
+                self.held.push((seq, id, body.to_string(), wait));
             }
+            return Vec::new();
         }
         self.note = None;
         let (ack, mut out) = match op {
+            _ if unknown => (
+                Ack::Refused {
+                    error: "This Mac couldn't read that project, so nothing was answered. Try again once it's back.".into(),
+                },
+                Vec::new(),
+            ),
             Ok(op) => self.apply(op, host),
             Err(e) => (
                 Ack::Refused {
@@ -489,7 +498,8 @@ impl Control {
     }
 
     /// An ask no look has been able to see yet: none has run since launch, or
-    /// the one it was announced in couldn't read its project.
+    /// the last applied one (not one still in flight) couldn't read the
+    /// project it was announced in.
     fn unknown(&self, ask: &str) -> bool {
         if self.asks.iter().any(|a| a.id == ask) {
             return false;
@@ -644,14 +654,14 @@ impl Control {
             .unwrap_or_default()
     }
 
-    /// Carry out the answers held for the first look, now that the asks are known.
+    /// Carry out the held answers whose asks a look has now seen; the rest wait on.
     fn release(&mut self, host: &dyn Host) -> Vec<Wire> {
         if self.held.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for (seq, _, body) in std::mem::take(&mut self.held) {
-            out.extend(self.on_control(seq, &body, host));
+        for (seq, _, body, wait) in std::mem::take(&mut self.held) {
+            out.extend(self.on_control(seq, &body, wait.saturating_sub(1), host));
         }
         self.catch_up();
         self.persist();
@@ -2164,6 +2174,27 @@ mod tests {
         let out = again.tick(&h);
         assert_eq!(acks(&again, &out), [serde_json::json!({"status": "done"})]);
         assert_eq!(h.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_held_answer_to_a_project_that_stays_unreadable_is_refused_after_a_while() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        again.on_frame(cmd(&again, 1, "a1", op), &h);
+        *h.fail_screen.borrow_mut() = true;
+        for _ in 0..HELD_LOOKS - 1 {
+            let out = again.tick(&h);
+            assert!(acks(&again, &out).is_empty());
+            assert_eq!(again.rec.last_seq, 0);
+        }
+        let out = again.tick(&h);
+        assert_eq!(acks(&again, &out)[0]["status"], "refused");
+        assert_eq!(again.rec.last_seq, 1);
+        assert!(h.calls().is_empty());
     }
 
     #[test]
