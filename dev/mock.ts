@@ -124,6 +124,7 @@ const bead = (b: Record<string, unknown>) => ({
 
 const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Zight hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
+let inviteTaken = false;
 
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
@@ -333,6 +334,12 @@ mockIPC(async (cmd, args) => {
       return null;
     case "app_mode":
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
+    // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
+    case "take_join_link": {
+      const link = params.has("invite") && !inviteTaken ? `yoke://join/${"a".repeat(32)}#k=mock-key&i=mock-secret` : null;
+      inviteTaken = true;
+      return link;
+    }
     case "relay_up":
       return params.get("relay") === "up";
     case "list_projects": {
