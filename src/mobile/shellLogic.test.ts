@@ -100,7 +100,7 @@ describe("the phone shell", () => {
 });
 
 it("explains incompatible room versions instead of claiming connectivity or empty projects", () => {
-  const link = { kind: "incompatible", mac: "imac" } as never;
+  const link = { kind: "incompatible", mac: "imac" } as const;
   expect(linkLine(link)).toBe("Update Yoke to connect to imac");
   expect(emptyState("projects", link)).toEqual({ title: "Update Yoke on both devices", body: "This room uses a different message version. Update Yoke on this phone and imac, then reconnect." });
 });
