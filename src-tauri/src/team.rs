@@ -160,7 +160,6 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     Ok(())
 }
 
-/// The latest action on project `id` that can still be undone, if any.
 /// The latest action on project `id`, while it can be undone and its Undo wasn't
 /// closed. Only the latest: an earlier action is never offered in its place.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
@@ -400,7 +399,12 @@ mod tests {
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         std::fs::create_dir_all(rig.bridge.store().dir().join("project-actions.json")).unwrap();
         let e = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap_err();
-        assert!(e.to_string().contains("Chef wasn't added"), "{e}");
+        let shown = e.to_string();
+        assert!(shown.contains("Chef wasn't added"), "{shown}");
+        assert!(
+            !shown.contains("project-actions") && !shown.contains("os error"),
+            "no raw error: {shown}"
+        );
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(
             left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
