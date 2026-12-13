@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const screens: Record<string, string[]> = {};
 const ok = async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" ? { state: "busy", lines: screens[a.cook] ?? [] } : null);
@@ -19,8 +19,15 @@ const peeks = () => call.mock.calls.filter((c) => c[0] === "agent_peek").map((c)
 
 describe("an agent row's live preview", () => {
   let el: HTMLElement;
+  // The first import of the panel's module graph is the slow part; pay it here, not in a test's budget.
+  beforeAll(async () => {
+    await import("./agentsPanel");
+  }, 60_000);
   beforeEach(() => {
     vi.resetModules();
+    // The poll's interval runs on a test clock: a test slower than PREVIEW_MS (a loaded machine)
+    // must not get extra rounds. Timeouts stay real, for the awaits that let reads settle.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     call.mockClear();
     app.render.mockClear();
     app.state.role = "host";
@@ -42,6 +49,7 @@ describe("an agent row's live preview", () => {
   });
   afterEach(async () => {
     (await import("./agentPreview")).stopPreviews();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     el?.remove();
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
@@ -112,6 +120,18 @@ describe("an agent row's live preview", () => {
     expect(clear).toHaveBeenCalledWith(polls()[0]);
     agentPreview("p", "app");
     expect(polls()).toHaveLength(2);
+  });
+
+  it("polls once per PREVIEW_MS while a row is drawn", async () => {
+    await panel();
+    const { PREVIEW_MS } = await import("./agentPreview");
+    await new Promise((r) => setTimeout(r, 0));
+    call.mockClear();
+    vi.advanceTimersByTime(PREVIEW_MS - 1);
+    expect(peeks()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(peeks().sort()).toEqual(["app", "rev"]);
   });
 
   it("skips a row scrolled out of the window", async () => {
