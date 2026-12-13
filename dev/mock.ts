@@ -885,7 +885,7 @@ mockIPC(async (cmd, args) => {
         row.dismissed += Number(dismissedFinds(project).some((action) => action.moment === moment.id));
         rows.set(moment.kind, row);
       }
-      return [...rows.values()].sort((a, b) => a.kind.localeCompare(b.kind));
+      return { rates: [...rows.values()].sort((a, b) => a.kind.localeCompare(b.kind)), unavailable: [] };
     }
     case "memory_feedback": {
       const project = String(a.id);
