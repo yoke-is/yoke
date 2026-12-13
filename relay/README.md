@@ -190,32 +190,43 @@ partner API must support cumulative `total_seconds`, retained `used_seconds`, an
 narrow key scopes. Missing fields or a changed organization identity fail closed.
 Do not deploy this relay until that upstream contract and migration are deployed.
 
-- `POST /api/memory/authorize` takes `{ "operation": "<ULID>" }`. It reserves up
-  to 2,000 billable seconds from this person's spendable balance, at **50,000
+- `POST /api/memory/authorize` takes `{ "operation": "<ULID>", "seconds": 20 }`.
+  The requested hold is a positive whole number, capped at 2,000 billable seconds
+  and this person's spendable balance, at **50,000
   units/second = 3 credits/minute**. Zero spendable credit refuses authorization
   without an upstream request. Only one lease is open across the person's devices.
 - The relay first closes the member's cumulative ceiling and revokes previous keys,
   then opens a ceiling at retained usage plus funded seconds. It returns
-  `{ operation, raw_key, key_id, seconds, expires_at }`, no-store. The key expires
+  `{ operation, raw_key, key_id, seconds, expires_in_ms }`, no-store. The key expires
   in two minutes and permits only conversation view/create/edit and custom-moment
   view. It stays in native RAM; the relay stores no raw key or chat. Native sends
   screened chat directly to Sparkle with explicit `medium: chat`.
 - Retrying the active operation recovers the same key through Sparkle idempotency.
   Reusing a settled operation refuses. Callers cannot supply a price, usage count,
-  member, scope, expiration or allowance.
+  member, scope or expiration. Requested content seconds can only lower the
+  funded ceiling; authoritative counts determine the actual charge.
 - `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
   and revokes keys before releasing unused credit. Ledger reservation and settlement
   entries together equal Sparkle's authoritative incremental seconds. An uncertain
   result retains its hold; durable alarms recover it after expiry. Counts are
   reconciled after settlement to return late upstream transaction refunds, and
   again before the next lease. The cumulative counter spans months and environments.
+  If an operator replaces an organization out of band, its lost usage cannot prove
+  a charge: after old credentials expire, the unprovable hold is released with an
+  explicit recovery receipt, preserving previous charges. If the provider reports
+  usage above its funded ceiling, only the hold can be consumed; no overdraft or
+  endless hold is possible. A fresh counter epoch follows either provider fault.
 - `POST /api/memory/keys` is retired (410); it cannot issue an unmetered key.
-- `DELETE /api/memory/keys/<key_id>` and `/keys` settle an active lease before
-  revoking keys. A missing individual key is already removed.
+- `DELETE /api/memory/keys` settles the active lease before revoking every key.
+  `/keys/<key_id>` removes only that key, without cancelling another device's lease.
+  A missing individual key is already removed.
 - `DELETE /api/memory/member` settles, then purges the member through its credit
   object. A durable deletion journal blocks new leases until deletion is confirmed;
   a new organization begins a new counter epoch while past debit receipts remain.
 
+Completed caches need no authorization. New uploads request a conservative content-sized
+hold; catch-up of an unfinished stream holds only one second. The Mac tracks the
+relative lease lifetime with a monotonic clock, so wall-clock skew cannot reject it.
 The Mac checks AI Enabled and project consent before every data request, including
 custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement

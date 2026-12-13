@@ -44,6 +44,7 @@ export class CreditAccount extends DurableObject {
   private async exclusive<T>(work: () => Promise<T>): Promise<T | { error: string }> {
     // A rejected blockConcurrencyWhile resets the object and can log its exception. Return a
     // fixed public failure inside the gate so a transient upstream error leaves recovery live.
+    // At most five fetches, each capped at 4 s, leave margin under the 30 s gate limit.
     return this.ctx.blockConcurrencyWhile(async () => {
       try { return await work(); }
       catch { return { error: "memory_unavailable" }; }
@@ -52,8 +53,9 @@ export class CreditAccount extends DurableObject {
 
   /** The journal survives loss of an HTTP response and object eviction. A reservation reduces
    * spendable credits before any upstream key or allowance can be opened. */
-  async authorizeMemory(user: string, operation: string) {
+  async authorizeMemory(user: string, operation: string, requestedSeconds = 2000) {
     if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(operation)) return { error: "invalid_operation" };
+    if (!Number.isSafeInteger(requestedSeconds) || requestedSeconds < 1 || requestedSeconds > 2000) return { error: "invalid_allowance" };
     return this.exclusive(async () => {
       if (await this.ctx.storage.get("memory_purging")) return { error: "memory_busy" };
       let lease = await this.ctx.storage.get<Lease>("memory_lease");
@@ -62,20 +64,39 @@ export class CreditAccount extends DurableObject {
           if (lease.expires <= Date.now()) await this.closeMemoryLease(lease);
           return { error: "memory_busy" };
         }
-        const key = await new SparkleBudget(this.budgetEnv, user).key(lease);
-        return { ...key, operation, seconds: lease.reserved / MEMORY_UNITS_PER_SECOND, expires_at: lease.expires };
+        if ((lease.requested ?? lease.reserved / MEMORY_UNITS_PER_SECOND) !== requestedSeconds) return { error: "operation_conflict" };
+        try {
+          const upstream = new SparkleBudget(this.budgetEnv, user);
+          const used = await upstream.cap(0);
+          const meter = await this.ctx.storage.get<{ organization: string }>("memory_meter");
+          if (meter?.organization !== upstream.organization) {
+            await this.closeMemoryLease(lease);
+            return { error: "memory_recovery_pending" };
+          }
+          const ceiling = lease.baseline! + lease.reserved / MEMORY_UNITS_PER_SECOND;
+          if (used >= ceiling) { await this.closeMemoryLease(lease); return { error: "insufficient_credits" }; }
+          await upstream.cap(ceiling);
+          const key = await upstream.key(lease);
+          return { ...key, operation, seconds: lease.reserved / MEMORY_UNITS_PER_SECOND, expires_in_ms: Math.max(0, lease.expires - Date.now()) };
+        } catch {
+          await this.ctx.storage.setAlarm(Date.now() + 30_000);
+          return { error: "memory_unavailable" };
+        }
       }
       // An operation cannot be reused after settlement, including after a newer lease.
       if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", `memory:${operation}:reserve`).toArray().length) {
         return { error: "operation_closed" };
       }
-      const seconds = Math.min(2000, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
+      let seconds = Math.min(requestedSeconds, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
       if (!seconds) return { error: "insufficient_credits" };
-      if (lease?.state === "closed") await this.reconcileMemory(lease);
+      if (lease?.state === "closed") {
+        await this.reconcileMemory(lease);
+        seconds = Math.min(requestedSeconds, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
+      }
       // Validate configuration before taking a hold. No upstream request happens on zero credit.
       const upstream = new SparkleBudget(this.budgetEnv, user);
       lease = { operation, user, reserved: seconds * MEMORY_UNITS_PER_SECOND, baseline: null,
-        expires: Date.now() + MEMORY_LEASE_MS, state: "opening" };
+        requested: requestedSeconds, expires: Date.now() + MEMORY_LEASE_MS, state: "opening" };
       const current = lease;
       await this.ctx.storage.transaction(async (tx) => {
         const balance = this.initialize().balance_units;
@@ -92,11 +113,16 @@ export class CreditAccount extends DurableObject {
         if (meter && meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
         if (!meter) await this.ctx.storage.put("memory_meter", { baseline, charged: 0, organization: upstream.organization });
         await this.ctx.storage.put("memory_lease", lease);
+        const organization = upstream.organization;
         await upstream.cap(baseline + seconds);
+        if (upstream.organization !== organization) {
+          await this.closeMemoryLease(lease);
+          return { error: "memory_recovery_pending" };
+        }
         lease.state = "active";
         await this.ctx.storage.put("memory_lease", lease);
         const key = await upstream.key(lease);
-        return { ...key, operation, seconds, expires_at: lease.expires };
+        return { ...key, operation, seconds, expires_in_ms: Math.max(0, lease.expires - Date.now()) };
       } catch {
         // A timeout can mean the allowance opened. Keep the reservation until recovery closes
         // the cap and revokes all keys; never turn an ambiguous result into free usage.
@@ -108,16 +134,37 @@ export class CreditAccount extends DurableObject {
 
   private async closeMemoryLease(lease: Lease) {
     if (lease.state === "closed") return;
+    if (lease.recovery) { await this.recoverMemoryLease(lease); return; }
     lease.state = "closing";
     await this.ctx.storage.put("memory_lease", lease);
+    if (lease.baseline === null) {
+      // No funded ceiling or credential can be issued before the baseline is journaled.
+      // Even an older API or an unreachable provider cannot turn this empty lease into usage.
+      await this.ctx.storage.transaction(async (tx) => {
+        const balance = this.initialize().balance_units;
+        this.append(`memory:${lease.operation}:settle`, lease.reserved, balance + lease.reserved, "memory_settle");
+        lease.state = "closed";
+        await tx.put("memory_lease", lease);
+        await tx.deleteAlarm();
+      });
+      return;
+    }
     const upstream = new SparkleBudget(this.budgetEnv, lease.user);
     const used = await upstream.cap(0);
     await upstream.revoke();
     const meter = await this.ctx.storage.get<{ baseline: number; charged: number; organization: string }>("memory_meter");
-    if (meter && meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
+    if (meter && meter.organization !== upstream.organization) {
+      lease.recovery = "identity";
+      await this.recoverMemoryLease(lease);
+      return;
+    }
     const charged = meter ? Math.max(0, used - meter.baseline) * MEMORY_UNITS_PER_SECOND : 0;
     const released = lease.reserved + (meter?.charged ?? 0) - charged;
-    if (released < 0 || !Number.isSafeInteger(released)) throw new Error("memory_usage_out_of_range");
+    if (released < 0 || !Number.isSafeInteger(released)) {
+      lease.recovery = "usage";
+      await this.recoverMemoryLease(lease);
+      return;
+    }
     await this.ctx.storage.transaction(async (tx) => {
       const balance = this.initialize().balance_units;
       this.append(`memory:${lease.operation}:settle`, released, balance + released, "memory_settle");
@@ -128,6 +175,27 @@ export class CreditAccount extends DurableObject {
     });
   }
 
+  /** A replaced organization cannot prove the old lease's consumption. Wait out every old
+   * credential before releasing an unprovable hold; never invent a charge from the new meter.
+   * An over-cap count proves the whole hold was consumed, but cannot take balance below zero. */
+  private async recoverMemoryLease(lease: Lease) {
+    const safeAfter = lease.expires + 30_000;
+    if (Date.now() < safeAfter) {
+      await this.ctx.storage.put("memory_lease", lease);
+      await this.ctx.storage.setAlarm(safeAfter);
+      return;
+    }
+    const released = lease.recovery === "identity" ? lease.reserved : 0;
+    await this.ctx.storage.transaction(async (tx) => {
+      const balance = this.initialize().balance_units;
+      this.append(`memory:${lease.operation}:recover:${lease.recovery}`, released, balance + released, "memory_recovery");
+      await tx.delete("memory_meter");
+      lease.state = "closed";
+      await tx.put("memory_lease", lease);
+      await tx.deleteAlarm();
+    });
+  }
+
   /** An upstream transaction can refund its reservation after a timed-out upload. Compare
    * retained cumulative counts again, so those refunds return credit even across leases. */
   private async reconcileMemory(lease: Lease) {
@@ -135,15 +203,29 @@ export class CreditAccount extends DurableObject {
     if (!meter) return;
     const upstream = new SparkleBudget(this.budgetEnv, lease.user);
     const used = await upstream.cap(0);
-    if (meter.organization !== upstream.organization) throw new Error("memory_identity_changed");
+    if (meter.organization !== upstream.organization) {
+      await this.resetMemoryMeter(lease, "identity");
+      return;
+    }
     const charged = Math.max(0, used - meter.baseline) * MEMORY_UNITS_PER_SECOND;
     const correction = meter.charged - charged;
-    if (correction < 0) throw new Error("memory_usage_out_of_range");
+    if (correction < 0) {
+      await this.resetMemoryMeter(lease, "usage");
+      return;
+    }
     if (!correction) return;
     await this.ctx.storage.transaction(async (tx) => {
       const balance = this.initialize().balance_units;
       this.append(`memory:${lease.operation}:refund:${used}`, correction, balance + correction, "memory_refund");
       await tx.put("memory_meter", { ...meter, charged });
+    });
+  }
+
+  private async resetMemoryMeter(lease: Lease, reason: "identity" | "usage") {
+    await this.ctx.storage.transaction(async (tx) => {
+      const balance = this.initialize().balance_units;
+      this.append(`memory:${lease.operation}:reset:${reason}`, 0, balance, "memory_recovery");
+      await tx.delete("memory_meter");
     });
   }
 
@@ -153,16 +235,20 @@ export class CreditAccount extends DurableObject {
       if (!lease) return { ok: true, balance_units: this.initialize().balance_units };
       if (operation !== undefined && lease.operation !== operation) return { error: "unknown_operation" };
       await this.closeMemoryLease(lease);
-      return { ok: true, balance_units: this.initialize().balance_units };
+      return lease.state === "closed" ? { ok: true, balance_units: this.initialize().balance_units }
+        : { pending: true, balance_units: this.initialize().balance_units };
     });
   }
 
   async purgeMemory(user: string) {
     return this.exclusive(async () => {
       const lease = await this.ctx.storage.get<Lease>("memory_lease");
-      if (lease && lease.state !== "closed") await this.closeMemoryLease(lease);
       await this.ctx.storage.put("memory_purging", user);
       await this.ctx.storage.setAlarm(Date.now() + 30_000);
+      if (lease && lease.state !== "closed") {
+        await this.closeMemoryLease(lease);
+        if ((await this.ctx.storage.get<Lease>("memory_lease"))?.state !== "closed") return { error: "memory_recovery_pending" };
+      }
       await this.finishPurge(user);
       return { ok: true };
     });
@@ -184,7 +270,14 @@ export class CreditAccount extends DurableObject {
       const lease = await this.ctx.storage.get<Lease>("memory_lease");
       if (!lease && !purging) return;
       try {
-        if (purging) { await this.finishPurge(purging); return; }
+        if (purging) {
+          if (lease && lease.state !== "closed") {
+            await this.closeMemoryLease(lease);
+            if ((await this.ctx.storage.get<Lease>("memory_lease"))?.state !== "closed") return;
+          }
+          await this.finishPurge(purging);
+          return;
+        }
         if (!lease) return;
         if (lease.state === "closed") {
           await this.reconcileMemory(lease);

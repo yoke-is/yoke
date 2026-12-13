@@ -1618,14 +1618,20 @@ async fn memory_read(
                 "AI Enabled is off on this Mac.",
             ));
         }
-        let enabled = || !b.config().no_ai_enabled && b.config().sparkle_projects.contains(&id);
-        let http = match memory_credits::Funded::authorize(&enabled) {
-            Ok(http) => http,
-            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
-        };
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
+        let Some(seconds) = sparkle::needed_seconds(b.store().dir(), &id, &events, &host) else {
+            return Ok(sparkle::cached(b.store().dir(), &id));
+        };
+        let enabled = || {
+            let config = b.config();
+            !config.no_ai_enabled && config.sparkle_projects.contains(&id)
+        };
+        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
+            Ok(http) => http,
+            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
+        };
         Ok(
             match sparkle::read(
                 &http,

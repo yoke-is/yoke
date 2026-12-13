@@ -54,15 +54,22 @@ describe("Sparkle provisioning through the relay", () => {
       return Response.json({ raw_key: raw, api_key: { id: "key_device" } });
     });
     const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    const response = await call("/authorize", "POST", { operation, user: "user_victim", seconds: 999999, price: 0, scopes: ["*:*"], total_seconds: null });
+    const response = await call("/authorize", "POST", { operation, user: "user_victim", seconds: 2000, price: 0, scopes: ["*:*"], total_seconds: null });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ raw_key: raw, operation, seconds: 2000 });
     expect(seen.every((r) => r.path.startsWith("/public/v1/partner/members/user_owner"))).toBe(true);
     expect(seen.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([
-      { monthly_minutes: 1_000_000, total_seconds: 0 }, { monthly_minutes: 1_000_000, total_seconds: 2000 },
+      { monthly_minutes: 0, total_seconds: 0 }, { monthly_minutes: 1_000_000, total_seconds: 2000 },
     ]);
     expect((await call("/settle", "POST", { operation, seconds: 999999 })).status).toBe(200);
+  });
+
+  it("refuses unbounded or fractional demand before contacting Sparkle", async () => {
+    for (const seconds of [null, 0, -1, 1.5, 2001]) {
+      expect((await call("/authorize", "POST", { operation: "01ARZ3NDEKTSV4RRFFQ69G5FAV", seconds })).status).toBe(400);
+    }
+    expect(seen).toHaveLength(0);
   });
 
   it("revokes a single key or the member, always under the authenticated user", async () => {
