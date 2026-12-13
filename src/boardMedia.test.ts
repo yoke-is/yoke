@@ -40,3 +40,14 @@ it("keeps image bytes out of comment and evidence prose while showing their pict
   expect(call).toHaveBeenCalledWith("open_url", { url: "https://example.test/notes" });
   expect(el.querySelector(".comment .text")?.textContent).toBe("Comment");
 });
+
+it("preserves existing description and comment prose when there are no pictures", async () => {
+  const prose = "## Title\nsecond line\n\n- item\nsnake_case /tmp/a_b.md *literal*";
+  const bead = { ...beads[0], description: prose };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "Sam", text: prose, created_at: null }] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelector(".desc")?.textContent).toBe(prose);
+  expect(el.querySelector(".comment .text")?.textContent).toBe(prose);
+});
