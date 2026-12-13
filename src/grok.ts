@@ -2,7 +2,7 @@
 // carries, and the one-request exchange. No DOM: the chat thread renders the events.
 
 import type { BotDeps, BotEvent, BotSettings } from "./bots";
-import type { Turn } from "./thread";
+import { stripMarkers, type Turn } from "./thread";
 
 /** What `bots.json` maps an alias to when it is a Grok agent rather than a Plow chat. */
 export const GROK_TARGET = "xai";
@@ -32,7 +32,11 @@ export const CONTEXT_BYTES = 24_000;
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 const PER_LINE = 4_000;
 
-const clip = (s: string) => (s.length > PER_LINE ? `${s.slice(0, PER_LINE)}…` : s);
+/** A line as Grok reads it: without Yoke's markers, cut at PER_LINE. */
+const clip = (raw: string) => {
+  const s = stripMarkers(raw);
+  return s.length > PER_LINE ? `${s.slice(0, PER_LINE)}…` : s;
+};
 
 /**
  * The request for `body` sent to Grok as `@alias` in project `project`: a system line, the
