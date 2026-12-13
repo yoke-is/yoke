@@ -32,18 +32,19 @@ function keys(root: HTMLElement): Map<HTMLElement, string> {
 
 /** Read scroll before building anything (building can detach retained nodes), then restore
  *  after attachment. Synchronous restoration leaves chat/live follow and explicit jumps to
- *  their own queued post-render logic. No positions survive into a later render or screen. */
+ *  their own queued post-render logic. Owner-managed synchronous scrolling opts out
+ *  with data-scroll-managed="true" on the scroller or an ancestor. No positions survive into a later render or screen. */
 export function keepingScroll(root: HTMLElement, render: () => void) {
-  const before = keys(root);
-  const saved = [root, ...root.querySelectorAll<HTMLElement>("*")]
-    .filter((el) => el instanceof HTMLElement && (el.scrollTop !== 0 || el.scrollLeft !== 0))
-    .map((el) => ({ el, key: before.get(el), scope: scopeOf(el), top: el.scrollTop, left: el.scrollLeft }));
+  const scrolled = [root, ...root.querySelectorAll<HTMLElement>("*")]
+    .filter((el) => el instanceof HTMLElement && (el.scrollTop !== 0 || el.scrollLeft !== 0));
+  const before = scrolled.length ? keys(root) : new Map<HTMLElement, string>();
+  const saved = scrolled.map((el) => ({ el, key: before.get(el), scope: scopeOf(el), top: el.scrollTop, left: el.scrollLeft }));
   render();
   if (!saved.length) return;
   const after = new Map([...keys(root)].map(([el, key]) => [key, el]));
   for (const s of saved) {
     const el = root.contains(s.el) && scopeOf(s.el) === s.scope ? s.el : s.key ? after.get(s.key) : undefined;
-    if (!el) continue;
+    if (!el || el.closest('[data-scroll-managed="true"]')) continue;
     el.scrollTop = s.top;
     el.scrollLeft = s.left;
   }

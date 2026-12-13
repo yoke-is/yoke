@@ -113,3 +113,15 @@ it("does not give a retained draft another project's scroll position", () => {
   });
   expect(field.scrollTop).toBe(0);
 });
+
+it("leaves synchronous owner-managed speech follow in control", () => {
+  const root = mount('<main><div class="vc-field"><textarea></textarea></div></main>');
+  const field = root.querySelector<HTMLElement>(".vc-field")!;
+  const text = root.querySelector("textarea")!;
+  text.scrollTop = 100;
+  keepingScroll(root, () => {
+    field.dataset.scrollManaged = "true";
+    text.scrollTop = 900;
+  });
+  expect(text.scrollTop).toBe(900);
+});
