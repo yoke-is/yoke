@@ -53,7 +53,7 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
     const adapters=sampleTargets(released);
     const merged=data.find(r=>r.pr===124);
     const unconfirmed=data.filter(r=>r.station==="Merged" && !adapters.every(a=>a.isCommitLive(r.commit)===true));
-    const appPending=!!merged && merged.station==="Merged" && adapters[0].isCommitLive(merged.commit)===false;
+    const appPending=!!merged && merged.station==="Merged" && adapters.find(a=>a.id==="app")?.isCommitLive(merged.commit)===false;
     const map=h("div",{class:"deploy-map","aria-label":"PR delivery map"},tracks());
     for (const [i,name] of STATIONS.entries()) {
       const count=data.filter(r=>r.station===name).length;
@@ -77,12 +77,13 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
     const panel=selected===null?null:details(data.find(r=>r.pr===selected)! ,adapters,()=>{const old=selected;selected=null;draw();main.querySelector<HTMLButtonElement>(selectedOrigin==="table"?`[data-detail-pr="${old}"]`:`[data-pr="${old}"]`)?.focus();});
     const release=button("Release",()=>{released=true;if(merged){merged.station="Live";merged.tone="moving";merged.x=850;merged.y=120;merged.detail="Sample app release published · all three targets confirm this commit";}draw();main.querySelector<HTMLButtonElement>('[data-pr="124"]')?.focus();},"deploy-release");
     release.disabled=!appPending;
-    if(!appPending)release.title="Target status is unknown; this simulation only releases the documented app commit.";
+    if(!appPending)release.setAttribute("aria-describedby","deploy-release-reason");
     const advance=button("Advance sample",()=>{const r=data.find(r=>r.pr===126);if(r){r.station="Merged";r.x=700;r.y=320;r.tone="waiting";r.detail="Merged in this simulation · target status unknown";}draw();main.querySelector<HTMLButtonElement>(".deploy-advance")?.focus();},"deploy-advance");
     main.replaceChildren(
       h("div",{class:"deploy-heading"},h("div",{},h("span",{class:"deploy-eyebrow"},"HOOLI / SEARCH"),h("h2",{},"The route to live"),h("p",{},"Every dot is a pull request. Follow the queues, then check each destination.")),pill("Prototype · sample data")),
       h("div",{class:"deploy-legend"},...["moving","waiting","person"].map(t=>h("span",{},h("i",{class:t,"aria-hidden":"true"}),label(t as Tone))),h("span",{class:"deploy-hint"},"Hover for context · click for details"),advance),
       h("section",{class:"deploy-banner","aria-live":"polite"},h("div",{},h("strong",{},`${unconfirmed.length} merged but not live`),h("p",{},appPending?`Website and relay are live for PR #124. Its app is waiting for release.${unconfirmed.length>1?" Additional merged commits need target verification.":""}`:released?"The sample app release is published. Updated users: 0 / 920. Unknown target answers remain unconfirmed.":"No real deployment is performed in this preview.")),unconfirmed.length?release:null),
+      ...(unconfirmed.length&&!appPending?[h("p",{class:"deploy-release-reason",id:"deploy-release-reason"},"Release is unavailable while the remaining commits’ target status is unknown. Check the table below.")]:[]),
       h("div",{class:`deploy-workspace${panel?" has-panel":""}`},h("div",{class:"deploy-map-scroll"},map),panel),
       detailTable(data,adapters,r=>open(r,"table")),
       h("p",{class:"deploy-footnote"},"Example targets: app release, yoke.is and relay. Adapters answer “is this commit live?” independently. Green means moving, not necessarily live. All answers and user counts are fictional."),
