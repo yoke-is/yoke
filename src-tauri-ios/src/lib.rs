@@ -87,6 +87,14 @@ fn unpair(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<(),
     Ok(())
 }
 
+/// Stop everything on the paired Mac, as its own Stop does: queued until the
+/// Mac acks it (the `control-ack` event with this id). Only the Mac can resume.
+#[tauri::command]
+fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<String, String> {
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    Ok(w.0.command(&t.room, serde_json::json!({"op": "stop"})))
+}
+
 /// Where the link stands, before its first `link` event reaches the page.
 #[tauri::command]
 fn link_state(w: tauri::State<'_, Wire>) -> Option<link::View> {
@@ -255,6 +263,7 @@ pub fn run() {
                         // listens is gone for this run: whatever shows them must ask the
                         // core for what it missed rather than rely on this event alone.
                         link::Update::Frame(f) => handle.emit("control-frame", f),
+                        link::Update::Ack(a) => handle.emit("control-ack", a),
                     };
                 })
             });
@@ -267,7 +276,8 @@ pub fn run() {
             sign_in,
             sign_out,
             link_state,
-            link_wake
+            link_wake,
+            stop_mac
         ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");

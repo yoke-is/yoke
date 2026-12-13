@@ -3,6 +3,7 @@
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
 import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
+import { stopView, type Stop } from "./stopLogic";
 
 export interface ShellState {
   tab: Tab;
@@ -18,6 +19,8 @@ export interface ShellState {
   pending: Pending;
   /** Why the last sign-in or sign-out didn't happen. */
   accountError: string | null;
+  /** The phone's Stop for the paired Mac. */
+  stop: Stop;
 }
 
 export interface ShellActions {
@@ -27,6 +30,8 @@ export interface ShellActions {
   unpair(): void;
   signIn(): void;
   signOut(): void;
+  /** Stop: `ask` opens the question, `send` sends it, `cancel` closes it. */
+  stop(does: "ask" | "send" | "cancel"): void;
 }
 
 export function shellView(s: ShellState, act: ShellActions): HTMLElement {
@@ -35,7 +40,13 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
   return h(
     "div",
     { class: "phone" },
-    h("header", { class: "phone-head" }, h("h1", {}, title), h("p", { class: `link ${s.link.kind}` }, linkLine(s.link))),
+    h(
+      "header",
+      { class: "phone-head" },
+      h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
+      h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
+      stopBar(s, act),
+    ),
     h("main", { class: "phone-page" }, page(s, act)),
     h(
       "nav",
@@ -46,6 +57,26 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
         return b;
       }),
     ),
+  );
+}
+
+/** The header's own Stop button (`ask`), or the question's buttons for the bar under it. */
+function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HTMLElement[] {
+  const v = stopView(s.stop, s.link);
+  if (!v) return [];
+  return v.actions
+    .filter((a) => (a.does === "ask") === (where === "ask"))
+    .map((a) => button(a.label, () => act.stop(a.does), a.does === "cancel" ? "stop-cancel" : "stop-button"));
+}
+
+function stopBar(s: ShellState, act: ShellActions): HTMLElement | null {
+  const v = stopView(s.stop, s.link);
+  if (!v?.line) return null;
+  return h(
+    "div",
+    { class: v.danger ? "stop-bar danger" : "stop-bar", role: "status" },
+    h("p", {}, v.line),
+    ...stopButtons(s, act, "bar"),
   );
 }
 
