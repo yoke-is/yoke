@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // Yoke never uses fully rounded "pill" shapes. Buttons, inputs, chips, badges and switches get a small
-// radius (4-8px); only true circles (equal width and height: dots, avatars, a switch's knob) use 50%.
-// Nor are they square: a control's corner is never under 4px.
+// radius (4-6px); only true circles (equal width and height: dots, avatars, a switch's knob) use 50%.
+// Nor are they square: a control's corner is never under 4px. Tiny status marks, cards, panels and chat
+// bubbles aren't controls; the pill check alone bounds them.
 
 const SRC = fileURLToPath(new URL(".", import.meta.url));
 const MAX_PX = 14; // the chat bubbles' corner, the largest radius in the app
@@ -67,23 +68,27 @@ function inlineProblems(text: string): string[] {
   return out;
 }
 
-// The last compound of a selector names a control: a form field, a button, a menu, a chip or badge, a tab,
-// or the focus ring drawn around any of them.
+// The last compound of a selector names a control: a form field, a button, a chip or badge, a tab, a switch
+// or segmented control, or the focus ring drawn around any of them. Menus and popovers are panels.
 const CONTROL =
-  /(^|[\s>+~])(button|input|select|textarea|summary)\b|:focus-visible|\[role="?(button|tab|menuitem)|\.[\w-]*(chip|pill|badge|tag|prio|rank|menu|filter|tab)\b[\w-]*/;
+  /(^|[\s>+~])(button|input|select|textarea|summary)\b|:focus-visible|\[role="?(button|tab|menuitem)|\.[\w-]*(btn|chip|pill|badge|tag|prio|rank|filter|tab|modes|toggle|switch|send|input|act)\b[\w-]*/;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const lastCompound = (selector: string) => selector.trim().split(/\s*[\s>+~]\s*/).pop() ?? "";
+const MENU_PANEL = /\.[\w-]*menu(?![\w-])/;
 const isControl = (selector: string) =>
-  selector.split(",").some((s) => CONTROL.test(" " + lastCompound(s)));
+  selector.split(",").some((s) => {
+    const last = lastCompound(s);
+    return !MENU_PANEL.test(last) && CONTROL.test(" " + last);
+  });
 
-/** A control's corner outside 4-8px: square, a hairline round, or wider than the range. */
+/** A control's corner outside 4-6px: square, a hairline round, or wider than the range. */
 function controlRadiusProblems(body: string): string[] {
   const radius = decl(body, "border-radius");
   if (!radius || radius.startsWith("var(--radius-")) return [];
   return radius.split(/\s+/).flatMap((v) => {
     if (v.endsWith("%")) return []; // circles and pills are the pill check's
     const px = v.endsWith("rem") ? parseFloat(v) * 16 : parseFloat(v);
-    return px >= 4 && px <= 8 ? [] : [`${v} is outside 4-8px`];
+    return px >= 4 && px <= 6 ? [] : [`${v} is outside 4-6px`];
   });
 }
 
@@ -95,8 +100,8 @@ function cssRules(): [string, string, string][] {
   });
 }
 
-describe("controls keep a 4-8px corner", () => {
-  it("no button, field, menu, chip or focus ring declares a corner outside 4-8px", () => {
+describe("controls keep a 4-6px corner", () => {
+  it("no button, field, chip, switch or focus ring declares a corner outside 4-6px", () => {
     const bad = cssRules()
       .filter(([, sel]) => isControl(sel))
       .flatMap(([f, sel, body]) => controlRadiusProblems(body).map((p) => `${f}: ${sel} → ${p}`));
@@ -124,10 +129,14 @@ describe("controls keep a 4-8px corner", () => {
     expect(isControl(".rank-menu button span")).toBe(false);
     expect(isControl(".settings .meter .bar")).toBe(false);
     expect(isControl(".board-view .bead-tabs")).toBe(false);
-    expect(controlRadiusProblems("border-radius: 0")).toEqual(["0 is outside 4-8px"]);
-    expect(controlRadiusProblems("border-radius: 3px")).toEqual(["3px is outside 4-8px"]);
-    expect(controlRadiusProblems("border-radius: 12px")).toEqual(["12px is outside 4-8px"]);
+    expect(controlRadiusProblems("border-radius: 0")).toEqual(["0 is outside 4-6px"]);
+    expect(controlRadiusProblems("border-radius: 3px")).toEqual(["3px is outside 4-6px"]);
+    expect(controlRadiusProblems("border-radius: 12px")).toEqual(["12px is outside 4-6px"]);
     expect(controlRadiusProblems("border-radius: 6px")).toEqual([]);
+    expect(controlRadiusProblems("border-radius: 7px")).toEqual(["7px is outside 4-6px"]);
+    expect(isControl(".btn")).toBe(true);
+    expect(isControl(".msg .msg-menu .items")).toBe(false);
+    expect(isControl(".board-view .prio-menu")).toBe(false);
     expect(controlRadiusProblems("border-radius: var(--radius-control)")).toEqual([]);
   });
 });
