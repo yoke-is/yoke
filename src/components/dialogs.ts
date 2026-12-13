@@ -8,7 +8,7 @@ import { chat as chatState, loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, preselect, reachesPeople, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type Signin } from "../addAgent";
 import { CONSOLE_URL, GROK_NAME, GROK_TARGET, type GrokKey } from "../grok";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
@@ -126,11 +126,14 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
   const add = h("button", { type: "submit", class: "btn primary" }, "Add");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
+  // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
+  const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
+    account?.el ?? null,
     h("div", { class: "actions" }, add),
     out,
   );
@@ -144,14 +147,15 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     busy = add.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
-      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend });
+      const on = account?.chosen() ?? null;
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}) });
       if (r.state === "hired") {
         // Added on purpose: auto-retire leaves it be until the human says otherwise.
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
         name.value = nextCookName(backend, taken);
-        say(`Added ${n}. It's starting up and shows under Agents when it's ready.`);
+        say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
         say(r.message, ...(r.command ? [" ", codeChip(r.command)] : []));
       }
@@ -162,6 +166,184 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     }
   });
   return form;
+}
+
+/** The picker whose sign-in the backend's one session belongs to now. */
+let signinOwner: object | null = null;
+
+/** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
+ * to add one. Nothing is chosen for the person: the picker starts on the account with the most
+ * headroom, and Add confirms it. */
+function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => { id: string; text: string } } {
+  const select = h("select", { name: "account", "aria-label": "Account" });
+  const panel = h("div", { class: "signin", role: "status" });
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  // A pick the person made stays picked when the list refreshes.
+  let touched = false;
+  select.addEventListener("change", () => (touched = true));
+  const show = (accounts: PickableAccount[], pick?: string) => {
+    const keep = touched ? select.value : undefined;
+    const choices = accountChoices(accounts, backend, nowSec());
+    select.replaceChildren(
+      ...choices.map((c) => {
+        const o = h("option", { value: c.id }, c.disabled ? `${c.text} (${c.disabled})` : c.text);
+        o.disabled = c.disabled !== null;
+        return o;
+      }),
+    );
+    const usable = (id?: string) => id !== undefined && choices.some((c) => c.id === id && !c.disabled);
+    select.value = usable(pick) ? pick! : usable(keep) ? keep! : preselect(choices, accounts, nowSec());
+  };
+  const fill = async (pick?: string) => {
+    let accounts: PickableAccount[] = [];
+    try {
+      const listed = await call<PickableAccount[] | null>("accounts_list");
+      if (Array.isArray(listed)) accounts = listed;
+    } catch {
+      // This Mac's own login is still offered.
+    }
+    show(accounts, pick);
+  };
+  // This Mac's login until the saved accounts load.
+  show([]);
+  void fill();
+
+  // One sign-in at a time; `gen` tells a late answer from an earlier one apart from the current.
+  let gen = 0;
+  let active = false;
+  let timer: number | undefined;
+  let polling = false;
+  /** Polls in a row that failed; past `MAX_MISSES` the sign-in shows as failed. */
+  let misses = 0;
+  const MAX_MISSES = 5;
+  const me = {};
+  const signIn = button(`Sign in to another ${backend === "claude" ? "Claude" : "ChatGPT"} account…`, () => begin(), "btn");
+  const settle = () => {
+    if (signinOwner === me) signinOwner = null;
+    active = false;
+    signIn.disabled = false;
+    window.clearInterval(timer);
+    timer = undefined;
+  };
+  /** Run a sign-in command and draw its answer, unless a newer sign-in or a cancel came since.
+   * With `transient`, an error is skipped (the next poll asks again) instead of ending it. */
+  const act = async (cmd: string, args: Record<string, unknown> = {}, transient = false) => {
+    const mine = gen;
+    let s: Signin;
+    try {
+      s = await call<Signin>(cmd, args);
+      if (transient) misses = 0;
+    } catch (e) {
+      if (transient && ++misses < MAX_MISSES) return;
+      // Told it ended, so it must end: stop a backend session that may still be running.
+      if (transient && mine === gen && signinOwner === me) void call("account_signin_cancel").catch(() => {});
+      s = { state: "failed", provider: backend, message: (e as UiError).message };
+    }
+    if (mine === gen && active && s && typeof s === "object" && "state" in s) draw(s);
+  };
+  const poll = () => {
+    // The dialog closed or another tile was chosen mid-sign-in: stop it, so nothing waits on a
+    // browser tab no one sees and no signed-in token is left unsaved. A newer picker's sign-in
+    // is left alone.
+    if (!panel.isConnected) {
+      gen++;
+      const mine = signinOwner === me;
+      settle();
+      if (mine) void call("account_signin_cancel").catch(() => {});
+      return;
+    }
+    // One poll at a time, so an older answer can't land after a newer one.
+    if (polling) return;
+    polling = true;
+    void act("account_signin_poll", {}, true).finally(() => (polling = false));
+  };
+  function begin() {
+    gen++;
+    settle();
+    const mine = gen;
+    active = true;
+    signIn.disabled = true;
+    signinOwner = me;
+    misses = 0;
+    shown = "";
+    // Polling starts once the backend has the session, and only for this sign-in; a dialog
+    // closed while it started stops it at once.
+    void act("account_signin_start", { provider: backend }).then(() => {
+      if (mine !== gen || !active) return;
+      if (!panel.isConnected) return poll();
+      timer = window.setInterval(poll, 1000);
+    });
+  }
+  const cancel = () => {
+    gen++;
+    const mine = signinOwner === me;
+    settle();
+    if (mine) void call("account_signin_cancel").catch(() => {});
+    shown = "";
+    panel.replaceChildren();
+  };
+
+  /** What the panel shows now, so a poll with nothing new leaves typing and "Link copied" alone. */
+  let shown = "";
+  function draw(s: Signin) {
+    const key = s.state === "open" ? `open ${s.url} ${s.code}` : s.state;
+    if (key === shown && (s.state === "open" || s.state === "needs_name" || s.state === "starting")) return;
+    shown = key;
+    const note = h("p", { class: s.state === "failed" ? "notice" : "muted" }, signinText(s));
+    const cancelBtn = button("Cancel", cancel, "btn");
+    switch (s.state) {
+      case "idle":
+        settle();
+        shown = "";
+        return panel.replaceChildren();
+      case "starting":
+        return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
+      case "open": {
+        const copy = button("Copy link", () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
+        }, "btn");
+        const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch(() => (open.textContent = "Couldn't open: copy the link")), "btn primary");
+        const parts: Node[] = [note];
+        if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));
+        parts.push(h("div", { class: "row" }, open, copy, cancelBtn));
+        if (s.provider === "claude") {
+          const code = h("input", { name: "signin-code", "aria-label": "Code from the sign-in page", autocomplete: "off", spellcheck: "false", placeholder: "Code, if the page shows one" });
+          const send = button("Send code", () => {
+            if (!code.value.trim()) return code.focus();
+            const mine = gen;
+            void call("account_signin_code", { code: code.value }).then(
+              () => {
+                send.textContent = "Code sent";
+                if (mine === gen && active) poll();
+              },
+              () => (send.textContent = "Couldn't send: try again"),
+            );
+          }, "btn");
+          parts.push(h("div", { class: "row" }, code, send));
+        }
+        return panel.replaceChildren(...parts);
+      }
+      case "needs_name": {
+        // Polling goes on, only to notice the dialog closing (see `poll`).
+        const label = h("input", { name: "signin-label", "aria-label": "Account name", autocomplete: "off", placeholder: "e.g. you@example.com" });
+        const save = button("Save account", () => (label.value.trim() ? void act("account_signin_name", { label: label.value }) : label.focus()), "btn primary");
+        return panel.replaceChildren(note, h("div", { class: "row" }, label, save, cancelBtn));
+      }
+      case "saved":
+        settle();
+        void fill(s.account.id);
+        return panel.replaceChildren(note);
+      case "failed":
+        settle();
+        return panel.replaceChildren(note, h("div", { class: "row" }, button("Try again", begin, "btn")));
+    }
+  }
+
+  const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
+  return {
+    el,
+    chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
+  };
 }
 
 /**
