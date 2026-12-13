@@ -65,13 +65,14 @@ check "a key path that isn't a file stops the release" "1 yes no" \
   "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/none.p8") $(said 'not a file') $(said "$stopped")"
 
 # A whole run past the build: a copy of release-local.sh and notary.sh in a scratch repo, with
-# stand-ins for the build, the bundle checks and every tool that signs or reaches Apple. The
-# fake xcrun accepts each upload and logs every call; FAKE_NOTARY (every upload) or FAKE_NOTARY_DMG
-# (the DMG's) names another status, and FAKE_NOTARY_EXIT makes notarytool fail.
-# It runs under /bin/bash, macOS's bash 3.2, as a release on a stock Mac does.
+# stand-ins for the release gate, the build, the bundle checks and every tool that signs or
+# reaches Apple. The fake xcrun accepts each upload and logs every call; FAKE_NOTARY (every
+# upload) or FAKE_NOTARY_DMG (the DMG's) names another status, and FAKE_NOTARY_EXIT makes
+# notarytool fail. Everything runs under /bin/bash, macOS's bash 3.2, as on a stock Mac.
 repo="$tmp/repo" log="$tmp/calls"
 mkdir -p "$repo/scripts" "$tmp/fake"
 cp scripts/release-local.sh scripts/notary.sh "$repo/scripts/"
+ln -s /bin/bash "$tmp/fake/bash"
 stub() { # file body: an executable that logs its name and arguments, then runs body
   printf '#!/bin/bash\necho "%s $*" >> "%s"\n%s\n' "$(basename "$1")" "$log" "$2" > "$1"
   chmod +x "$1"
@@ -81,8 +82,8 @@ stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCD
 for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
 stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
-# The environment it saw is kept, to check no notary credential reached it.
-stub "$tmp/fake/npx" 'env > "'"$tmp"'/build-env"
+# The names of the variables it was handed are kept (never their values).
+stub "$tmp/fake/npx" 'env | cut -d= -f1 > "'"$tmp"'/build-env"
 b=src-tauri/target/release/bundle
 mkdir -p "$b/macos/Yoke.app" "$b/dmg"; : > "$b/dmg/Yoke_1.0_aarch64.dmg"; : > "$b/dmg/icon.icns"
 cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
@@ -90,11 +91,12 @@ cp "'"$tmp"'/bundle_dmg.sh" "$b/dmg/"'
 printf '#!/bin/bash\nwhile [ $# -gt 2 ]; do shift; done\n: > "$1"\n' > "$tmp/bundle_dmg.sh"
 chmod +x "$tmp/bundle_dmg.sh"
 stub "$tmp/fake/xcrun" 'if [ "$1 $2" = "notarytool submit" ]; then
-  s="${FAKE_NOTARY:-Accepted}"; case "$3" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac
+  s="${FAKE_NOTARY:-Accepted}"
+  for a; do case "$a" in *.dmg) s="${FAKE_NOTARY_DMG:-$s}" ;; esac; done
   echo "{\"id\":\"1\",\"status\":\"$s\"}"; exit "${FAKE_NOTARY_EXIT:-0}"
 fi'
 release() { # VAR=…: run the copy with those settings; prints its exit code
-  : > "$log"
+  : > "$log"; rm -f "$tmp/build-env"
   env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
     -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u FAKE_NOTARY -u FAKE_NOTARY_DMG -u FAKE_NOTARY_EXIT \
     PATH="$tmp/fake:$PATH" APPLE_SIGNING_IDENTITY="Developer ID Application: Test (ABCDE12345)" \
@@ -103,48 +105,60 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
     /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" >"$tmp/out" 2>"$tmp/err"
   echo $?
 }
-# The calls that notarize and staple, in order, with the bundle paths shortened.
-apple() { grep -E '^xcrun (notarytool submit|stapler)|^verify-bundle.sh .*--notarized' "$log" \
-  | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g"; }
+# The gate, uploads, staples, final check and update files, in order, with paths shortened.
+steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh)' "$log" \
+  | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
+# The notary and updater credentials the build was handed, if any; "unseen" if it never ran.
+leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
+  grep -xE 'APPLE_(API_KEY|API_ISSUER|API_KEY_PATH|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*' "$tmp/build-env"; }
 P=--keychain-profile
-staged="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary
+gate="node scripts/ci/release-gate.mjs --log release-gate.log"
+app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
+dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
+staged="$gate
+$app_up
 xcrun stapler staple macos/Yoke.app
-xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary
+$dmg_up
 xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
-verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized"
-check "a release notarizes and staples the app, then the DMG, with the keychain profile" "0
-$staged" "$(release)
-$(apple)"
+verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized
+updater-artifacts.sh macos/Yoke.app updater"
+check "a release gates, notarizes and staples the app then the DMG, then makes the update files" "0
+$staged
+" "$(release)
+$(steps)
+$(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
-# The notary and updater credentials the build was handed, if any.
-leaked() { grep -oE '^(APPLE_(API_[A-Z_]+|ID|PASSWORD|TEAM_ID)|TAURI_SIGNING_PRIVATE_KEY[A-Z_]*)=' "$tmp/build-env"; }
-check "the build never sees the updater key" "" "$(leaked)"
-K="--key $tmp/AuthKey.p8 --key-id ABC --issuer iss"
+K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0
 ${staged//$P yoke-notary/$K}
 " "$(release APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/AuthKey.p8")
-$(apple)
+$(steps)
 $(leaked)"
 A="--apple-id a@b.c --password pw --team-id T"
 check "an Apple ID notarizes both, and the build never sees it" "0
 ${staged//$P yoke-notary/$A}
 " "$(release APPLE_ID=a@b.c APPLE_PASSWORD=pw APPLE_TEAM_ID=T)
-$(apple)
+$(steps)
 $(leaked)"
-check "Apple rejecting the app stops the release before anything is stapled" "1 yes" \
-  "$(release FAKE_NOTARY=Invalid) $(said 'Apple did not accept')"
-check "and nothing was stapled" "" "$(grep stapler "$log")"
-check "notarytool failing stops it the same way, whatever it printed" "1 yes" \
-  "$(release FAKE_NOTARY_EXIT=1) $(said 'Apple did not accept')"
-check "and nothing was stapled" "" "$(grep stapler "$log")"
-check "Apple rejecting the DMG stops the release with the DMG unstapled" "1 yes" \
-  "$(release FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')"
-check "after only the app was stapled, and nothing checked as notarized" \
-  "xcrun stapler staple src-tauri/target/release/bundle/macos/Yoke.app" "$(grep -E 'stapler|--notarized' "$log")"
+check "Apple rejecting the app stops the release before anything is stapled" "1 yes
+$gate
+$app_up" "$(release FAKE_NOTARY=Invalid) $(said 'Apple did not accept')
+$(steps)"
+check "notarytool failing stops it the same way, whatever it printed" "1 yes
+$gate
+$app_up" "$(release FAKE_NOTARY_EXIT=1) $(said 'Apple did not accept')
+$(steps)"
+check "Apple rejecting the DMG stops the release with only the app stapled" "1 yes
+$gate
+$app_up
+xcrun stapler staple macos/Yoke.app
+$dmg_up" "$(release FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
+$(steps)"
 stub "$tmp/fake/xcrun" '[ "$2" = history ] && exit 1; exit 0'
-check "a notary profile that's rejected stops it before any upload" "1 yes" "$(release) $(said 'NOT NOTARIZED')"
-check "and nothing went to Apple" "" "$(grep 'notarytool submit' "$log")"
+check "a notary profile that's rejected stops it before any upload" "1 yes
+$gate" "$(release) $(said 'NOT NOTARIZED')
+$(steps)"
 
 # macOS's bash 3.2 reads a UTF-8 byte straight after $name as part of the name, so
 # "$x…" fails under set -u. Brace such names: "${x}…".
