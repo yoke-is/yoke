@@ -1,4 +1,4 @@
-import { inlineText, needsAnswer, stripMarkers, type ChatEvent } from "./thread";
+import { HOST, inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 import { parseMarkdown } from "./markdown";
 
 /** A standalone agent activity record, optionally marked as needing a human answer. */
@@ -12,9 +12,11 @@ export interface AgentChat {
   activity?: "ticket" | "report" | "hired" | "clocked_out";
 }
 
-/** Agent conversations are opt-in; ordinary chat remains visible in either view. */
-export function visibleChatEvents(events: ChatEvent[], showAgents: boolean): ChatEvent[] {
-  return showAgents ? events : events.filter((e) => e.type !== "agent_chat" || needsAnswer(e.text));
+/** Routine activity is opt-in; questions still waiting on this viewer remain visible. */
+export function visibleChatEvents(events: ChatEvent[], showAgents: boolean, viewer: Author = HOST): ChatEvent[] {
+  if (showAgents) return events;
+  const waiting = new Set(waitingAsks(events, viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id));
 }
 
 /** A readable one-line preview, with Markdown and protocol markers removed. */

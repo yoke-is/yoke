@@ -10,7 +10,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, needsAnswer, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -106,23 +106,24 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   const ids = new Set(stored.filter((e) => e.type === "agent_chat").map((e) => e.id));
   const cache = scroller(p.id).agents;
   for (const [key, row] of cache) if (!ids.has(row.dataset.msg!)) cache.delete(key);
-  const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()));
+  const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()), chat.viewer);
   const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
   for (const e of agents) {
     const before = rows.findIndex((row) => row.at > e.at);
-    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e) });
+    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e, waiting.has(e.id)) });
   }
   return rows.map((r) => r.node);
 }
 
-function agentMessage(p: Project, e: AgentChat): HTMLElement {
+function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement {
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   const direction = () => h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "hired" : e.activity === "clocked_out" ? "clocked out" : "→"), pill(e.to));
   const where = [...new Set([e.from.mac, e.to.mac].filter(Boolean))].join(" → ");
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
-  if (needsAnswer(e.text)) {
+  if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text)), context);
   }

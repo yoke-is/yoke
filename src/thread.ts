@@ -327,7 +327,7 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
 }
 
 /** The marked questions newer than the viewer's last message in the thread, newest first. */
-function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   const asks: ChatEvent[] = [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];

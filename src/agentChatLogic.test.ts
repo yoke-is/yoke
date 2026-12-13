@@ -56,3 +56,17 @@ it("keeps marked agent questions visible and in human attention with the filter 
   expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
   expect(waitingOnYou([urgent, sent], HOST)).toBe(0);
 });
+
+it("stops treating an agent question as open after the viewer replies, using thread order despite clock skew", async () => {
+  const { NEEDS_ANSWER_MARKER } = await import("./thread");
+  const urgent = { ...agent, id: "answered", at: 50, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
+  const answer = { ...sent, id: "human-answer", at: 0, text: "Reviewed" };
+  expect(visibleChatEvents([urgent, answer], false)).toEqual([answer]);
+  const guest = { ...answer, author: { role: "guest" as const, id: "other", name: "Sam" } };
+  expect(visibleChatEvents([urgent, guest], false)).toEqual([urgent, guest]);
+});
+
+it("makes readable previews of formatted reports without exposing Markdown or image URLs", async () => {
+  const { agentPreview } = await import("./agentChatLogic");
+  expect(agentPreview({ ...agent, text: "# **Report**\n\n- one\n- two\n\n1. first\n2. second\n\n```sh\nnpm test\n```\n\n![diagram](data:image/png;base64,AQID)" })).toBe("Report one two first second npm test diagram");
+});
