@@ -157,7 +157,7 @@ pub struct AccountView {
 
 fn load(store: &Store) -> io::Result<Accounts> {
     let mut a: Accounts = read_json(&store.dir().join(FILE))?.unwrap_or_default();
-    for p in ["claude", "codex"] {
+    for p in PROVIDERS {
         if !a
             .accounts
             .iter()
@@ -443,6 +443,9 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
     Ok(views)
 }
 
+/// The kinds of account, each with this Mac's own login listed as `<provider>-default`.
+const PROVIDERS: [&str; 2] = ["claude", "codex"];
+
 /// The id of this Mac's own login for `provider`, listed among the accounts.
 fn default_id(provider: &str) -> String {
     format!("{provider}-default")
@@ -451,7 +454,7 @@ fn default_id(provider: &str) -> String {
 /// A hire's `account` as a saved account's id: none when it names no account or
 /// this Mac's own login.
 pub fn saved_id(account: Option<&str>) -> Option<&str> {
-    account.filter(|id| !id.is_empty() && !["claude", "codex"].iter().any(|p| *id == default_id(p)))
+    account.filter(|id| !id.is_empty() && !PROVIDERS.iter().any(|p| *id == default_id(p)))
 }
 
 /// Make a folder for a new account and return the login command to run in Terminal.
@@ -676,6 +679,9 @@ mod tests {
         assert_eq!(saved_id(Some("claude-default")), None);
         assert_eq!(saved_id(Some("codex-default")), None);
         assert_eq!(saved_id(Some("01jwork")), Some("01jwork"));
+        for p in PROVIDERS {
+            assert_eq!(saved_id(Some(&default_id(p))), None);
+        }
     }
 
     fn store() -> (tempfile::TempDir, Store) {
