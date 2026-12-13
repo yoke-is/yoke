@@ -126,12 +126,12 @@ describe("the board's layout", () => {
     expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
     expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
-    const cols = [...card.querySelectorAll(".epic-board .col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.empty").length]);
+    const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);
     expect(cols).toEqual([
-      ["col col-backlog", 0, 1],
-      ["col col-blocked", 0, 1],
-      ["col col-in_progress", 1, 0],
-      ["col col-done", 2, 0],
+      ["status-col col-backlog", 0, 1],
+      ["status-col col-blocked", 0, 1],
+      ["status-col col-in_progress", 1, 0],
+      ["status-col col-done", 2, 0],
     ]);
     expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("e-1.1: Make the button blue");
     // The card is a button; its drawing is hidden from assistive tech, whose way in is the panel.
@@ -573,6 +573,21 @@ describe("the host's card panel and moves", () => {
     const status = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Status")!.nextElementSibling as HTMLElement;
     expect(status.textContent).toBe("Backlog");
     expect(status.title).toBe("bd status: open");
+  });
+
+  it("shows Size as an unfilled pill outlined in black, the priority pill's shape", async () => {
+    const { el } = setup("open", { labels: ["size:S"] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
+    const size = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Size")!.nextElementSibling!;
+    const pill = size.querySelector<HTMLElement>(".size-pill")!;
+    expect([pill.textContent, pill.title]).toEqual(["S", "Size S: up to a day"]);
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/board.css`, "utf8");
+    // One rule gives both pills their shape; the size's own rule only outlines it.
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: 3px/);
+    expect(css).toMatch(/\.board-view \.size-pill \{[^}]*background: transparent; border: 1px solid var\(--ink, #15140F\)/);
   });
 
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {

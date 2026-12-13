@@ -36,17 +36,17 @@
 .board-view .epic .t { font: 700 14px/1.25 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; margin: 0 0 8px; }
 /* An epic's tasks: a column per status side by side, a short bar per task stacked down it. */
 .board-view .epic-board { display: flex; gap: 5px; align-items: flex-start; }
-.board-view .epic-board .col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.board-view .epic-board .status-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* A card's bar is 5px to see but 9px to hit: the padding is clear and clickable. */
-.board-view .epic-board:not(.titled) .col { gap: 0; }
+.board-view .epic-board:not(.titled) .status-col { gap: 0; }
 .board-view .epic-board .task-bar { display: block; height: 5px; padding: 2px 0; box-sizing: content-box; background-clip: content-box; border-radius: 4px; cursor: pointer; }
 .board-view .epic-board .task-bar:hover { opacity: 0.7; }
-.board-view .epic-board i.empty { display: block; height: 5px; margin: 2px 0; border-radius: 2px; background: #e7e5df; }
+.board-view .epic-board i.no-tasks { display: block; height: 5px; margin: 2px 0; border-radius: 2px; background: #e7e5df; }
 .board-view .epic-board.titled { gap: 8px; margin: 14px 0 4px; }
-.board-view .epic-board.titled .col { gap: 3px; }
+.board-view .epic-board.titled .status-col { gap: 3px; }
 .board-view .epic-board.titled .task-bar { height: 8px; width: 100%; padding: 0; border: 0; border-radius: 2px; }
 .board-view .epic-board.titled .task-bar:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
-.board-view .epic-board.titled i.empty { height: 8px; margin: 0; }
+.board-view .epic-board.titled i.no-tasks { height: 8px; margin: 0; }
 .board-view .epic-board .col-name { margin: 0 0 4px; font-size: 11.5px; font-weight: 600; color: var(--ink); }
 .board-view .epic-board .col-name span { font-weight: 400; }
 .board-view .epic .s { margin: 7px 0 0; font-size: 11.5px; color: var(--b-muted); }
@@ -136,10 +136,12 @@
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
-.board-view .prio, .bead-pill .prio {
+/* The pill shape, shared by the priority chiclet and the panel's size. */
+.board-view .prio, .bead-pill .prio, .board-view .size-pill {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
-  font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc);
+  font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
+.board-view .prio, .bead-pill .prio { color: #fff; background: var(--pc); border: 1px solid var(--pc); }
 .board-view .prio.outline, .bead-pill .prio.outline { background: #fff; color: var(--b-muted, #55534b); border: 1px solid #cfccc4; }
 .board-view .prio:not([style*="--pc"]):not(.outline), .bead-pill .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint, #6b6962); border: 1px dashed #cfccc4; }
 .board-view .prio[role="button"] { cursor: pointer; }
@@ -258,7 +260,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view button.label-chip { cursor: pointer; }
 .board-view button.label-chip:hover { border-color: #cfccc4; background: #ebe9e3; }
-.board-view .drawer dd.size { font-weight: 600; }
+/* The panel's size: outlined in black, not filled. */
+.board-view .size-pill { color: var(--ink, #15140F); background: transparent; border: 1px solid var(--ink, #15140F); }
 /* The label the lanes are narrowed to, over the board, with its way back. */
 .board-view .board-filter {
   display: flex; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
