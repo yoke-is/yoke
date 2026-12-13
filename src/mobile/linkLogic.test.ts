@@ -52,6 +52,16 @@ describe("followLink", () => {
     expect(apply).toHaveBeenCalledWith({ kind: "connected", mac: "imac" });
   });
 
+  it("reports why subscribing failed even when the read fails too", async () => {
+    await expect(
+      followLink({
+        listen: () => Promise.reject(new Error("no events")),
+        read: () => Promise.reject(new Error("no state")),
+        apply: () => {},
+      }),
+    ).rejects.toThrow("no events");
+  });
+
   it("applies the read when nothing newer came", async () => {
     const apply = vi.fn();
     await followLink({ listen: async () => {}, read: async () => ({ kind: "offline", mac: "imac" }), apply });

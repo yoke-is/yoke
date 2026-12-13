@@ -13,14 +13,20 @@ export interface LinkDeps {
 /** Subscribe first, then read: a read that lands after an event is older than it and is dropped. */
 export async function followLink(d: LinkDeps): Promise<void> {
   let heard = false;
+  let failed: { error: unknown } | null = null;
   try {
     await d.listen((l) => {
       heard = true;
       d.apply(l);
     });
-  } finally {
-    // Without events, the one read is still better than showing nothing.
-    const now = await d.read();
-    if (now && !heard) d.apply(now);
+  } catch (error) {
+    failed = { error };
   }
+  // Without events, the one read is still better than showing nothing.
+  const now = await d.read().catch((e) => {
+    if (!failed) throw e;
+    return null;
+  });
+  if (now && !heard) d.apply(now);
+  if (failed) throw failed.error;
 }

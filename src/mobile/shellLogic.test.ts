@@ -28,6 +28,7 @@ describe("the phone shell", () => {
     expect(linkLine(link)).toBe("Can't reach imac");
     const e = emptyState("projects", link)!;
     expect(e.title).toBe("This account can't reach imac");
+    expect(e.body).toContain("Ask the Mac's owner to add you back");
     expect(e.title).not.toBe(emptyState("projects", { kind: "mismatch", mac: "imac" })!.title);
   });
 
