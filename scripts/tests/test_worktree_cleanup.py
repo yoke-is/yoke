@@ -22,7 +22,7 @@ class FakeReader:
                      "tickets": set(), "paths": []}
         self.on_snapshot = lambda n: None
         self.calls = 0
-        self.retired = set()
+        self.retired = {}
         self.dirty = False
         self.activity = 0
 
@@ -124,7 +124,8 @@ class CleanupTest(unittest.TestCase):
     def test_retirement_attestation_only_unlocks_unmapped_ownership_not_a_live_claim(self):
         self.reader.data["issues"] = {}
         self.assertEqual(self.actions(True)[0]["action"], "skip")
-        self.reader.retired = {str(self.path)}
+        self.reader.retired = {str(self.path): "actual-owner"}
+        self.reader.data["issues"]["actual-owner"] = {"status": "closed", "issue_type": "task"}
         self.assertEqual(self.actions()[0]["action"], "would-remove")
         self.reader.data["paths"] = [str(self.path / "source.ts")]
         self.assertEqual(self.actions(True)[0]["action"], "skip")
@@ -132,6 +133,32 @@ class CleanupTest(unittest.TestCase):
         self.reader.data["issues"] = {"yoke-old": {"status": "in_progress", "issue_type": "task"}}
         self.assertEqual(self.actions(True)[0]["action"], "skip")
         self.assertTrue(self.artifact.exists())
+
+    def test_bound_legacy_task_must_still_be_closed_and_available(self):
+        self.reader.retired = {str(self.path): "actual-owner"}
+        for state in ("open", "in_progress", "blocked", None):
+            with self.subTest(state=state):
+                self.artifact.mkdir(exist_ok=True)
+                (self.artifact / "cache").write_text("generated")
+                self.reader.data["issues"] = {} if state is None else {"actual-owner": {"status": state, "issue_type": "task"}}
+                self.assertEqual(self.actions(True)[0]["action"], "skip")
+                self.assertTrue(self.artifact.exists())
+
+    def test_reopened_legacy_owner_before_or_after_claim_preserves_artifact(self):
+        self.reader.retired = {str(self.path): "actual-owner"}
+        for boundary in (2, 3):
+            with self.subTest(boundary=boundary):
+                self.artifact.mkdir(exist_ok=True)
+                (self.artifact / "cache").write_text("generated")
+                self.reader.calls = 0
+                self.reader.data["issues"] = {"actual-owner": {"status": "closed", "issue_type": "task"}}
+                def reopen(n):
+                    if n == boundary:
+                        self.reader.data["issues"]["actual-owner"]["status"] = "in_progress"
+                self.reader.on_snapshot = reopen
+                self.assertEqual(self.actions(True)[0]["action"], "skip")
+                self.assertEqual((self.artifact / "cache").read_text(), "generated")
+                self.assertFalse(list(self.path.glob(".yoke-cleanup-*")))
 
     def test_longest_issue_match_prevents_closed_parent_from_hiding_active_task(self):
         child = self.root / "yoke-old-part-abcdef12"
@@ -258,6 +285,15 @@ class CleanupTest(unittest.TestCase):
         self.assertTrue(rows[0]["main"])
 
 class ReaderTest(unittest.TestCase):
+    def test_legacy_retirement_requires_an_explicit_task_binding(self):
+        root = Path("/work")
+        with self.assertRaisesRegex(ValueError, "PATH=ISSUE"):
+            cleanup.Reader(root, root, "org/repo", ["legacy"])
+        reader = cleanup.Reader(root, root, "org/repo", ["legacy=closed-task"])
+        self.assertEqual(reader.retired, {"/work/legacy": "closed-task"})
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            cleanup.Reader(root, root, "org/repo", ["legacy=task-one", "legacy=task-two"])
+
     def test_process_visibility_and_ticket_metadata_fail_closed(self):
         reader = cleanup.Reader(Path("/work"), Path("/work/repo"), "org/repo")
         def command(args, _cwd):
