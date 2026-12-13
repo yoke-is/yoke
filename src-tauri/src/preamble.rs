@@ -18,6 +18,18 @@ pub struct Scope {
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
+    /// Agents in Plow chats the concierge's sous can message itself. None for every
+    /// other project, or when none are set up.
+    pub plow: Option<PlowAgents>,
+}
+
+/// The agents a sous reaches through `plow`, and the shell command that runs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlowAgents {
+    /// `plow` as a shell command, with this Mac's `PLOW_HOME` when one is set.
+    pub command: String,
+    /// Alias (without `@`) and Plow chat uid.
+    pub agents: Vec<(String, String)>,
 }
 
 /// A project another sous runs, and the kitchen to ticket for it.
@@ -32,6 +44,17 @@ pub struct Peer {
 const PEERS: &str = "- These projects have their own kitchen and sous on this machine. Hand a
   project's work to its sous with kitchen ticket sous --kitchen KITCHEN \"...\",
   and never file its beads here:
+";
+
+/// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
+const PLOW_AGENTS: &str =
+    "- These agents answer in Plow chats that this Mac's Plow agent line is in. To
+  hand one a task, write the task to a file, send it, then read the answer:
+  {{plow}} chat send CHAT - < TASK_FILE
+  {{plow}} chat read CHAT --limit 20
+  The read is JSON, newest first; messages with \"direction\": \"outbound\" are yours.
+  A send is tried once: if it exits 5, read the chat before sending again. Name
+  the agent you asked in your reply.
 ";
 
 /// Free text that goes inside a preamble line: one line.
@@ -135,6 +158,7 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         peers: Vec::new(),
+        plow: None,
     }
 }
 
@@ -196,6 +220,22 @@ pub fn render_with(
             .collect();
         format!("{PEERS}{}\n", lines.join("\n"))
     };
+    // A guest's message doesn't offer the host's Plow line; the guest lines cover the rest.
+    let agents = match (&project.plow, author.role == Role::Guest) {
+        (Some(p), false) if !p.agents.is_empty() => {
+            let lines: Vec<String> = p
+                .agents
+                .iter()
+                .map(|(alias, chat)| format!("  - @{}: chat {}", inline(alias), inline(chat)))
+                .collect();
+            format!(
+                "{}{}\n",
+                fill(PLOW_AGENTS, &[("plow", &inline(&p.command))]),
+                lines.join("\n")
+            )
+        }
+        _ => String::new(),
+    };
     let (head, tail) = TEMPLATE
         .split_once("{{text}}")
         .expect("template has {{text}}");
@@ -209,6 +249,7 @@ pub fn render_with(
             ("project", &project.id),
             ("user", &user),
             ("kitchens", &kitchens),
+            ("agents", &agents),
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
@@ -623,6 +664,31 @@ mod tests {
             head.contains("  - DROdio: kitchen drodio-website, folder /p/drodio-website\n"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn the_concierge_learns_the_plow_agents_but_not_from_a_guest() {
+        let mut s = scope("P");
+        s.plow = Some(PlowAgents {
+            command: "PLOW_HOME='/h' '/bin/plow'".into(),
+            agents: vec![("cedar".into(), "cht_a".into())],
+        });
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("  PLOW_HOME='/h' '/bin/plow' chat send CHAT - < TASK_FILE\n"),
+            "{t}"
+        );
+        // Preamble lines are indented, and an indented heredoc terminator never ends one.
+        assert!(!head.contains("<<"), "{t}");
+        assert!(
+            head.contains("  PLOW_HOME='/h' '/bin/plow' chat read CHAT --limit 20\n"),
+            "{t}"
+        );
+        assert!(head.contains("  - @cedar: chat cht_a\n"), "{t}");
+        let g = render_with("01J", &s, &Author::guest("g1", ""), "", "hi", 0);
+        assert!(!g.contains("cht_a"), "{g}");
+        assert!(!render("01J", "P", &host("Pat"), "hi").contains("Plow chats"));
     }
 
     #[test]
