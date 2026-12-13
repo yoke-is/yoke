@@ -1,3 +1,14 @@
+/** One project kitchen, as the stop left it. */
+export interface KitchenStop {
+  host: string;
+  name: string;
+  id?: string;
+  /** Whether it ran when the stop first reached it; absent while its host never answered. */
+  before?: "running" | "suspended";
+  result: "pending" | "suspended" | "running" | "unreachable";
+  problem?: string;
+}
+
 /** The global stop's state, as the Rust core reports it. */
 export interface StopState {
   stopped: boolean;
@@ -8,6 +19,14 @@ export interface StopState {
   by?: string;
   /** What keeps running while stopped. */
   running: string[];
+  /** What may still run, unproven either way. */
+  unproven?: string[];
+  /** Each project kitchen and where the stop left it. */
+  kitchens?: KitchenStop[];
+  /** Every kitchen has answered: Resume may run. */
+  settled?: boolean;
+  /** Kitchens the last Resume couldn't reopen, with why. */
+  not_reopened?: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
   saved: boolean;
   /** Whether ⌃⌥⌘. works system-wide; false when macOS refused it. */
@@ -27,9 +46,37 @@ export function stopNote(s: StopState | null): string[] {
   return [`⌃⌥⌘. stops everything Yoke runs, from anywhere on this Mac. ${rest}`];
 }
 
-/** The bar's heading: everything only once nothing but the person's terminals still runs. */
+/** The bar's heading: everything only once nothing but the person's terminals still runs and
+ *  every project kitchen is suspended. */
 export function stopTitle(s: StopState): string {
-  return s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+  const kitchens = (s.kitchens ?? []).every((k) => k.result === "suspended");
+  return kitchens && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+}
+
+/** One kitchen's line on the bar. */
+export function kitchenLine(k: KitchenStop): string {
+  const where = k.host === "local" ? k.name : `${k.name} on ${k.host}`;
+  const why = k.problem ? ` (${k.problem})` : "";
+  switch (k.result) {
+    case "pending":
+      return `${where}: stopping…`;
+    case "suspended":
+      return k.before === "suspended" ? `${where}: was already suspended, and stays so on Resume` : `${where}: suspended${why}`;
+    case "running":
+      return `${where}: still running${why}`;
+    case "unreachable":
+      return `${where}: couldn't be reached${why}`;
+  }
+}
+
+/** A kitchen the stop didn't suspend can be asked again. */
+export function canRetry(k: KitchenStop): boolean {
+  return k.result === "running" || k.result === "unreachable";
+}
+
+/** Resume waits until every kitchen has answered. */
+export function canResume(s: StopState): boolean {
+  return s.settled !== false;
 }
 
 /** "since 9:41", in the person's own clock. */
@@ -42,8 +89,9 @@ export function stopSince(at: number | undefined): string {
 export function stopLine(s: StopState): string {
   const why = s.by === "unreadable" ? "Yoke couldn't read its saved stop, so it stays stopped. " : "";
   const running = s.running.length ? ` Still running: ${listed(s.running)}.` : "";
+  const unproven = (s.unproven ?? []).map((u) => ` ${u}.`).join("");
   const unsaved = s.saved ? "" : " The stop couldn't be saved, so restarting Yoke won't keep it.";
-  return `${why}Nothing new starts.${running}${unsaved}`;
+  return `${why}Nothing new starts.${running}${unproven}${unsaved}`;
 }
 
 function listed(xs: string[]): string {

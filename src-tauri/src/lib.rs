@@ -63,6 +63,8 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // The host's own project kitchens.
+    "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
     "room_canvas_take",
     "room_canvas_send",
@@ -365,18 +367,32 @@ fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
     s.state()
 }
 
-/// Stop everything, from the window's key or Stop button.
+/// Stop everything, from the window's key, Stop button or a kitchen's Retry: kitchens not yet
+/// suspended are asked again.
 #[tauri::command]
 fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
-    s.stop(stop::by_from_window(&by))
+    s.inner().stop(stop::by_from_window(&by))
 }
 
+/// Resume. `reopen`: kitchens the person ticked after Yoke couldn't read its saved stop.
 #[tauri::command]
-fn resume_all(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
-    s.resume().map_err(|message| UiError {
-        kind: "failed".into(),
-        message,
-    })
+fn resume_all(
+    s: State<'_, Arc<stop::Stop>>,
+    reopen: Option<Vec<store::KitchenRef>>,
+) -> R<stop::StopState> {
+    s.inner()
+        .resume(&reopen.unwrap_or_default())
+        .map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+}
+
+/// The project kitchens not running now, for the person to tick when Yoke couldn't read
+/// which ones its stop suspended.
+#[tauri::command]
+async fn stop_suspended_kitchens(b: State<'_, Bridge>) -> R<Vec<store::KitchenRef>> {
+    blocking(&b, move |b| Ok(stop::suspended_now(b))).await
 }
 
 /// Whether the room relay answers; the window hides room controls until it does.
@@ -660,6 +676,7 @@ async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>
 async fn kitchen_status(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<serde_json::Value> {
     if g.mode() != guest::Mode::Host {
@@ -668,8 +685,13 @@ async fn kitchen_status(
                 .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
         );
     }
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let mut st = b.status(&b.store().get_project(&id)?)?;
+        let project = b.store().get_project(&id)?;
+        let mut st = b.status(&project)?;
+        if stop.suspended(&project.kitchen) {
+            stop::mark_stopped(&mut st);
+        }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
         // Which account each cook runs on only feeds Add agent's choice: never fail the status.
         if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
@@ -2268,6 +2290,7 @@ pub fn run() {
     let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
@@ -2317,7 +2340,7 @@ pub fn run() {
             std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
             let told = app.clone();
-            stop.subscribe(move |_| drop(told.emit("stop-changed", "")));
+            stop.watch(move || drop(told.emit("stop-changed", "")));
             let a = app.clone();
             let c = app.clone();
             joined.start(
@@ -2344,6 +2367,7 @@ pub fn run() {
             stop_state,
             stop_all,
             resume_all,
+            stop_suspended_kitchens,
             relay_up,
             phone_pair,
             phone_devices,
