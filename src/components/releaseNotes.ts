@@ -11,25 +11,25 @@ import { demo, sectionBanner } from "./whatsNewDemos";
 export function releaseNotes(notes: string): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
     const body = markdown(part.body);
-    for (const block of body) for (const [id, li] of takeMarks(block)) withDemo(li, id);
+    for (const block of body) for (const [li, id] of takeMarks(block)) withDemo(li, id);
     if (part.section === null) return body;
     const key = sectionKey(part.section);
     return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
   });
 }
 
-/** Takes every demo mark out of the rendered text; each one inside a bullet names its demo. */
-function takeMarks(root: HTMLElement): [string, HTMLLIElement][] {
-  const found: [string, HTMLLIElement][] = [];
+/** Takes every demo mark out of the rendered text; a bullet's last mark names its demo. */
+function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
+  const found = new Map<HTMLLIElement, string>();
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   while (walk.nextNode()) texts.push(walk.currentNode as Text);
   for (const t of texts) {
-    const ids = [...(t.data.matchAll(DEMO_MARK) ?? [])].map((m) => m[1]);
+    const ids = [...t.data.matchAll(DEMO_MARK)].map((m) => m[1]);
     if (!ids.length) continue;
     t.data = t.data.replace(DEMO_MARK, "").replace(/\s+$/, "");
     const li = t.parentElement?.closest("li");
-    if (li) found.push([ids[ids.length - 1], li]);
+    if (li) found.set(li, ids[ids.length - 1]);
   }
   return found;
 }
