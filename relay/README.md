@@ -160,3 +160,32 @@ future `yjs` client must exchange full state after every `hello`.
 A socket also closes with 4002 when its access token's `exp` passes (reconnect
 with a fresh token), and with 4004 when its cached membership expires and Clerk
 says the person has left the org.
+
+### Memory provisioning (not deployed)
+
+The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
+with owner role and explicit `partner_member:manage` scope. It is never returned
+to an app. Do not provision a real partner account or deploy this integration
+until the account's payer and owner have been decided.
+
+Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
+subject selects the member; the caller cannot select another user or the cap.
+`SPARKLE_MONTHLY_MINUTES` defaults to 300; a configured value must be a nonnegative
+integer. `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`.
+
+- `POST /api/memory/keys` with `{ "device": "<stable-device-id>" }` PUTs the
+  member, then mints a key using `Idempotency-Key: <Clerk-subject>:<device-id>`.
+  Device IDs contain 1–128 ASCII letters, digits, hyphens or underscores.
+  The response is `{ "raw_key": "…", "key_id": "…" }`, with `Cache-Control:
+  no-store`. The relay neither stores nor logs it. The app must save it in
+  Keychain and call this route only when that person's device key is absent.
+  Retries use Sparkle's 24-hour idempotency window; no `revoke_others` is sent.
+- `DELETE /api/memory/keys/<key_id>` revokes the member's device key. An already
+  revoked key is treated as removed. Other device keys are left alone.
+- `DELETE /api/memory/keys` revokes all the member's keys.
+- `DELETE /api/memory/member` revokes and purges the member in Sparkle. This is
+  the Sparkle cleanup endpoint; it does not delete the Clerk account.
+
+The desktop sign-in, Keychain and deletion lifecycle integration is separate;
+these endpoints alone do not enable Memory in the app. API contract:
+[sparklecomputer/sparkle#30](https://github.com/sparklecomputer/sparkle/pull/30).
