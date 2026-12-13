@@ -295,6 +295,26 @@ if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "0
   ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 3 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
 }
 
+// `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
+if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
+  const project = seed[0].id;
+  const at = Date.now() - 8 * 60_000;
+  const ad = { name: "AD", project };
+  const cook = { name: "cx-v", project };
+  const ap = { name: "AP", project: seed[1].id, mac: "Pool House iMac" };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01ACTIVITYHUMAN", at, to: project, label: "AD", text: "Keep me in the loop while the agents coordinate." },
+    { type: "reply", id: "01ACTIVITYHUMAN", at: at + 30_000, file: "activity-ack.md", seq: null, is_final: true, text: "I’ll keep agent activity here. Anything that needs you will stay visible." },
+    { type: "agent_chat", id: "01ACTIVITYTICKET", at: at + 60_000, from: ad, to: cook, activity: "ticket", text: "Build the Memory map out · task-n7hv\n\nKeep the source message beside each memory and verify the compact layout.\n\nDone when: the dev mock is verified and the change ships with tests." },
+    { type: "agent_chat", id: "01ACTIVITYREPORT", at: at + 2 * 60_000, from: cook, to: ad, activity: "report", text: "Done · PR #350 · tests passed\n\nThe map and source message fit at desktop and compact widths. All tests passed." },
+    { type: "agent_chat", id: "01ACTIVITYHIRE", at: at + 3 * 60_000, from: ad, to: { name: "cx-z", project }, activity: "hired", text: "Codex · project Yoke\n\nAdded to the project’s agent team with Codex." },
+    { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and clocked out." },
+    { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
+    { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?agentchats`: both directions of an agent exchange among human-facing messages.
 if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
   const project = seed[0].id;
