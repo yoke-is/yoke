@@ -287,6 +287,19 @@ mod tests {
     }
 
     #[test]
+    fn permission_errors_cross_ipc_as_fixed_non_secret_codes() {
+        use tauri_plugin_yoke_push::PushError;
+        assert_eq!(
+            serde_json::to_value(PushError::Denied).unwrap(),
+            serde_json::json!("denied")
+        );
+        assert_eq!(
+            serde_json::to_value(PushError::Retryable).unwrap(),
+            serde_json::json!("retryable")
+        );
+    }
+
+    #[test]
     fn only_a_relay_hello_allows_the_native_permission_request() {
         use crate::link::View;
         assert!(authorized(Some(View::Connected { mac: "Mac".into() })));

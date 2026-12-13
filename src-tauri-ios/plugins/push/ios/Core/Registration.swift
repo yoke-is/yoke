@@ -3,13 +3,14 @@ import Foundation
 /// Main-thread state for one permission request and its subsequent APNs callback.
 public final class Registration {
     public enum Outcome: Equatable { case token(String), denied, failed }
+    public enum Permission: Equatable { case granted, denied, failed }
     private var generation = 0
     private var completion: ((Outcome) -> Void)?
     private var awaitingToken = false
     public init() {}
 
     @discardableResult public func begin(
-        permission: (@escaping (Bool) -> Void) -> Void,
+        permission: (@escaping (Permission) -> Void) -> Void,
         register: @escaping (Int) -> Void,
         complete: @escaping (Outcome) -> Void
     ) -> Int? {
@@ -17,9 +18,10 @@ public final class Registration {
         generation += 1
         let turn = generation
         completion = complete
-        permission { [weak self] allowed in
+        permission { [weak self] answer in
             guard let self = self, self.generation == turn, self.completion != nil else { return }
-            guard allowed else { self.finish(.denied); return }
+            guard answer != .failed else { self.finish(.failed); return }
+            guard answer == .granted else { self.finish(.denied); return }
             self.awaitingToken = true
             register(turn)
         }

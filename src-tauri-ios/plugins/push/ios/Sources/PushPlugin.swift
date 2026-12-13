@@ -35,7 +35,7 @@ class PushPlugin: Plugin {
             }
             let turn = self.registration.begin(permission: { reply in
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
-                    DispatchQueue.main.async { reply(granted && error == nil) }
+                    DispatchQueue.main.async { reply(error != nil ? .failed : (granted ? .granted : .denied)) }
                 }
             }, register: { turn in
                 UIApplication.shared.registerForRemoteNotifications()

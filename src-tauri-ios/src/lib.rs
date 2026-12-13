@@ -18,7 +18,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use store::Secret;
 use tauri::Emitter;
-use tauri_plugin_yoke_push::PushExt;
+use tauri_plugin_yoke_push::{PushError, PushExt};
 use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
 
 /// The app's pairing store.
@@ -118,17 +118,18 @@ async fn register_push(
     session: tauri::State<'_, Session>,
     push: tauri::State<'_, Notifications>,
     wire: tauri::State<'_, Wire>,
-) -> Result<(), String> {
+) -> Result<(), PushError> {
     if !push::authorized(wire.0.view()) {
-        return Err("Connect to your paired Mac before enabling notifications.".into());
+        return Err(PushError::Retryable);
     }
     let turn = push.0.begin();
-    let paired =
-        store::load(s.0.as_ref())?.ok_or("Pair with your Mac before enabling notifications.")?;
+    let paired = store::load(s.0.as_ref())
+        .map_err(|_| PushError::Retryable)?
+        .ok_or(PushError::Retryable)?;
     // Do not prompt signed-out people or builds with no Clerk configuration.
     off_thread(&session, |auth| auth.access_token().map(|_| ()))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| PushError::Retryable)?;
     if push.0.begin() != turn {
         return Ok(());
     }
@@ -139,11 +140,14 @@ async fn register_push(
     // The permission sheet may outlast the earlier access token.
     let jwt = off_thread(&session, Auth::access_token)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| PushError::Retryable)?;
     let push = Arc::clone(&push.0);
-    tauri::async_runtime::spawn_blocking(move || push.register(turn, &paired, native, &jwt))
-        .await
-        .map_err(|_| "Push registration didn't finish.")?
+    tauri::async_runtime::spawn_blocking(move || {
+        push.register(turn, &paired, native, &jwt)
+            .map_err(|_| PushError::Retryable)
+    })
+    .await
+    .map_err(|_| PushError::Retryable)?
 }
 
 /// Stop everything on the paired Mac, as its own Stop does. Returns the command's
