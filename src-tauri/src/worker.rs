@@ -34,6 +34,9 @@ impl Target {
                 .iter()
                 .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(c))
             || ["local", "localhost", "0.0.0.0", "127.1"].contains(&address.as_str())
+            || address.is_empty()
+            || address.parse::<u32>().is_ok()
+            || address.starts_with("0x")
             || address.starts_with("127.")
             || !self.folder.starts_with('/')
             || self.folder.contains(['\n', '\r', '\0'])
@@ -340,9 +343,8 @@ pub fn act(
     }
     let (cancel, fresh) = {
         let mut all = jobs().lock().unwrap();
-        let fresh = !all.contains_key(&key)
-            || matches!(action, Action::Check)
-                && all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
+        let fresh =
+            !all.contains_key(&key) || all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
         if fresh {
             all.insert(key.clone(), Arc::new(AtomicBool::new(false)));
         }
@@ -517,6 +519,7 @@ pub fn act(
                 if status.agents.iter().any(|a| {
                     a.name == cook
                         && a.backend.as_deref() == Some("codex")
+                        && a.blocked.is_none()
                         && matches!(a.state.as_str(), "idle" | "busy")
                 }) {
                     confirmed = true;
@@ -525,7 +528,7 @@ pub fn act(
                 if status
                     .agents
                     .iter()
-                    .any(|a| a.name == cook && a.state == "blocked")
+                    .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
                 {
                     break;
                 }
@@ -790,6 +793,23 @@ mod tests {
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
+        let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
+        let held = status_text.replace(
+            "\"state\":\"idle\"",
+            "\"state\":\"idle\",\"blocked\":{\"reason\":\"login\"}",
+        );
+        std::fs::write(dir.path().join("kitchen"), held).unwrap();
+        let held_result = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Start,
+        );
+        assert!(
+            held_result.is_err(),
+            "an idle-but-blocked worker cannot be reported running"
+        );
+        std::fs::write(dir.path().join("kitchen"), status_text).unwrap();
         let record = load(&bridge).unwrap();
         assert_eq!(record.len(), 1);
         let again = act(
@@ -915,6 +935,21 @@ mod tests {
         std::fs::create_dir(&keep).unwrap();
         std::fs::write(keep.join("notes"), "keep").unwrap();
         std::os::unix::fs::symlink(&keep, root.join("download.link")).unwrap();
+        let before = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+        std::fs::File::open(&keep)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before))
+            .unwrap();
+        let fresh = root.join("download.fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        std::fs::write(fresh.join(".yoke-owned"), "Yoke worker download scratch\n").unwrap();
+        let wrong = root.join("download.wrong");
+        std::fs::create_dir(&wrong).unwrap();
+        std::fs::write(wrong.join(".yoke-owned"), "not Yoke").unwrap();
+        std::fs::File::open(&wrong)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before))
+            .unwrap();
         let t = Target {
             host: "fake".into(),
             folder: "/tmp/fake".into(),
@@ -928,7 +963,36 @@ mod tests {
             .unwrap()
             .success());
         assert!(!old.exists());
+        assert!(fresh.is_dir());
+        assert!(wrong.is_dir());
         assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
         assert!(root.join("download.link").is_symlink());
+    }
+    #[test]
+    fn a_resumed_noncheck_action_replaces_its_cancelled_token_before_fake_ssh() {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let mut t = target();
+        t.host = "down".into();
+        jobs()
+            .lock()
+            .unwrap()
+            .insert(t.key(), Arc::new(AtomicBool::new(true)));
+        let error = act(
+            Arc::new(bridge),
+            Arc::new(crate::stop::Stop::load(dir.path())),
+            t.clone(),
+            Action::Install,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, BridgeError::Unreachable(_)),
+            "it must reach fake SSH, not reuse a cancelled token: {error}"
+        );
+        assert!(!jobs()
+            .lock()
+            .unwrap()
+            .get(&t.key())
+            .unwrap()
+            .load(Ordering::SeqCst));
     }
 }

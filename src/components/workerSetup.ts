@@ -65,7 +65,7 @@ export function workerSetup(): HTMLElement {
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch { if (mine !== generation) return; signing = false;
-      if (command === "worker_start") { try { current = await call<WorkerCheck>("worker_setup", {target,action:"status"}); } catch { /* Keep the last confirmed facts. */ } }
+      if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (command === "worker_login" && succeeded) { signing = true; deadline = Date.now() + 600_000; }
