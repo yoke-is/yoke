@@ -64,7 +64,7 @@ describe("the Memory view", () => {
   it("explains the import's redaction and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
-    expect(el.textContent).toContain("Secret-looking strings are replaced");
+    expect(el.textContent).toContain("When chat is imported to Sparkle");
     expect(el.textContent).toContain("may miss secrets");
   });
 

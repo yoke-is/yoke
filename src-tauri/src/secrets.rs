@@ -24,8 +24,15 @@ const PREFIXES: &[&str] = &[
 
 fn suspicious(word: &str) -> bool {
     if PREFIXES.iter().any(|prefix| {
-        word.find(prefix)
-            .is_some_and(|at| word.len() - at - prefix.len() >= 8)
+        word.match_indices(prefix).any(|(at, _)| {
+            (at == 0 || !word.as_bytes()[at - 1].is_ascii_alphanumeric())
+                && word.len() - at - prefix.len()
+                    >= if matches!(*prefix, "AKIA" | "ASIA") {
+                        16
+                    } else {
+                        8
+                    }
+        })
     }) {
         return true;
     }
