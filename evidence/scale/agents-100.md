@@ -9,9 +9,8 @@ at the end.
 
 1. **Load average is the wrong gate.** Over 10 minutes the 1-minute load averaged **89** (median 87,
    peak 177). The CPU was **56% busy** at the median (43–74%, with one sample above 95%). On this
-   Mac the load average runs at about **9–10× the number of busy cores**. A gate at "load ≈ 24"
-   (the level at which, as reported when this measurement was requested, the kitchen stalled at about 9 cooks) therefore refuses new agents
-   while about 8 cores are idle.
+   Mac the load average runs at about **9–10× the number of busy cores**, so a gate at
+   "load ≈ 24" refuses new agents while about 8 cores are idle.
 2. **The agents themselves are almost free.** An agent's own process (the `claude` or `codex` CLI)
    used about **0.02 cores**, whether it was thinking or idle: it mostly waits on the network.
    A Claude CLI takes about 120 MB of physical memory (330 MB RSS), a Codex CLI about 70 MB.
@@ -157,12 +156,13 @@ At 08:05 under `~/Plow/agents/yoke`:
 - **Spotlight.** It indexes worktree folders in full: `yoke-core/src-tauri/target` had
   35,505 indexed items and `yoke-core/node_modules` 6,576. `.build-cache` (a hidden folder)
   has **0** indexed items, out of about 14,700 files per build-dir. My own new worktree went from
-  0 to 25,426 indexed items in about 16 minutes (08:01 to 08:17). Over 2 minutes Spotlight indexed about 62 items
-  a second while `mdworker` used about 2.2 cores, which works out to roughly 28 items per
-  CPU-second. At that rate a fresh worktree's 23,700 files cost up to about **850 CPU-seconds
-  of indexing**, more than a seeded Rust build (142). This is an **upper bound**: that
-  `mdworker` CPU also covers indexing elsewhere on the Mac. It is not a direct measurement of
-  one worktree.
+  0 to 25,426 indexed items in about 16 minutes (08:01 to 08:17). That is more than its 23,670
+  files because the count also includes folders. Over 2 minutes Spotlight indexed about 62 items
+  a second while `mdworker` used about 2.2 cores, which works out to 28–77 items per
+  CPU-second (using 2.2 or 0.8 cores, the two ends of the Spotlight range in section 1). At
+  that rate a fresh worktree's 23,700 files cost about **310–850 CPU-seconds of indexing**:
+  at least twice a seeded Rust build (142). This is an estimate from two rates, not a direct
+  measurement of one worktree.
 - **`node_modules` per worktree.** `npm ci` is cheap (2 s with a warm cache). What costs is the
   23,700 new files Spotlight indexes afterwards.
 - **Rust builds.** Each checkout has its own build-dir, seeded copy-on-write from a warm main
@@ -213,7 +213,7 @@ runs and indexing.
 |---|---|---|---|---|
 | 1 | **Machine-wide heavy-work slots**: about 6 slots shared by cargo, vitest, tsc, vite build, npm ci and headless Chrome. When the limiter fails, it lets the work through. Write it fresh for Yoke from the idea above: porting Sparkle's files would need a person's approval and Apache-2.0 attribution (`NOTICE-sparkle`). | Caps bursts at about 6 heavy jobs and stops 100 × 17-worker test runs. This is what makes the other fixes safe | M: one script, a vitest `globalSetup`, and a house rule to wrap cargo | Low–medium: a queued build waits longer, so it must let work through rather than hang |
 | 2 | **Replace the load-average gate** with the memory + busy-CPU gate in section 2. **Only together with fix 1**: without slots, admitting more agents admits more concurrent builds. | Agents stop being refused while about 8 cores sit idle. The agent count is then limited by memory | S: a sous rule or kitchen setting | Medium without fix 1, low with it |
-| 3 | **Keep Spotlight out of worktrees.** DROdio adds `~/Plow` to System Settings → Spotlight → Privacy (a click only they can make), or the house rule creates worktrees under a hidden parent such as `~/Plow/agents/yoke/.wt/<bead>-<ticket>`. Tested here with four probe folders of 5 files each: a plain folder got 5 indexed, a folder holding a `.metadata_never_index` file also got 5 (macOS ignores that marker), and both a `x.noindex` folder and a `.hidden` folder got 0. `.build-cache` (roughly 900,000 files) also has 0 indexed. Moving worktrees under `.wt/` or `wt.noindex/` keeps Spotlight out. | 0.8–2.2 cores on average and up to 5 at peak, and up to about 850 CPU-s per new worktree (an upper bound, see section 3). Also stops re-indexing 1.9 M items | S | Low: you can no longer find code with Spotlight. `rg` and `git grep` still work |
+| 3 | **Keep Spotlight out of worktrees.** DROdio adds `~/Plow` to System Settings → Spotlight → Privacy (a click only they can make), or the house rule creates worktrees under a hidden parent such as `~/Plow/agents/yoke/.wt/<bead>-<ticket>`. Tested here with four probe folders of 5 files each: a plain folder got 5 indexed, a folder holding a `.metadata_never_index` file also got 5 (macOS ignores that marker), and both a `x.noindex` folder and a `.hidden` folder got 0. `.build-cache` (roughly 900,000 files) also has 0 indexed. The plain folder was indexed at 08:17 while the `.noindex` and hidden folders, made at the same moment, still had 0. Only probe folders were tested: confirm with one real worktree (with `node_modules`) under `.wt/` or `wt.noindex/` before changing the rule. | 0.8–2.2 cores on average and up to 5 at peak, and about 310–850 CPU-s per new worktree (an estimate, see section 3). Also stops re-indexing 1.9 M items | S | Low: you can no longer find code with Spotlight. `rg` and `git grep` still work |
 | 4 | **Cap vitest workers per run** (`test.maxWorkers: 4` in `vite.config.ts` when `CI` is unset) | Per run: median CPU 43 → 30 CPU-s (about −30%) and 17 → 4 worker processes (up to about 7 GB less peak memory: 13 workers × up to 540 MB); median wall time 12.1 → 14.5 s | S | Low. CI keeps full speed |
 | 5 | **Delete stale build output**: the 53 old per-worktree `src-tauri/target/` folders (101 GB), and the `node_modules` of worktrees idle for more than 2 days. Remove worktrees when their PR merges. | Disk (100+ GB), and 1 M or more fewer items for Spotlight to keep indexed | S: a cleanup script run by the sous. Never delete a live agent's worktree | Medium if it touches a worktree in use. Check that no agent's process has it as its working folder |
 | 6 | **Stop dev servers after UI checks** (kill the `vite` started for the dev mock once the screenshot is taken) | About 240 MB and a file watcher per server (5 were left running) | S: a house rule, or a helper that runs vite only for the check | Low |
