@@ -41,3 +41,8 @@ it("keeps dependency reasons alongside an unlabelled question", () => {
   expect(light?.why).toContain("2 tasks are blocked");
   expect(light?.why).toContain("Bea is waiting on you");
 });
+
+it("classifies a needs-you dependency block once, separately from nonhuman waits", () => {
+  const beads = [task("base"), task("human", { labels: ["needs-you"], dependencies: [{ depends_on_id: "base", type: "blocks" }] }), task("ci", { dependencies: [{ depends_on_id: "base", type: "blocks" }] })];
+  expect(lightCounts(beads)).toEqual({ blocked: 2, waiting: 1, needsYou: 1, inProgress: 0 });
+});

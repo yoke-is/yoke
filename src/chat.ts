@@ -32,6 +32,8 @@ export const chat = {
   beadClaims: new Map<string, Map<string, string>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
+  /** Nonhuman tasks delayed by dependencies or another wait, from the same board pass. */
+  waiting: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
   needsYou: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, for an agent's mark. */
@@ -144,6 +146,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.beadPriority.set(projectId, priority);
   chat.beadMarks.set(projectId, marks);
   chat.blocked.set(projectId, counts.blocked);
+  chat.waiting.set(projectId, counts.waiting);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
   return !same;
@@ -152,13 +155,13 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
 /** Drop the counts the project's status light reads; true if there were any. */
 function forgetLightFacts(projectId: string): boolean {
   let had = false;
-  for (const m of [chat.blocked, chat.needsYou, chat.inProgress]) had = m.delete(projectId) || had;
+  for (const m of [chat.blocked, chat.waiting, chat.needsYou, chat.inProgress]) had = m.delete(projectId) || had;
   return had;
 }
 
 /** Whether these counts differ from what the project's status light last read. */
-export function lightFactsChange(projectId: string, c: { blocked: number; needsYou: number; inProgress: number }): boolean {
-  return chat.blocked.get(projectId) !== c.blocked || chat.needsYou.get(projectId) !== c.needsYou || chat.inProgress.get(projectId) !== c.inProgress;
+export function lightFactsChange(projectId: string, c: { blocked: number; waiting: number; needsYou: number; inProgress: number }): boolean {
+  return chat.blocked.get(projectId) !== c.blocked || chat.waiting.get(projectId) !== c.waiting || chat.needsYou.get(projectId) !== c.needsYou || chat.inProgress.get(projectId) !== c.inProgress;
 }
 
 export async function loadThreads(projects: Project[]) {

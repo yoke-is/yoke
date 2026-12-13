@@ -22,10 +22,8 @@ export function toolbar(): HTMLElement {
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
-  const blocked = chat.blocked.get(p.id) ?? 0;
   const needs = chat.needsYou.get(p.id) ?? 0;
-  const humanBlocks = [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadMarks.get(p.id)?.get(id)?.epic === false && chat.beadColumns.get(p.id)?.get(id) === "blocked").length;
-  const waiting = Math.max(0, blocked - humanBlocks);
+  const waiting = chat.waiting.get(p.id) ?? 0;
   const count = needs || waiting;
   const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", waiting ? `${waiting} waiting` : ""].filter(Boolean).join(", ");
   const boardLabel = summary ? `Board, ${summary}` : "Board";

@@ -105,7 +105,7 @@
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer .unblock { border: 1.5px solid var(--warn, #e07b00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--ink, #15140f); }
-/* Needs you is amber like its dot; amber is never text, so the heading stays ink. */
+/* Human-only attention has a red border; its text stays ink. */
 .board-view .drawer .unblock.needs-you { border-color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock.needs-you h3 { color: var(--ink, #15140F); }
 .board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how { margin: 0 0 6px; }

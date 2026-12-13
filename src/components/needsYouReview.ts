@@ -10,7 +10,7 @@ export function needsYouReview(project: string): HTMLElement | null {
   const marks = chat.beadMarks.get(project);
   const ids = [...(chat.beadNeedsYou.get(project) ?? [])]
     .filter((id) => marks?.get(id)?.epic === false)
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
   if (!ids.length) {
     reviewing.delete(project);
     return null;

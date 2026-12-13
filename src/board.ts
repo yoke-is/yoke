@@ -1234,6 +1234,11 @@ class Board {
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
    *  Its text may hold a code block, so it sits in divs, not paragraphs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
+    if (isEpic(b) && b.status !== "closed" && b.labels.includes("needs-you")) {
+      return h("section", { class: "unblock", "aria-label": "Epic decision" },
+        h("h3", {}, "Choose a task for this decision"),
+        h("p", {}, "This epic has a Needs you label. Label the specific task that needs your decision so it appears in the review."));
+    }
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
     const actions: HTMLElement[] = [];
