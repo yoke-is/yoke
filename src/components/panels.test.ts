@@ -263,10 +263,10 @@ describe("agents panel", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_agent_alias", { id: "p", cook: "app", alias: "Builder" }));
     const after = await panel();
-    expect(row(after, "Builder").querySelector("button.name")!.getAttribute("title")).toBe("Rename (swarm name: app)");
-    expect(row(after, "Concierge").querySelector("button.name")!.getAttribute("title")).toBe("Rename (swarm name: sous)");
+    expect(row(after, "Builder").querySelector("button.name")!.getAttribute("title")).toBe("Rename (kitchen name: app)");
+    expect(row(after, "Concierge").querySelector("button.name")!.getAttribute("title")).toBe("Rename (kitchen name: sous)");
     app.state.role = "guest";
-    expect(row(await panel(), "Builder").querySelector("span.name")!.getAttribute("title")).toBe("swarm name: app");
+    expect(row(await panel(), "Builder").querySelector("span.name")!.getAttribute("title")).toBe("kitchen name: app");
     app.state.role = "host";
     (await import("../agents")).agents.aliases = {};
     call.mockImplementation(async () => null);

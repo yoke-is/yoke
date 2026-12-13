@@ -134,14 +134,14 @@ describe("statusLight", () => {
 
   it("counts a shared kitchen's agents as the kitchen's, not the project's", () => {
     const shared = { kitchen: "yoke", sharedWith: ["DROdio"] };
-    expect(statusLight([a("busy"), a("busy"), a("idle")], null, shared)).toEqual({ color: "green", why: "2 agents are working in the yoke swarm, which this project shares with DROdio" });
+    expect(statusLight([a("busy"), a("busy"), a("idle")], null, shared)).toEqual({ color: "green", why: "2 agents are working in the yoke kitchen, which this project shares with DROdio" });
     expect(statusLight([a("busy", { reason: "permission prompt" })], null, { kitchen: "yoke", sharedWith: ["DROdio", "Site"] })).toEqual({
       color: "red",
-      why: "1 agent is blocked in the yoke swarm, which this project shares with DROdio and Site",
+      why: "1 agent is blocked in the yoke kitchen, which this project shares with DROdio and Site",
     });
-    expect(statusLight([a("idle")], null, shared)?.why).toBe("No agent is working in the yoke swarm, which this project shares with DROdio");
+    expect(statusLight([a("idle")], null, shared)?.why).toBe("No agent is working in the yoke kitchen, which this project shares with DROdio");
     // Blocked tasks are the project's own, and come first.
-    expect(statusLight([a("busy")], null, { ...shared, blockedTasks: 2 })?.why).toBe("2 tasks are blocked; 1 agent is working in the yoke swarm, which this project shares with DROdio");
+    expect(statusLight([a("busy")], null, { ...shared, blockedTasks: 2 })?.why).toBe("2 tasks are blocked; 1 agent is working in the yoke kitchen, which this project shares with DROdio");
   });
 
   it("is amber when a task needs the person, unless something is blocked", () => {
@@ -163,11 +163,11 @@ describe("statusLight", () => {
     const shared = { kitchen: "yoke", sharedWith: ["DROdio"] };
     expect(statusLight([a("busy")], null, { ...shared, inProgress: 0 })).toEqual({
       color: "gray",
-      why: "Nothing is in progress; 1 agent is working in the yoke swarm, which this project shares with DROdio",
+      why: "Nothing is in progress; 1 agent is working in the yoke kitchen, which this project shares with DROdio",
     });
     expect(statusLight([a("idle")], null, { ...shared, inProgress: 2 })).toEqual({
       color: "green",
-      why: "2 tasks are in progress; no agent is working in the yoke swarm, which this project shares with DROdio",
+      why: "2 tasks are in progress; no agent is working in the yoke kitchen, which this project shares with DROdio",
     });
     // Not before the kitchen answers: its status may yet be red.
     expect(statusLight(null, null, { inProgress: 1 })).toBeNull();
@@ -270,7 +270,7 @@ describe("retireQuestion", () => {
   const tickets = { t1: "Make the board load faster" };
 
   it("asks plainly for an idle agent with nothing queued", () => {
-    expect(retireQuestion("rev", { state: "idle", active: null, queued: 0 }, tickets)).toBe("Retire rev? It will leave the swarm.");
+    expect(retireQuestion("rev", { state: "idle", active: null, queued: 0 }, tickets)).toBe("Retire rev? Kitchen clocks it out.");
   });
 
   it("warns what a working agent loses: its ticket, its queue and its context", () => {

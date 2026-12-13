@@ -35,7 +35,11 @@
 .memory .mem-notice button.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
 .memory .mem-origin { font: 700 10px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--rule); padding: 2px 4px; }
 
-/* Saved memory editors and rows within the shared history. */
+/* Saved memories beside the timeline. */
+.memory .mem-lists { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); min-height: 0; background: var(--white); }
+.memory .mem-saved { list-style: none; margin: 0; padding: 6px 22px 18px; overflow-y: auto; border-right: 1px solid var(--rule); }
+.memory .mem-saved li { border-top: 1px solid var(--rule); }
+.memory .mem-saved li.mem-day, .memory .mem-saved li.mem-empty { border-top: 0; }
 .memory .mem-empty { padding: 6px 0; color: var(--muted); }
 .memory .mem-row.saved { width: 100%; text-align: left; border-top: 0; }
 .memory .mem-row.saved .mem-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -83,62 +87,3 @@
 .memory .mem-credit { flex-wrap: wrap; }
 .memory .bead-pill, .memory .msg-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; font: 500 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--rule); background: var(--side); color: var(--ink); cursor: pointer; }
 .memory .bead-pill:hover, .memory .msg-pill:hover { background: var(--side-sel); }
-
-/* Recorded connections occupy the reserved upper pane; history has its own scroll. */
-.memory .mem-map { display: flex; flex-direction: column; overflow: hidden; }
-.memory .mem-map-head, .memory .mem-history-head { display: flex; align-items: center; gap: 12px; padding: 9px 22px; flex: none; }
-.memory .mem-map-head h2, .memory .mem-history-head h2 { font-size: 14px; margin: 0; }
-.memory .mem-map-head > span { color: var(--muted); font-size: 11px; }
-.memory .mem-map-head button { margin-left: auto; }
-.memory .mem-map-back, .memory .mem-history-head button { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--rule); border-radius: 5px; padding: 4px 8px; background: var(--white); cursor: pointer; }
-.memory .mem-map-back:disabled { opacity: .45; cursor: default; }
-.memory .mem-connections { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 2fr); gap: 10px 24px; padding: 0 22px; min-height: 0; flex: 1; }
-.memory .mem-connections section { position: relative; z-index: 1; min-width: 0; min-height: 0; overflow: auto; }
-.memory .mem-connections h3 { font: 500 10px/1.4 var(--text); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 5px; }
-.memory .mem-map-context { grid-column: 1 / -1; display: flex; align-items: flex-start; justify-content: center; gap: 10px; }
-.memory .mem-map-context > .mem-thought { max-width: 280px; flex: 1; }
-.memory .mem-map-context h3 { align-self: center; flex: none; }
-.memory .mem-map-sources, .memory .mem-map-related { display: flex; flex-direction: column; gap: 5px; }
-.memory .mem-thought { background: var(--white); border: 1px solid var(--rule); border-radius: 6px; min-width: 0; }
-.memory .mem-thought-select { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 8px 10px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.memory .mem-thought-select:hover { background: var(--side); }
-.memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
-.memory .mem-thought-label { display: inline-flex; align-items: center; gap: 4px; font: 500 11px/1.4 ui-monospace, monospace; }
-.memory .mem-thought-title { font-size: 12px; line-height: 1.4; }
-.memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
-.memory .mem-thought-active { border-color: var(--ink); box-shadow: inset 3px 0 var(--amber); }
-.memory .mem-thought-active .mem-thought-title { font-size: 14px; font-weight: 550; }
-.memory .mem-thought-route { padding: 0 10px 7px; }
-.memory .mem-thought-route .mem-pill { font-size: 11px; margin: 0; }
-.memory .mem-map-empty { margin: 8px 22px; font-size: 12px; color: var(--muted); }
-.memory .mem-connections .mem-map-empty { margin: 0; }
-.memory .mem-map-lines { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.memory .mem-map-lines path { fill: none; stroke: #aaa69a; stroke-width: 1.2px; }
-.memory .mem-map-lines path.source { stroke-dasharray: 4 4; }
-.memory .mem-map-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 22px; color: var(--muted); font-size: 10px; }
-.memory .mem-map-line-key { width: 18px; border-top: 1px solid #aaa69a; }
-.memory .mem-map-dashed { border-top-style: dashed; margin-left: 10px; }
-.memory .mem-history { display: flex; flex-direction: column; min-height: 0; background: var(--white); }
-.memory .mem-history-head { border-bottom: 1px solid var(--rule); }
-.memory .mem-history-scope { display: flex; gap: 4px; margin-left: auto; }
-.memory .mem-history-scope [aria-pressed="true"] { color: var(--white); background: var(--ink); }
-.memory .mem-history .mem-timeline { min-height: 0; flex: 1; }
-.memory .mem-history .saved, .memory .mem-history .mem-edit { margin-left: 28px; }
-.memory .mem-history .saved > .mem-pill { align-self: flex-start; margin-left: 36px; }
-.memory .mem-history-select { display: block; width: 100%; padding: 0; text-align: left; font: inherit; cursor: pointer; }
-.memory .mem-saved-notes { flex: none; }
-.memory .mem-saved-notes:empty { display: none; }
-.memory .mem-saved-notes p { margin: 4px 22px; }
-@media (max-width: 1000px) {
-  .memory .mem-connections { gap: 8px 12px; padding-inline: 12px; }
-  .memory .mem-map-head, .memory .mem-history-head { padding-inline: 12px; }
-  .memory .mem-map-head > span { display: none; }
-  .memory .mem-thought-route { padding-inline: 6px; }
-}
-@media (max-width: 750px) {
-  .memory .mem-connections { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto; overflow-y: auto; }
-  .memory .mem-map-center { grid-column: 1 / -1; grid-row: 2; }
-  .memory .mem-history-head { gap: 5px; flex-wrap: wrap; }
-  .memory .mem-history-head h2 { font-size: 12px; }
-  .memory .mem-history-head button { padding: 3px 5px; font-size: 11px; }
-}

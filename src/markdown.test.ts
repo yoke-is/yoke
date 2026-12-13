@@ -249,10 +249,3 @@ describe("bare URLs", () => {
     expect(parse("[https://a.test](https://b.test)")).toEqual([{ kind: "link", href: "https://b.test", children: [text("https://a.test")] }]);
   });
 });
-
-
-it("keeps image examples as code and replaces oversized images with a short notice", () => {
-  const picture = "![A](data:image/png;base64,aGVsbG8=)";
-  expect(parseMarkdown(`\`\`\`\n${picture}\n\`\`\``)).toEqual([{ kind: "code", text: picture }]);
-  expect(parseMarkdown(`![A](data:image/png;base64,${"a".repeat(6 * 1024 * 1024)})`)).toEqual([para(text("Image too large to display."))]);
-});

@@ -1,5 +1,4 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
-import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
@@ -34,8 +33,6 @@ interface SettingsData {
   tools: ToolPaths;
   auto_update: boolean;
   guidelines: string;
-  risk_levels_error?: string | null;
-  risk_levels?: { low: string; medium: string; high: string; very_high: string; ask_before_merging_at?: "low" | "medium" | "high" | "very-high" };
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
@@ -67,7 +64,6 @@ const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
-let disposeAi: (() => void) | null = null;
 
 /** The Settings screen; built once while open so typing survives re-renders. */
 export function settingsView(call: Call, onClose: () => void): HTMLElement {
@@ -153,8 +149,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   >;
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
-  const ai = aiSettings(call);
-  disposeAi = ai.dispose;
   const accounts = accountsSection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
@@ -166,11 +160,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const focusSparkleKey = () => {
     (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
   };
-  const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
-  const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
-  const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
-  let risksLoaded = false;
-  let risksSaving = false;
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
@@ -263,11 +252,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       replacements = (d.replacements ?? []).map((r) => ({ ...r }));
       drawReplacements();
       if (d.replacements_moved) status = `Couldn't read your text replacements, so Yoke set the file aside: ${d.replacements_moved}`;
-    }
-    if (d?.risk_levels && !risksLoaded) {
-      for (const { key, input } of riskInputs) input.value = d.risk_levels[key];
-      mergeThreshold.value = d.risk_levels.ask_before_merging_at ?? "medium";
-      risksLoaded = true;
     }
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
@@ -369,28 +353,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         guidelines,
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
-      h("section", {},
-        h("h2", {}, "Risk levels"),
-        h("p", { class: "help" }, "Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
-        d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
-        h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
-        h("p", { class: "help" }, "Agents ask before merging tasks at this level or higher. The default is Medium."),
-        ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
-        h("div", { class: "row" }, btn("Save risk levels", async () => {
-          if (risksSaving) return;
-          risksSaving = true;
-          const button = el.querySelector<HTMLButtonElement>(".save-risk-levels");
-          if (button) button.disabled = true;
-          const definitions = { ...Object.fromEntries(riskInputs.map(({ key, input }) => [key, input.value])), ask_before_merging_at: mergeThreshold.value };
-          try {
-            await save(() => call("set_risk_levels", { definitions }), "Saved risk levels.");
-          } finally {
-            risksSaving = false;
-          }
-        }, "save-risk-levels")),
-      ),
       accounts,
-      ai.element,
       phone,
       h(
         "section",
@@ -507,8 +470,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     cancelTry?.();
     removeScrollListener?.();
     removeScrollListener = null;
-    disposeAi?.();
-    disposeAi = null;
     view = null;
     onClose();
   }
@@ -520,8 +481,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
-  disposeAi?.();
-  disposeAi = null;
   removeScrollListener?.();
   removeScrollListener = null;
   view = null;

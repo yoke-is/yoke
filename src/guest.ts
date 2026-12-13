@@ -141,7 +141,7 @@ export function welcome(start: () => void): HTMLElement {
       "div",
       { class: "add-form" },
       h("h2", {}, state.relayUp ? "Host a room" : "Set up this Mac"),
-      h("p", { class: "note" }, `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+      h("p", { class: "note" }, `Run your agents on this Mac, with kitchen, Claude Code and bd${state.relayUp ? ", and invite others to your projects" : ""}.`),
       hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
     ),

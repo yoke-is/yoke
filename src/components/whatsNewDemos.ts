@@ -1,12 +1,10 @@
-// What's new's demos: one small scene per feature, drawn with the app's own markup and
+// What's new's demos: one small looping scene per feature, drawn with the app's own markup and
 // CSS, so a demo looks like the window it shows. Where a feature has nothing to show in the
-// window (it works in the background), a pencil sketch stands in. Release notes name a demo
+// window (it works in the background), a line sketch stands in. Release notes name a demo
 // with `<!-- demo:ID -->` at the end of a bullet (see whatsNewLogic.ts); an id this version
 // doesn't know shows no thumbnail.
 
 import "./whatsNewDemos.css";
-// Pencil renderer: roughjs (MIT; see LICENSES/MIT-roughjs.txt, including its bundled helpers).
-import rough from "roughjs";
 import { pillDot } from "../boardLogic";
 import { KINDS, type KindKey } from "../agentLogic";
 import { h } from "../dom";
@@ -210,56 +208,27 @@ const SCENES: Record<string, () => HTMLElement> = {
     ),
 };
 
-const PAPER = "#faf8f2";
-const GRAPHITE = "#3d3b36";
-const PENCIL = { stroke: GRAPHITE, strokeWidth: 1.3, roughness: 1.3, bowing: 1.2, seed: 11 };
-
-/** Only fixed drawing fragments from this module enter the renderer. A seed keeps redraws still. */
-function pencil(drawing: string, width: number, height: number): SVGSVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  const paper = document.createElementNS(svg.namespaceURI, "rect");
-  paper.setAttribute("width", String(width)); paper.setAttribute("height", String(height));
-  paper.setAttribute("fill", PAPER);
-  svg.append(paper);
-  const source = document.createElementNS(svg.namespaceURI, "svg");
-  source.innerHTML = drawing;
-  const pen = rough.svg(svg);
-  for (const shape of source.children) {
-    const n = (name: string) => Number(shape.getAttribute(name));
-    const fill = shape.getAttribute("fill");
-    const options = { ...PENCIL, fill: fill === "#fff" ? PAPER : fill ?? undefined, fillStyle: "solid" };
-    if (shape.localName === "rect") svg.append(pen.rectangle(n("x"), n("y"), n("width"), n("height"), options));
-    else if (shape.localName === "circle") svg.append(pen.circle(n("cx"), n("cy"), n("r") * 2, options));
-    else if (shape.localName === "path") svg.append(pen.path(shape.getAttribute("d")!, options));
-    else throw new Error(`Unsupported pencil shape: ${shape.localName}`);
-  }
-  return svg;
-}
-
-// Pencil sketches for what the window can't show. Fixed drawings from this file.
+// Line sketches for what the window can't show. Fixed drawings from this file.
 const SKETCHES: Record<string, { label: string; svg: string }> = {
   "agent-terminal": {
     label: "Sketch: the live view's terminal button opens the agent's terminal in a tab of the drawer",
-    svg: `<rect x="40" y="30" width="240" height="124"/><path d="M40 52 H280"/><rect x="52" y="37" width="44" height="10"/><rect x="102" y="37" width="44" height="10"/><path d="M58 74 l8 6 -8 6 M74 86 H130"/><path d="M58 104 H200 M58 120 H160"/><path d="M58 136 H66"/>`,
+    svg: `<rect x="40" y="30" width="240" height="124" rx="6"/><path d="M40 52 H280"/><rect x="52" y="37" width="44" height="10" rx="3"/><rect x="102" y="37" width="44" height="10" rx="3"/><path d="M58 74 l8 6 -8 6 M74 86 H130"/><path d="M58 104 H200 M58 120 H160"/><path d="M58 136 H66"/>`,
   },
   "task-canvases": {
     label: "Sketch: a task holds several canvases, shown as thumbnails above its comments",
-    svg: `<rect x="60" y="20" width="200" height="140"/><path d="M76 38 H180"/><rect x="76" y="52" width="50" height="34"/><rect x="134" y="52" width="50" height="34"/><rect x="192" y="52" width="50" height="34"/><path d="M84 76 q8 -14 16 -2 t16 -4 M142 78 l12 -14 12 14 M200 70 h34 M200 78 h22"/><path d="M76 104 H244 M76 120 H220 M76 136 H200"/>`,
+    svg: `<rect x="60" y="20" width="200" height="140" rx="6"/><path d="M76 38 H180"/><rect x="76" y="52" width="50" height="34" rx="4"/><rect x="134" y="52" width="50" height="34" rx="4"/><rect x="192" y="52" width="50" height="34" rx="4"/><path d="M84 76 q8 -14 16 -2 t16 -4 M142 78 l12 -14 12 14 M200 70 h34 M200 78 h22"/><path d="M76 104 H244 M76 120 H220 M76 136 H200"/>`,
   },
   memory: {
     label: "Sketch: Memory saves what the project learned, and says what to do when it's empty",
-    svg: `<rect x="70" y="30" width="150" height="96"/><rect x="90" y="48" width="150" height="96" fill="#fff"/><path d="M106 70 H220 M106 86 H200 M106 102 H210 M106 118 H170"/><circle cx="226" cy="122" r="18" fill="#fff"/><path d="M239 135 l16 16"/>`,
+    svg: `<rect x="70" y="30" width="150" height="96" rx="6"/><rect x="90" y="48" width="150" height="96" rx="6" fill="#fff"/><path d="M106 70 H220 M106 86 H200 M106 102 H210 M106 118 H170"/><circle cx="226" cy="122" r="18" fill="#fff"/><path d="M239 135 l16 16"/>`,
   },
   "env-backup": {
     label: "Sketch: a project's .env files back up to a 1Password vault, and restore with Undo",
-    svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
+    svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104" rx="8"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
   },
   "shared-canvas": {
     label: "Sketch: a room shares a task's canvas live, with each person's pointer and name",
-    svg: `<rect x="30" y="20" width="260" height="140"/><path d="M60 120 C90 60 130 60 150 100 S210 140 240 70"/><path d="M110 50 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="124" y="62" width="30" height="14"/><path d="M220 104 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="234" y="116" width="30" height="14"/>`,
+    svg: `<rect x="30" y="20" width="260" height="140" rx="6"/><path d="M60 120 C90 60 130 60 150 100 S210 140 240 70"/><path d="M110 50 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="124" y="62" width="30" height="14" rx="3"/><path d="M220 104 l0 16 4 -4 3 7 3 -1 -3 -7 h6 z"/><rect x="234" y="116" width="30" height="14" rx="3"/>`,
   },
 };
 
@@ -268,7 +237,8 @@ function sketch(id: string): HTMLElement | null {
   const s = SKETCHES[id];
   const el = scene(id, s.label);
   el.classList.add("demo-sketch");
-  el.append(pencil(s.svg, 320, 180));
+  // A fixed drawing from SKETCHES above.
+  el.innerHTML = `<svg viewBox="0 0 320 180" fill="none" stroke="#15140f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${s.svg}</svg>`;
   return el;
 }
 
@@ -279,21 +249,10 @@ export function demo(id: string): HTMLElement | null {
 
 export const DEMO_IDS = [...Object.keys(SCENES), ...Object.keys(SKETCHES)];
 
-const agentSketch = (x: number, y: number) => `<rect x="${x}" y="${y}" width="24" height="22"/><circle cx="${x + 8}" cy="${y + 9}" r="1.6" fill="${GRAPHITE}"/><circle cx="${x + 16}" cy="${y + 9}" r="1.6" fill="${GRAPHITE}"/><path d="M${x + 8} ${y + 16} h8 M${x + 12} ${y} v-6"/>`;
-
-const BANNERS: Record<string, string> = {
-  "agents-and-chat": `<circle cx="80" cy="27" r="10"/><path d="M62 69 C62 47 98 47 98 69"/><path d="M124 12 H232 V42 H145 L129 52 L132 42 H124 Z M138 24 H218 M138 32 H196 M245 30 Q278 12 309 29 M301 20 L309 29 L298 31"/>${agentSketch(326, 17)}${agentSketch(378, 41)}${agentSketch(430, 17)}<rect x="474" y="45" width="64" height="27"/><path d="M482 55 H530 M482 63 H512 M457 42 Q463 51 474 56"/>`,
-  "tasks-and-the-board": `<rect x="65" y="14" width="112" height="52"/><rect x="199" y="14" width="112" height="52"/><rect x="333" y="14" width="112" height="52"/><path d="M78 25 H146 M212 25 H272 M346 25 H413"/><rect x="79" y="35" width="62" height="20"/><rect x="213" y="35" width="62" height="20"/><rect x="347" y="35" width="62" height="20"/><path d="M146 45 Q178 65 205 45 M196 42 L205 45 L199 53 M465 42 L480 56 L511 24"/>`,
-  memory: `<rect x="88" y="13" width="127" height="45"/><rect x="105" y="25" width="127" height="45" fill="#fff"/><path d="M120 37 H208 M120 48 H196 M120 59 H180"/><circle cx="265" cy="39" r="19"/><path d="M279 53 L297 70 M321 40 H354 M370 26 L414 42 M370 56 L414 42 M434 42 H486"/><circle cx="364" cy="23" r="8"/><circle cx="364" cy="59" r="8"/><circle cx="424" cy="42" r="10"/><circle cx="496" cy="42" r="8"/>`,
-  "stop-everything": `${agentSketch(83, 27)}${agentSketch(142, 27)}${agentSketch(201, 27)}<path d="M112 61 H251 Q270 61 280 44"/><rect x="288" y="21" width="154" height="38"/><path d="M308 31 V49 M317 31 V49 M335 40 H418"/><path d="M467 20 H493 L511 38 V48 L493 66 H467 L449 48 V38 Z M472 32 V52 M486 32 V52"/>`,
-  "1password": `<path d="M106 13 H143 L158 28 V67 H106 Z M143 13 V28 H158 M116 39 H147 M116 49 H140 M116 59 H144 M184 40 H263 M253 31 L263 40 L253 49"/><rect x="298" y="10" width="78" height="60"/><circle cx="337" cy="40" r="19"/><circle cx="337" cy="40" r="4"/><path d="M337 21 V29 M337 51 V59 M318 40 H326 M348 40 H356 M407 26 Q445 6 472 28 M463 19 L472 28 L461 30 M472 52 Q440 75 407 54 M417 52 L407 54 L414 63"/>`,
-  "shared-canvases": `<rect x="83" y="11" width="307" height="58"/><path d="M106 57 C134 20 164 26 181 46 S233 64 266 26 M171 21 V38 L176 33 L181 44 L187 41 L182 31 H192 Z M293 42 V59 L298 54 L303 65 L309 62 L304 52 H314 Z"/><rect x="192" y="30" width="36" height="12"/><rect x="314" y="51" width="36" height="12"/><circle cx="451" cy="24" r="8"/><path d="M438 53 C438 35 464 35 464 53 M400 27 H433 M400 57 H487"/><circle cx="502" cy="41" r="8"/><path d="M489 70 C489 52 515 52 515 70"/>`,
-  more: `<path d="M112 58 L155 15 L166 26 L123 69 Z M148 22 L159 33 M112 58 L123 69"/><rect x="211" y="27" width="106" height="42"/><path d="M239 27 V13 H289 V27 M211 42 H317 M259 38 V49 H271 V38"/><circle cx="392" cy="40" r="21"/><circle cx="392" cy="40" r="7"/><path d="M392 10 V19 M392 61 V70 M362 40 H371 M413 40 H422 M371 19 L378 26 M407 55 L414 62 M453 29 H503 M453 42 H489 M453 55 H500"/>`,
-  fixes: `<path d="M129 24 L114 40 L129 56 M151 24 L166 40 L151 56 M190 59 L218 20"/><rect x="262" y="12" width="87" height="58"/><path d="M276 40 L286 50 L307 27 M276 60 H333 M365 41 H405"/><rect x="422" y="25" width="83" height="29"/><path d="M441 25 V54 M486 25 V54 M453 35 H474 M453 44 H474"/>`,
-};
-
-/** Static chapter art; the section's real HTML heading remains available to every reader. */
-export function sectionBanner(key: string): HTMLElement {
-  const drawing = Object.hasOwn(BANNERS, key) ? BANNERS[key] : BANNERS.more;
-  return h("div", { class: "pencil-banner", "aria-hidden": "true" }, pencil(drawing, 560, 80));
+/**
+ * The banner over a section, by its key (sectionKey). None yet: the banners' drawing style is
+ * still being chosen, and the slot they go in is already in place.
+ */
+export function sectionBanner(_key: string): HTMLElement | null {
+  return null;
 }

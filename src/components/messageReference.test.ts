@@ -26,14 +26,3 @@ it("leaves malformed ids and ordinary prose unchanged", () => {
   const text = "Yoke msg 01M9R1DFEHMFYJGSZP7BT3DPGMI and Yoke msg short; ordinary prose";
   expect(messageReferences(text, vi.fn())).toEqual([text]);
 });
-
-it("resolves full msg- ids while leaving malformed tokens and paths unchanged", () => {
-  const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
-  const show = vi.fn();
-  const parts = messageReferences(`See msg-${id}.`, show);
-  const pill = parts.find((part): part is HTMLButtonElement => part instanceof HTMLButtonElement)!;
-  expect(pill.textContent).toBe("msg-BT3DPGM");
-  pill.click();
-  expect(show).toHaveBeenCalledWith(id);
-  for (const text of [`xmsg-${id}`, `msg-${id}-extra`, `src/msg-${id}`, "msg-short"]) expect(messageReferences(text, show)).toEqual([text]);
-});
