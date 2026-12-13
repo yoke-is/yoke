@@ -54,13 +54,22 @@ function recheckWhenProjectsChange() {
   for (const [id, gen] of generation) generation.set(id, gen + 1);
 }
 
-/** Show the latest undoable action on `id` (after Yoke added it, say). */
+/** Bumped whenever a project's Undo changes here, so an older read can't put it back. */
+const changed = new Map<string, number>();
+const touch = (id: string) => changed.set(id, (changed.get(id) ?? 0) + 1);
+
+/** Show the latest undoable action on `id`, from the log (after Yoke added it, say). */
 export async function noteLatest(id: string) {
+  const at = changed.get(id) ?? 0;
   try {
     const a = await call<ProjectAction | null>("last_project_action", { id });
+    if ((changed.get(id) ?? 0) !== at) return;
     if (a) done.set(id, a);
+    else done.delete(id);
   } catch {
-    /* nothing to offer */
+    // Read again later, as the offer is.
+    setTimeout(() => read.delete(id), RETRY_MS);
+    return;
   }
   render();
 }
@@ -72,6 +81,7 @@ async function give(p: Project) {
   render();
   try {
     done.set(p.id, await call<ProjectAction>("give_own_team", { id: p.id }));
+    touch(p.id);
     offers.set(p.id, false);
     await loadProjects();
   } catch (e) {
@@ -87,6 +97,7 @@ async function dismiss(p: Project, a: ProjectAction) {
   try {
     await call("dismiss_project_action", { action: a.id });
     done.delete(p.id);
+    touch(p.id);
   } catch (e) {
     problem = { id: p.id, message: (e as UiError).message };
   }
@@ -100,6 +111,7 @@ async function undo(p: Project, a: ProjectAction) {
   try {
     await call("undo_project_action", { action: a.id });
     done.delete(p.id);
+    touch(p.id);
     asked.delete(p.id);
     await loadProjects();
   } catch (e) {

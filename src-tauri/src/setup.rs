@@ -263,11 +263,12 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         None,
         p.kitchen.clone(),
     ) {
+        eprintln!("yoke: logging the add of {}: {e}", p.name);
         if let Err(r) = b.store().remove_project(&p.id) {
             eprintln!("yoke: forgetting {} after its log failed: {r}", p.name);
         }
         return Err(crate::bridge::BridgeError::Invalid(format!(
-            "{} wasn't added: Yoke couldn't write its action log ({e}). Try again.",
+            "{} wasn't added: Yoke couldn't record the add, so it couldn't be undone. Try again.",
             p.name
         )));
     }
