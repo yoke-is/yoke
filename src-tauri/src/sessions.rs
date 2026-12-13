@@ -425,16 +425,39 @@ pub fn bead_of(line: &str) -> Option<String> {
 /// Pause between requests without treating the global stop as withdrawal of consent.
 pub const PAUSED: &str = "Agent session sharing is paused while everything is stopped.";
 
+/// Pause while the session's account scope is unavailable (no device epoch, a deletion in
+/// flight, another person signed in) without treating it as withdrawal of consent.
+pub const SCOPE_PAUSED: &str =
+    "Agent session sharing is paused until Memory is available on this device again.";
+
+const TURNED_OFF: &str = "Agent sessions were turned off for this project.";
+
+/// What a round may do with a project's saved session log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Consent and the account scope are current: collect, send and save.
+    On,
+    /// Consent stands but the scope can't be used now: keep the saved log as it is, write
+    /// nothing and send nothing.
+    Paused,
+    /// Consent was withdrawn: forget the log.
+    Off,
+}
+
 pub struct WhileRunning<'a> {
     pub api: &'a dyn Api,
     pub running: &'a dyn Fn() -> bool,
+    /// The account scope the round started under is still the current one.
+    pub current: &'a dyn Fn() -> bool,
 }
 impl WhileRunning<'_> {
     fn check(&self) -> Result<(), String> {
-        if (self.running)() {
-            Ok(())
-        } else {
+        if !(self.running)() {
             Err(PAUSED.into())
+        } else if !(self.current)() {
+            Err(SCOPE_PAUSED.into())
+        } else {
+            Ok(())
         }
     }
 }
@@ -490,6 +513,7 @@ pub struct Tick {
 /// the bounded allowance for requests whose acceptance is unknown.
 fn retry_later(e: &str) -> bool {
     e == PAUSED
+        || e == SCOPE_PAUSED
         || e == "Sparkle refused the API key. Check it in Settings."
         || e == "Sparkle is busy for this key. Try again in a minute."
         || [
@@ -547,6 +571,33 @@ pub fn tick(
     home: Option<&str>,
     still_on: crate::sparkle::StillOn,
 ) -> Result<Tick, String> {
+    let scope = || if still_on() { Scope::On } else { Scope::Off };
+    tick_in(dir, project, title, agents, api, now, home, &scope)
+}
+
+/// [`tick`] where `scope` also tells a pause from a withdrawal: a paused round stops without
+/// writing or removing the saved log, so delivery checkpoints survive until it resumes.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_in(
+    dir: &Path,
+    project: &str,
+    title: &str,
+    agents: &[Agent],
+    api: Option<&dyn Api>,
+    now: u64,
+    home: Option<&str>,
+    scope: &dyn Fn() -> Scope,
+) -> Result<Tick, String> {
+    let still_on = || scope() == Scope::On;
+    // After a write, whether the round may go on; a withdrawal forgets the log.
+    let settle = || match scope() {
+        Scope::On => Ok(()),
+        Scope::Paused => Err(SCOPE_PAUSED.to_string()),
+        Scope::Off => {
+            let _ = std::fs::remove_file(path(dir, project));
+            Err(TURNED_OFF.to_string())
+        }
+    };
     let reading_key = path(dir, project).to_string_lossy().into_owned();
     let _one = crate::sparkle::Reading::take(&reading_key);
     let mut out = Tick {
@@ -601,12 +652,7 @@ pub fn tick(
         if still_on() {
             write_json(&path(dir, project), log).map_err(|e| e.to_string())?;
         }
-        if still_on() {
-            Ok(())
-        } else {
-            let _ = std::fs::remove_file(path(dir, project));
-            Err("Agent sessions were turned off for this project.".into())
-        }
+        settle()
     };
     keep(&log)?;
     if let Some(api) = api {
@@ -806,10 +852,7 @@ pub fn tick(
     if still_on() {
         write_json(&path(dir, project), &log).map_err(|e| e.to_string())?;
     }
-    if !still_on() {
-        let _ = std::fs::remove_file(path(dir, project));
-        return Err("Agent sessions were turned off for this project.".into());
-    }
+    settle()?;
     Ok(out)
 }
 
@@ -1352,6 +1395,61 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_scope_keeps_the_saved_log_untouched_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = LiveFake::default();
+        round(dir.path(), &api, 60, 1000);
+        let before = std::fs::read(path(dir.path(), "p1")).unwrap();
+        let r = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &[agent(many(110), Some("DROdio"))],
+            Some(&api),
+            2000,
+            None,
+            &|| Scope::Paused,
+        );
+        assert_eq!(r.unwrap_err(), SCOPE_PAUSED);
+        assert_eq!(std::fs::read(path(dir.path(), "p1")).unwrap(), before);
+        assert_eq!(api.adds.borrow().len(), 1);
+        assert_eq!(api.follows.borrow().len(), 1);
+        // Resuming continues from the same checkpoint.
+        assert!(round(dir.path(), &api, 110, 3000).lines > 0);
+        let r = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &[],
+            Some(&api),
+            4000,
+            None,
+            &|| Scope::Off,
+        );
+        assert!(r.is_err());
+        assert!(!path(dir.path(), "p1").exists());
+    }
+
+    #[test]
+    fn a_scope_that_stops_being_current_mid_round_pauses_requests_and_keeps_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = LiveFake::default();
+        round(dir.path(), &api, 60, 1000);
+        let guard = WhileRunning {
+            api: &api,
+            running: &|| true,
+            current: &|| false,
+        };
+        let t = round(dir.path(), &guard, 110, 2000);
+        assert!(t.errors.iter().any(|e| e.ends_with(SCOPE_PAUSED)), "{t:?}");
+        assert_eq!(t.dropped, 0);
+        assert_eq!(api.adds.borrow().len(), 1);
+        let saved = load(dir.path(), "p1");
+        let c = &saved.cooks["eng1"];
+        assert!(!c.pending.is_empty() || c.delivery.as_ref().is_some_and(|d| d.attempts == 0));
+    }
+
+    #[test]
     fn a_global_stop_prevents_requests_and_keeps_local_state() {
         let dir = tempfile::tempdir().unwrap();
         let api = LiveFake::default();
@@ -1359,6 +1457,7 @@ mod tests {
         let guard = WhileRunning {
             api: &api,
             running: &|| false,
+            current: &|| true,
         };
         round(dir.path(), &guard, 110, 2000);
         assert_eq!(api.adds.borrow().len(), 1);

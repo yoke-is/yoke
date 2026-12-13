@@ -1747,12 +1747,64 @@ fn session_current(b: &KitchenBridge, scope: &SessionScope) -> bool {
         None => matches!(memory_managed(b), Ok(false)),
     }
 }
-fn sessions_on(b: &KitchenBridge, scope: &SessionScope, id: &str) -> bool {
-    session_current(b, scope)
-        && sessions::projects(&scope.root)
-            .unwrap_or_default()
-            .iter()
-            .any(|p| p == id)
+/// Who Memory belongs to now, as a session round sees it.
+enum SessionNow {
+    /// Nobody signed in to managed Memory: the store's own scope.
+    Unmanaged,
+    Person {
+        user: String,
+        epoch: Option<String>,
+    },
+    /// The account couldn't be read.
+    Unknown,
+}
+fn session_now(b: &KitchenBridge) -> SessionNow {
+    match memory_managed(b) {
+        Ok(false) => SessionNow::Unmanaged,
+        Ok(true) => with_memory(b, |a| {
+            Ok(SessionNow::Person {
+                user: a.user.into(),
+                epoch: a.session_epoch()?,
+            })
+        })
+        .unwrap_or(SessionNow::Unknown),
+        Err(_) => SessionNow::Unknown,
+    }
+}
+/// Only an explicit opt-out under `scope`'s own root forgets the project's log. A missing
+/// epoch, a deletion in flight, another person or an unreadable account pauses it instead.
+fn session_state(scope: &SessionScope, now: &SessionNow, listed: Option<bool>) -> sessions::Scope {
+    match listed {
+        Some(false) => return sessions::Scope::Off,
+        None => return sessions::Scope::Paused,
+        Some(true) => {}
+    }
+    let current = match (&scope.user, now) {
+        (None, SessionNow::Unmanaged) => true,
+        (Some(u), SessionNow::Person { user, epoch }) => {
+            u == user && scope.epoch.is_some() && *epoch == scope.epoch
+        }
+        _ => false,
+    };
+    if current {
+        sessions::Scope::On
+    } else {
+        sessions::Scope::Paused
+    }
+}
+/// A paused round is reported only to the person whose round it was.
+fn session_same_person(scope: &SessionScope, now: &SessionNow) -> bool {
+    match (&scope.user, now) {
+        (None, SessionNow::Unmanaged) => true,
+        (Some(u), SessionNow::Person { user, .. }) => u == user,
+        _ => false,
+    }
+}
+fn sessions_state(b: &KitchenBridge, scope: &SessionScope, id: &str) -> sessions::Scope {
+    let listed = sessions::projects(&scope.root)
+        .ok()
+        .map(|ps| ps.iter().any(|p| p == id));
+    session_state(scope, &session_now(b), listed)
 }
 
 #[tauri::command]
@@ -1818,9 +1870,11 @@ async fn sessions_tick(
         };
         let http = key.map(sparkle::Http::new);
         let active = || !stopped.is_stopped();
+        let current = || session_current(b, &scope);
         let guarded = http.as_ref().map(|h| sessions::WhileRunning {
             api: h,
             running: &active,
+            current: &current,
         });
         let home = std::env::var("HOME").ok();
         for id in projects {
@@ -1836,6 +1890,13 @@ async fn sessions_tick(
                 day_cap: sessions::DAY_TURNS,
                 ..Default::default()
             };
+            // Report a paused scope without reading screens or touching the saved log.
+            if sessions_state(b, &scope, &id) == sessions::Scope::Paused {
+                if session_same_person(&scope, &session_now(b)) {
+                    out.insert(id.clone(), failed(sessions::SCOPE_PAUSED.into()));
+                }
+                continue;
+            }
             let mut st = match b.status(&p) {
                 Ok(st) => st,
                 Err(e) => {
@@ -1868,7 +1929,7 @@ async fn sessions_tick(
                         .and_then(|line| sessions::bead_of(line)),
                 })
                 .collect();
-            let tick = sessions::tick(
+            let tick = sessions::tick_in(
                 &scope.root,
                 &id,
                 &p.name,
@@ -1876,11 +1937,16 @@ async fn sessions_tick(
                 guarded.as_ref().map(|h| h as &dyn sparkle::Api),
                 chat::now_ms(),
                 home.as_deref(),
-                &|| sessions_on(b, &scope, &id),
+                &|| sessions_state(b, &scope, &id),
             );
-            // Turned off while it ran: nothing to report for a project that is off.
-            if !sessions_on(b, &scope, &id) {
-                continue;
+            // Turned off while it ran: nothing to report for a project that is off. A pause is
+            // reported only to the person it belongs to.
+            match sessions_state(b, &scope, &id) {
+                sessions::Scope::Off => continue,
+                sessions::Scope::Paused if !session_same_person(&scope, &session_now(b)) => {
+                    continue
+                }
+                _ => {}
             }
             let t = tick.unwrap_or_else(&failed);
             out.insert(id, t);
@@ -2042,7 +2108,7 @@ async fn memory_read(
                     if !session_current(b, &scope) {
                         return Ok(sparkle::MemoryState::Off);
                     }
-                    let found = if sessions_on(b, &scope, &id) {
+                    let found = if sessions_state(b, &scope, &id) == sessions::Scope::On {
                         found.clone()
                     } else {
                         vec![]
@@ -3214,6 +3280,78 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn only_an_explicit_opt_out_forgets_a_session_log_and_a_pause_shows_only_to_its_person() {
+        use super::{session_same_person, session_state, SessionNow, SessionScope};
+        use crate::sessions::Scope::{Off, On, Paused};
+        let scope = |user: Option<&str>, epoch: Option<&str>| SessionScope {
+            root: "/fake".into(),
+            user: user.map(Into::into),
+            epoch: epoch.map(Into::into),
+        };
+        let person = |user: &str, epoch: Option<&str>| SessionNow::Person {
+            user: user.into(),
+            epoch: epoch.map(Into::into),
+        };
+        let ada = scope(Some("ada"), Some("dev1"));
+        assert_eq!(
+            session_state(&ada, &person("ada", Some("dev1")), Some(true)),
+            On
+        );
+        // Account metadata gone: still opted in, with no epoch on either side.
+        let bare = scope(Some("ada"), None);
+        assert_eq!(
+            session_state(&bare, &person("ada", None), Some(true)),
+            Paused
+        );
+        assert!(session_same_person(&bare, &person("ada", None)));
+        // Deletion or device removal in flight while a round runs.
+        assert_eq!(
+            session_state(&ada, &person("ada", None), Some(true)),
+            Paused
+        );
+        // The device was removed and set up again: the old round's epoch is stale.
+        assert_eq!(
+            session_state(&ada, &person("ada", Some("dev2")), Some(true)),
+            Paused
+        );
+        // Another person signed in: pause, and don't show them ada's status.
+        assert_eq!(
+            session_state(&ada, &person("bob", Some("dev9")), Some(true)),
+            Paused
+        );
+        assert!(!session_same_person(&ada, &person("bob", Some("dev9"))));
+        assert_eq!(
+            session_state(&ada, &SessionNow::Unknown, Some(true)),
+            Paused
+        );
+        assert_eq!(
+            session_state(&ada, &SessionNow::Unmanaged, Some(true)),
+            Paused
+        );
+        // Consent list unreadable: never treated as an opt-out.
+        assert_eq!(
+            session_state(&ada, &person("ada", Some("dev1")), None),
+            Paused
+        );
+        // Explicit opt-out, whatever the account state.
+        assert_eq!(
+            session_state(&ada, &person("ada", Some("dev1")), Some(false)),
+            Off
+        );
+        assert_eq!(session_state(&bare, &person("ada", None), Some(false)), Off);
+        let plain = scope(None, None);
+        assert_eq!(
+            session_state(&plain, &SessionNow::Unmanaged, Some(true)),
+            On
+        );
+        assert_eq!(
+            session_state(&plain, &person("ada", Some("dev1")), Some(true)),
+            Paused
+        );
+        assert!(!session_same_person(&plain, &person("ada", Some("dev1"))));
+    }
 
     #[test]
     fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
