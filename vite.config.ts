@@ -83,5 +83,7 @@ export default defineConfig({
     // many concurrent runs swamps it; 4 workers cost ~2 s of wall time per run. CI runners are
     // single-tenant, so they keep the default.
     maxWorkers: process.env.CI ? undefined : 4,
+    // One machine-wide slot per run (scripts/slot.sh), so concurrent runs queue.
+    globalSetup: ["scripts/vitest-slot.mjs"],
   },
 });
