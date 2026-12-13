@@ -672,11 +672,12 @@ impl Stop {
             for e in r.iter_mut() {
                 e.problem = None;
             }
-            // Saved before the stop is removed, so a quit from here on still reopens them.
-            self.save_reopening(&r)
-                .map_err(|e| format!("Couldn't resume: {e}"))?;
-            *self.reopening() = r.clone();
-            reopen = r;
+            // Saved before the stop is removed, so a quit from here on still reopens them. A
+            // list that can't be saved doesn't hold Resume up: it is kept in memory.
+            let earlier = self.reopening().clone();
+            if let Err(e) = self.save_reopening(&r) {
+                eprintln!("stop: couldn't save {REOPEN_FILE}: {e}");
+            }
             // A stop that was never saved has no file to remove.
             let removed = if self.unsaved.load(Ordering::SeqCst) {
                 Ok(())
@@ -686,8 +687,16 @@ impl Stop {
             match removed {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Couldn't resume: {e}")),
+                Err(e) => {
+                    // Still stopped: the list stays as it was.
+                    if let Err(e) = self.save_reopening(&earlier) {
+                        eprintln!("stop: couldn't save {REOPEN_FILE}: {e}");
+                    }
+                    return Err(format!("Couldn't resume: {e}"));
+                }
             }
+            *self.reopening() = r.clone();
+            reopen = r;
             *saved = None;
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
@@ -722,6 +731,20 @@ impl Stop {
     }
 
     fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], held: Vec<Option<String>>) {
+        // A kitchen no project uses any more isn't kept to reopen: nothing would ever clear it.
+        let used = k.targets().ok();
+        let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.is(t)));
+        let fail = |e: &KitchenStop, why: String| {
+            if unused(e) {
+                eprintln!(
+                    "stop: no longer reopening kitchen {} on {}: no project uses it now ({why})",
+                    e.name, e.host
+                );
+                self.reopened(e, Ok(()));
+            } else {
+                self.reopened(e, Err(why));
+            }
+        };
         // one-shot: one reopen per kitchen, in parallel
         std::thread::scope(|scope| {
             for (e, why) in reopen.iter().zip(held) {
@@ -730,9 +753,10 @@ impl Stop {
                         "stop: not reopening kitchen {} on {}: {why}",
                         e.name, e.host
                     );
-                    self.reopened(e, Err(why));
+                    fail(e, why);
                     continue;
                 }
+                let fail = &fail;
                 // one-shot: reopens one kitchen
                 scope.spawn(move || match k.reopen(&e.kitchen(), e.id.as_deref()) {
                     Ok(()) => {
@@ -744,7 +768,7 @@ impl Stop {
                             "stop: couldn't reopen kitchen {} on {}: {err}",
                             e.name, e.host
                         );
-                        self.reopened(e, Err(err.to_string()));
+                        fail(e, err.to_string());
                     }
                 });
             }
@@ -1104,8 +1128,6 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::Join
         .expect("the system couldn't start a thread")
 }
 
-/// Why each of `reopen` may not be opened, or None when it may: every kitchen this stop
-/// suspended may, and a ticked one (its `before` unknown) only when a project uses it.
 /// The kitchens `dir`'s last Resume left to reopen. One still unanswered when Yoke quit counts
 /// as failed, so the bar names it; an unreadable list is kept aside and read as empty.
 fn load_reopening(dir: &Path) -> Vec<KitchenStop> {
@@ -1126,6 +1148,8 @@ fn load_reopening(dir: &Path) -> Vec<KitchenStop> {
     }
 }
 
+/// Why each of `reopen` may not be opened, or None when it may: every kitchen this stop
+/// suspended may, and a ticked one (its `before` unknown) only when a project uses it.
 fn ticked_only(k: &dyn Kitchens, reopen: &[KitchenStop]) -> Vec<Option<String>> {
     let targets = k.targets();
     reopen
@@ -2162,6 +2186,83 @@ mod tests {
             "still owed, so tried again"
         );
         assert!(s.state().not_reopened[0].starts_with("api on studio: "));
+    }
+
+    #[test]
+    fn a_kitchen_no_project_uses_is_no_longer_kept_to_reopen() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        // The project is removed; its kitchen still won't reopen.
+        let mut gone = Fake::with(&[], &[("local", vec![info("k1", "yoke", false)])]);
+        gone.refuse_reopen = Mutex::new(vec!["yoke".into()]);
+        let gone = Arc::new(gone);
+        let s = stop_with(d.path(), &gone);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !gone.calls().is_empty() && s.kitchen_turn_free()
+        });
+        assert!(s.state().not_reopened.is_empty());
+        assert!(!d.path().join(REOPEN_FILE).exists());
+    }
+
+    #[test]
+    fn resume_still_runs_when_the_list_to_reopen_cant_be_saved() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        // A folder where the list would go.
+        std::fs::create_dir(d.path().join(REOPEN_FILE)).unwrap();
+        assert!(!s.resume(&[]).unwrap().stopped);
+        until("the reopen ran", || {
+            fake.calls().iter().any(|c| c.starts_with("reopen")) && s.kitchen_turn_free()
+        });
+    }
+
+    #[test]
+    fn a_resume_that_cant_remove_the_stop_leaves_the_list_as_it_was() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        // A folder where the saved stop was: removing it fails.
+        std::fs::remove_file(d.path().join(FILE)).unwrap();
+        std::fs::create_dir_all(d.path().join(FILE).join("inside")).unwrap();
+        assert!(s.resume(&[]).is_err() && s.is_stopped());
+        assert!(!d.path().join(REOPEN_FILE).exists());
+        assert!(s.state().not_reopened.is_empty());
+        assert!(Stop::load(d.path()).state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_list_to_reopen_is_kept_aside() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(REOPEN_FILE), "not json").unwrap();
+        let s = Stop::load(d.path());
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(format!("{REOPEN_FILE}.unreadable"))).unwrap(),
+            "not json"
+        );
     }
 
     #[test]
