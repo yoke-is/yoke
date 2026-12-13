@@ -111,11 +111,23 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     // A read the core couldn't trace has no message; one it could has a human or none on purpose.
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
     const source: Source = human ? "person" : m.message ? "agent" : "unknown";
-    if (!passes(source, filter)) continue;
     const via = said === "agent" ? m.speaker.name : null;
     items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
-  return items.sort((a, b) => b.at - a.at);
+  return withoutEchoes(items)
+    .filter((it) => passes(it.source, filter))
+    .sort((a, b) => b.at - a.at);
+}
+
+/** Kinds an agent's reply only confirms ("Saved as mem:…", "Noted: …") when the person's own line
+ *  in that message already said it. An action isn't one: the reply can add work. */
+const ECHOED: Category[] = ["memory", "decision"];
+
+/** `items` without an agent's memory or decision whose message has the person's own of that kind. */
+function withoutEchoes(items: Item[]): Item[] {
+  const key = (it: Item) => `${it.category}\u0000${it.message}`;
+  const said = new Set(items.filter((it) => it.message && !it.via && ECHOED.includes(it.category)).map(key));
+  return items.filter((it) => !(it.message && it.via && ECHOED.includes(it.category) && said.has(key(it))));
 }
 
 export interface Topic {
