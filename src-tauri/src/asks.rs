@@ -3,8 +3,10 @@
 //! labelled `needs-you` on a project's board. The phone shows each as an ask
 //! and answers it in one tap; the host checks the ask is still there first.
 
+use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
@@ -53,11 +55,23 @@ pub struct Prompt {
     pub subject: String,
 }
 
-/// A line that changes while a prompt waits: a spinner or status line.
+/// A spinner's status line ("✻ Waiting… (12s · esc to interrupt)"), whatever
+/// the agent: a spinner glyph, then words that say it is working.
 fn ticking(line: &str) -> bool {
     line.starts_with([
-        '✻', '✶', '✳', '✢', '✽', '·', '*', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
-    ]) || line.contains("esc to interrupt")
+        '✻', '✶', '✳', '✢', '✽', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+    ]) && (line.contains('…') || line.contains("esc to"))
+}
+
+/// `line` with elapsed times ("12s", "1.5 m", "300ms") written as `#`, so a
+/// counter in any agent's status line doesn't change what a prompt is about.
+fn untimed(line: &str) -> String {
+    static TIME: OnceLock<Regex> = OnceLock::new();
+    TIME.get_or_init(|| {
+        Regex::new(r"\b\d+(\.\d+)? ?(ms|s|m|h)\b( \d+(\.\d+)? ?(ms|s|m|h)\b)*").expect("valid")
+    })
+    .replace_all(line, "#")
+    .into_owned()
 }
 
 fn border(line: &str) -> bool {
@@ -107,7 +121,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let from = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
     let subject = screen[from..first]
         .iter()
-        .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|l| untimed(&inner(l).split_whitespace().collect::<Vec<_>>().join(" ")))
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
@@ -262,6 +276,37 @@ mod tests {
         let id = |s: &str| prompt_ask("P", "eng1", &prompt(&lines(s)).unwrap()).id;
         assert_eq!(prompt_ask("P", "eng1", &a).id, id(&moved));
         assert_eq!(id(&ticking), id(&ticked));
+    }
+
+    #[test]
+    fn another_agents_timer_keeps_the_ask_too() {
+        let id = |t: &str| {
+            let s = format!("Waiting for your approval ({t}, esc to cancel)\n{EDIT}");
+            prompt_ask("P", "eng1", &prompt(&lines(&s)).unwrap()).id
+        };
+        assert_eq!(id("5s"), id("6s"));
+        assert_eq!(id("59s"), id("1m 2s"));
+        assert_eq!(
+            untimed("took 1.5 s, then 300ms; 2h left"),
+            "took #, then #; # left"
+        );
+        assert_eq!(untimed("room2s.rs v3 4sale"), "room2s.rs v3 4sale");
+    }
+
+    #[test]
+    fn prompts_about_different_things_are_different_asks() {
+        let id = |s: &str| prompt_ask("P", "eng1", &prompt(&lines(s)).unwrap()).id;
+        let base = id(EDIT);
+        let bullets = |b: &str| format!("Plan:\n* {b}\n· then ship\n{EDIT}");
+        assert_ne!(
+            id(&bullets("rewrite the relay")),
+            id(&bullets("delete the relay"))
+        );
+        assert_ne!(
+            base,
+            id(&EDIT.replace("2. Yes, and don't ask", "2. Yes, and never ask"))
+        );
+        assert_ne!(base, id(&EDIT.replace("room.rs", "seal.rs")));
     }
 
     #[test]

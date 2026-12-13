@@ -1786,6 +1786,24 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_waits_out_a_project_that_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        c.on_frame(cmd(&c, 1, "a1", op), &h);
+        *h.fail_screen.borrow_mut() = true;
+        for _ in 0..ANSWERED_LOOKS * 2 {
+            c.tick(&h);
+        }
+        *h.fail_screen.borrow_mut() = false;
+        assert!(
+            !kinds(&c.tick(&h)).contains(&"notify"),
+            "the countdown paused"
+        );
+    }
+
+    #[test]
     fn a_failed_move_logs_no_undo() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
