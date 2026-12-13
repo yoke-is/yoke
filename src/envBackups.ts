@@ -50,9 +50,17 @@ interface ProjectState {
   asking: Asking | null;
 }
 
-export function envBackupsSection(call: Call): HTMLElement {
+/** The section, and what to call when backups start going to another vault. */
+export type EnvBackups = HTMLElement & {
+  /** Drop what was read from vault `was` and any Undo that acts in it; this Mac's own Undo stays. */
+  vaultChanged(was: string): void;
+};
+
+export function envBackupsSection(call: Call): EnvBackups {
   const el = h("div", { class: "env-backups" });
   const projects = new Map<string, ProjectState>();
+  /** Bumped on each vault change, so an answer about the old vault arriving late is dropped. */
+  let vault = 0;
   const of = (id: string): ProjectState => {
     let s = projects.get(id);
     if (!s) projects.set(id, (s = { list: null, error: "", busy: "", notes: [], asking: null }));
@@ -77,27 +85,36 @@ export function envBackupsSection(call: Call): HTMLElement {
 
   const refresh = async (p: Project) => {
     const s = of(p.id);
-    s.list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+    const mine = vault;
+    const list = await call<EnvList>("env_list", { id: p.id }).catch(() => s.list);
+    if (mine === vault) s.list = list;
   };
 
-  /** Add notes, and spend `used` (tried once, whatever came of it). */
-  const note = (p: Project, added: Note[], used: Action | null = null) => {
+  /** Add notes, and spend `used` (tried once, whatever came of it). Notes from work begun
+   *  before a vault change lose an Undo that acts in a vault. */
+  const note = (p: Project, added: Note[], used: Action | null = null, since = vault) => {
     const s = of(p.id);
-    s.notes = [...added, ...s.notes.map((n) => (used && n.action === used ? { ...n, action: null } : n))];
+    const kept = since === vault ? added : added.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n));
+    s.notes = [...kept, ...s.notes.map((n) => (used && n.action === used ? { ...n, action: null } : n))];
   };
 
   const check = (p: Project) =>
     work(p, "Checking…", async () => {
-      of(p.id).list = await call<EnvList>("env_list", { id: p.id });
+      const mine = vault;
+      const list = await call<EnvList>("env_list", { id: p.id });
+      if (mine === vault) of(p.id).list = list;
     });
 
   const backUp = (p: Project, path: string) =>
     work(p, `Backing up ${path}…`, async () => {
+      const mine = vault;
       try {
         const done = await call<BackedUp[]>("env_backup", { id: p.id, paths: [path] });
         note(
           p,
           done.map((b) => ({ text: outcomeText(b), action: b.outcome.kind === "created" ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null })),
+          null,
+          mine,
         );
       } finally {
         await refresh(p);
@@ -106,13 +123,14 @@ export function envBackupsSection(call: Call): HTMLElement {
 
   const restore = (p: Project, path: string, overwrite: boolean) =>
     work(p, `Restoring ${path}…`, async () => {
+      const mine = vault;
       try {
         const done = await call<Restored[]>("env_restore", { id: p.id, paths: [path], overwrite });
         for (const r of done) {
           // A file showed up here since the list was read: ask before replacing it.
           if (r.outcome.kind === "differs") {
             note(p, [{ text: restoreText(r), action: null }]);
-            of(p.id).asking = { kind: "restore_over", path: r.path };
+            if (mine === vault) of(p.id).asking = { kind: "restore_over", path: r.path };
             continue;
           }
           const o = r.outcome;
@@ -244,6 +262,17 @@ export function envBackupsSection(call: Call): HTMLElement {
     el.replaceChildren(h("h3", { class: "env-title" }, "Projects' .env files"), ...(all.length ? all.map(projectView) : [h("p", { class: "help" }, "No projects yet.")]));
   }
 
+  function vaultChanged(was: string) {
+    vault++;
+    for (const s of projects.values()) {
+      s.list = null;
+      s.error = "";
+      if (s.asking && s.asking.kind !== "delete_replaced") s.asking = null;
+      if (s.notes.length) s.notes = [{ text: `Backups go to another vault now. The notes below were about ${was}.`, action: null }, ...s.notes.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n))];
+    }
+    draw();
+  }
+
   draw();
-  return el;
+  return Object.assign(el, { vaultChanged });
 }

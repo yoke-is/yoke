@@ -122,6 +122,44 @@ describe("Settings > 1Password > projects' .env files", () => {
     expect(button(el, "Undo the backup of api/.env")).toBeDefined();
   });
 
+  it("after a vault change, drops the rows and the old vault's Undo but keeps this Mac's", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    button(el, "Back up .env")!.click();
+    await flush();
+    button(el, "Restore new/.env")!.click();
+    await flush();
+    button(el, "Undo the backup of .env")!.click();
+    el.vaultChanged("Private");
+    expect(el.querySelector("li")).toBeNull();
+    expect(button(el, "Check .env files")).toBeDefined();
+    expect(el.textContent).toContain("Backups go to another vault now. The notes below were about Private.");
+    expect(el.textContent).not.toContain("Archive the backup of .env in 1Password?");
+    expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    expect(button(el, "Undo the restore of new/.env")).toBeDefined();
+  });
+
+  it("gives a backup that finishes after a vault change no Undo, and reads the rows afresh", async () => {
+    const el = envBackupsSection(call as never);
+    button(el, "Check .env files")!.click();
+    await flush();
+    let finish = () => {};
+    call.mockImplementationOnce(async (cmd, args) => {
+      calls.push([cmd, args]);
+      await new Promise<void>((r) => (finish = r));
+      return [{ path: ".env", outcome: { kind: "created", item: "NEW1", version: 2 } }];
+    });
+    button(el, "Back up .env")!.click();
+    await flush();
+    el.vaultChanged("Private");
+    finish();
+    await flush();
+    expect(el.textContent).toContain(".env");
+    expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    expect(calls.filter(([c]) => c === "env_list")).toHaveLength(2);
+  });
+
   it("restores a vault-only file at once, and Undo takes it and its rule out again", async () => {
     const el = envBackupsSection(call as never);
     button(el, "Check .env files")!.click();
