@@ -81,7 +81,7 @@ pub struct KitchenInfo {
     pub running: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentState {
     pub name: String,
     #[serde(default)]
@@ -103,6 +103,10 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
+    /// read from kitchen.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::owners::OwnerView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -323,6 +327,17 @@ impl KitchenBridge {
         c.no_auto_update = !on;
         self.save_config(&c)?;
         Ok(on)
+    }
+
+    /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
+    pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
+        let mut c = self.config.lock().unwrap();
+        c.sparkle_projects.retain(|p| p != project);
+        if on {
+            c.sparkle_projects.push(project.to_string());
+        }
+        self.save_config(&c)?;
+        Ok(c.sparkle_projects.clone())
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is

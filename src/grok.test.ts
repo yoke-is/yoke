@@ -26,6 +26,8 @@ describe("grokMessages", () => {
       turn({ text: "@grok what do you think?", label: "@grok", bot: "grok", to: "", replies: [{ at: 3, text: "Ship Tuesday.", isFinal: true, from: "Grok" }, { at: 4, text: "Sent to @grok.", isFinal: true, note: true }] }),
       turn({ text: "@codexbot review", label: "@codexbot", bot: "codexbot", to: "", replies: [{ at: 5, text: "LGTM", isFinal: true, from: "Codex" }] }),
       turn({ posted: true, text: "", label: "", replies: [{ at: 6, text: "Build is green.", isFinal: true }] }),
+      // Yoke's markers are for Yoke, not for Grok.
+      turn({ posted: true, text: "", label: "", replies: [{ at: 7, text: "<!-- yoke:needs-answer -->\nShip it?", isFinal: true }] }),
     ];
     const m = grokMessages(earlier, "grok", "and the risks?", "Yoke");
     expect(m[0].role).toBe("system");
@@ -38,6 +40,7 @@ describe("grokMessages", () => {
       { role: "user", content: "[User to @codexbot] @codexbot review" },
       { role: "user", content: "[Codex] LGTM" },
       { role: "user", content: "[Concierge] Build is green." },
+      { role: "user", content: "[Concierge] Ship it?" },
       { role: "user", content: "and the risks?" },
     ]);
   });

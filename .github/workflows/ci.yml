@@ -46,6 +46,25 @@ jobs:
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
 
+  relay:
+    name: relay (Cloudflare Worker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check:bundle
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -142,19 +161,21 @@ jobs:
   # macOS legs were skipped because it changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, build-and-test]
+    needs: [changes, web, relay, build-and-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
+          RELAY: ${{ needs.relay.result }}
           MACOS: ${{ needs.build-and-test.result }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
+          [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
