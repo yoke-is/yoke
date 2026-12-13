@@ -1,6 +1,7 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { beadIdsIn, columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
+import { beadIdsIn, pillDot, pillWords, priorityLabel } from "../boardLogic";
+import { chiclet } from "./chiclet";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -162,8 +163,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
-    const columns = chat.beadColumns.get(t.to);
-    f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, columns?.get(id))])));
+    f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
@@ -237,26 +237,35 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  const columns = chat.beadColumns.get(p.id);
   return markdown(
     text,
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       splitMemoryKeys(t).flatMap((m) =>
-        m.key ? [memoryChip(m.key)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)),
+        m.key ? [memoryChip(m.key)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)),
       ),
     runAction(p),
   );
 }
 
 /** A bead pill with its column's status dot; clicking it opens the card on the board. */
-export function beadChip(id: string, column?: Column): HTMLElement {
+/** A bead as a pill: its status dot, its priority chiclet (unless `priority` is false, where
+ *  space is short) and its id; a click opens its card on the Board. */
+export function beadChip(id: string, project: string, { priority: showPriority = true } = {}): HTMLElement {
   const open = () => {
     setView("board");
     void openBead(id);
   };
-  const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${STATUS_COLOR[column]}` } : {}) }), id], open, "chip bead-pill");
-  if (column) pill.title = `${columnTitle(column)} · open on the board`;
+  const column = chat.beadColumns.get(project)?.get(id);
+  const needsYou = chat.beadNeedsYou.get(project)?.has(id) ?? false;
+  const priority = chat.beadPriority.get(project);
+  const dot = h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${pillDot(column, needsYou)}` } : {}) });
+  // Before the project's beads are read there's no priority to show.
+  const prio = showPriority && priority?.has(id) ? chiclet(priority.get(id) ?? null) : null;
+  prio?.setAttribute("aria-hidden", "true");
+  const pill = button([dot, prio, id].filter((x) => x !== null), open, "chip bead-pill");
+  const name = priority?.has(id) ? (priorityLabel(priority.get(id) ?? null) ?? "No priority") : null;
+  if (column) pill.title = `${pillWords(column, needsYou)}${name ? ` · ${name}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }
 

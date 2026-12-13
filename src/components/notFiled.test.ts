@@ -37,7 +37,7 @@ describe("not filed yet", () => {
       expect(view.querySelectorAll(".not-filed").length).toBe(0);
       const filed = view.querySelector(".filed")!;
       // Only the bead the reply doesn't already show; it's a pill that opens the card.
-      expect([...filed.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toEqual(["yoke-7k2"]);
+      expect([...filed.querySelectorAll(".bead-pill")].map((b) => b.lastChild?.textContent)).toEqual(["yoke-7k2"]);
       expect(filed.previousElementSibling?.textContent).toContain("On it:");
       // A cited message whose reply names every citing bead gets no line.
       chat.threads.set("p", [
@@ -75,5 +75,32 @@ describe("not filed yet", () => {
     const marks = [...chatView(p as never).querySelectorAll(".not-filed")];
     expect(marks.length).toBe(1);
     expect(marks[0].previousElementSibling?.textContent).toContain("Done, it pages now.");
+  });
+
+  it("draws each bead in a reply as a pill: status dot, priority chiclet, id", async () => {
+    const { chat, noteBeads } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const bead = (id: string, status: string, priority: number | null, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    noteBeads("p", [bead("yoke-a1", "in_progress", 0), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)]);
+    chat.threads.set("p", [
+      { type: "sent", id: "m9", at: 1, text: "What did you file for the board?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m9", at: 2, file: "m9.md", seq: null, is_final: true, text: "Filed yoke-a1 and yoke-b2, and yoke-c3 for later." },
+    ]);
+    try {
+      const pills = [...chatView(p as never).querySelectorAll<HTMLElement>(".msg .bead-pill")];
+      expect(pills.map((b) => [...b.childNodes].map((n) => (n as Element).className ?? n.textContent))).toEqual([
+        ["dot col-in_progress", "prio", "yoke-a1"],
+        ["dot col-backlog", "prio", "yoke-b2"],
+        ["dot col-backlog", "prio", "yoke-c3"],
+      ]);
+      expect(pills.map((b) => [b.querySelector(".prio")!.textContent, b.lastChild!.textContent])).toEqual([["P0", "yoke-a1"], ["P2", "yoke-b2"], ["P–", "yoke-c3"]]);
+      expect(pills.map((b) => b.querySelector<HTMLElement>(".dot")!.style.background)).toEqual(["var(--ok, #2f9e5b)", "var(--warn, #e07b00)", "var(--idle, #a8a69f)"]);
+      expect(pills.map((b) => b.title)).toEqual(["In progress · P0 Urgent · open on the board", "Backlog, needs you · P2 Medium · open on the board", "Backlog · No priority · open on the board"]);
+      // A priority change is news: the chat redraws its pills.
+      expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
+    } finally {
+      chat.threads.delete("p");
+    }
   });
 });

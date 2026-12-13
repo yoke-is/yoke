@@ -106,12 +106,12 @@
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
-.board-view .prio {
+.board-view .prio, .bead-pill .prio {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc);
 }
-.board-view .prio.outline { background: #fff; color: var(--b-muted); border: 1px solid #cfccc4; }
-.board-view .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint); border: 1px dashed #cfccc4; }
+.board-view .prio.outline, .bead-pill .prio.outline { background: #fff; color: var(--b-muted, #55534b); border: 1px solid #cfccc4; }
+.board-view .prio:not([style*="--pc"]):not(.outline), .bead-pill .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint, #6b6962); border: 1px dashed #cfccc4; }
 .board-view .prio[role="button"] { cursor: pointer; }
 .board-view .prio[role="button"]:hover { filter: brightness(1.08); }
 .board-view .card .size { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--b-faint); }
