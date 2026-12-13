@@ -15,3 +15,8 @@
 .board-view .epic-board.titled .bead-pill > * { flex-shrink: 0; }
 
 .board-view .epic-board.titled .bead-pill:focus-visible { outline-offset: -2px; }
+
+.board-view .epic-board.titled .status-col:focus-within {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
