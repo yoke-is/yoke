@@ -148,7 +148,7 @@ fn untracked(paths: Vec<String>) -> Vec<Found> {
         .collect()
 }
 
-fn git_run(
+pub(crate) fn git_run(
     root: &Path,
     git: &str,
     args: &[String],
@@ -169,7 +169,7 @@ fn git_run(
 /// and git isn't asked. With one, git must say yes: any other answer (a timeout, a folder git
 /// won't trust) is an error, because reading it as "not a repository" would let a tracked file
 /// through as if nothing tracked it. No git message text is read, so a translated git works too.
-fn is_repo(root: &Path, git: &str, redirected: bool) -> io::Result<bool> {
+pub(crate) fn is_repo(root: &Path, git: &str, redirected: bool) -> io::Result<bool> {
     // git looks from the real folder, so the walk does too (a project folder may be a symlink
     // into a repository). Only a sure "no .git anywhere above" skips git; a folder or `.git`
     // that can't be looked at leaves the answer to git.
@@ -193,7 +193,7 @@ fn is_repo(root: &Path, git: &str, redirected: bool) -> io::Result<bool> {
 
 /// GIT_DIR or GIT_WORK_TREE is set for Yoke, and so for git: git may then find a repository
 /// the `.git` walk can't see, so only git can say.
-fn git_redirected() -> bool {
+pub(crate) fn git_redirected() -> bool {
     ["GIT_DIR", "GIT_WORK_TREE"]
         .iter()
         .any(|v| std::env::var_os(v).is_some())

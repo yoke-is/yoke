@@ -90,7 +90,9 @@ const setEnvBacked = (key: string, on: boolean) => localStorage.setItem(ENV_KEY,
 const envRows = (id: string) => [
   { path: ".env", state: envBacked()[`${id}/.env`] ? "backed_up" : "never_backed_up", ignored: true, updated_at: null },
   { path: ".env.local", state: envBacked()[`${id}/.env.local`] ? "backed_up" : "changed", ignored: true, updated_at: "2026-12-12T18:00:00Z" },
-  { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
+  envBacked()[`${id}/api/.env`]
+    ? { path: "api/.env", state: "backed_up", ignored: true, updated_at: "2026-12-10T09:00:00Z" }
+    : { path: "api/.env", state: "only_in_vault", ignored: null, updated_at: "2026-12-10T09:00:00Z" },
   { path: "web/.env", state: "tracked_by_git", ignored: false, updated_at: null },
 ];
 const updateChecks: string[] = [];
@@ -650,6 +652,18 @@ mockIPC(async (cmd, args) => {
         setEnvBacked(`${a.id}/${path}`, true);
         return { path, outcome: first ? { kind: "created", item: "MOCKITEM0001", version: 2 } : { kind: "updated" } };
       });
+    case "env_restore":
+      await new Promise((r) => setTimeout(r, 400));
+      return (a.paths as unknown as string[]).map((path) => {
+        setEnvBacked(`${a.id}/${path}`, true);
+        const fresh = path === "api/.env";
+        return { path, outcome: { kind: "restored", sha256: "mock", replaced: !fresh, excluded: fresh ? [`/${path}`, `/${path}.yoke-replaced`] : [] } };
+      });
+    case "env_undo_restore":
+      setEnvBacked(`${a.id}/${a.path}`, false);
+      return null;
+    case "env_delete_replaced":
+      return null;
     case "env_undo_backup":
       setEnvBacked(`${a.id}/${a.path}`, false);
       return null;
