@@ -150,11 +150,13 @@ export async function draw(p: Project) {
   const onKey = (e: KeyboardEvent) => {
     // Escape inside the canvas, or in one of its own popups, belongs to the canvas (it ends a tool).
     const t = e.target as Element | null;
-    if (e.key !== "Escape" || e.defaultPrevented || host.contains(t) || t?.closest?.(".excalidraw, .excalidraw-modal-container")) return;
+    if (e.key !== "Escape" || e.repeat || e.defaultPrevented || host.contains(t) || t?.closest?.(".excalidraw, .excalidraw-modal-container")) return;
     leave();
   };
   /** Cancel, the close button and Escape: a drawing is thrown away only when asked twice. */
   function leave() {
+    // While it is being attached, the drawing isn't Cancel's to throw away.
+    if (busy) return;
     if (drawn && !confirming) {
       confirming = true;
       status.textContent = "Throw this drawing away?";

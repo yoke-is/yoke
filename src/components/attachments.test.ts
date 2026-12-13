@@ -179,6 +179,27 @@ describe("composer attachments", () => {
       btn("Discard").click();
     });
 
+    it("leaves the drawing alone while it is being attached, and ignores a held Escape", async () => {
+      let saved: (path: string) => void = () => {};
+      const base = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: unknown) => (cmd === "drawing_save" ? new Promise((r) => (saved = r)) : base(cmd, a)));
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, repeat: true }));
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("");
+      btn("Done").click();
+      await flush();
+      dialog()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Attaching…");
+      expect(btn("Cancel")).toBeTruthy();
+      saved("/tmp/yoke-shots/Drawing-1.png");
+      await flush();
+      expect(dialog()).toBeNull();
+      expect(calls("chat_attach")).toHaveLength(1);
+    });
+
     it("keeps the drawing open and says why when it can't be attached", async () => {
       const base = call.getMockImplementation()!;
       call.mockImplementation(async (cmd: string, a: unknown) => {
