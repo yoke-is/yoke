@@ -116,6 +116,38 @@ class PublishTest(unittest.TestCase):
         self.assertTrue(moved)
         self.assertEqual(self.git("rev-parse", self.published() + "^"), concurrent)
 
+    def test_race_with_a_newer_app_capture_keeps_the_concurrent_images(self):
+        publisher.publish(self.repo, self.images)
+        old = self.published()
+        second = self.commit("second")
+        third = self.commit("third")
+        tree = Path(self.tmp.name) / "concurrent"
+        self.git("worktree", "add", "--detach", str(tree), old)
+        data = json.loads((tree / "manifest.json").read_text())
+        data["source"] = third
+        (tree / "manifest.json").write_text(json.dumps(data))
+        publisher.git(tree, "add", "manifest.json")
+        publisher.git(tree, "commit", "-m", "Newer app capture")
+        concurrent = publisher.git(tree, "rev-parse", "HEAD")
+        self.git("worktree", "remove", str(tree))
+        self.git("push", "origin", concurrent + ":refs/heads/race-fixture")
+        self.git("checkout", "--detach", second)
+        self.write_images(second)
+        real_git = publisher.git
+        moved = False
+
+        def racing_git(repo, *args, **kwargs):
+            nonlocal moved
+            if args[0] == "push" and not moved:
+                moved = True
+                real_git(self.remote, "update-ref", "refs/heads/app-screenshots", concurrent, old)
+            return real_git(repo, *args, **kwargs)
+
+        with patch.object(publisher, "git", side_effect=racing_git):
+            self.assertEqual(publisher.publish(self.repo, self.images), "superseded by a newer app commit")
+        self.assertTrue(moved)
+        self.assertEqual(self.published(), concurrent)
+
     def test_duplicate_names_and_symlinks_refused(self):
         self.write_images(self.first, ("chat.png", "chat.png"))
         with self.assertRaisesRegex(ValueError, "unique flat"):
