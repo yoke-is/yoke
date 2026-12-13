@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,8 @@ def has_key(run=vault):
 def read_key(run=vault):
     item = run(["item", "get", KEY_TITLE, "--vault", "Yoke", "--format", "json"])
     fields = item.get("fields", []) if isinstance(item, dict) else []
+    if not isinstance(fields, list):
+        raise ScanError("The Exa vault item has no API key field.")
     for field in fields:
         if not isinstance(field, dict):
             continue
@@ -94,6 +97,8 @@ def atomic(path, text):
     try:
         with os.fdopen(descriptor, "w") as file:
             file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -135,7 +140,14 @@ def publish(support, outbox, research_path, proposals_path):
         if not isinstance(stamp, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp):
             raise ValueError()
         dt.date.fromisoformat(stamp)
+        expected = support.resolve() / "instruction-research" / (stamp + ".json")
+        if research_path.resolve(strict=True) != expected:
+            raise ValueError()
         sources = {r["url"] for r in evidence["results"]}
+        projects_path = support / "projects.json"
+        projects = json.loads(projects_path.read_text())["projects"] if projects_path.exists() else []
+        roots = [Path(p["folder"]).resolve() for p in projects
+                 if p.get("kitchen", {}).get("host") == "local"]
         if not isinstance(updates, list) or len(updates) > 7:
             raise ValueError()
         for u in updates:
@@ -143,9 +155,15 @@ def publish(support, outbox, research_path, proposals_path):
                        for k in ("target", "text", "why", "source")):
                 raise ValueError()
             target = Path(u["target"])
-            if u["target"] != "default" and not (target.is_absolute()
-                    and target.name in {"AGENTS.md", "CLAUDE.md"}):
-                raise ValueError()
+            if u["target"] != "default":
+                resolved = target.resolve(strict=True)
+                if not (target.is_absolute() and resolved.name in {"AGENTS.md", "CLAUDE.md"}
+                        and any(resolved.is_relative_to(root) for root in roots)):
+                    raise ValueError()
+            for field, limit in {"target": 4096, "text": 16000, "why": 2000,
+                                 "source": 2048, "replace": 32000}.items():
+                if u.get(field) is not None and len(u[field]) > limit:
+                    raise ValueError()
             if u["source"] not in sources or not u["source"].startswith("https://"):
                 raise ValueError()
             if u.get("replace") is not None and not isinstance(u["replace"], str):
@@ -154,6 +172,7 @@ def publish(support, outbox, research_path, proposals_path):
         raise ScanError("Invalid proposals: use at most seven sourced instructions-file updates.") from None
     if not updates:
         return {"state": "no-updates", "count": 0}
+    updates = [{k: u.get(k) for k in ("target", "replace", "text", "why", "source")} for u in updates]
     with publication_lock(support):
         scan = support / "instruction-updates" / (stamp + ".json")
         post = outbox / ("instructions-scan-" + stamp + ".md")
@@ -174,13 +193,32 @@ def publish(support, outbox, research_path, proposals_path):
         return {"state": "published", "count": len(updates), "post": str(post)}
 
 
+def scheduled(support, outbox, template, prepare=research, ticket=subprocess.run):
+    result = prepare(support)
+    if result["state"] != "researched" or result["sources"] == 0:
+        return result
+    runner = Path(__file__).resolve()
+    publish_command = shlex.join(["python3", str(runner), "publish", "--support", str(support),
+                                 "--research", result["research"], "--outbox", str(outbox)])
+    body = ("Weekly instructions review: Exa research is complete. Do not read the key or search again. "
+            "Use research JSON " + shlex.quote(result["research"]) + ".\n" + template.read_text()
+            + "\nPublish with " + publish_command + " --proposals YOUR_QUOTED_PROPOSALS_FILE\n")
+    try:
+        ticket(["kitchen", "ticket", "--", "sous", body], check=True,
+               capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise ScanError("The research could not be queued for review. Check the swarm connection.") from None
+    return {"state": "queued", "sources": result["sources"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "research", "publish"])
+    parser.add_argument("mode", choices=["status", "research", "publish", "scheduled"])
     parser.add_argument("--support", type=Path, default=Path.home() / "Library/Application Support/is.yoke.app")
     parser.add_argument("--outbox", type=Path)
     parser.add_argument("--research", type=Path)
     parser.add_argument("--proposals", type=Path)
+    parser.add_argument("--template", type=Path, default=Path(__file__).with_name("instructions-scan-ticket.md"))
     args = parser.parse_args()
     try:
         if args.mode == "status":
@@ -189,14 +227,21 @@ def main():
                       "message": "Exa API key is available." if present else MISSING_KEY}
         elif args.mode == "research":
             result = research(args.support)
+        elif args.mode == "scheduled":
+            if not args.outbox:
+                parser.error("scheduled requires --outbox")
+            result = scheduled(args.support, args.outbox, args.template)
         else:
             if not all((args.outbox, args.research, args.proposals)):
                 parser.error("publish requires --outbox, --research and --proposals")
             result = publish(args.support, args.outbox, args.research, args.proposals)
         print(json.dumps(result))
         return 0
-    except (ScanError, OSError):
-        print(json.dumps({"state": "error", "message": "Weekly scan failed. Check the vault and connection."}))
+    except ScanError as error:
+        print(json.dumps({"state": "error", "message": str(error)}))
+        return 1
+    except OSError:
+        print(json.dumps({"state": "error", "message": "Could not save the weekly scan. Check available disk space and file access."}))
         return 1
 
 
