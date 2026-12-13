@@ -1,5 +1,6 @@
-// A bead's canvas, open beside the board. It loads the scene from the project
-// folder, draws it with the canvas adapter, and saves each edit back.
+// A canvas open beside the board. A new one starts blank and is kept only once
+// it is added to its task (or epic); one already added loads from the project
+// folder. Once added, each edit is saved back, with a picture of it for agents.
 import "./canvas.css";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
@@ -19,14 +20,36 @@ function message(e: unknown): string {
   return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
+const SAVED = "Saved in the project folder.";
+const NEW = "Draw, then add it to the task to keep it.";
+
+export interface CanvasOptions {
+  /** Which of the bead's canvases this is. */
+  canvas: string;
+  /** Already added to the bead: it loads, and each edit saves. A new canvas saves nothing until it is added. */
+  attached: boolean;
+  /** What the bead is called on the add button: "task" or "epic". */
+  kind: string;
+  /** It was just added to the bead, which now has a comment naming it. */
+  onAttached?: () => void;
+  /** "Close without saving" (or "without adding") was pressed. */
+  onDiscard?: () => void;
+}
+
 export class CanvasPanel {
   readonly el: HTMLElement;
+  readonly canvas: string;
   private readonly host = h("div", { class: "canvas-host" });
-  private readonly status = h("p", { class: "canvas-status", role: "status" }, "Saved in the project folder.");
+  private readonly status = h("p", { class: "canvas-status", role: "status" });
+  private readonly add: HTMLButtonElement;
   /** Shown when closing couldn't save: drops the unsaved edit. */
   private readonly discard = h("button", { type: "button", class: "discard", hidden: "" }, "Close without saving");
   private readonly queue: SaveQueue;
   private editor: CanvasEditor | null = null;
+  private attached: boolean;
+  /** The newest scene of a canvas not added yet. */
+  private draft: { text: string; empty: boolean } | null = null;
+  private adding = false;
   private closed = false;
   private closing: Promise<boolean> | null = null;
   /** Close even if the last save fails: set even while an earlier close is still saving. */
@@ -43,20 +66,22 @@ export class CanvasPanel {
     private readonly projectId: string,
     private readonly call: Call,
     head: HTMLElement,
-    /** The bead has the `canvas` label already. */
-    private linked: boolean,
-    /** A save linked the canvas from the bead. */
-    private readonly onLinked: () => void = () => {},
-    /** "Close without saving" after a final save failed. */
-    private readonly onDiscard: () => void = () => {},
+    private readonly opts: CanvasOptions,
     private readonly adapter: () => Promise<CanvasAdapter> = loadAdapter,
   ) {
+    this.canvas = opts.canvas;
+    this.attached = opts.attached;
+    this.status.textContent = this.attached ? SAVED : NEW;
+    this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
+    this.add.hidden = this.attached;
+    this.add.addEventListener("click", () => void this.attach());
     this.queue = new SaveQueue((s) => this.save(s.text, s.empty), (s) => this.show(s));
     this.discard.addEventListener("click", () => {
       this.queue.dispose();
-      this.onDiscard();
+      this.draft = null;
+      (this.opts.onDiscard ?? (() => {}))();
     });
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.discard), this.host);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, this.add, this.discard), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -65,10 +90,11 @@ export class CanvasPanel {
   async start() {
     this.host.append(h("p", { class: "canvas-note" }, "Opening the canvas…"));
     try {
-      const [adapter, scene] = await Promise.all([this.adapter(), this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead })]);
+      const scene = this.attached ? this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead, canvas: this.canvas }) : null;
+      const [adapter, initial] = await Promise.all([this.adapter(), scene]);
       if (this.closed) return;
       this.host.replaceChildren();
-      this.editor = adapter.mount(this.host, scene, (s) => this.queue.push(s));
+      this.editor = adapter.mount(this.host, initial, (s) => this.edited(s));
     } catch (e) {
       if (this.closed) return;
       this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${message(e)}`));
@@ -82,7 +108,16 @@ export class CanvasPanel {
     this.forcing ||= force;
     this.closing ??= (async () => {
       await this.queue.flush();
+      if (this.draft && !this.draft.empty && !this.forcing) {
+        this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
+        this.status.classList.remove("error");
+        this.discard.textContent = "Close without adding";
+        this.discard.hidden = false;
+        this.closing = null;
+        return false;
+      }
       if (this.queue.unsaved && !this.forcing) {
+        this.discard.textContent = "Close without saving";
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -99,16 +134,51 @@ export class CanvasPanel {
     return this.closing;
   }
 
-  private async save(scene: string, empty: boolean) {
-    const saved = await this.call<Saved>("canvas_save", { id: this.projectId, bead: this.bead, scene, empty, linked: this.linked });
-    if (saved === "linked") {
-      this.linked = true;
-      this.onLinked();
+  private edited(s: { text: string; empty: boolean }) {
+    if (this.attached) return this.queue.push(s);
+    this.draft = s;
+    this.add.disabled = s.empty || this.adding;
+  }
+
+  /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */
+  private async attach() {
+    const draft = this.draft;
+    if (this.attached || this.adding || !draft || draft.empty) return;
+    this.adding = true;
+    this.add.disabled = true;
+    this.status.textContent = "Adding…";
+    this.status.classList.remove("error");
+    try {
+      await this.call<Saved>("canvas_save", await this.args(draft.text, false, false));
+      this.attached = true;
+      this.add.hidden = true;
+      this.discard.hidden = true;
+      // An edit made while it was being added is saved like any later one.
+      if (this.draft !== draft && this.draft) this.queue.push(this.draft);
+      this.draft = null;
+      this.status.textContent = SAVED;
+      (this.opts.onAttached ?? (() => {}))();
+    } catch (e) {
+      this.status.textContent = `Couldn't add it: ${message(e)}`;
+      this.status.classList.add("error");
+      this.add.disabled = false;
+    } finally {
+      this.adding = false;
     }
   }
 
+  private async save(scene: string, empty: boolean) {
+    await this.call<Saved>("canvas_save", await this.args(scene, empty, true));
+  }
+
+  /** A save's arguments; a canvas with something on it carries a picture of it. */
+  private async args(scene: string, empty: boolean, linked: boolean): Promise<Record<string, unknown>> {
+    const png = empty ? null : await this.editor?.picture().catch(() => null);
+    return { id: this.projectId, bead: this.bead, canvas: this.canvas, scene, ...(png ? { png } : {}), empty, linked };
+  }
+
   private show(s: SaveState) {
-    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? "Saved in the project folder." : `Couldn't save: ${s.message}`;
+    this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
   }

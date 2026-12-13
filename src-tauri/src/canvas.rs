@@ -1,9 +1,11 @@
-//! A bead's canvas: one Excalidraw scene per bead, kept as a plain file in
-//! the project at `.yoke/canvas/<bead>/canvas.excalidraw`. Reads and writes go
-//! through the bridge, so a project on another Mac is reached over ssh like
-//! every other project call. A save links the canvas from a bead that isn't
-//! linked yet: a comment naming the file and a `canvas` label, each written
-//! only if the bead doesn't have it, so a retry never writes either twice.
+//! A bead's canvases: Excalidraw scenes kept as plain files in the project at
+//! `.yoke/canvas/<bead>/<canvas>.excalidraw`, each with an optional picture of
+//! it beside it (`<canvas>.png`) for agents to look at. The first canvas a bead
+//! had is `canvas`. Reads and writes go through the bridge, so a project on
+//! another Mac is reached over ssh like every other project call. A save links
+//! a canvas from a bead that doesn't name it yet: a comment naming the file and
+//! a `canvas` label, each written only if the bead doesn't have it, so a retry
+//! never writes either twice.
 
 use crate::beads::{self, Write};
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
@@ -12,18 +14,40 @@ use serde::Serialize;
 
 pub const DIR: &str = ".yoke/canvas";
 pub const FILE: &str = "canvas.excalidraw";
+/// The canvas a bead had before it could have several; its file is `FILE`.
+pub const FIRST: &str = "canvas";
+/// The longest canvas id.
+const CANVAS_ID_MAX: usize = 40;
 pub const LABEL: &str = "canvas";
 /// Larger scenes are refused: every save sends the whole file, pasted images included.
 pub const MAX_SCENE: usize = 20 * 1024 * 1024;
 
-/// The scene file, relative to the project folder.
+/// The first canvas's scene file, relative to the project folder.
 pub fn rel_path(bead: &str) -> Result<String> {
+    canvas_path(bead, FIRST)
+}
+
+/// Canvas `canvas`'s scene file, relative to the project folder.
+pub fn canvas_path(bead: &str, canvas: &str) -> Result<String> {
+    Ok(format!("{}.excalidraw", stem(bead, canvas)?))
+}
+
+/// The scene's path without its extension; the picture shares it.
+fn stem(bead: &str, canvas: &str) -> Result<String> {
     beads::check_bead_id(bead)?;
     // One path component, never `.`, `..` or hidden.
     if !bead.starts_with(|c: char| c.is_ascii_alphanumeric()) {
         return Err(BridgeError::Invalid(format!("bad bead id: {bead:?}")));
     }
-    Ok(format!("{DIR}/{bead}/{FILE}"))
+    let ok = canvas.len() <= CANVAS_ID_MAX
+        && canvas.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && canvas
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        return Err(BridgeError::Invalid(format!("bad canvas id: {canvas:?}")));
+    }
+    Ok(format!("{DIR}/{bead}/{canvas}"))
 }
 
 /// Prints the file, or exits 3 when there is none.
@@ -38,9 +62,19 @@ t="$2.tmp.$$"
 cat "$1" > "$t"
 mv -f "$t" "$2""#;
 
-/// The scene in `bead`'s canvas file, or `None` when it has none yet.
+/// The scene in `bead`'s first canvas file, or `None` when it has none yet.
 pub fn load(b: &KitchenBridge, project: &Project, bead: &str) -> Result<Option<String>> {
-    let rel = rel_path(bead)?;
+    load_named(b, project, bead, FIRST)
+}
+
+/// The scene in `bead`'s canvas `canvas`, or `None` when it has no file yet.
+pub fn load_named(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    canvas: &str,
+) -> Result<Option<String>> {
+    let rel = canvas_path(bead, canvas)?;
     let out = sh(b, project, LOAD, &[&rel])?;
     match out.code {
         Some(0) => Ok(Some(out.stdout)),
@@ -73,7 +107,26 @@ pub fn save(
     linked: bool,
     actor: &str,
 ) -> Result<Saved> {
-    let rel = rel_path(bead)?;
+    save_named(b, project, bead, FIRST, scene, None, empty, linked, actor)
+}
+
+/// `save` for canvas `canvas`, with `png`, a picture of the scene, written
+/// beside it when given. `linked` says the board saw this canvas named on the
+/// bead; the linking comment names the picture too.
+#[allow(clippy::too_many_arguments)]
+pub fn save_named(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    canvas: &str,
+    scene: &str,
+    png: Option<&[u8]>,
+    empty: bool,
+    linked: bool,
+    actor: &str,
+) -> Result<Saved> {
+    let stem = stem(bead, canvas)?;
+    let rel = format!("{stem}.excalidraw");
     if scene.len() > MAX_SCENE {
         return Err(BridgeError::Invalid(format!(
             "this canvas is {:.1} MB; the most a canvas can hold is {} MB (pasted images count)",
@@ -82,21 +135,31 @@ pub fn save(
         )));
     }
     check_scene(scene)?;
+    if png.is_some_and(|p| p.len() > MAX_SCENE) {
+        return Err(BridgeError::Invalid(format!(
+            "this canvas's picture is over {} MB",
+            MAX_SCENE / (1024 * 1024)
+        )));
+    }
     if empty && sh(b, project, r#"[ -f "$1" ]"#, &[&rel])?.code != Some(0) {
         return Ok(Saved::Skipped);
     }
-    let name = format!("yoke-canvas-{}.excalidraw", ulid::Ulid::new());
-    let tmp = b.put_temp_file(&project.kitchen.host, &name, scene.as_bytes())?;
-    let out = sh(b, project, SAVE, &[&tmp, &rel])?;
-    if !out.success() {
-        return Err(failed("saving", &rel, &out.stderr));
+    put(b, project, "excalidraw", scene.as_bytes(), &rel)?;
+    let picture = format!("{stem}.png");
+    if let Some(png) = png {
+        put(b, project, "png", png, &picture)?;
     }
     if linked {
         return Ok(Saved::Updated);
     }
     let now = beads::show(b, project, bead)?;
     if !now.comments.iter().any(|c| c.text.contains(&rel)) {
-        let text = format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw).");
+        let text = match png {
+            Some(_) => format!(
+                "Canvas: {rel} (drawn in Yoke; opens in Excalidraw). Picture of it: {picture}"
+            ),
+            None => format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw)."),
+        };
         beads::write(b, project, bead, &Write::Comment { text }, actor)?;
     }
     if !now.bead.labels.iter().any(|l| l == LABEL) {
@@ -106,6 +169,17 @@ pub fn save(
         beads::write(b, project, bead, &label, actor)?;
     }
     Ok(Saved::Linked)
+}
+
+/// Write `bytes` to `rel` in the project folder, through a temp file.
+fn put(b: &KitchenBridge, project: &Project, ext: &str, bytes: &[u8], rel: &str) -> Result<()> {
+    let name = format!("yoke-canvas-{}.{ext}", ulid::Ulid::new());
+    let tmp = b.put_temp_file(&project.kitchen.host, &name, bytes)?;
+    let out = sh(b, project, SAVE, &[&tmp, rel])?;
+    if !out.success() {
+        return Err(failed("saving", rel, &out.stderr));
+    }
+    Ok(())
 }
 
 /// A scene is an Excalidraw document: a JSON object with an `elements` array.
@@ -210,6 +284,82 @@ esac
             rel_path("yoke-865.2").unwrap(),
             ".yoke/canvas/yoke-865.2/canvas.excalidraw"
         );
+    }
+
+    #[test]
+    fn a_canvas_id_that_would_leave_the_bead_folder_is_refused() {
+        for bad in [
+            "..",
+            ".x",
+            "a/b",
+            "",
+            "-x",
+            "A",
+            "a b",
+            "a.b",
+            &"a".repeat(41),
+        ] {
+            assert!(canvas_path("b-1", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            canvas_path("b-1", "01jf8z-2").unwrap(),
+            ".yoke/canvas/b-1/01jf8z-2.excalidraw"
+        );
+        assert_eq!(canvas_path("b-1", FIRST).unwrap(), rel_path("b-1").unwrap());
+    }
+
+    #[test]
+    fn a_bead_keeps_several_canvases_each_linked_by_its_own_comment_with_its_picture() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let png: &[u8] = b"\x89PNG fake";
+        for canvas in ["c1", "c2"] {
+            let saved = save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                canvas,
+                SCENE,
+                Some(png),
+                false,
+                false,
+                "Pat",
+            );
+            assert_eq!(saved.unwrap(), Saved::Linked, "{canvas}");
+        }
+        let other = SCENE.replace("rectangle", "ellipse");
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c2",
+            &other,
+            Some(png),
+            false,
+            true,
+            "Pat",
+        )
+        .unwrap();
+        assert_eq!(
+            load_named(&rig.bridge, &p, "b-1", "c1").unwrap().as_deref(),
+            Some(SCENE)
+        );
+        assert_eq!(
+            load_named(&rig.bridge, &p, "b-1", "c2").unwrap().as_deref(),
+            Some(other.as_str())
+        );
+        assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), None);
+        let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
+        assert_eq!(fs::read(dir.join("c2.png")).unwrap(), png);
+        let w = bd_writes(&rig);
+        let kinds: Vec<_> = w.iter().map(|w| w[0].as_str()).collect();
+        assert_eq!(kinds, ["comment", "update", "comment"], "{w:?}");
+        assert_eq!(
+            w[0][5],
+            "Canvas: .yoke/canvas/b-1/c1.excalidraw (drawn in Yoke; opens in Excalidraw). \
+             Picture of it: .yoke/canvas/b-1/c1.png"
+        );
+        assert!(w[2][5].contains(".yoke/canvas/b-1/c2.excalidraw"), "{w:?}");
     }
 
     #[test]
