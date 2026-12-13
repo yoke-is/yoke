@@ -218,7 +218,7 @@ const running = new Set<string>();
 
 /** Run only the host-built attach line in a fresh tab; code blocks remain paste-only. */
 export async function attachInTerminal(p: Project, command: string, name: string): Promise<Paste> {
-  if (/[\r\n]/.test(command)) return { ok: false, why: "The attach command must be one line." };
+  if (!command.trim() || /[\p{Cc}\p{Cf}]/u.test(command)) return { ok: false, why: "The attach command must be one line without control characters." };
   if (running.has(p.id)) return { ok: false, why: "Already opening the terminal." };
   running.add(p.id);
   try {
@@ -245,6 +245,11 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
     return { ok: false, why };
   }
   const plan = pasteFor(block, target.term.modes.bracketedPasteMode);
+  if (!plan.ok && agent !== undefined) {
+    closeTab(i);
+    setNote(`Couldn't attach: ${plan.why}`);
+    return plan;
+  }
   // The person may have picked another tab meanwhile: the command goes where they can see it.
   if (plan.ok && (drawer.active !== i || !drawer.open)) show(i);
   if (plan.ok) {
@@ -263,7 +268,8 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
     if (agent !== undefined) { target.title = agent; render(); }
     target.term.focus();
   }
-  setNote(plan.ok ? agent !== undefined ? "" : "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);
+  if (!plan.ok) setNote(`Not pasted. ${plan.why}`);
+  else setNote(agent !== undefined ? "" : "Pasted. Press Return to run it.");
   return plan;
 }
 
