@@ -1278,6 +1278,8 @@ describe("risk pills", () => {
     expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
     await openBead(epic.id);
     expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
+    expect(el.querySelector(".drawer dd.labels")?.textContent ?? "").not.toContain("risk:");
+    expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toContain("rated open tasks");
   });
   it("leaves unrated tasks without a risk pill", async () => {
     const el = boardView(room, vi.fn(async () => beads) as never, true);

@@ -1014,7 +1014,7 @@ class Board {
 
   private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    return risk ? h("span", { class: "risk-pill", title: `Risk: ${risk.name}${isEpic(b) ? " · highest among open tasks" : ""}` }, risk.name) : null;
+    return risk ? h("span", { class: "risk-pill", title: `Risk: ${risk.name}${isEpic(b) ? " · highest among rated open tasks" : ""}` }, risk.name) : null;
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
