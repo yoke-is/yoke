@@ -186,3 +186,14 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
     expect(note).toContain("Whoever manages your Sparkle organization can add one");
   });
 });
+
+it("retains exact kinds including disabled candidates and built-in work items", () => {
+  const make = (id: string, kind: string, key: string, human: string | null): Moment => ({ ...moment(id, kind, "Use prepared SQL queries", key, key.split(":")[1]), message: "same", human });
+  const items = memoryItems([
+    make("rule", "coding_rule", "person:Pat", "Pat"),
+    make("trap", "gotcha", "agent:Scout", null),
+    make("candidate", "convention", "person:Pat", "Pat"),
+    make("work", "work_item", "person:Pat", "Pat"),
+  ], new Set(), "all");
+  expect(items.map((i) => i.kind)).toEqual(["coding_rule", "gotcha", "convention", "work_item"]);
+});
