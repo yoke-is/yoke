@@ -1,40 +1,51 @@
-// Release notes as What's new shows them: split into its `###` sections (each gets a banner),
+// Release notes as What's new shows them: split into their `###` sections (each gets a banner),
 // with each bullet's demo, named by a comment at the end of the bullet that GitHub's release
 // page doesn't show: `- **One line per agent:** … <!-- demo:agent-row -->`.
 
 export type NotesPart = {
   /** The section's title, or null for what comes before the first `###`. */
   section: string | null;
-  /** The part's Markdown, with the comments taken out. */
+  /**
+   * The part's Markdown, without comments; each demo comment is a mark instead (DEMO_MARK),
+   * which renders as text inside its bullet, where the view finds it and takes it out.
+   */
   body: string;
-  /** Each bullet's demo id, in the order the bullets come; null for a bullet without one. */
-  demos: (string | null)[];
 };
 
+/** A demo's mark in a part's body: private-use characters around its id. */
+export const DEMO_MARK = /\uE000([a-z0-9][a-z0-9-]*)\uE001/g;
+
 const SECTION = /^\s{0,3}###\s+(.*?)(?:\s+#+)?\s*$/;
-const BULLET = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
-const DEMO = /<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/;
-const COMMENT = /\s*<!--.*?-->/g;
+const FENCE = /^\s*(```|~~~)/;
+const DEMO = /<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g;
+const COMMENT = /[ \t]*<!--[\s\S]*?-->/g;
 
 export function notesParts(notes: string): NotesPart[] {
+  // Comments go before anything else, as on GitHub, even across lines; a demo's leaves its mark.
+  const text = notes
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\uE000\uE001]/g, "")
+    .replace(DEMO, "\uE000$1\uE001")
+    .replace(COMMENT, "");
   const parts: NotesPart[] = [];
-  let part: NotesPart & { lines: string[] } = { section: null, body: "", demos: [], lines: [] };
+  let section: string | null = null;
+  let lines: string[] = [];
+  let fence: string | null = null;
   const done = () => {
-    const body = part.lines.join("\n").trim();
-    if (part.section !== null || body) parts.push({ section: part.section, body, demos: part.demos });
+    const body = lines.join("\n").trim();
+    if (section !== null || body) parts.push({ section, body });
   };
-  for (const line of notes.replace(/\r\n?/g, "\n").split("\n")) {
-    const heading = SECTION.exec(line);
+  for (const line of text.split("\n")) {
+    const f = FENCE.exec(line)?.[1];
+    if (f && (fence === null || f === fence)) fence = fence === null ? f : null;
+    const heading = fence === null ? SECTION.exec(line) : null;
     if (heading) {
       done();
-      part = { section: heading[1] ?? "", body: "", demos: [], lines: [] };
+      section = heading[1] ?? "";
+      lines = [];
       continue;
     }
-    if (BULLET.test(line)) part.demos.push(null);
-    // A demo belongs to the bullet it follows, on the bullet's line or a line continuing it.
-    const demo = DEMO.exec(line)?.[1];
-    if (demo && part.demos.length) part.demos[part.demos.length - 1] = demo;
-    part.lines.push(line.replace(COMMENT, ""));
+    lines.push(line);
   }
   done();
   return parts;

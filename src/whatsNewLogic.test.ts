@@ -1,36 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { notesParts, sectionKey } from "./whatsNewLogic";
+import { DEMO_MARK, notesParts, sectionKey } from "./whatsNewLogic";
+
+const marks = (body: string) => [...body.matchAll(DEMO_MARK)].map((m) => m[1]);
 
 describe("What's new notes", () => {
   it("splits the notes at their ### sections, with what comes first on its own", () => {
     const parts = notesParts("Intro line.\n\n### Agents and chat\n- **A:** one.\n\n### Fixes\n- Two.");
-    expect(parts.map((p) => [p.section, p.body])).toEqual([
-      [null, "Intro line."],
-      ["Agents and chat", "- **A:** one."],
-      ["Fixes", "- Two."],
+    expect(parts).toEqual([
+      { section: null, body: "Intro line." },
+      { section: "Agents and chat", body: "- **A:** one." },
+      { section: "Fixes", body: "- Two." },
     ]);
   });
 
-  it("gives each bullet its demo, in order, and takes the comment out of the text", () => {
-    const [p] = notesParts("### Agents\n- **One:** a. <!-- demo:agent-row -->\n- **Two:** no demo.\n1. **Three:** c.  <!--demo: prompt-card-->");
-    expect(p.demos).toEqual(["agent-row", null, "prompt-card"]);
-    expect(p.body).toBe("- **One:** a.\n- **Two:** no demo.\n1. **Three:** c.");
+  it("turns each demo comment into a mark where it was", () => {
+    const [p] = notesParts("### Agents\n- **One:** a. <!-- demo:agent-row -->\n- **Two:** none.\n1. **Three:** c.  <!--demo: prompt-card-->");
+    expect(marks(p.body)).toEqual(["agent-row", "prompt-card"]);
+    expect(p.body).toBe("- **One:** a. \uE000agent-row\uE001\n- **Two:** none.\n1. **Three:** c.  \uE000prompt-card\uE001");
   });
 
-  it("a demo on a line that continues a bullet is that bullet's", () => {
-    const [p] = notesParts("### S\n- **One:** a\n  and more. <!-- demo:stop-bar -->\n- Two.");
-    expect(p.demos).toEqual(["stop-bar", null]);
-    expect(p.body).not.toContain("<!--");
+  it("hides every other comment, as GitHub does, even one across lines", () => {
+    const [p] = notesParts("Hello <!-- a note -->\n<!-- one\nacross lines -->\n- One.");
+    expect(p.body).toBe("Hello\n\n- One.");
   });
 
-  it("other comments are hidden too, as on GitHub, and one before any bullet is dropped", () => {
-    const [intro, s] = notesParts("<!-- demo:nothing --> Hello <!-- a note -->\n### S\n- One.");
-    expect(intro).toEqual({ section: null, body: "Hello", demos: [] });
-    expect(s.demos).toEqual([null]);
+  it("a ### or a comment inside a code fence is no section", () => {
+    const parts = notesParts("### S\n```\n### not a section\n```\n- One.");
+    expect(parts.map((p) => p.section)).toEqual(["S"]);
   });
 
-  it("notes without sections or demos are one part, as before", () => {
-    expect(notesParts("- **Faster.** Much.")).toEqual([{ section: null, body: "- **Faster.** Much.", demos: [null] }]);
+  it("mark characters already in the notes are dropped, so only demos make marks", () => {
+    expect(notesParts("- a \uE000agent-row\uE001")[0].body).toBe("- a agent-row");
   });
 
   it("names a section's banner from its title", () => {
