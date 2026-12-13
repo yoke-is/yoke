@@ -19,3 +19,9 @@ it("fades only overflowing columns, updates on resize, and disconnects", async (
     stop(); expect(disconnect).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("works without ResizeObserver", async () => {
+  vi.stubGlobal("ResizeObserver", undefined);
+  try { expect(() => watchEpicPillOverflow(document.createElement("div"))()).not.toThrow(); }
+  finally { vi.unstubAllGlobals(); }
+});
