@@ -79,6 +79,41 @@ async function token(
     .sign(key ?? (await signingKey));
 }
 
+describe("a refused token", () => {
+  it("logs which check failed and the claim names it had, never the token or a value", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cases: [string, Promise<string>][] = [
+      ["no client_id", token("user_a", { client: null })],
+      ["client_id isn't this app", token("user_a", { client: "someone_else" })],
+      ["aud doesn't name this app", token("user_a", { aud: "https://elsewhere.test" })],
+      ['"iss"', token("user_a", { iss: "https://other-issuer.test" })],
+      ['"typ"', token("user_a", { typ: "JWT" })],
+      ["expired", token("user_a", { exp: Math.floor(Date.now() / 1000) - 60 })],
+      ["bad signature", generateKeyPair("RS256").then(({ privateKey }) => token("user_a", { key: privateKey }))],
+      ['its claims: unreadable', Promise.resolve("not-a-jwt")],
+      [
+        "(+1 others)",
+        // A forged token whose claim name tries to write its own log line.
+        Promise.resolve(`e30.${btoa(JSON.stringify({ sub: "x", "\nrelay: accepted": 1 })).replace(/=+$/, "")}.x`),
+      ],
+    ];
+    for (const [i, [why, t]] of cases.entries()) {
+      warn.mockClear();
+      const jwt = await t;
+      // Its own address: room creation is rate-limited per address, and the other tests share one.
+      expect((await call("/api/rooms", { token: jwt, body: { org: "org_x" }, from: `203.0.113.${i + 1}` })).status).toBe(401);
+      const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
+      expect(logged).not.toContain("\n");
+      expect(logged, why).toContain(why);
+      expect(logged).not.toContain("Clerk's keys");
+      if (jwt !== "not-a-jwt") expect(logged).toContain("sub");
+      expect(logged).not.toContain(jwt.split(".")[1] ?? jwt);
+      expect(logged).not.toContain("user_a");
+      expect(logged).not.toContain("someone_else");
+    }
+  });
+});
+
 async function call(
   path: string,
   { method = "POST", token, body, from }: { method?: string; token?: string; body?: unknown; from?: string } = {},
