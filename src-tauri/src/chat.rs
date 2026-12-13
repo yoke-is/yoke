@@ -362,9 +362,7 @@ impl Threads {
                 author,
                 cook,
                 ..
-            } if id == message => {
-                Some((to.clone(), text.clone(), *at, author.role, cook.is_some()))
-            }
+            } if id == message => Some((to.clone(), text.clone(), *at, author.role, cook.clone())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -374,12 +372,6 @@ impl Threads {
         if role != Role::Host {
             return Err(BridgeError::Invalid(
                 "only the host's own messages can be cancelled".into(),
-            ));
-        }
-        // A kitchen notice goes only to a sous; a cook has no way to hear it yet.
-        if to_cook {
-            return Err(BridgeError::Invalid(
-                "a message to a cook can't be cancelled yet".into(),
             ));
         }
         if !open_messages(&events, now_ms())
@@ -393,7 +385,12 @@ impl Threads {
             };
             return Err(BridgeError::Invalid(why.into()));
         }
-        bridge.cancel_to_sous(&bridge.store().get_project(&to)?, message, &text)?;
+        bridge.cancel_to_sous(
+            &bridge.store().get_project(&to)?,
+            message,
+            &text,
+            to_cook.as_deref(),
+        )?;
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
@@ -971,8 +968,8 @@ mod tests {
             cook: None,
         };
         let now = now_ms();
-        let mut to_cook = msg("01COOK", now, Role::Host);
-        if let Event::Sent { cook, .. } = &mut to_cook {
+        let mut old_to_cook = msg("01COOK", now - POLL_FOR_MS, Role::Host);
+        if let Event::Sent { cook, .. } = &mut old_to_cook {
             *cook = Some("eng1".into());
         }
         t.append(
@@ -980,7 +977,7 @@ mod tests {
             &[
                 msg("01GUEST", now, Role::Guest),
                 msg("01OLD", now - POLL_FOR_MS, Role::Host),
-                to_cook,
+                old_to_cook,
             ],
         )
         .unwrap();
@@ -995,8 +992,51 @@ mod tests {
             "{}",
             err("01OLD")
         );
-        assert!(err("01COOK").contains("to a cook"), "{}", err("01COOK"));
+        assert!(
+            err("01COOK").contains("more than a day old"),
+            "{}",
+            err("01COOK")
+        );
         assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_message_to_a_cook_tells_the_concierge_which_cook() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let id = "01TOCOOK".to_string();
+        t.append(
+            &p.id,
+            &[Event::Sent {
+                id: id.clone(),
+                at: now_ms(),
+                text: "Rename the relay".into(),
+                to: p.id.clone(),
+                label: "Ops".into(),
+                context: None,
+                author: Author::default(),
+                cook: Some("eng1".into()),
+            }],
+        )
+        .unwrap();
+        let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        assert!(matches!(events.last(), Some(Event::Cancelled { id: c, .. }) if *c == id));
+        assert!(open_messages(&events, now_ms()).is_empty());
+        // Kitchen notices reach only a sous, so the Concierge is told to stop the cook.
+        let calls = rig.calls();
+        let argv = calls.last().unwrap();
+        assert_eq!(
+            &argv[..6],
+            &["ticket", "--kitchen", "k", "--notice", "--", "sous"]
+        );
+        assert!(
+            argv[6].contains(&id)
+                && argv[6].contains("eng1")
+                && argv[6].contains("> Rename the relay"),
+            "{:?}",
+            argv[6]
+        );
     }
 
     #[test]
