@@ -42,10 +42,10 @@ export function deployView(p: Project): HTMLElement {
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
-  retry.disabled = state.loading;
+  retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : state.sent ? "View request in Chat" : "Ask Concierge to document deployment", () => {
     if (state.sent) { setView("chat"); return; }
-    if (state.sending) return;
+    if (state.sending || state.loading) return;
     state.sending = true;
     state.sendError = undefined;
     render();
@@ -56,7 +56,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
       .finally(() => { state.sending = false; render(); });
   }, "deploy-document");
-  ask.disabled = state.sending;
+  ask.disabled = state.sending || state.loading;
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
