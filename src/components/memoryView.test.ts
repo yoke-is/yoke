@@ -6,6 +6,7 @@ const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
 let listFails = false;
 let holdSave: Promise<void> | null = null;
+let saveFails = false;
 let saved = [{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "never-idle", text: "No agent is idle", priority: null }];
 const setMode = vi.fn();
 vi.mock("../app", () => ({
@@ -18,6 +19,7 @@ vi.mock("../app", () => ({
     }
     if (cmd === "memory_save") {
       if (holdSave) await holdSave;
+      if (saveFails) throw { kind: "failed", message: "bd is locked" };
       saved = saved.map((m) => (m.key === a?.key ? { key: m.key, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
     }
@@ -180,6 +182,27 @@ describe("the Memory view", () => {
       expect(after.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!.value).toBe("Half typed");
     } finally {
       holdSave = null;
+    }
+  });
+
+  it("a save that fails after the person moved on says so on the list, not in the editor they're in", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    let land = () => {};
+    holdSave = new Promise((r) => (land = r));
+    saveFails = true;
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      focusMemory("never-idle");
+      land();
+      await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
+      expect(after.querySelector(".mem-saved")!.textContent).toContain("Couldn't save mem:crawl-cap: bd is locked");
+    } finally {
+      holdSave = null;
+      saveFails = false;
     }
   });
 });
