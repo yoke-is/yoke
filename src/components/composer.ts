@@ -80,7 +80,7 @@ const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
 export function hasComposerDrafts(): boolean {
-  return switching || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  return switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 export function composer(p: Project): HTMLElement {

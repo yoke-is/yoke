@@ -62,6 +62,12 @@ describe("automatic update", () => {
     await vi.advanceTimersByTimeAsync(29_000); expect(restarts()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1000); expect(restarts()).toHaveLength(1);
   });
+  it("does not mark an ordinary search input as an unsent draft", async () => {
+    await start();
+    const search = document.createElement("input"); search.type = "search"; search.value = "filter"; document.body.append(search);
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(search.hasAttribute("data-update-draft")).toBe(false);
+  });
   it("reloads the saved preference but starts a fresh idle period", async () => {
     await start(); check(true); mod.stopUpdates(); vi.resetModules();
     await start();

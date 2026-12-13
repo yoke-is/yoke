@@ -81,7 +81,7 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     document.addEventListener(type, event => {
       lastActivity = Date.now();
       const target = event.target;
-      if (type === "input" && (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && !["checkbox", "radio"].includes(target.type)) {
+      if (type === "input" && target instanceof HTMLTextAreaElement) {
         target.toggleAttribute("data-update-draft", !!target.value.trim());
       }
     }, { capture: true, passive: true, signal });
@@ -109,7 +109,7 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     if (signal.aborted) return;
     updates.state = afterCheck(updates.state, false, e.payload);
     render();
-  }).then(unlisten => { if (signal.aborted) unlisten(); else unlistenReady = unlisten; });
+  }).then(unlisten => { if (signal.aborted) unlisten(); else unlistenReady = unlisten; }).catch(() => console.warn("Could not watch update notifications."));
 }
 
 /** This version's release notes: at launch only after an update, from the label always. */
