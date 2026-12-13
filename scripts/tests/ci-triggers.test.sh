@@ -5,8 +5,9 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 # The event names under the top-level `on:` key, one per line, read at the indent of its first
-# child. Any other shape of `on:` (an inline list, a single event) prints a marker that fails every
-# check, so a rewrite can't slip a push trigger past this test.
+# child: the plain block form this file uses. It guards against re-adding a push trigger in that
+# form, not against unusual YAML; an inline `on:` (a list or a single event) fails every check
+# rather than pass unread, but quoted keys are not read.
 triggers=$(awk '
   /^on:/ { on = 1; if ($0 !~ /^on:[ \t]*(#.*)?$/) { print "?unparsed"; exit } next }
   on && /^[^ #]/ { exit }
