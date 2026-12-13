@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = { state: { role: "host", projects: [] } };
+const app = { state: { role: "host", projects: [] as unknown[] } };
 vi.mock("./app", () => app);
 
 const { onePasswordSection, WAITING_MS } = await import("./onePassword");
@@ -35,6 +35,8 @@ const call = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<
     if (vaultsFail) throw { kind: "failed", message: "1Password didn't answer in time" };
     return vaults;
   }
+  // Only the first vault holds a backup of .env.
+  if (cmd === "env_list") return { git: "repo", rows: [{ path: ".env", state: saved?.vault.id === "v1" ? "backed_up" : "never_backed_up", ignored: true, updated_at: null }] };
   if (cmd === "op_choose") {
     const before = saved;
     saved = (args!.choice as typeof saved) ?? null;
@@ -54,6 +56,7 @@ describe("Settings > 1Password", () => {
     oneAccount = false;
     calls.length = 0;
     app.state.role = "host";
+    app.state.projects = [];
   });
   afterEach(() => {
     call.mockImplementation(base);
@@ -114,6 +117,33 @@ describe("Settings > 1Password", () => {
     await flush();
     expect(saved).toEqual({ account: "AAA", vault: { id: "v1", name: "Private" } });
     expect(el.textContent).toContain("Backups go to Private again.");
+  });
+
+  it("forgets the old vault's backup state when the vault changes", async () => {
+    app.state.projects = [{ id: "P1", name: "Web app", folder: "/x/web", kitchen: { host: "local", name: "chef" } }];
+    saved = { account: "AAA", vault: { id: "v1", name: "Private" } };
+    const el = onePasswordSection(call as never)!;
+    await flush();
+    button(el, "Check .env files").click();
+    await flush();
+    expect(el.querySelector(".env-state")?.textContent).toBe("Backed up.");
+    button(el, "Change").click();
+    await flush();
+    button(el, "Use this account").click();
+    await flush();
+    el.querySelector<HTMLSelectElement>('select[name="op_vault"]')!.value = "v2";
+    button(el, "Use this vault").click();
+    await flush();
+    expect(el.querySelector(".op-ready")?.textContent).toContain("Backups");
+    expect(el.textContent).not.toContain("Backed up.");
+    button(el, "Check .env files").click();
+    await flush();
+    expect(calls.filter(([c]) => c === "env_list")).toHaveLength(2);
+    expect(el.querySelector('button[aria-label="Back up .env"]')).not.toBeNull();
+    // Undo puts the first vault back, and its state is read again too.
+    button(el, "Undo").click();
+    await flush();
+    expect(el.querySelector(".env-state")).toBeNull();
   });
 
   it("says to approve the request in 1Password while a check waits, and not before", async () => {
