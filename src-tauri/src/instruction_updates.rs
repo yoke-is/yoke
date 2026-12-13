@@ -199,13 +199,20 @@ pub fn undo(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
             )));
         }
         target.write(store, &before)?;
+        decisions.remove(id);
+        // Unrecorded, the update would still show as accepted with an undo that can't work.
+        if let Err(e) = save_decisions(store.dir(), &decisions) {
+            target.write(store, &after)?;
+            return Err(e);
+        }
         crate::report::record(&format!(
             "instructions: undid update {id} to {}",
             target_label(&d.target)
         ));
+    } else {
+        decisions.remove(id);
+        save_decisions(store.dir(), &decisions)?;
     }
-    decisions.remove(id);
-    save_decisions(store.dir(), &decisions)?;
     drop(_g);
     list(store)
 }
@@ -375,11 +382,16 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".yoke-tmp");
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text)?;
-    if let Ok(m) = fs::metadata(path) {
-        fs::set_permissions(&tmp, m.permissions())?;
+    let written = fs::write(&tmp, text)
+        .and_then(|_| match fs::metadata(path) {
+            Ok(m) => fs::set_permissions(&tmp, m.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|_| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    Ok(fs::rename(tmp, path)?)
+    Ok(written?)
 }
 
 /// A source shown as a link only when it's a web address.
@@ -663,5 +675,29 @@ mod tests {
         let v = list(&r.store).unwrap();
         assert_eq!(v[0].source, "");
         assert_eq!(v[1].source, "https://ok.example/x");
+    }
+
+    #[test]
+    fn an_undo_that_cant_be_recorded_leaves_the_update_applied() {
+        let r = rig();
+        let path = r.repo_file("AGENTS.md", "A.\n");
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target": path, "text":"B."}]}),
+        );
+        accept(&r.store, "s1#1").unwrap();
+        let tmp = r.store.dir().join(format!("{DECISIONS}.yoke-tmp"));
+        fs::create_dir_all(tmp.join("x")).unwrap();
+        assert!(undo(&r.store, "s1#1").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A.\n\nB.\n");
+        fs::remove_dir_all(&tmp).unwrap();
+        undo(&r.store, "s1#1").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A.\n");
+        assert!(!r
+            .dir
+            .path()
+            .join("repo")
+            .join("AGENTS.md.yoke-tmp")
+            .exists());
     }
 }
