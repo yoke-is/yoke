@@ -575,6 +575,21 @@ describe("the host's card panel and moves", () => {
     expect(status.title).toBe("bd status: open");
   });
 
+  it("shows Size as an unfilled pill outlined in black, the priority pill's shape", async () => {
+    const { el } = setup("open", { labels: ["size:S"] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
+    const size = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Size")!.nextElementSibling!;
+    const pill = size.querySelector<HTMLElement>(".size-pill")!;
+    expect([pill.textContent, pill.title]).toEqual(["S", "Size S: up to a day"]);
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/board.css`, "utf8");
+    // One rule gives both pills their shape; the size's own rule only outlines it.
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: 3px/);
+    expect(css).toMatch(/\.board-view \.size-pill \{[^}]*background: transparent; border: 1px solid var\(--ink, #15140F\)/);
+  });
+
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
     const other = { ...task, id: "yoke-9", title: "Site copy", labels: ["site"] };
     const { el } = setup("open", { labels: ["size:S", "ui", "needs-you"] }, [other]);
