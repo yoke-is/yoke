@@ -155,6 +155,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean)
       },
       presence: {
         move: (x, y, sel) => cursors.move(doc, x, y, sel),
+        away: () => cursors.leave(doc),
         onPeers(f) {
           f(cursors.peers(doc));
           return cursors.onPeers(doc, f);

@@ -1404,9 +1404,16 @@ mod tests {
         g.on_frame(relayed(out, HOST, &mut seq).remove(0), Instant::now());
         assert!(g.take_canvas().cursors.is_empty());
 
-        // Faster than ten a second: dropped.
+        // Faster than ten a second: dropped, unless it says the guest left every canvas.
         assert!(h.on_frame(f, &sous, &sam()).is_empty());
         assert!(h.take_canvas().cursors.is_empty());
+        let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert_eq!(
+            h.on_frame(f, &sous, &sam()).len(),
+            1,
+            "a leave is never dropped"
+        );
+        assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
         std::thread::sleep(crate::canvas_room::CURSOR_GAP);
         // On a bead outside the project: dropped.
         let f = from_guest(&mut g, &at(Some("other-9/c1"), 1.0), &mut seq);

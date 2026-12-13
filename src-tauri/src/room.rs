@@ -190,6 +190,9 @@ pub struct HostRoom {
     cursor_at: std::collections::HashMap<String, std::time::Instant>,
 }
 
+/// The longest sealed body a cursor that left every canvas can have.
+const LEFT_MAX: usize = 200;
+
 /// What the host's window takes in for its canvases.
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct HostTake {
@@ -495,7 +498,8 @@ impl HostRoom {
     /// A guest's cursor: kept for the window and passed on to every guest, named
     /// as the host knows them, if the guest is admitted and the canvas is a bead of
     /// this project. One that can't be read is dropped without a word: the next
-    /// comes within seconds.
+    /// comes within seconds. Past ten a second it is dropped unopened, unless it
+    /// may be the one that says the guest left every canvas, which is sent once.
     fn on_cursor(&mut self, member: &str, body: &str) -> Vec<Frame> {
         let Some(name) = self
             .member(member)
@@ -504,6 +508,17 @@ impl HostRoom {
         else {
             return Vec::new();
         };
+        // Before opening it: a guest sending faster costs the host no decryption.
+        let now = std::time::Instant::now();
+        let early = self
+            .cursor_at
+            .get(member)
+            .is_some_and(|t| now.duration_since(*t) < crate::canvas_room::CURSOR_GAP);
+        // A cursor on a canvas is a few dozen bytes; a selection makes it longer,
+        // but the one that left every canvas is always short.
+        if early && body.len() > LEFT_MAX {
+            return Vec::new();
+        }
         let cursor = match self.key.open("presence", &self.room.room, body) {
             Ok((id, plain)) if id == crate::canvas_room::CURSOR_ID => {
                 match serde_json::from_slice::<Cursor>(&plain) {
@@ -513,17 +528,12 @@ impl HostRoom {
             }
             _ => return Vec::new(),
         };
+        if early && cursor.doc.is_some() {
+            return Vec::new();
+        }
         if cursor
             .bead()
             .is_some_and(|b| !self.beads.as_ref().is_some_and(|all| all.contains(b)))
-        {
-            return Vec::new();
-        }
-        let now = std::time::Instant::now();
-        if self
-            .cursor_at
-            .get(member)
-            .is_some_and(|t| now.duration_since(*t) < crate::canvas_room::CURSOR_GAP)
         {
             return Vec::new();
         }
