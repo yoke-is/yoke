@@ -31,8 +31,9 @@ export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boo
   return e.button === 0 && !e.metaKey && !e.ctrlKey;
 }
 
-/** Presses here are left alone: typing and selecting text, the popover itself, and the prompt rail (a drag on it scrubs). */
-const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail";
+/** Presses here are left alone: typing and selecting text, the popover itself, the prompt rail (a drag on it
+ *  scrubs) and the canvas editor (a drag there draws or selects shapes; ⌥-drag duplicates them). */
+const OWN_GESTURES = "input, textarea, select, [contenteditable=''], [contenteditable='true'], .vc, .yk-pop, .rail, .canvas-host";
 /** Things a press drags itself; ⌥ starts drag-to-ask on them anyway. */
 const DRAGGABLE = ".pane-handle, [data-drag]";
 

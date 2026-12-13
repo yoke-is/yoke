@@ -135,7 +135,7 @@ fn identity(e: ureq::Error) -> String {
         }
         ureq::Error::Status(403, r) => {
             match r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string)).as_deref() {
-                Some("not_member") => "You aren't a member of this organization in Yoke's sign-in. Ask its admin to add you.".into(),
+                Some("not_member") => "You aren't on this team yet. Ask the team's owner to add the email you signed in with.".into(),
                 Some("host_only") => "Only the person who opened this room can do that.".into(),
                 other => format!("the relay refused this ({})", other.unwrap_or("403")),
             }
@@ -764,7 +764,7 @@ mod tests {
         assert!(gone(r(500, "{}"), &["no_member"]).is_err());
         // Identity problems read as sign-in messages, not a bare status.
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
-        assert!(said(403, r#"{"error":"not_member"}"#).contains("organization"));
+        assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
         assert!(said(403, r#"{"error":"host_only"}"#).contains("opened this room"));
         assert!(said(401, "{}").contains("sign in again"));
         assert!(said(503, "{}").contains("sign-in service"));

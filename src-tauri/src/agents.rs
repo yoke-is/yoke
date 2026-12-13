@@ -6,8 +6,9 @@
 
 use crate::account_launch;
 use crate::accounts;
+use crate::asks::{self, Ask};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::quote::sh_quote;
+use crate::quote::{sh_join, sh_quote};
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,6 +19,8 @@ const FILE: &str = "agents.json";
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
+/// Longest `--expect` text taken from a prompt's screen.
+const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 const MAX_LINE: usize = 500;
 
@@ -517,6 +520,53 @@ pub fn save_image(
     )
 }
 
+/// The command line that shows `cook`'s own terminal (`kitchen attach`) in the person's shell,
+/// for the live view to paste: kitchen by the path Yoke resolved on its host, since a remote
+/// shell run by ssh has no `~/.local/bin` on its PATH. Every word is quoted for `sh`, the
+/// remote one once more inside ssh's.
+pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
+        BridgeError::Failed(format!("Yoke can't find kitchen on {}.", where_(&k.host)))
+    })?;
+    attach_line(&k.host, &kitchen, &k.name, cook)
+}
+
+fn where_(host: &str) -> String {
+    if host == LOCAL {
+        "this Mac".into()
+    } else {
+        host.to_string()
+    }
+}
+
+/// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
+/// `ssh -t` for another Mac.
+fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+    if name.is_empty() {
+        return Err(BridgeError::Invalid(
+            "Yoke hasn't found this project's kitchen yet.".into(),
+        ));
+    }
+    // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
+    // without the person pressing Return.
+    if [host, kitchen, name, cook]
+        .iter()
+        .any(|w| w.chars().any(char::is_control))
+    {
+        return Err(BridgeError::Invalid(
+            "A name here has a line break or control character, so Yoke won't paste it.".into(),
+        ));
+    }
+    let attach = sh_join(&[kitchen, "attach", "--kitchen", name, "--", cook]);
+    if host == LOCAL {
+        return Ok(attach);
+    }
+    // A host is never read as an ssh option, whatever it starts with.
+    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+}
+
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
 /// Kitchen presses only while the line's tail is visible, which narrows (but
 /// can't rule out, if that text still shows elsewhere) an Enter landing on
@@ -534,6 +584,74 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
         &["press", &format!("--expect={typed}"), "--", cook, "Enter"],
     )?;
     Ok(())
+}
+
+/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
+/// screen can't be read is left out: the next read tries again.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+    for c in cooks {
+        check_cook(c)?;
+    }
+    Ok(cooks
+        .iter()
+        .filter_map(|c| {
+            let screen = peek(b, project, c, false).ok()?;
+            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+        })
+        .collect())
+}
+
+/// What answering a prompt did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answered {
+    /// The option's number was pressed.
+    Pressed,
+    /// The prompt was no longer on screen (answered elsewhere, or a new one
+    /// came up): nothing was pressed.
+    Gone,
+}
+
+/// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
+/// `option` (1-based). The screen is read again first and must still show that
+/// same prompt; kitchen then presses only while its most specific line (the
+/// command or file it asks about) is on screen. A pressed key can't be taken
+/// back: the person's click on that option is the confirmation.
+pub fn answer_prompt(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+) -> Result<Answered> {
+    check_cook(cook)?;
+    let screen = peek(b, project, cook, false)?;
+    let Some(p) =
+        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    else {
+        return Ok(Answered::Gone);
+    };
+    let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
+        return Err(BridgeError::Invalid("Pick one of the options.".into()));
+    };
+    let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={expect}"),
+            "--",
+            cook,
+            &option.to_string(),
+        ],
+    )?;
+    crate::report::record(&format!(
+        "yoke: answered {cook}'s prompt in {}: {option}. {label}",
+        project.name
+    ));
+    Ok(Answered::Pressed)
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
@@ -677,6 +795,55 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The words a real `/bin/sh` reads from `line`.
+    fn words(line: &str) -> Vec<String> {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("for w in {line}; do printf '%s\\0' \"$w\"; done"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
+        let k = "/Users/me/.local/bin/kitchen";
+        assert_eq!(
+            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
+        );
+        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let outer = words(&remote);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
+        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // The remote shell reads that argument back into kitchen's argv.
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "site", "--", "eng-2"]
+        );
+    }
+
+    #[test]
+    fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
+        let k = "/Users/a b/bin/kit'chen";
+        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let outer = words(&line);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
+        );
+        assert!(attach_line(LOCAL, k, "", "app").is_err());
+        assert!(attach_line("imac\n", k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
+    }
+
     #[test]
     fn expectation_prefers_the_line_naming_the_cook() {
         let screen = lines(&[
@@ -811,6 +978,96 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// Every peek in `rig` shows `lines`.
+    fn show(rig: &Rig, lines: &[&str]) {
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+    }
+
+    const PROMPT: &[&str] = &[
+        "⏺ Bash(git push origin main)",
+        "╭──────────────────────────────╮",
+        "│ Bash command                 │",
+        "│   git push origin main       │",
+        "│ Do you want to proceed?      │",
+        "│ ❯ 1. Yes                     │",
+        "│   2. Yes, and don't ask again│",
+        "│   3. No                      │",
+        "╰──────────────────────────────╯",
+    ];
+
+    #[test]
+    fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let found = prompts(&rig.bridge, &p, &["sous".into(), "eng1".into()]).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].agent, "sous");
+        assert_eq!(found[0].question, "Do you want to proceed?");
+        assert_eq!(found[0].options, ["Yes", "Yes, and don't ask again", "No"]);
+        assert_ne!(found[0].id, found[1].id, "an id names its agent");
+        show(&rig, &["just working"]);
+        assert!(prompts(&rig.bridge, &p, &["sous".into()])
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            prompts(&rig.bridge, &p, &["../x".into()]),
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn answer_presses_the_number_only_while_that_same_prompt_is_up() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 2).unwrap(),
+            Answered::Pressed
+        );
+        let calls = rig.calls();
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "press",
+                "--kitchen",
+                "chef",
+                "--expect=git push origin main",
+                "--",
+                "sous",
+                "2"
+            ]
+        );
+        // The same question about another command is another prompt: nothing is pressed.
+        let other: Vec<String> = PROMPT
+            .iter()
+            .map(|l| l.replace("git push origin main", "rm -rf build        "))
+            .collect();
+        show(&rig, &other.iter().map(String::as_str).collect::<Vec<_>>());
+        let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, &["done"]);
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, PROMPT);
+        for bad in [0, 4] {
+            assert!(matches!(
+                answer_prompt(&rig.bridge, &p, "sous", &ask, bad),
+                Err(BridgeError::Invalid(_))
+            ));
+        }
+        assert_eq!(presses(&rig), 1);
     }
 
     #[test]
