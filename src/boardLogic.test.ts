@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
-import { citedMessages } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, buildBoard, citedMessages, columnOf, epicLine, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
