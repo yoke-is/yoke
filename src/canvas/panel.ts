@@ -78,7 +78,10 @@ export class CanvasPanel {
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
   private readonly offMenu = (ev: Event) => {
-    if (ev instanceof KeyboardEvent ? ev.key === "Escape" : !this.exportBox.contains(ev.target as Node)) this.showExportMenu(false);
+    const escape = ev instanceof KeyboardEvent && ev.key === "Escape";
+    // This Escape is the menu's: the card behind it stays open.
+    if (escape) ev.stopPropagation();
+    if (escape || (!(ev instanceof KeyboardEvent) && !this.exportBox.contains(ev.target as Node))) this.showExportMenu(false);
   };
   /** An export's save panel is open: another waits for it. */
   private exporting = false;
