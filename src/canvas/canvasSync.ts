@@ -7,6 +7,7 @@
 // guest asks which canvases a bead has with `list`, which names the bead alone.
 import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
+import { pieces } from "./updatePieces";
 
 /** The fields of an Excalidraw element this code reads; the rest travels as is. */
 export interface El {
@@ -42,13 +43,18 @@ export interface Incoming extends Part {
 export const PART_CHARS = 160_000;
 /** The largest message, decoded. */
 export const MAX_BYTES = 1024 * 1024;
+/** The most one change or catch-up carries, in messages of at most MAX_BYTES:
+ *  about 70 relay frames, a seventh of the backlog the relay keeps for canvases. */
+export const SHARED_MAX = 8 * 1024 * 1024;
 /** Edits within this long go out as one update, so a drag isn't a frame per pointer move. */
 export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
-export const TOO_BIG = "This change is over 1 MB, so the room didn't get it. A smaller image will go.";
-/** A whole canvas past the cap can't be sent to someone catching up. */
-export const CANVAS_TOO_BIG = "This canvas is over 1 MB, so it can't be shared live. Large pasted images are usually why.";
+export const TOO_BIG = "An image over 1 MB isn't shared live, so the room didn't get this change. A smaller image will go.";
+/** A change past SHARED_MAX. */
+export const CHANGE_TOO_BIG = "This change is over 8 MB, so the room didn't get it. Paste fewer images at once.";
+/** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
+export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
 
 /** An element as Excalidraw needs it to place and draw it, stored under its own id.
  *  Another peer's document may hold anything. */
@@ -319,7 +325,7 @@ export class CanvasRoom {
         const canvas = await this.open(m.doc).catch(() => null);
         if (!canvas) continue;
         if (m.op === "sync1") {
-          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG);
+          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
@@ -369,9 +375,13 @@ export class CanvasRoom {
     this.post(doc, "update", update);
   }
 
-  private post(doc: string, op: Op, data: Uint8Array, tooBig = TOO_BIG) {
-    const parts = split(doc, op, data);
-    if (!parts) return this.problem(tooBig);
+  /** Send a message; an update over MAX_BYTES goes as several smaller updates,
+   *  all in one send so they leave in order. */
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG) {
+    if (data.length > SHARED_MAX) return this.problem(tooBig);
+    const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
+    if (!updates) return this.problem(itemTooBig);
+    const parts = updates.flatMap((u) => split(doc, op, u) ?? []);
     this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
