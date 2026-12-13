@@ -131,6 +131,7 @@ pub fn accept(store: &Store, id: &str) -> Result<Vec<UpdateView>> {
     let target = Target::of(&u.target)?;
     let before = target.read(store)?;
     let after = apply(&before, &u, &target)?;
+    target.check_project(store)?;
     target.write(store, &after)?;
     decisions.insert(
         id.into(),
@@ -260,6 +261,31 @@ impl Target {
             )));
         }
         Ok(Target::File(real))
+    }
+
+    fn check_project(&self, store: &Store) -> Result<()> {
+        let Target::File(path) = self else {
+            return Ok(());
+        };
+        let projects = store
+            .load_projects()
+            .map_err(|_| {
+                BridgeError::Invalid(
+                    "Could not check the registered projects. Reopen Yoke and try again.".into(),
+                )
+            })?
+            .unwrap_or_default();
+        let unchanged = fs::canonicalize(path).is_ok_and(|real| real == *path);
+        let known = projects
+            .iter()
+            .filter(|project| project.is_local())
+            .any(|project| {
+                fs::canonicalize(&project.folder).is_ok_and(|root| path.starts_with(root))
+            });
+        if unchanged && known {
+            return Ok(());
+        }
+        Err(BridgeError::Invalid("This instructions file is no longer inside a registered project on this Mac. Nothing was changed.".into()))
     }
 
     fn read(&self, store: &Store) -> Result<String> {
@@ -418,6 +444,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("support"));
         fs::create_dir_all(store.dir().join(DIR)).unwrap();
+        fs::create_dir_all(dir.path().join("repo")).unwrap();
+        fs::write(
+            store.dir().join("projects.json"),
+            serde_json::json!({"projects":[{
+                "id":"test", "name":"Test", "folder":dir.path().join("repo"),
+                "kitchen":{"host":"local","name":""}
+            }]})
+            .to_string(),
+        )
+        .unwrap();
         Rig { dir, store }
     }
 
@@ -473,6 +509,20 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("already decided"));
+    }
+
+    #[test]
+    fn acceptance_rechecks_the_project_after_a_proposal_is_published() {
+        let r = rig();
+        let path = r.repo_file("AGENTS.md", "Original.");
+        r.scan(
+            "s1",
+            serde_json::json!({"updates":[{"target":path,"text":"Added."}]}),
+        );
+        fs::write(r.store.dir().join("projects.json"), r#"{"projects":[]}"#).unwrap();
+        let error = accept(&r.store, "s1#1").unwrap_err().to_string();
+        assert!(error.contains("registered project"), "{error}");
+        assert_eq!(fs::read_to_string(path).unwrap(), "Original.");
     }
 
     #[test]
