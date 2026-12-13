@@ -240,8 +240,11 @@ describe("removing a Mac", () => {
     await cb.next();
     expect((await call(`/api/mail/macs/${b.id}`, a.tok, "DELETE")).status).toBe(204);
     expect(await cb.closed).toBe(4003);
-    const left = await runInDurableObject(box(b.id), (_: Mailbox, s) => s.storage.sql.exec("SELECT name FROM sqlite_master").toArray());
-    expect(left).toEqual([]);
+    const left = await runInDurableObject(box(b.id), (_: Mailbox, s) => ({
+      tables: s.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('meta', 'mail', 'sent')").toArray(),
+      meta: s.storage.sql.exec("SELECT k FROM meta").toArray(),
+    }));
+    expect(left).toEqual({ tables: [{ name: "meta" }], meta: [{ k: "revoked" }] });
     expect(await send(ca, b.id)).toMatchObject({ error: "no_mac" });
     expect((await call(`/api/mail/macs/${b.id}`, a.tok, "DELETE")).status).toBe(404);
     const sig = await sign(b.key, enrollMessage(a.user, b.sign_pub, b.box_pub));
@@ -252,5 +255,21 @@ describe("removing a Mac", () => {
     // Another owner can't remove someone else's Mac.
     const stranger = await enroll();
     expect((await call(`/api/mail/macs/${a.id}`, stranger.tok, "DELETE")).status).toBe(404);
+  });
+});
+
+describe("a removed Mac's key", () => {
+  it("can't enroll again under another owner, so its old owner's Macs can't reach whoever holds it", async () => {
+    const a = await enroll();
+    const b = await enroll(a.user);
+    const ca = await open(a);
+    expect((await call(`/api/mail/macs/${b.id}`, a.tok, "DELETE")).status).toBe(204);
+    const thief = await token(`user_thief${++n}`);
+    const thiefUser = `user_thief${n}`;
+    const sig = await sign(b.key, enrollMessage(thiefUser, b.sign_pub, b.box_pub));
+    const res = await call("/api/mail/macs", thief, "POST", { name: "x", sign_pub: b.sign_pub, box_pub: b.box_pub, sig });
+    expect(res.status).toBe(409);
+    await call("/api/mail/grants", thief, "POST", { grantee: a.user });
+    expect(await send(ca, b.id)).toMatchObject({ type: "error", error: "no_mac" });
   });
 });

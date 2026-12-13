@@ -158,13 +158,15 @@ export class Mailbox extends DurableObject<MailEnv> {
     this.sql = ctx.storage.sql;
   }
 
-  // A probe for a Mac that was never enrolled (or was wiped) must not create storage.
+  // A probe for a Mac that was never enrolled must not create storage. A removed Mac has no owner.
   private meta(k: string): string | undefined {
     if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length) return undefined;
     return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
   }
 
   async init(owner: string, mac: string, signPub: string): Promise<boolean> {
+    // Removed for good: its key can't come back, under this owner or another.
+    if (this.meta("revoked")) return false;
     const prior = this.meta("owner");
     if (prior) return prior === owner;
     this.sql.exec(`
@@ -181,14 +183,16 @@ export class Mailbox extends DurableObject<MailEnv> {
     return this.meta("owner") ?? null;
   }
 
-  /** Revocation: every socket closes with 4003 and every row is gone. */
+  /** Revocation: every socket closes with 4003 and every row is gone; only the mark that it was removed stays. */
   async wipe(): Promise<void> {
     for (const ws of this.ctx.getWebSockets()) {
       ws.serializeAttachment({ deadline: 0, nonce: "" } satisfies Attachment);
       ws.close(4003, "revoked");
     }
     await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    if (!this.meta("owner")) return;
+    this.sql.exec("DROP TABLE mail; DROP TABLE sent; DELETE FROM meta");
+    this.sql.exec("INSERT INTO meta (k, v) VALUES ('revoked', ?)", String(Date.now()));
   }
 
   /** Stores mail from `peer` (a Mac of `owner`), unless refused, and passes it to this Mac if it is connected. */
