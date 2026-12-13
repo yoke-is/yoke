@@ -381,7 +381,9 @@ export class CanvasRoom {
     if (data.length > SHARED_MAX) return this.problem(tooBig);
     const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
     if (!updates) return this.problem(itemTooBig);
-    const parts = updates.flatMap((u) => split(doc, op, u) ?? []);
+    const messages = updates.map((u) => split(doc, op, u));
+    if (messages.some((m) => !m)) return this.problem(itemTooBig);
+    const parts = messages.flatMap((m) => m!);
     this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
