@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STATUS_COLOR, beadIdsIn, buildBoard, citedMessages, columnOf, epicLine, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { STATUS_COLOR, beadIdsIn, pillDot, pillWords, buildBoard, citedMessages, columnOf, epicLine, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -248,5 +248,24 @@ describe("lightCounts", () => {
     // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
     expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
     expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
+  });
+});
+
+describe("a bead pill's dot", () => {
+  it("takes the four status colours: red blocked, amber needs you, green in progress, gray not started", () => {
+    expect(pillDot("blocked")).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("in_progress")).toBe(STATUS_COLOR.in_progress);
+    expect(pillDot("backlog")).toBe(STATUS_COLOR.backlog);
+    expect(pillDot("backlog", true)).toBe("var(--warn, #e07b00)");
+    expect(pillDot("in_progress", true)).toBe("var(--warn, #e07b00)");
+    // Blocked outranks needs-you; a done bead needs no one.
+    expect(pillDot("blocked", true)).toBe(STATUS_COLOR.blocked);
+    expect(pillDot("done", true)).toBe(STATUS_COLOR.done);
+  });
+
+  it("says so in words", () => {
+    expect(pillWords("in_progress", true)).toBe("In progress, needs you");
+    expect(pillWords("blocked", true)).toBe("Blocked");
+    expect(pillWords("backlog")).toBe("Backlog");
   });
 });
