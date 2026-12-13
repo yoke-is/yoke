@@ -110,6 +110,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_reset",
     "set_default_instructions",
     "agent_paste_image",
+    "agent_attach_command",
     "room_view",
     "room_create",
     "room_invite",
@@ -1550,6 +1551,20 @@ async fn agent_answer(
     })
     .await
 }
+
+/// The `kitchen attach` line for `cook`, for the live view to paste into the person's terminal.
+#[tauri::command]
+async fn agent_attach_command(b: State<'_, Bridge>, id: String, cook: String) -> R<String> {
+    blocking(&b, move |b| {
+        Ok(agents::attach_command(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+        )?)
+    })
+    .await
+}
+
 /// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
@@ -1755,6 +1770,7 @@ pub fn run() {
             agent_instructions_reset,
             set_default_instructions,
             agent_paste_image,
+            agent_attach_command,
             room_view,
             room_create,
             room_invite,

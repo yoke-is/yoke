@@ -8,7 +8,7 @@ use crate::account_launch;
 use crate::accounts;
 use crate::asks::{self, Ask};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::quote::sh_quote;
+use crate::quote::{sh_join, sh_quote};
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -520,6 +520,53 @@ pub fn save_image(
     )
 }
 
+/// The command line that shows `cook`'s own terminal (`kitchen attach`) in the person's shell,
+/// for the live view to paste: kitchen by the path Yoke resolved on its host, since a remote
+/// shell run by ssh has no `~/.local/bin` on its PATH. Every word is quoted for `sh`, the
+/// remote one once more inside ssh's.
+pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
+        BridgeError::Failed(format!("Yoke can't find kitchen on {}.", where_(&k.host)))
+    })?;
+    attach_line(&k.host, &kitchen, &k.name, cook)
+}
+
+fn where_(host: &str) -> String {
+    if host == LOCAL {
+        "this Mac".into()
+    } else {
+        host.to_string()
+    }
+}
+
+/// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
+/// `ssh -t` for another Mac.
+fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+    if name.is_empty() {
+        return Err(BridgeError::Invalid(
+            "Yoke hasn't found this project's kitchen yet.".into(),
+        ));
+    }
+    // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
+    // without the person pressing Return.
+    if [host, kitchen, name, cook]
+        .iter()
+        .any(|w| w.chars().any(char::is_control))
+    {
+        return Err(BridgeError::Invalid(
+            "A name here has a line break or control character, so Yoke won't paste it.".into(),
+        ));
+    }
+    let attach = sh_join(&[kitchen, "attach", "--kitchen", name, "--", cook]);
+    if host == LOCAL {
+        return Ok(attach);
+    }
+    // A host is never read as an ssh option, whatever it starts with.
+    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+}
+
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
 /// Kitchen presses only while the line's tail is visible, which narrows (but
 /// can't rule out, if that text still shows elsewhere) an Enter landing on
@@ -746,6 +793,55 @@ mod tests {
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The words a real `/bin/sh` reads from `line`.
+    fn words(line: &str) -> Vec<String> {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("for w in {line}; do printf '%s\\0' \"$w\"; done"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
+        let k = "/Users/me/.local/bin/kitchen";
+        assert_eq!(
+            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
+        );
+        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let outer = words(&remote);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
+        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // The remote shell reads that argument back into kitchen's argv.
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "site", "--", "eng-2"]
+        );
+    }
+
+    #[test]
+    fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
+        let k = "/Users/a b/bin/kit'chen";
+        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let outer = words(&line);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
+        );
+        assert!(attach_line(LOCAL, k, "", "app").is_err());
+        assert!(attach_line("imac\n", k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
     }
 
     #[test]
