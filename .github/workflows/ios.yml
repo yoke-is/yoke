@@ -81,7 +81,9 @@ jobs:
           mkdir -p evidence/ios
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           cd src-tauri-ios/plugins/push/ios
-          xcodebuild -scheme PushRegistrationCore -destination "platform=iOS Simulator,id=$udid" -resultBundlePath "$GITHUB_WORKSPACE/evidence/ios/apns-unit-tests.xcresult" test CODE_SIGNING_ALLOWED=NO
+          xcodebuild -list
+          # A package with several products gets one scheme per product; only <package>-Package runs the test targets.
+          xcodebuild -scheme tauri-plugin-yoke-push-Package -destination "platform=iOS Simulator,id=$udid" -resultBundlePath "$GITHUB_WORKSPACE/evidence/ios/apns-unit-tests.xcresult" test CODE_SIGNING_ALLOWED=NO
       - name: Phone Rust unit tests
         working-directory: src-tauri-ios
         run: cargo test --locked
