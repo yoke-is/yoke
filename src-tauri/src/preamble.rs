@@ -97,6 +97,13 @@ pub fn is_help(text: &str) -> bool {
         && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
 }
 
+/// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
+/// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
+/// metadata.rank, then unranked epics by priority and age; no epic last), then age.
+/// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
+/// JSON values means one of them failed.
+pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+
 /// How the host's guidelines (`Store::guidelines`) sit in the preamble.
 const GUIDELINES: &str =
     "- Standing guidelines from the person who runs this Yoke, for how to work and
@@ -179,6 +186,7 @@ pub fn render_with(
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
+            ("work_order", WORK_ORDER),
         ],
     );
     format!("{head}{}{tail}", text.trim_end())
@@ -233,6 +241,106 @@ mod tests {
             "P0 = stop everything and tell the user now; P1 = next, at most ~25% of work;"
         ));
         assert!(t.contains("size:XS up to 1h"));
+    }
+
+    #[test]
+    fn gives_the_work_order_and_its_command() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        assert!(
+            t.contains(WORK_ORDER),
+            "the preamble carries the work-order command"
+        );
+        assert!(t.contains("priority first"));
+        assert!(t.contains("Never change an epic's rank"));
+    }
+
+    /// The work-order command, run as the Concierge would: `bd list` epics, then `bd ready`.
+    fn work_order(epics: &str, ready: &str) -> Vec<String> {
+        try_work_order(epics, ready).expect("jq failed")
+    }
+
+    /// The ids, in order, or jq's error when it fails.
+    fn try_work_order(epics: &str, ready: &str) -> Result<Vec<String>, String> {
+        Ok(jq_lines(epics, ready)?
+            .iter()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect())
+    }
+
+    /// The command's output lines, or its error when jq fails.
+    fn jq_lines(epics: &str, ready: &str) -> Result<Vec<String>, String> {
+        use std::io::Write;
+        let jq = WORK_ORDER
+            .split_once("jq -rs '")
+            .and_then(|(_, rest)| rest.rsplit_once('\''))
+            .expect("the command ends in jq -rs '...'")
+            .0;
+        let mut child = std::process::Command::new("jq")
+            .args(["-rs", jq])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("jq runs (CI's runners have it; brew install jq here)");
+        write!(child.stdin.take().unwrap(), "{epics}\n{ready}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        Ok(String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+
+    #[test]
+    fn work_order_is_priority_then_epic_rank_then_age() {
+        // Epics as the Board orders them: #1 e-b, #2 e-a, then unranked e-p1 (P1) before e-p3.
+        let epics = r#"[
+          {"id":"e-a","issue_type":"epic","status":"open","priority":2,"metadata":{"rank":2}},
+          {"id":"e-b","issue_type":"epic","status":"open","priority":3,"metadata":{"rank":1}},
+          {"id":"e-p3","issue_type":"epic","status":"open","priority":3,"created_at":"2026-01-01T00:00:00Z"},
+          {"id":"e-p1","issue_type":"epic","status":"open","priority":1,"created_at":"2026-06-01T00:00:00Z"}
+        ]"#;
+        let ready = r#"[
+          {"id":"e-a","issue_type":"epic","priority":2},
+          {"id":"t-loose","issue_type":"task","priority":1,"created_at":"2026-01-01T00:00:00Z"},
+          {"id":"t-a-new","issue_type":"task","priority":1,"parent":"e-a","created_at":"2026-03-01T00:00:00Z"},
+          {"id":"t-a-old","issue_type":"task","priority":1,"parent":"e-a","created_at":"2026-02-01T00:00:00Z"},
+          {"id":"t-b","issue_type":"task","priority":1,"parent":"e-b","created_at":"2026-09-01T00:00:00Z"},
+          {"id":"t-p3","issue_type":"task","priority":1,"parent":"e-p3"},
+          {"id":"t-p1","issue_type":"task","priority":1,"parent":"e-p1"},
+          {"id":"t-urgent","issue_type":"bug","priority":0,"parent":"e-p3"},
+          {"id":"t-b-p2","issue_type":"task","priority":2,"parent":"e-b"}
+        ]"#;
+        assert_eq!(
+            work_order(epics, ready),
+            ["t-urgent", "t-b", "t-a-old", "t-a-new", "t-p1", "t-p3", "t-loose", "t-b-p2"]
+        );
+        // A bd call that printed nothing failed: say so, never pass it off as "nothing ready".
+        for (epics, ready) in [("", ""), ("", r#"[{"id":"x","priority":1}]"#), ("[]", "")] {
+            let err = try_work_order(epics, ready).expect_err("a failed bd call is an error");
+            assert!(err.contains("a bd command failed"), "{err}");
+        }
+        // A task with no priority sorts last and says so.
+        let lines = jq_lines("[]", r#"[{"id":"n","title":"No p"}]"#).unwrap();
+        assert_eq!(lines, ["n  P?  No p"]);
+        assert_eq!(
+            work_order(
+                "[]",
+                r#"[{"id":"n","created_at":"2026-01-01"},{"id":"p","priority":4,"created_at":"2026-02-01"}]"#
+            ),
+            ["p", "n"]
+        );
+        // With nothing ranked and no epics, it is priority, then the oldest first.
+        assert_eq!(
+            work_order(
+                "[]",
+                r#"[{"id":"x","priority":2,"created_at":"2026-02-01"},{"id":"y","priority":2,"created_at":"2026-01-01"}]"#
+            ),
+            ["y", "x"]
+        );
     }
 
     #[test]
