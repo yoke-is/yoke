@@ -770,7 +770,7 @@ mockIPC(async (cmd, args) => {
       return null;
     case "chat_attach": {
       const path = String(a.path);
-      return { path, name: path.split("/").pop() };
+      return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb: mockThumb() } : {}) };
     }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
@@ -786,3 +786,28 @@ function saveSignin(label: string) {
 }
 
 await import("../src/main");
+
+/** A stand-in for sips' thumbnail: a little window-like picture. */
+function mockThumb(): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 160;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#f4f3ef";
+  g.fillRect(0, 0, 160, 160);
+  g.fillStyle = "#ffffff";
+  g.fillRect(14, 30, 132, 116);
+  g.fillStyle = "#e4e2dc";
+  g.fillRect(14, 14, 132, 16);
+  g.fillStyle = "#ffb200";
+  g.fillRect(26, 46, 60, 10);
+  g.fillStyle = "#c9c6bd";
+  for (let y = 66; y < 136; y += 14) g.fillRect(26, y, 108 - (y % 3) * 12, 6);
+  return c.toDataURL("image/png");
+}
+
+// ?attach: a file and a screenshot attached to the chat's next message, as if both icons were clicked.
+if (params.has("attach")) {
+  setTimeout(() => {
+    for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
+  }, 1500);
+}

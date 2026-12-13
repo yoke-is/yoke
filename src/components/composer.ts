@@ -13,7 +13,7 @@ import { completions, cookMentionables, mentionables, mentionAt } from "../threa
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
-import { attachIcons, attachmentStrip, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -49,8 +49,10 @@ interface Built {
   text: HTMLTextAreaElement;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
-  /** Holds what's attached to the shown project's next message. */
+  /** Holds what's attached to the shown project's next message, inside the message box. */
   strip: HTMLElement;
+  /** Holds why attaching failed, or the Screen Recording card, above the box. */
+  attachNote: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -65,7 +67,8 @@ export function composer(p: Project): HTMLElement {
   shown = p;
   syncTerminalIcon(built.terminal, p);
   syncAttachIcons(built.attach);
-  built.strip.replaceChildren(...[attachmentStrip(p)].filter((x) => x !== null));
+  built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
+  built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -192,8 +195,11 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = attachIcons(() => shown);
+  // What's attached sits in the box above the words.
+  const strip = h("div", { class: "attach-slot" });
   const vc = createVoiceComposer({
     tools: [...attach, terminal],
+    above: strip,
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -294,7 +300,7 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const strip = h("div", { class: "attach-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, strip, vc.el)), note, vc, text, terminal, attach, strip };
+  const attachNote = h("div", { class: "attach-note-slot" });
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, strip, attachNote };
   return b;
 }

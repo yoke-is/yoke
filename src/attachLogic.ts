@@ -4,6 +4,8 @@ export interface Attachment {
   /** Where the project's agents can read it. */
   path: string;
   name: string;
+  /** A small picture of an image, as a data URL; absent for other files. */
+  thumb?: string;
 }
 
 /** The message as sent: the person's words, then each attachment's path on a line of its own. */

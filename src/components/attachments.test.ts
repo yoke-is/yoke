@@ -41,8 +41,7 @@ describe("composer attachments", () => {
     });
     at = await import("./attachments");
     app.render.mockImplementation(() => {
-      const s = at.attachmentStrip(here as never);
-      document.body.replaceChildren(...(s ? [s] : []));
+      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null));
     });
   });
   afterEach(() => {
@@ -73,6 +72,22 @@ describe("composer attachments", () => {
     expect(at.messageFor("B", "Look").message).toBe("Look");
     at.sentWith("A", at.messageFor("A", "Look"));
     expect(at.messageFor("A", "Again").message).toBe("Again");
+  });
+
+  it("show an image as its thumbnail, named for screen readers, and anything else by name", async () => {
+    call.mockImplementation(async (cmd: string, a: { path?: string }) =>
+      cmd === "chat_attach" ? { path: a.path, name: a.path!.split("/").pop(), ...(a.path!.endsWith(".png") ? { thumb: "data:image/png;base64,AAAA" } : {}) } : null,
+    );
+    open.mockResolvedValue(["/Users/me/shot.png", "/Users/me/AGENTS.md"]);
+    icons()[0].click();
+    await flush();
+    const img = document.querySelector<HTMLImageElement>(".attach-strip .attach-image img.attach-thumb")!;
+    expect([img.getAttribute("src"), img.alt]).toEqual(["data:image/png;base64,AAAA", "shot.png"]);
+    expect(chips()).toEqual(["AGENTS.md"]);
+    // The thumbnail's own remove button takes it off.
+    document.querySelector<HTMLButtonElement>(".attach-image .attach-x")!.click();
+    expect(document.querySelector(".attach-image")).toBeNull();
+    expect(at.messageFor("A", "Look").message).toBe("Look\n\nAttached:\n- /Users/me/AGENTS.md");
   });
 
   it("keep what was attached while a message was on its way", async () => {
