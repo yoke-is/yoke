@@ -15,8 +15,9 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
   return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
 }
 
-/** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", else kitchen's own word. */
+/** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
 export function stateWord(a: AgentState): string {
+  if (a.state === "stopped") return "stopped";
   const tone = agentTone(a);
   if (tone === "ok") return "working";
   if (tone === "idle") return "idle";
@@ -73,8 +74,10 @@ export function retireQuestion(name: string, a: Pick<AgentState, "state" | "acti
 
 export type Tone = "ok" | "idle" | "blocked" | "problem";
 
-/** Green working, gray idle, red blocked, orange for anything else kitchen reports (paused, gone, not taking tickets). */
+/** Green working, gray idle or stopped, red blocked, orange for anything else kitchen reports (paused, gone, not taking tickets). */
 export function agentTone(a: Pick<AgentState, "state" | "blocked">): Tone {
+  // Its kitchen is suspended by the global stop: at rest, like idle.
+  if (a.state === "stopped") return "idle";
   if (a.blocked) return notTakingTickets(a) ? "problem" : "blocked";
   if (a.state === "busy") return "ok";
   return a.state === "idle" ? "idle" : "problem";
@@ -268,9 +271,10 @@ export interface TaskFacts {
  * An agent's mark colour, as a project's square: red when kitchen holds it or its task is
  * blocked, amber when it waits on a person (its question in the thread, its task needs you,
  * or kitchen can't run it),
- * else green working and gray idle.
+ * else green working and gray idle. Stopped by the global stop: gray, whatever its task says.
  */
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
+  if (a.state === "stopped") return "gray";
   const own = toneColor(agentTone(a));
   if (own === "red" || task.column === "blocked") return "red";
   if (own === "amber" || task.needsYou || task.asked) return "amber";

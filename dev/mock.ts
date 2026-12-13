@@ -141,11 +141,36 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; saved: boolean; global_key: boolean } = {
+type MockKitchen = { host: string; name: string; id?: string; before?: string; result: string; problem?: string };
+/** The kitchens a stop leaves: `?stopped=partial` has one still running and one out of reach. */
+const stoppedKitchens = (how: string | null): MockKitchen[] => [
+  { host: "local", name: "yoke", id: "k1", before: "running", result: "suspended" },
+  { host: "local", name: "site", id: "k2", before: "suspended", result: "suspended" },
+  how === "partial"
+    ? { host: "studio", name: "api", result: "unreachable", problem: "studio: ssh: connect to host studio: timed out" }
+    : { host: "studio", name: "api", id: "s1", before: "running", result: "suspended" },
+  ...(how === "partial" ? [{ host: "local", name: "docs", id: "k3", before: "running", result: "running", problem: "kitchen suspend on local: busy" }] : []),
+];
+let mockStop: {
+  stopped: boolean;
+  at?: number;
+  by?: string;
+  running: string[];
+  unproven: string[];
+  kitchens: MockKitchen[];
+  settled: boolean;
+  checked: boolean;
+  saved: boolean;
+  global_key: boolean;
+} = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
-  by: params.has("stopped") ? "key" : undefined,
-  running: ["Agents and their schedules", "Terminals"],
+  by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
+  running: ["Terminals"],
+  unproven: ["Schedules may still run"],
+  kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
+  settled: true,
+  checked: params.get("stopped") !== "unreadable",
   saved: true,
   global_key: !params.has("nokey"),
 };
@@ -419,9 +444,16 @@ mockIPC(async (cmd, args) => {
       return mockStop;
     case "stop_all":
       if (!mockStop.stopped) mockStop = { ...mockStop, stopped: true, at: Date.now(), by: String(a.by) };
+      // A retry reaches every kitchen.
+      mockStop = { ...mockStop, kitchens: stoppedKitchens(null), checked: true };
       return mockStop;
+    case "stop_suspended_kitchens":
+      return [
+        { host: "local", name: "yoke" },
+        { host: "studio", name: "api" },
+      ];
     case "resume_all":
-      return (mockStop = { ...mockStop, stopped: false, at: undefined, by: undefined, saved: true });
+      return (mockStop = { ...mockStop, stopped: false, at: undefined, by: undefined, kitchens: [], saved: true });
     // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
@@ -525,7 +557,10 @@ mockIPC(async (cmd, args) => {
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt) };
+      // As the core does: a kitchen the stop suspended has its agents read "stopped".
+      const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
+      const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";

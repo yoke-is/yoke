@@ -245,6 +245,14 @@ describe("agentTone", () => {
       "dead",
     ]);
   });
+
+  it("reads an agent of a kitchen the global stop suspended as stopped, in gray, even if kitchen held it", () => {
+    expect(agentTone(agent("stopped"))).toBe("idle");
+    expect(agentTone(agent("stopped", { reason: "permission prompt" }))).toBe("idle");
+    expect(stateWord({ name: "a", role: "eng", state: "stopped", active: "t1", blocked: { reason: "prompt" } })).toBe("stopped");
+    expect(agentColor({ state: "stopped", blocked: null })).toBe("gray");
+    expect(agentColor({ state: "stopped", blocked: null }, { column: "blocked", needsYou: true, asked: true })).toBe("gray");
+  });
 });
 
 describe("the Concierge", () => {
