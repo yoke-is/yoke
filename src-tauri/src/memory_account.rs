@@ -176,6 +176,12 @@ impl Default for Preferences {
         }
     }
 }
+pub struct Reading {
+    pub key: Option<Credential>,
+    pub epoch: Option<String>,
+    pub chat_on: bool,
+    pub sessions_on: bool,
+}
 pub struct Account<'a> {
     pub root: PathBuf,
     pub user: &'a str,
@@ -259,6 +265,30 @@ impl<'a> Account<'a> {
     pub fn session_epoch(&self) -> Result<Option<String>> {
         let p = self.prefs()?;
         Ok((p.enabled_at.is_some() && !p.removing && !p.deleting).then_some(p.device))
+    }
+    /// Called under the authentication lock: only this read's own setup may create an epoch.
+    pub fn session_read(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(Option<Credential>, Option<String>)> {
+        if self.session_epoch()?.as_deref() != expected {
+            return Err("The Memory device changed. Open Memory again.".into());
+        }
+        self.ensure()?;
+        Ok((self.key()?, self.session_epoch()?))
+    }
+    /// Source selection follows setup, so the first managed read keeps automatic enrollment.
+    pub fn reading(&self, project: &str, expected: Option<&str>) -> Result<Reading> {
+        let (key, epoch) = self.session_read(expected)?;
+        Ok(Reading {
+            key,
+            epoch,
+            chat_on: self.enabled(project)?,
+            sessions_on: crate::sessions::projects(&self.root)
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p == project),
+        })
     }
     pub fn enabled(&self, project: &str) -> Result<bool> {
         let p = self.prefs()?;
@@ -761,5 +791,39 @@ mod tests {
         assert_ne!(a.session_epoch().unwrap().unwrap(), before);
         let b = Account::new(d.path(), "user_b", &v, &r).unwrap();
         assert!(b.session_epoch().unwrap().is_none());
+    }
+    #[test]
+    fn a_read_can_set_up_its_own_epoch_but_never_adopts_a_replaced_device() {
+        let d = tempfile::tempdir().unwrap();
+        let v = FakeVault::default();
+        let r = FakeRelay::default();
+        let a = Account::new(d.path(), "user_a", &v, &r).unwrap();
+        let (key, epoch) = a.session_read(None).unwrap();
+        assert!(key.is_some());
+        assert!(epoch.is_some());
+        a.remove_device().unwrap();
+        assert!(a.session_read(epoch.as_deref()).is_err());
+        assert!(
+            a.key().unwrap().is_none(),
+            "a stale read must not re-provision the device"
+        );
+    }
+    #[test]
+    fn a_fresh_managed_read_enrolls_before_selecting_chat_and_session_sources() {
+        let d = tempfile::tempdir().unwrap();
+        let v = FakeVault::default();
+        let r = FakeRelay::default();
+        let a = Account::new(d.path(), "user_a", &v, &r).unwrap();
+        let read = a.reading("p1", None).unwrap();
+        assert!(read.key.is_some());
+        assert!(read.epoch.is_some());
+        assert!(read.chat_on);
+        assert!(!read.sessions_on);
+        a.set_enabled("p1", false).unwrap();
+        crate::sessions::set_enabled(&a.root, "p1", true).unwrap();
+        let read = a.reading("p1", read.epoch.as_deref()).unwrap();
+        assert!(!read.chat_on);
+        assert!(read.sessions_on);
+        assert!(read.key.is_some());
     }
 }

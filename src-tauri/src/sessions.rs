@@ -73,6 +73,9 @@ pub struct CookLog {
     /// The last lines taken, oldest first.
     #[serde(default)]
     pub seen: Vec<String>,
+    /// A final screen line is complete once a later read shows it unchanged.
+    #[serde(default)]
+    pub tail: Option<String>,
     /// Taken, not yet sent.
     #[serde(default)]
     pub pending: Vec<Chunk>,
@@ -305,7 +308,11 @@ pub fn fresh(seen: &[String], now: &[String]) -> Vec<String> {
 /// held back until a later read shows it again, since an agent may still be writing it.
 pub fn take(log: &mut CookLog, screen: &[String], at: u64, home: Option<&str>) -> usize {
     let mut now = clean(screen, home);
-    now.pop();
+    let tail = now.last().cloned();
+    if tail != log.tail {
+        now.pop();
+    }
+    log.tail = tail;
     let new = fresh(&log.seen, &now);
     if new.is_empty() {
         return 0;
@@ -416,6 +423,8 @@ pub fn bead_of(line: &str) -> Option<String> {
 }
 
 /// Pause between requests without treating the global stop as withdrawal of consent.
+pub const PAUSED: &str = "Agent session sharing is paused while everything is stopped.";
+
 pub struct WhileRunning<'a> {
     pub api: &'a dyn Api,
     pub running: &'a dyn Fn() -> bool,
@@ -425,7 +434,7 @@ impl WhileRunning<'_> {
         if (self.running)() {
             Ok(())
         } else {
-            Err("Agent session sharing is paused while everything is stopped.".into())
+            Err(PAUSED.into())
         }
     }
 }
@@ -475,6 +484,33 @@ pub struct Tick {
     pub errors: Vec<String>,
     /// Lines dropped by the local queue cap or an uncertain delivery that cannot recover.
     pub dropped: usize,
+}
+
+/// Known pre-send failures and temporary refusals leave the batch queued, without consuming
+/// the bounded allowance for requests whose acceptance is unknown.
+fn retry_later(e: &str) -> bool {
+    e == PAUSED
+        || e == "Sparkle refused the API key. Check it in Settings."
+        || e == "Sparkle is busy for this key. Try again in a minute."
+        || [
+            ureq::ErrorKind::Dns,
+            ureq::ErrorKind::ConnectionFailed,
+            ureq::ErrorKind::ProxyConnect,
+            ureq::ErrorKind::ProxyUnauthorized,
+        ]
+        .iter()
+        .any(|k| e == format!("Couldn't reach Sparkle ({k})."))
+}
+
+fn closed(c: &mut CookLog, cook: &str, out: &mut Tick) {
+    if c.delivery.as_ref().is_some_and(|d| d.attempts == 0) {
+        // Every attempt was definitely refused: these ids have never been accepted.
+        let delivery = c.delivery.take().unwrap();
+        c.pending.splice(0..0, delivery.chunks);
+    } else {
+        abandon(c, cook, out);
+    }
+    c.open = None;
 }
 
 /// An ambiguous delivery must never be copied into a fresh conversation and metered twice.
@@ -604,13 +640,11 @@ pub fn tick(
                             }
                         }
                         if got.ended {
-                            abandon(c, &cook, &mut out);
-                            c.open = None;
+                            closed(c, &cook, &mut out);
                         }
                     }
                     Err(e) if e == crate::sparkle::GONE => {
-                        abandon(c, &cook, &mut out);
-                        c.open = None;
+                        closed(c, &cook, &mut out);
                     }
                     Err(e) => out.errors.push(format!("{cook}: {e}")),
                 }
@@ -744,7 +778,9 @@ pub fn tick(
                 Err(e) => {
                     out.errors.push(format!("{cook}: {e}"));
                     let c = log.cooks.get_mut(&cook).unwrap();
-                    if c.delivery.as_ref().is_some_and(|d| d.attempts >= 3) {
+                    if retry_later(&e) {
+                        c.delivery.as_mut().unwrap().attempts -= 1;
+                    } else if c.delivery.as_ref().is_some_and(|d| d.attempts >= 3) {
                         abandon(c, &cook, &mut out);
                         c.open = None;
                     }
@@ -885,11 +921,16 @@ mod tests {
         );
         let sent: Vec<_> = log.pending.iter().flat_map(|c| c.lines.clone()).collect();
         assert_eq!(sent, lines(&["one", "two", "three"]));
-        // The same screen again adds nothing.
+        // The unchanged final line is complete on the next read, and then goes once.
         assert_eq!(
             take(&mut log, &lines(&["one", "two", "three", "four"]), 3, None),
+            1
+        );
+        assert_eq!(
+            take(&mut log, &lines(&["one", "two", "three", "four"]), 4, None),
             0
         );
+        assert_eq!(log.pending.last().unwrap().lines, lines(&["four"]));
     }
 
     #[test]
@@ -1036,6 +1077,7 @@ mod tests {
         adds: RefCell<Vec<(String, serde_json::Value)>>,
         follows: RefCell<Vec<(String, Option<String>)>>,
         fail_add: std::cell::Cell<bool>,
+        refuse: RefCell<Option<String>>,
         fail_follow: std::cell::Cell<bool>,
         ended: std::cell::Cell<bool>,
         gone: std::cell::Cell<bool>,
@@ -1050,6 +1092,9 @@ mod tests {
             self.adds
                 .borrow_mut()
                 .push((id.into(), serde_json::to_value(turns).unwrap()));
+            if let Some(error) = self.refuse.borrow().as_ref() {
+                return Err(error.clone());
+            }
             if self.fail_add.replace(false) {
                 Err("connection lost after acceptance".into())
             } else {
@@ -1125,10 +1170,15 @@ mod tests {
         assert_ne!(adds[0].1[0]["id"], adds[1].1[0]["id"]);
         assert_eq!(adds[0].1[0]["start"], 0.0);
         assert_eq!(adds[1].1[0]["start"], 20.0);
-        assert!(adds[1].1[0]["text"]
-            .as_str()
+        let text = adds[1]
+            .1
+            .as_array()
             .unwrap()
-            .starts_with("line 59\n"));
+            .iter()
+            .map(|t| t["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.starts_with("line 59\n"));
     }
 
     #[test]
@@ -1209,10 +1259,15 @@ mod tests {
         round(dir.path(), &api, 110, 3000);
         assert_eq!(api.opens.get(), 2);
         let adds = api.adds.borrow();
-        assert!(adds[1].1[0]["text"]
-            .as_str()
+        let text = adds[1]
+            .1
+            .as_array()
             .unwrap()
-            .starts_with("line 59\n"));
+            .iter()
+            .map(|t| t["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.starts_with("line 59\n"));
         assert_ne!(adds[0].1[0]["id"], adds[1].1[0]["id"]);
     }
 
@@ -1364,6 +1419,39 @@ mod tests {
         assert!(
             matches!(display(None, vec![], true), MemoryState::Ready { moments, .. } if moments.is_empty())
         );
+    }
+
+    #[test]
+    fn definite_failures_keep_the_batch_until_it_can_be_sent_without_replaying_an_accepted_turn() {
+        for error in [
+            PAUSED,
+            "Couldn't reach Sparkle (Dns Failed).",
+            "Couldn't reach Sparkle (Connection Failed).",
+            "Sparkle refused the API key. Check it in Settings.",
+            "Sparkle is busy for this key. Try again in a minute.",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = LiveFake::default();
+            *api.refuse.borrow_mut() = Some(error.into());
+            for now in 1000..1005 {
+                assert_eq!(round(dir.path(), &api, 60, now).dropped, 0);
+            }
+            let saved = load(dir.path(), "p1");
+            assert_eq!(
+                saved.cooks["eng1"].delivery.as_ref().unwrap().attempts,
+                0,
+                "{error}"
+            );
+            assert_eq!(saved.sent_today, 1);
+            *api.refuse.borrow_mut() = None;
+            api.gone.set(true);
+            let t = round(dir.path(), &api, 60, 2000);
+            assert_eq!(t.dropped, 0);
+            assert_eq!(t.sent, 1);
+            assert_eq!(api.opens.get(), 2);
+            let adds = api.adds.borrow();
+            assert_eq!(adds.last().unwrap().1[0]["text"], adds[0].1[0]["text"]);
+        }
     }
 
     #[test]
