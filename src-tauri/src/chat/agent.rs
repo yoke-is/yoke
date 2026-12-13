@@ -120,7 +120,7 @@ impl Threads {
         source: &Project,
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let events = self.load(&source.id)?;
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         // A replay of the same bytes must not ticket twice. A corrected request
@@ -129,16 +129,18 @@ impl Threads {
             Event::AgentChat {
                 id,
                 file: Some(file),
-                request_hash: Some(old),
+                request_hash: old,
                 reply_to: None,
                 ..
-            } if file == &post.file && old == &hash => Some(id),
+            } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
             if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
+            } else {
+                self.agent_note(&source.id, &format!("agent-replay-{id}.md"), "This agent request was already recorded and was not sent again. Use a new filename for a new request.")?;
             }
-            return Ok(());
+            return Ok(true);
         }
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
@@ -154,29 +156,33 @@ impl Threads {
                             .into()
                     }
                 };
-                return self.agent_note(
-                    &source.id,
-                    &post.file,
-                    &format!("Agent request was not sent: {explanation}"),
-                );
+                return self
+                    .agent_note(
+                        &source.id,
+                        &post.file,
+                        &format!("Agent request was not sent: {explanation}"),
+                    )
+                    .map(|()| true);
             }
         };
         if to.project == source.id && to.name == request.from {
-            return self.agent_note(
-                &source.id,
-                &post.file,
-                "Agent request was not sent: an agent cannot message itself.",
-            );
+            return self
+                .agent_note(
+                    &source.id,
+                    &post.file,
+                    "Agent request was not sent: an agent cannot message itself.",
+                )
+                .map(|()| true);
         }
         let open = open_messages(&events, now_ms());
         let in_flight = events.iter().filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, .. } if open.iter().any(|(pending, _)| pending == id))).count();
         if in_flight >= MAX_IN_FLIGHT {
-            return self.agent_note(&source.id, &post.file, "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.");
+            return self.agent_note(&source.id, &post.file, "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.").map(|()| true);
         }
         // Checking a cook's roster may have waited on SSH. A stop that landed
         // during that check leaves the file queued, without reserving an id.
         if !deliver() {
-            return Err(invalid("Yoke stopped; agent request remains queued"));
+            return Ok(false);
         }
         let id = crate::store::new_id();
         let from = AgentPeer {
@@ -212,7 +218,7 @@ impl Threads {
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
@@ -316,6 +322,41 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_identical_resubmission_gets_a_visible_not_resent_note() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let result = t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            matches!(&result.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("was not sent again") && text.contains("new filename"))
+        );
+        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn a_legacy_request_without_a_hash_is_not_dispatched_again() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let legacy: Event = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"OLDREQUEST", "at":now_ms(),
+            "from":{"name":"AD","project":source.id}, "to":{"name":"AP","project":"remote"},
+            "text":"@AP ping", "file":"ask.md"
+        }))
+        .unwrap();
+        t.append(&source.id, &[legacy]).unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let result = t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            matches!(&result.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
+        );
+        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+    }
+
+    #[test]
     fn changed_content_can_reuse_a_filename_without_being_dropped() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
@@ -370,6 +411,7 @@ mod tests {
             .iter()
             .any(|e| matches!(e, Event::Posted { text, .. } if text == "Neighbor update")));
         assert!(dir.join("sent/ordinary.md").exists());
+        assert!(t.outbox_errors.lock().unwrap().contains_key(&source.id));
         assert!(dir.join("claimed/ask.md").exists());
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
@@ -517,6 +559,7 @@ mod tests {
             })
             .unwrap();
         assert!(stopped.events.is_empty());
+        assert!(!t.outbox_errors.lock().unwrap().contains_key(&source.id));
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
         assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 1);
     }

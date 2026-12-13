@@ -595,14 +595,19 @@ impl Threads {
         }
         let mut files = Vec::new();
         let mut ordinary = Vec::new();
+        let mut failed = None;
         for post in posts {
             if post.text.starts_with(agent::MARKER) {
                 if !deliver() {
                     continue;
                 }
-                if let Err(error) = self.agent_outbox(bridge, project, &post, deliver) {
-                    eprintln!("yoke: agent outbox file {}: {error}", post.file);
-                    continue;
+                match self.agent_outbox(bridge, project, &post, deliver) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        continue;
+                    }
                 }
             } else {
                 ordinary.push(post.clone());
@@ -615,7 +620,11 @@ impl Threads {
             self.append(thread, &fresh)?;
         }
         // Every file read is recorded now; one a failed move leaves won't show twice.
-        bridge.ack_outbox(project, &files)
+        bridge.ack_outbox(project, &files)?;
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
@@ -1079,7 +1088,7 @@ mod tests {
                 .unwrap()
                 .events
                 .len(),
-            3
+            4
         );
         assert_eq!(
             restarted
@@ -1087,7 +1096,7 @@ mod tests {
                 .unwrap()
                 .events
                 .len(),
-            3
+            4
         );
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
