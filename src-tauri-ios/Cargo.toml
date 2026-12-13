@@ -1,0 +1,17 @@
+[package]
+name = "yoke-ios"
+version = "0.1.0"
+description = "Yoke for iPhone: follow and answer your Mac's agents from the phone"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "yoke_ios_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
