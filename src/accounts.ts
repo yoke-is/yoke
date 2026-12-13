@@ -15,6 +15,8 @@ export interface AccountView {
   label: string;
   dir: string;
   expected_email: string | null;
+  /** Signed in from Add agent: its token is in the Keychain, not a login in `dir`. */
+  keychain?: boolean;
   logged_in: boolean;
   email: string | null;
   warning: string | null;
@@ -95,7 +97,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside kitchen", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
-      a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
+      a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
 }

@@ -23,11 +23,21 @@ impl Capture {
         out: Sender<Vec<f32>>,
         on_error: impl Fn(String) + Send + 'static,
     ) -> Result<Capture, String> {
+        Self::start_shaped(out, on_error, |frame| frame)
+    }
+
+    /// Like [`Capture::start`], with each frame passed through `shape` in the audio callback, as
+    /// it is captured.
+    pub fn start_shaped(
+        out: Sender<Vec<f32>>,
+        on_error: impl Fn(String) + Send + 'static,
+        shape: fn(Vec<f32>) -> Vec<f32>,
+    ) -> Result<Capture, String> {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("yoke-voice-capture".into())
-            .spawn(move || run(out, on_error, ready_tx, stop_rx))
+            .spawn(move || run(out, shape, on_error, ready_tx, stop_rx))
             .map_err(|e| format!("couldn't start the capture thread: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(device_name)) => Ok(Capture {
@@ -67,11 +77,12 @@ impl Drop for Capture {
 
 fn run(
     out: Sender<Vec<f32>>,
+    shape: fn(Vec<f32>) -> Vec<f32>,
     on_error: impl Fn(String) + Send + 'static,
     ready: Sender<Result<String, String>>,
     stop: Receiver<()>,
 ) {
-    let stream = match open(out, on_error) {
+    let stream = match open(out, shape, on_error) {
         Ok((stream, name)) => {
             let _ = ready.send(Ok(name));
             stream
@@ -87,6 +98,7 @@ fn run(
 
 fn open(
     out: Sender<Vec<f32>>,
+    shape: fn(Vec<f32>) -> Vec<f32>,
     on_error: impl Fn(String) + Send + 'static,
 ) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
@@ -103,10 +115,10 @@ fn open(
     let rate = config.sample_rate.0;
     let err_fn = move |e: cpal::StreamError| on_error(format!("microphone stream error: {e}"));
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, &config, channels, rate, out, err_fn),
-        SampleFormat::I16 => build::<i16>(&device, &config, channels, rate, out, err_fn),
-        SampleFormat::I32 => build::<i32>(&device, &config, channels, rate, out, err_fn),
-        SampleFormat::U16 => build::<u16>(&device, &config, channels, rate, out, err_fn),
+        SampleFormat::F32 => build::<f32>(&device, &config, channels, rate, out, shape, err_fn),
+        SampleFormat::I16 => build::<i16>(&device, &config, channels, rate, out, shape, err_fn),
+        SampleFormat::I32 => build::<i32>(&device, &config, channels, rate, out, shape, err_fn),
+        SampleFormat::U16 => build::<u16>(&device, &config, channels, rate, out, shape, err_fn),
         other => return Err(format!("unsupported microphone sample format {other:?}")),
     }?;
     stream
@@ -121,6 +133,7 @@ fn build<T>(
     channels: u16,
     rate: u32,
     out: Sender<Vec<f32>>,
+    shape: fn(Vec<f32>) -> Vec<f32>,
     err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
 ) -> Result<cpal::Stream, String>
 where
@@ -135,7 +148,7 @@ where
                     .iter()
                     .map(|s| cpal::Sample::to_sample::<f32>(*s))
                     .collect();
-                let _ = out.send(downmix_resample(&as_f32, channels, rate));
+                let _ = out.send(shape(downmix_resample(&as_f32, channels, rate)));
             },
             err_fn,
             None,

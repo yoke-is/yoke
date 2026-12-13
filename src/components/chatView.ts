@@ -16,10 +16,13 @@ import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
 import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
+import { msgMenu } from "./msgMenu";
+import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -79,7 +82,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), body, composer(p), terminalDrawer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
 }
 
 function scroller(id: string) {
@@ -118,13 +121,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), msgMenu(() => t.text)),
     t.context ? selectionTagLine(t.context) : null,
     h(
       "div",
       { class: "bubble" },
       ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
       mine ? copyButton(() => t.text, "Copy message") : null,
+      mine ? msgMenu(() => t.text) : null,
     ),
   );
   if (!t.posted) {
@@ -140,11 +144,11 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       continue;
     }
     const who = r.from || name;
-    const where = `${t.bot && !help ? "via Plow, " : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    const where = `${t.bot && !help ? `${botVia(chat.bots, t.bot)}, ` : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
       ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));

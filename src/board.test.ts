@@ -509,3 +509,163 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(el.querySelector(".drawer .mentions-list")).toBeNull();
   });
 });
+
+describe("epic rank", () => {
+  const proj: Project = { id: "rk", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+  const epic = (id: string, rank: number | null, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Epic ${id}`, issue_type: "epic", rank, ...over });
+  /** A fake `bd` that stores each rank write, as `--set-metadata rank=N` would. */
+  const setup = (all: Bead[], room = false) => {
+    const store = all.map((b) => ({ ...b }));
+    const writes: { bead: string; rank: number | null }[] = [];
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return store.map((b) => ({ ...b }));
+      if (cmd === "bead_write") {
+        const w = args!.write as { kind: string; rank: number | null };
+        if (w.kind !== "rank") throw new Error(w.kind);
+        writes.push({ bead: String(args!.bead), rank: w.rank });
+        store.find((b) => b.id === args!.bead)!.rank = w.rank;
+        return "DROdio";
+      }
+      throw new Error(cmd);
+    });
+    const el = boardView(room ? { ...proj, folder: "" } : proj, call as never, room);
+    document.body.append(el);
+    return { el, writes, store };
+  };
+  const order = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".epics .epic")].map((e) => `${e.querySelector(".rank")?.textContent} ${e.dataset.epic}`);
+
+  afterEach(() => document.body.replaceChildren());
+
+  it("shows #1…#N down the column in rank order, unranked epics after", async () => {
+    const { el } = setup([epic("e-c", null), epic("e-b", 2), epic("e-a", 1)]);
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-c"]));
+  });
+
+  it("moves an epic picked from the badge's menu and stores only the ranks that change", async () => {
+    const { el, writes, store } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", null), epic("e-d", 4)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(4));
+    el.querySelector<HTMLElement>('[data-epic="e-c"] .rank')!.click();
+    const menu = el.querySelector<HTMLElement>(".rank-menu")!;
+    expect([...menu.querySelectorAll("button b")].map((b) => b.textContent)).toEqual(["#1", "#2", "#3", "#4"]);
+    expect(menu.querySelector("[aria-checked=true]")?.textContent).toBe("#4");
+    // Picking a rank must not also toggle the epic filter.
+    menu.querySelectorAll("button")[0].click();
+    expect(el.querySelector(".rank-menu")).toBeNull();
+    expect(order(el)).toEqual(["#1 e-c", "#2 e-a", "#3 e-b", "#4 e-d"]);
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("to #1"));
+    expect(writes).toEqual([
+      { bead: "e-c", rank: 1 },
+      { bead: "e-a", rank: 2 },
+      { bead: "e-b", rank: 3 },
+    ]);
+    expect(el.querySelector(".epic.on")).toBeNull();
+    // Undo puts back each rank, clearing the one that had none.
+    writes.length = 0;
+    el.querySelector<HTMLElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect(writes).toEqual([
+      { bead: "e-c", rank: null },
+      { bead: "e-a", rank: 1 },
+      { bead: "e-b", rank: 2 },
+    ]);
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-d", "#4 e-c"]));
+    expect(store.map((b) => b.rank)).toEqual([1, 2, null, 4]);
+  });
+
+  it("drops a dragged epic between the others", async () => {
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    // happy-dom lays nothing out: stack the cards 100px apart.
+    el.querySelectorAll<HTMLElement>(".epics .epic").forEach((e, i) => {
+      e.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80, left: 0, right: 200, width: 200, x: 0, y: i * 100, toJSON: () => ({}) });
+    });
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    const c = el.querySelector<HTMLElement>('[data-epic="e-c"]')!;
+    c.dispatchEvent(ptr("pointerdown", 210));
+    window.dispatchEvent(ptr("pointermove", 20));
+    expect(el.querySelector('[data-epic="e-a"]')!.classList.contains("drop-before")).toBe(true);
+    window.dispatchEvent(ptr("pointerup", 20));
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect(order(el)).toEqual(["#1 e-c", "#2 e-a", "#3 e-b"]);
+    expect(document.querySelector(".epic-ghost")).toBeNull();
+  });
+
+  it("numbers only open epics when a closed one with a rank is the filter", async () => {
+    const { el, store } = setup([epic("e-x", 1), epic("e-a", 2), epic("e-b", 3)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    el.querySelector<HTMLElement>('[data-epic="e-x"]')!.click();
+    store[0].status = "closed";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="e-x"] .rank')).toBeNull());
+    expect(el.querySelector('[data-epic="e-a"] .rank')!.textContent).toBe("#1");
+    expect(el.querySelector('[data-epic="e-b"] .rank')!.textContent).toBe("#2");
+  });
+
+  it("leaves the order alone when the drag is cancelled", async () => {
+    const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2)]);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(2));
+    const ptr = (type: string, y: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: y });
+    el.querySelector<HTMLElement>('[data-epic="e-b"]')!.dispatchEvent(ptr("pointerdown", 150));
+    window.dispatchEvent(ptr("pointermove", 0));
+    expect(document.querySelector(".epic-ghost")).not.toBeNull();
+    window.dispatchEvent(ptr("pointercancel", 0));
+    expect(document.querySelector(".epic-ghost")).toBeNull();
+    expect(document.documentElement.classList.contains("yk-card-drag")).toBe(false);
+    window.dispatchEvent(ptr("pointerup", 0));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toEqual([]);
+  });
+
+  it("stores two quick moves in order, and puts back a batch that fails partway", async () => {
+    const store = [epic("e-a", 1), epic("e-b", 2), epic("e-c", 3)];
+    const log: string[] = [];
+    let failOn = "";
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "beads_list") return store.map((b) => ({ ...b }));
+      const w = args!.write as { rank: number | null };
+      // Each write takes a while, so a second move arrives while the first is being stored.
+      await new Promise((r) => setTimeout(r, 5));
+      if (`${args!.bead}=${w.rank}` === failOn) throw { kind: "failed", message: "bd update: locked" };
+      log.push(`${args!.bead}=${w.rank}`);
+      store.find((b) => b.id === args!.bead)!.rank = w.rank;
+      return "DROdio";
+    });
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    await vi.waitFor(() => expect(order(el)).toHaveLength(3));
+    const pick = (id: string, n: number) => {
+      el.querySelector<HTMLElement>(`[data-epic="${id}"] .rank`)!.click();
+      el.querySelectorAll<HTMLElement>(".rank-menu button")[n].click();
+    };
+    pick("e-c", 0);
+    pick("e-a", 0);
+    expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]);
+    await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]));
+    expect(log).toEqual(["e-c=1", "e-a=2", "e-b=3", "e-a=1", "e-c=2"]);
+    // Moving e-b up: its write lands, e-a's fails, so both are put back; the move queued
+    // behind it assumed it landed and is dropped. Nothing is left half done.
+    log.length = 0;
+    failOn = "e-a=2";
+    pick("e-b", 0);
+    pick("e-c", 0);
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
+    await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
+    expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
+    expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);
+    // The queue isn't stuck: the next move is stored.
+    failOn = "";
+    log.length = 0;
+    pick("e-b", 0);
+    await vi.waitFor(() => expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=2", "e-b=1", "e-c=3"]));
+  });
+
+  it("is shown but can't be changed in a guest's room, and a closed epic has none", async () => {
+    const { el } = setup([epic("e-a", 1), epic("e-x", null, { status: "closed" })], true);
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="e-a"] .rank')).not.toBeNull());
+    const badge = el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!;
+    expect(badge.getAttribute("role")).toBeNull();
+    expect(el.querySelector('[data-epic="e-a"]')!.hasAttribute("data-drag")).toBe(false);
+    badge.click();
+    expect(el.querySelector(".rank-menu")).toBeNull();
+  });
+});
