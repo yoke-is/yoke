@@ -26,7 +26,7 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 async function load() {
   const { chat } = await import("../chat");
   chat.beadIds.set("p", new Set(["yoke-msd7", "yoke-msd7.1"]));
-  chat.beadMarks.set("p", new Map([["yoke-msd7", { epic: true, color: "black", words: "Epic" }]]));
+  chat.beadMarks.set("p", new Map([["yoke-msd7", { epic: true, color: "black", words: "Epic" }], ["yoke-msd7.1", { epic: false, color: "gray", words: "Task" }]]));
   const { composer } = await import("./composer");
   app.render.mockImplementation(() => document.body.replaceChildren(composer(p as never)));
   app.render();
@@ -47,22 +47,58 @@ describe("task mentions in the composer", () => {
     document.body.replaceChildren();
   });
 
-  it.each(["yoke-msd7", "msd7"])("picks a task or epic by @%s, showing a pill and sending its canonical id", async (query) => {
+  it.each(["yoke-msd7", "msd7", "epic-msd7"])("picks a task or epic by @%s, showing a pill and sending its canonical id", async (query) => {
     const { box, type } = await load();
     type(`look at @${query}`);
     const list = document.querySelector<HTMLElement>(".mentions")!;
     expect(list.hidden).toBe(false);
-    expect(list.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(list.querySelectorAll('[role="option"]')).toHaveLength(query.startsWith("epic-") ? 1 : 2);
     expect(list.textContent).toContain("Epic");
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(0);
-    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7");
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("epic-msd7");
     expect(box.value).toBe("look at ");
     expect(document.activeElement).toBe(box);
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7 look at" }));
     expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
+  });
+
+  it("looks up a task by its display alias and sends the canonical id", async () => {
+    const { box, type } = await load();
+    type("@task-msd7.1");
+    expect(document.querySelectorAll('.mentions [role="option"]')).toHaveLength(1);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("task-msd7.1");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7.1" }));
+  });
+
+  it("distinguishes colliding display aliases with canonical ids in the picker", async () => {
+    const { type } = await load();
+    const { chat } = await import("../chat");
+    chat.beadIds.get("p")!.add("other-msd7.1");
+    chat.beadMarks.get("p")!.set("other-msd7.1", { epic: false, color: "gray", words: "Task" });
+    type("@task-msd7.1");
+    const options = [...document.querySelectorAll('.mentions [role="option"]')];
+    expect(options).toHaveLength(2);
+    expect(options[0].textContent).toContain("yoke-msd7.1");
+    expect(options[1].textContent).toContain("other-msd7.1");
+  });
+
+  it("keeps an unknown kind canonical and never calls a known epic a task", async () => {
+    const { type } = await load();
+    const { chat } = await import("../chat");
+    chat.beadMarks.get("p")!.delete("yoke-msd7.1");
+    type("@task-msd7");
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    const { beadChip } = await import("./beadChip");
+    expect(beadChip("yoke-msd7.1", "p").lastChild!.textContent).toBe("yoke-msd7.1");
+    expect(beadChip("yoke-msd7.1", "p").title).toContain("yoke-msd7.1");
+    type("@task-");
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
   });
 
   it("doesn't list the whole graph on a bare @; guests can reference shared tasks without agent choices", async () => {
@@ -104,9 +140,9 @@ describe("task mentions in the composer", () => {
     const { box, type } = await load();
     type("@msd7");
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-    expect(document.querySelector('.mentions [aria-selected="true"]')?.textContent).toContain("yoke-msd7.1");
+    expect(document.querySelector('.mentions [aria-selected="true"]')?.textContent).toContain("task-msd7.1");
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7.1");
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("task-msd7.1");
   });
 
   it("accepts a child task by mouse, allows a mention alone, and removes it without losing words", async () => {
@@ -132,6 +168,6 @@ describe("task mentions in the composer", () => {
     app.call.mockImplementationOnce(async () => { throw { kind: "send", message: "offline" }; });
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
-    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7.1");
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("task-msd7.1");
   });
 });
