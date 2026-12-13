@@ -87,7 +87,7 @@ export async function screenshot(p: Project) {
 
 /** Ask macOS for Screen Recording, which puts Yoke in System Settings' list; capture only with it. */
 async function askThenCapture(p: Project) {
-  const access = await call<string>("screenshot_request_access").catch(() => "unavailable");
+  const access = await call<string>("screenshot_request_access").catch(() => "not_granted");
   if (access !== "not_granted") return capture(p);
   // Without the permission the capture is only the desktop picture: don't take it.
   notes.set(p.id, { kind: "denied", text: DENIED });

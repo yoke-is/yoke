@@ -173,6 +173,20 @@ describe("composer attachments", () => {
     expect(calls("screenshot_open_settings")).toHaveLength(1);
   });
 
+  it("show the card, not a capture, when asking macOS fails", async () => {
+    access = "not_granted";
+    store.set(at.EXPLAINED_KEY, "1");
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "screenshot_access") return "not_granted";
+      if (cmd === "screenshot_request_access") throw { kind: "failed", message: "no answer" };
+      return null;
+    });
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toEqual([]);
+    expect(document.querySelector(".attach-note.permission")!.textContent).toContain("Privacy & Security, Screen Recording");
+  });
+
   it("drop a shot macOS blanked, and point to System Settings", async () => {
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "screenshot_access") return "granted";

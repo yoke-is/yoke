@@ -1400,7 +1400,7 @@ fn screenshot_access() -> &'static str {
 async fn screenshot_request_access() -> &'static str {
     tauri::async_runtime::spawn_blocking(capture::request_screen_access)
         .await
-        .unwrap_or("unavailable")
+        .unwrap_or("not_granted")
 }
 
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
