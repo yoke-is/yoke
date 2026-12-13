@@ -34,6 +34,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - One agent per worktree. One file, one owner: don't edit a file claimed by another active issue; add a bd dependency instead.
 - Review in a fresh context, preferably from a different vendor (Codex or Gemini reviewing Claude's diff, or the reverse). Fix High findings, then land. Don't loop on Lows. Where roborev runs, triage every finding: fix it, or close it with a written reason.
 - Keep PRs small enough to land the same day. PR titles and bodies stand alone. Outside contributors open an issue before anything beyond a small fix (see CONTRIBUTING.md).
+- Land through the merge queue: `gh pr merge N --squash --auto --match-head-commit SHA`, using the PR number gh printed when you created it and the head SHA you tested. The queue tests your PR on top of main and the PRs ahead of it, and merges it only when both CI jobs (`build-and-test (default features)` and `build-and-test (voice)`) pass there, so two PRs that pass alone can't break main together. If the queue drops your PR, read the failed run, fix it on your branch, and queue it again. Never skip the queue (`--admin`).
 
 ## Before you ask a person (Yoke's ladder applies to you too)
 1. Look it up: this file, README.md, REVIEW.md, docs/, `bd show`, `bd search`, git log. A question the repo could answer costs a person a round trip.

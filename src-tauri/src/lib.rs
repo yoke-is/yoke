@@ -1,3 +1,5 @@
+pub mod account_launch;
+pub mod account_signin;
 pub mod accounts;
 pub mod agents;
 pub mod applog;
@@ -7,9 +9,12 @@ pub mod beads;
 pub mod bots;
 pub mod bridge;
 pub mod canvas;
+pub mod capture;
 pub mod chat;
+pub mod desktop;
 pub mod devserver;
 pub mod exec;
+pub mod grok;
 pub mod guest;
 pub mod links;
 pub mod preamble;
@@ -22,6 +27,7 @@ pub mod rooms;
 pub mod seal;
 pub mod setup;
 pub mod store;
+pub mod team;
 pub mod terminal;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -43,6 +49,11 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // Attaching reads the host's files and screen.
+    "chat_attach",
+    "screenshot_access",
+    "screenshot_take",
+    "screenshot_open_settings",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -56,6 +67,10 @@ const HOST_ONLY: &[&str] = &[
     "remove_project",
     "list_kitchens",
     "bd_init",
+    "team_offer",
+    "give_own_team",
+    "last_project_action",
+    "undo_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
@@ -70,6 +85,10 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "bot_send",
     "bot_poll",
+    "grok_status",
+    "grok_save_key",
+    "grok_add",
+    "grok_ask",
     "set_agent_alias",
     "agent_peek",
     "agent_brief",
@@ -90,6 +109,11 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    "account_signin_start",
+    "account_signin_poll",
+    "account_signin_code",
+    "account_signin_name",
+    "account_signin_cancel",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -124,6 +148,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "open_in_app",
     "get_settings",
     "set_guidelines",
     "set_replacements",
@@ -143,6 +168,9 @@ const GUEST_SAFE: &[&str] = &[
     "voice_stop",
     "voice_open_settings",
     "voice_log",
+    "voice_voiceprint",
+    "voice_enroll",
+    "voice_forget",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -483,6 +511,29 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
     .await
 }
 
+/// Whether project `id` shares its kitchen, so "give this project its own team" is offered.
+#[tauri::command]
+async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(team::offer(b, &id)?)).await
+}
+
+/// Move project `id` to its own kitchen; the logged action, for Undo.
+#[tauri::command]
+async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
+}
+
+/// The latest action on project `id` that can still be undone.
+#[tauri::command]
+async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+#[tauri::command]
+async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
+}
+
 /// Start the sous in `folder` and add it as a project.
 #[tauri::command]
 async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
@@ -641,6 +692,20 @@ async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<se
     .await
 }
 
+/// Open the Grok or Codex desktop app, with `text` in its composer when its deep link carries it.
+#[tauri::command]
+async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Opened> {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop::open_in(app, text.as_deref(), desktop::system_open)
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })?
+    .map_err(Into::into)
+}
+
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
@@ -777,6 +842,26 @@ async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<b
 }
 
 #[tauri::command]
+async fn grok_status(b: State<'_, Bridge>) -> R<grok::KeyStatus> {
+    blocking(&b, |_| Ok(grok::status(tauri::is_dev())?)).await
+}
+
+#[tauri::command]
+async fn grok_save_key(b: State<'_, Bridge>, key: String) -> R<grok::KeyStatus> {
+    blocking(&b, move |_| Ok(grok::save_key(tauri::is_dev(), &key)?)).await
+}
+
+#[tauri::command]
+async fn grok_add(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::add_grok(b.store(), &alias)?)).await
+}
+
+#[tauri::command]
+async fn grok_ask(b: State<'_, Bridge>, messages: Vec<grok::Message>) -> R<grok::Answer> {
+    blocking(&b, move |_| Ok(grok::ask(tauri::is_dev(), &messages)?)).await
+}
+
+#[tauri::command]
 async fn rename_bot_alias(b: State<'_, Bridge>, from: String, to: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::rename_alias(b.store(), &from, &to)?)).await
 }
@@ -835,6 +920,42 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
 #[tauri::command]
 async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
+}
+
+/// Add agent: sign in to a new Claude or Codex subscription, with the CLI's own sign-in.
+#[tauri::command]
+async fn account_signin_start(b: State<'_, Bridge>, provider: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| {
+        let path = b.local_search_path()?;
+        Ok(account_signin::start(b.store(), &provider, &path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_signin_poll(b: State<'_, Bridge>) -> R<account_signin::Signin> {
+    blocking(&b, |b| Ok(account_signin::poll(b.store())?)).await
+}
+
+/// The code a sign-in page showed, for Claude's sign-in to finish.
+#[tauri::command]
+async fn account_signin_code(b: State<'_, Bridge>, code: String) -> R<()> {
+    blocking(&b, move |_| Ok(account_signin::code(&code)?)).await
+}
+
+/// The name of a signed-in account whose email Yoke couldn't read.
+#[tauri::command]
+async fn account_signin_name(b: State<'_, Bridge>, label: String) -> R<account_signin::Signin> {
+    blocking(&b, move |b| Ok(account_signin::name(b.store(), &label)?)).await
+}
+
+#[tauri::command]
+async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |_| {
+        account_signin::cancel();
+        Ok(())
+    })
+    .await
 }
 
 /// Take the email an account's folder logs in as now as the expected one.
@@ -1040,6 +1161,7 @@ async fn agent_hire(
     name: String,
     folder: String,
     backend: String,
+    account: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
         Ok(agents::hire(
@@ -1048,9 +1170,60 @@ async fn agent_hire(
             &name,
             &folder,
             &backend,
+            account.as_deref(),
         )?)
     })
     .await
+}
+
+/// Make a file the person picked readable by `id`'s agents; returns where they can read it.
+#[tauri::command]
+async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+    blocking(&b, move |b| {
+        Ok(capture::attach(
+            b,
+            &b.store().get_project(&id)?,
+            std::path::Path::new(&path),
+        )?)
+    })
+    .await
+}
+
+/// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
+#[tauri::command]
+fn screenshot_access() -> &'static str {
+    capture::screen_access()
+}
+
+/// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
+/// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
+#[tauri::command]
+async fn screenshot_take() -> R<Option<String>> {
+    let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })??;
+    match shot {
+        capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
+        capture::Shot::Cancelled => Ok(None),
+        capture::Shot::Blank => Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn screenshot_open_settings() -> R<()> {
+    tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
 }
 
 /// Save a pasted image where `cook` runs; returns its path, to type into the agent.
@@ -1196,6 +1369,10 @@ pub fn run() {
             kitchen_status,
             has_beads,
             bd_init,
+            team_offer,
+            give_own_team,
+            last_project_action,
+            undo_project_action,
             chat_history,
             chat_send,
             chat_poll,
@@ -1209,10 +1386,15 @@ pub fn run() {
             canvas_load,
             canvas_save,
             open_url,
+            open_in_app,
             get_settings,
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            grok_status,
+            grok_save_key,
+            grok_add,
+            grok_ask,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -1224,6 +1406,11 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_signin_start,
+            account_signin_poll,
+            account_signin_code,
+            account_signin_name,
+            account_signin_cancel,
             set_auto_update,
             updater::app_version,
             report::report_preview,
@@ -1262,6 +1449,10 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            chat_attach,
+            screenshot_access,
+            screenshot_take,
+            screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
     builder
