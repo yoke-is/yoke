@@ -391,12 +391,10 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   const ids = new Set(known);
   const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
   const resolved = new Set(beadReferences(text, ids).map((reference) => reference.text));
-  const lengths = new Set([...ids].map((id) => id.slice(id.lastIndexOf("-") + 1).split(".")[0].length));
   for (const { text: t } of referenceTokens(text)) {
     if (resolved.has(t)) continue;
-    // Unknown display aliases are lookup hints only when shaped like this project's ids.
-    const alias = /^(?:task|epic)-([a-z0-9]+)(?:\.[0-9]+)*$/.exec(t);
-    if (alias && (/\d/.test(alias[1]) || lengths.has(alias[1].length))) return true;
+    // Display aliases are evidence only after lookup; prose can share their shape.
+    if (/^(?:task|epic)-/.test(t)) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;
