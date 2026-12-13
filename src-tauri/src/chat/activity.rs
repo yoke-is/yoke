@@ -14,6 +14,8 @@ struct Checkpoint {
     cursor: Option<String>,
     roster: BTreeMap<String, RosterEntry>,
     #[serde(default)]
+    source_lifecycle: bool,
+    #[serde(default)]
     external_tickets: BTreeSet<String>,
 }
 
@@ -39,7 +41,9 @@ struct Snapshot {
 #[derive(Deserialize)]
 struct SourceLifecycle {
     id: String,
+    /// Unix seconds, as emitted by the runtime status protocol.
     at: u64,
+    execution: String,
     kind: LifecycleKind,
     agent: String,
     #[serde(default)]
@@ -185,7 +189,23 @@ impl Threads {
             },
             project: project.id.clone(),
         };
-        let source_lifecycle = snapshot.lifecycle.is_some();
+        let source_lifecycle = snapshot.lifecycle.is_some()
+            || previous
+                .as_ref()
+                .filter(|p| p.kitchen == snapshot.kitchen_id)
+                .is_some_and(|p| p.source_lifecycle);
+        let observed_ids: HashSet<_> = history
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentChat {
+                    id,
+                    observed: Some(true),
+                    activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut),
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
         let now = now_ms();
         let mut fresh = Vec::new();
         let mut record = |kind: AgentActivity,
@@ -330,10 +350,22 @@ impl Threads {
                         "This agent was removed from the project roster.",
                     ),
                 };
+                let legacy_kind = match kind {
+                    AgentActivity::Hired => "hired",
+                    _ => "clocked_out",
+                };
+                if observed_ids.contains(&key(
+                    &project.id,
+                    &snapshot.kitchen_id,
+                    legacy_kind,
+                    &event.execution,
+                )) {
+                    continue;
+                }
                 record(kind, &format!("source:{}", event.id), "Yoke", &event.agent,
                     format!("{text}\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded."), Some(event.at));
             }
-        } else if let Some(old) = baseline {
+        } else if let Some(old) = baseline.filter(|_| !source_lifecycle) {
             for (name, entry) in &old.roster {
                 if entry.ready
                     && !roster
@@ -366,6 +398,7 @@ impl Threads {
                 kitchen: snapshot.kitchen_id,
                 cursor: snapshot.cursor,
                 roster,
+                source_lifecycle,
                 external_tickets,
             },
         )?;
@@ -517,8 +550,8 @@ mod tests {
             let mut value = snapshot();
             if source_feed {
                 value["lifecycle"] = serde_json::json!([
-                    {"id":"durable-start","kind":"hired","agent":"gone","at":102},
-                    {"id":"durable-stop","kind":"clocked_out","agent":"gone","at":103}
+                    {"id":"durable-start","kind":"hired","agent":"gone","execution":"G","at":102},
+                    {"id":"durable-stop","kind":"clocked_out","agent":"gone","execution":"G","at":103}
                 ]);
             }
             let rig = Rig::new();
@@ -762,5 +795,68 @@ mod lifecycle_feed_tests {
             threads.load(&project.id).unwrap().is_empty(),
             "source support suppresses snapshot guesses"
         );
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_upgrade_tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    #[test]
+    fn upgrade_does_not_duplicate_already_observed_executions() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+        let ingest = |v| {
+            t.ingest_activity(
+                &p,
+                serde_json::from_value(v).unwrap(),
+                read_json(&path).unwrap(),
+                &path,
+            )
+        };
+        let mut v = serde_json::json!({"kitchen_id":"K","agents":[],"tickets":[],"reports":[]});
+        ingest(v.clone()).unwrap();
+        v["agents"] = serde_json::json!([{"agent":{"name":"flash","execution":"E","ready":true}}]);
+        ingest(v.clone()).unwrap();
+        v["agents"] = serde_json::json!([]);
+        ingest(v.clone()).unwrap();
+        let old = t.load(&p.id).unwrap();
+        assert_eq!(old.len(), 2);
+        v["lifecycle"] = serde_json::json!([
+            {"id":"start","kind":"hired","agent":"flash","execution":"E","at":100},
+            {"id":"stop","kind":"clocked_out","agent":"flash","execution":"E","at":101}
+        ]);
+        ingest(v).unwrap();
+        assert_eq!(
+            t.load(&p.id).unwrap(),
+            old,
+            "source replay must not duplicate the same observed execution"
+        );
+    }
+
+    #[test]
+    fn missing_feed_after_source_support_does_not_resume_roster_guessing() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+        let mut v = serde_json::json!({"kitchen_id":"K","agents":[{"agent":{"name":"flash","execution":"E1","ready":true}}],"tickets":[],"reports":[],"lifecycle":[]});
+        t.ingest_activity(&p, serde_json::from_value(v.clone()).unwrap(), None, &path)
+            .unwrap();
+        v.as_object_mut().unwrap().remove("lifecycle");
+        v["agents"][0]["agent"]["execution"] = "E2".into();
+        let reopened = Threads::new(rig.bridge.store().dir());
+        reopened
+            .ingest_activity(
+                &p,
+                serde_json::from_value(v).unwrap(),
+                read_json(&path).unwrap(),
+                &path,
+            )
+            .unwrap();
+        assert!(reopened.load(&p.id).unwrap().is_empty());
     }
 }
