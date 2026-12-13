@@ -1,5 +1,5 @@
 //! Sealed frame bodies: what the room relay carries and stores is ciphertext.
-//! A body is `<message id>.<base64url(nonce ‖ ciphertext)>`, sealed with
+//! A body is `<message id>.v2.<base64url(nonce ‖ ciphertext)>`, sealed with
 //! XChaCha20-Poly1305 under the room key. The sender role, frame type, room id
 //! and message id are associated data, so the relay can't reflect, retype, move
 //! or relabel a frame. The expected sender is chosen locally, never from relay
@@ -30,6 +30,7 @@ pub fn unreadable(file: &str, e: serde_json::Error) -> std::io::Error {
 pub enum SealError {
     /// Wrong room key or sender role, or a body changed, moved or retyped on the way.
     Open,
+    Version,
     Malformed,
 }
 
@@ -39,6 +40,7 @@ impl std::fmt::Display for SealError {
             SealError::Open => {
                 "this message can't be opened with the room key (wrong key, or changed on the way)"
             }
+            SealError::Version => UPDATE_REQUIRED,
             SealError::Malformed => "this message isn't a sealed room message",
         })
     }
@@ -86,7 +88,7 @@ impl RoomKey {
                 },
             )
             .expect("sealing can't fail for in-memory input");
-        format!("{id}.{}", B64.encode([&nonce[..], &ct].concat()))
+        format!("{id}.v2.{}", B64.encode([&nonce[..], &ct].concat()))
     }
 
     /// The message id and plaintext sealed by the locally expected `sender`,
@@ -98,7 +100,7 @@ impl RoomKey {
         room: &str,
         body: &str,
     ) -> Result<(String, Vec<u8>), SealError> {
-        let (id, rest) = body.split_once('.').ok_or(SealError::Malformed)?;
+        let (id, rest) = versioned_body(body)?;
         let raw = B64.decode(rest).map_err(|_| SealError::Malformed)?;
         if !valid_id(id) || raw.len() < 24 {
             return Err(SealError::Malformed);
@@ -115,6 +117,24 @@ impl RoomKey {
             .map_err(|_| SealError::Open)?;
         Ok((id.to_string(), plain))
     }
+}
+
+/// The version marker is only a compatibility hint, never proof of authenticity.
+/// A matching marker still has to pass role-bound AEAD authentication.
+pub fn check_version(body: &str) -> Result<(), SealError> {
+    versioned_body(body).map(|_| ())
+}
+
+pub const UPDATE_REQUIRED: &str =
+    "Update Yoke on every device in this room to use matching message versions.";
+
+fn versioned_body(body: &str) -> Result<(&str, &str), SealError> {
+    let (id, rest) = body.split_once('.').ok_or(SealError::Malformed)?;
+    if !valid_id(id) {
+        return Err(SealError::Malformed);
+    }
+    let rest = rest.strip_prefix("v2.").ok_or(SealError::Version)?;
+    Ok((id, rest))
 }
 
 /// Message ids may be at most 64 characters of `[A-Za-z0-9_-]`.
@@ -138,6 +158,14 @@ fn aad(sender: Sender, kind: &str, room: &str, id: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seal_version_is_explicit_on_the_wire() {
+        let key = RoomKey::random();
+        assert!(key
+            .seal(Sender::Host, "event", "r", "e1", b"{}")
+            .starts_with("e1.v2."));
+    }
 
     #[test]
     fn every_frame_kind_authenticates_the_expected_sender() {
@@ -189,7 +217,7 @@ mod tests {
         for sender in [Sender::Host, Sender::Guest, Sender::Remote] {
             assert_eq!(
                 key.open(sender, "presence", "r", &body),
-                Err(SealError::Open)
+                Err(SealError::Version)
             );
         }
     }

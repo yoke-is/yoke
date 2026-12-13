@@ -75,6 +75,9 @@ pub enum View {
     SignedOut {
         mac: String,
     },
+    Incompatible {
+        mac: String,
+    },
     Connecting {
         mac: String,
     },
@@ -190,6 +193,7 @@ struct RelayFrame {
 }
 
 enum Incoming {
+    Incompatible,
     Hello,
     /// The Mac is there (`true`), or stopped beating (`false`): sent on each change.
     Mac(bool),
@@ -221,6 +225,15 @@ impl Reader {
             }
             return Some(Incoming::Hello);
         }
+        if w.device.as_deref() != Some("host") {
+            return None;
+        }
+        if matches!(
+            crate::seal::check_version(w.body.as_deref()?),
+            Err(crate::seal::SealError::Version)
+        ) {
+            return Some(Incoming::Incompatible);
+        }
         if w.kind == "presence" {
             if w.device.as_deref() != Some("host") {
                 return None;
@@ -238,7 +251,6 @@ impl Reader {
             return Some(Incoming::Present(beat["n"].as_u64()?));
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
-        self.last_seq = seq;
         if w.device.as_deref() != Some("host") {
             return None;
         }
@@ -247,10 +259,12 @@ impl Reader {
             .key
             .open(Sender::Host, &w.kind, &self.room, w.body.as_deref()?)
             .ok()?;
+        let body = serde_json::from_slice(&plain).ok()?;
+        self.last_seq = seq;
         Some(Incoming::Frame(Opened {
             seq,
             kind: w.kind,
-            body: serde_json::from_slice(&plain).ok()?,
+            body,
         }))
     }
 }
@@ -547,6 +561,7 @@ pub fn run(
         let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
             // In the room; "connected" waits until the Mac itself is heard.
             Incoming::Hello => greeted = true,
+            Incoming::Incompatible => show(View::Incompatible { mac: mac.clone() }),
             Incoming::Mac(true) => show(View::Connected { mac: mac.clone() }),
             Incoming::Mac(false) => show(View::Away { mac: mac.clone() }),
             Incoming::Idle => publish(&mut unsaid, &mut said),
@@ -675,6 +690,7 @@ fn session(
     let mut asked: std::collections::VecDeque<(u64, Instant)> = Default::default();
     // Its own clock: an answer drains `asked` but must not bring the next ask forward.
     let mut next_ask = Instant::now();
+    let mut incompatible = false;
     loop {
         if greeted && Instant::now() >= next_ask {
             asked.retain(|(_, at)| at.elapsed() < HOST_GONE_AFTER);
@@ -693,14 +709,14 @@ fn session(
             ws.send(Message::text(ask.to_string()))
                 .map_err(|e| e.to_string())?;
         }
-        if let Some(at) = let_in {
+        if let Some(at) = let_in.filter(|_| !incompatible) {
             let here = mac_beat.is_some_and(|b| b.elapsed() < HOST_GONE_AFTER);
             if (here || at.elapsed() >= AWAY_AFTER) && mac_here != Some(here) {
                 mac_here = Some(here);
                 on(Incoming::Mac(here));
             }
         }
-        if greeted {
+        if greeted && !incompatible {
             for id in link.unsent(&t.room, &sent) {
                 let Some((frame, first)) = link.take_out(&id, &t.room, &reader.key) else {
                     continue;
@@ -744,11 +760,19 @@ fn session(
                     let _ = ws.flush();
                     return Ok(End::Woken);
                 }
+                if matches!(got, Some(Incoming::Incompatible)) {
+                    incompatible = true;
+                    mac_beat = None;
+                    mac_here = None;
+                    on(Incoming::Incompatible);
+                    continue;
+                }
                 if let Some(Incoming::Present(n)) = got {
                     // Each nonce counts once: it and every older ask are done with.
                     if let Some(i) = asked.iter().position(|(a, _)| *a == n) {
                         asked.drain(..=i);
                         mac_beat = Some(Instant::now());
+                        incompatible = false;
                     }
                     continue;
                 }
@@ -986,6 +1010,45 @@ mod tests {
         }))
         .unwrap();
         let _ = ws.flush();
+    }
+
+    #[test]
+    fn incompatible_link_stays_explicit_until_a_fresh_host_heartbeat() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        struct StopOnDrop(Arc<Link>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let _stop = StopOnDrop(Arc::clone(&p.link));
+        assert_eq!(p.view(), View::Connecting { mac: mac() });
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        let _ = latest_ask(&p.key, &mut ws);
+        ws.send(Message::text(serde_json::json!({"type":"presence", "device":"host", "body":format!("host.{}", "AA".repeat(40))}).to_string())).unwrap();
+        assert_eq!(p.view(), View::Incompatible { mac: mac() });
+        assert!(
+            p.views
+                .recv_timeout(AWAY_AFTER + Duration::from_millis(200))
+                .is_err(),
+            "not overwritten by Away"
+        );
+        answer(&p.key, &mut ws);
+        assert_eq!(p.view(), View::Connected { mac: mac() });
+    }
+
+    #[test]
+    fn legacy_host_frame_is_not_consumed_as_history() {
+        let mut reader = Reader {
+            room: "r".into(),
+            key: RoomKey::random(),
+            last_seq: 0,
+        };
+        let old = serde_json::json!({"type":"event", "seq":10, "device":"host", "body":format!("e1.{}", "AA".repeat(40))}).to_string();
+        assert!(matches!(reader.on_text(&old), Some(Incoming::Incompatible)));
+        assert_eq!(reader.last_seq, 0);
     }
 
     #[test]
