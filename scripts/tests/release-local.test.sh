@@ -63,4 +63,9 @@ check "a whole Apple ID trio replaces the profile" "1 yes no" \
 check "a key path that isn't a file stops the release" "1 yes no" \
   "$(notary APPLE_API_KEY=ABC APPLE_API_ISSUER=iss APPLE_API_KEY_PATH="$tmp/none.p8") $(said 'not a file') $(said "$stopped")"
 
+# macOS's bash 3.2 reads a UTF-8 byte straight after $name as part of the name, so
+# "$x…" fails under set -u. Brace such names: "${x}…".
+check "no \$name runs straight into a non-ASCII character in scripts/" "" \
+  "$(perl -ne 'print "$ARGV:$.\n" if /\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]/; close ARGV if eof' scripts/*.sh scripts/ci/*.sh 2>/dev/null)"
+
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
