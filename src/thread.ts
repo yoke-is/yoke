@@ -520,8 +520,10 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
-  // Only a message holding the id somewhere is parsed: parsing every message's Markdown is the slow part.
-  const around = (text: string) => (text.includes(id) ? snippetAround(text, id) : null);
+  // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
+  // matches the kind aliases agents write (task-7k2 for yoke-7k2), which snippetAround resolves.
+  const tail = id.slice(id.lastIndexOf("-") + 1);
+  const around = (text: string) => (text.includes(tail) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
     const sent = t.posted ? null : around(t.text);
