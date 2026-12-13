@@ -76,17 +76,20 @@ describe("buildBoard", () => {
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
   });
 
-  it("draws an epic's strip as a mini board: a bar per task, grouped by column in board order", () => {
+  it("draws an epic's strip as a mini board: a bar per task, naming it, grouped by column in board order", () => {
     const strip = (kids: Partial<Bead>[]) =>
       buildBoard([bead("e", { issue_type: "epic" }), ...kids.map((k, i) => bead(`e.${i}`, { parent: "e", ...k }))], null).epics[0].strip;
-    expect(strip([{ status: "closed" }, {}, { status: "in_progress" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
-      { column: "backlog", bars: 1 },
-      { column: "blocked", bars: 1 },
-      { column: "in_progress", bars: 1 },
-      { column: "done", bars: 2 },
+    const ids = (kids: Partial<Bead>[]) => strip(kids).map((g) => [g.column, g.tasks.map((t) => t.id)]);
+    expect(ids([{ status: "closed" }, {}, { status: "in_progress" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
+      ["backlog", ["e.1"]],
+      ["blocked", ["e.3"]],
+      ["in_progress", ["e.2"]],
+      ["done", ["e.0", "e.4"]],
     ]);
     // A column with no tasks keeps its place, so the board renders a placeholder there.
-    expect(strip([{ status: "closed" }]).map((g) => g.bars)).toEqual([0, 0, 0, 1]);
+    expect(strip([{ status: "closed" }]).map((g) => g.tasks.length)).toEqual([0, 0, 0, 1]);
+    // Each bar knows its task, so clicking it can open that task.
+    expect(strip([{ title: "Wire it" }])[0].tasks).toEqual([{ id: "e.0", title: "Wire it" }]);
   });
 
   it("colours each status: backlog gray, blocked red, in progress green, done black", () => {
