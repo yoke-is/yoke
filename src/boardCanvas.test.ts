@@ -72,6 +72,10 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
     return "linked";
   }
   if (cmd === "canvas_picture") return null;
+  if (cmd === "canvas_send") {
+    if (failSave) throw { kind: "failed", message: failSave };
+    return `.yoke/canvas/${a.bead}/sends/20261213T090000Z-${a.canvas}`;
+  }
   throw new Error(`unexpected ${cmd}`);
 });
 const tell = vi.fn(async (_text: string) => true);
@@ -118,6 +122,8 @@ const tab = (el: HTMLElement, name: string) =>
 const saves = () => call.mock.calls.filter((c) => c[0] === "canvas_save").map((c) => c[1] as Record<string, unknown>);
 const pictures = () => call.mock.calls.filter((c) => c[0] === "canvas_picture").map((c) => (c[1] as { png: string | null }).png);
 const addButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .add-canvas")!;
+const sendButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .send-canvas")!;
+const sends = () => call.mock.calls.filter((c) => c[0] === "canvas_send").map((c) => c[1] as Record<string, unknown>);
 
 /** Open `canvas`, already added to `id`, from its picture above the comments. */
 async function openAdded(el: HTMLElement, canvas: string) {
@@ -492,6 +498,58 @@ describe("a card's added canvases", () => {
   });
 });
 
+describe("Send to agents", () => {
+  const drawing = JSON.stringify({ type: "excalidraw", elements: [{ id: "t", type: "text", text: "Ship it" }] });
+
+  it("saves the latest drawing, freezes it with a picture and a brief, and tells the Concierge once", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    expect(sendButton(el).hidden).toBe(false);
+    editor.mounts[0].onChange({ text: drawing, empty: false });
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toBe("Sent to agents: .yoke/canvas/t-1/sends/20261213T090000Z-c1/"));
+    // Saved before it was sent, so the snapshot is what the file holds.
+    expect(saves().at(-1)).toMatchObject({ bead: "t-1", canvas: "c1", scene: drawing });
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]).toMatchObject({ id: "p1", bead: "t-1", canvas: "c1", scene: drawing, png: btoa(drawing) });
+    expect(sends()[0].brief).toContain("- Ship it");
+    expect(tell).toHaveBeenCalledTimes(1);
+    expect(tell.mock.calls[0][0]).toBe(
+      "t-1: work from the canvas at .yoke/canvas/t-1/sends/20261213T090000Z-c1/ (brief.md first, canvas.png for layout). It's a snapshot: read it, not the live canvas.",
+    );
+  });
+
+  it("sends a drawing opened and not changed, and says when the Concierge wasn't told", async () => {
+    added("t-1", "c1", drawing);
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    tell.mockResolvedValueOnce(false);
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("but couldn't tell the Concierge"));
+    expect(sends()[0]).toMatchObject({ scene: drawing });
+  });
+
+  it("sends nothing when the drawing can't be saved, and says why", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    failSave = "disk full";
+    editor.mounts[0].onChange({ text: drawing, empty: false });
+    sendButton(el).click();
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toMatch(/^Couldn't send it/));
+    expect(sends()).toHaveLength(0);
+    expect(tell).not.toHaveBeenCalled();
+  });
+
+  it("isn't offered on a canvas not added yet", async () => {
+    const el = await openCard("t-1");
+    tab(el, "Canvas").click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    expect(sendButton(el).hidden).toBe(true);
+  });
+});
+
 describe("a card's canvases in a room", () => {
   const box = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
 
@@ -558,6 +616,7 @@ describe("a card's canvases in a room", () => {
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the room. The host's Mac keeps the file.");
     expect(addButton(el).hidden).toBe(true);
+    expect(sendButton(el).hidden).toBe(true);
     const drawn: unknown[] = [];
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
     await vi.waitFor(() => expect(drawn).toEqual([box]));

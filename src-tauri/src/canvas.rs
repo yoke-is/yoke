@@ -5,7 +5,8 @@
 //! another Mac is reached over ssh like every other project call. A save links
 //! a canvas from a bead that doesn't name it yet: a comment naming the file and
 //! a `canvas` label, each written only if the bead doesn't have it, so a retry
-//! never writes either twice.
+//! never writes either twice. Send to agents freezes a canvas into
+//! `.yoke/canvas/<bead>/sends/<stamp>-<canvas>/`, which later edits leave alone.
 
 use crate::beads::{self, Write};
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
@@ -75,6 +76,79 @@ h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
 [ -n "$h" ] || { echo "can't hash the scene: it's unreadable, or there's no shasum or sha256sum" >&2; exit 5; }
 [ "$h" = "$4" ] || exit 4
 mv -f "$t" "$2""#;
+
+/// The most a brief sent with a canvas may be.
+const MAX_BRIEF: usize = 1024 * 1024;
+
+/// `YYYYMMDDTHHMMSSZ` for epoch milliseconds: a snapshot folder's name, in UTC.
+pub fn send_stamp(ms: u64) -> String {
+    let s = ms / 1000;
+    let (y, mo, d) = crate::said::civil((s / 86_400) as i64);
+    let t = s % 86_400;
+    format!(
+        "{y:04}{mo:02}{d:02}T{:02}{:02}{:02}Z",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
+/// Freezes `bead`'s canvas `canvas` for agents: `scene`, its picture when there is one
+/// and `brief` (the scene in words), in a new folder under `sends/`. Then one comment
+/// on the bead names the folder. Returns the folder, relative to the project.
+#[allow(clippy::too_many_arguments)]
+pub fn send(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    canvas: &str,
+    scene: &str,
+    png: Option<&[u8]>,
+    brief: &str,
+    actor: &str,
+    now_ms: u64,
+) -> Result<String> {
+    stem(bead, canvas)?;
+    if scene.len() > MAX_SCENE {
+        return Err(BridgeError::Invalid(format!(
+            "this canvas is over {} MB, the most a canvas can hold",
+            MAX_SCENE / (1024 * 1024)
+        )));
+    }
+    check_scene(scene)?;
+    if let Some(png) = png {
+        check_png(png)?;
+    }
+    if brief.len() > MAX_BRIEF || brief.trim().is_empty() {
+        return Err(BridgeError::Invalid(
+            "the canvas couldn't be put into words for agents".into(),
+        ));
+    }
+    let dir = format!("{DIR}/{bead}/sends/{}-{canvas}", send_stamp(now_ms));
+    let marker = format!("{dir}/brief.md");
+    if exists(b, project, &marker)? {
+        return Err(BridgeError::Invalid(
+            "this canvas was sent a moment ago; send it again in a second".into(),
+        ));
+    }
+    let file = format!("{dir}/canvas.excalidraw");
+    put(b, project, "excalidraw", scene.as_bytes(), &file, None)?;
+    if let Some(png) = png {
+        put(b, project, "png", png, &format!("{dir}/canvas.png"), None)?;
+    }
+    // Written last: a folder with its brief is a whole snapshot.
+    put(b, project, "md", brief.as_bytes(), &marker, None)?;
+    let picture = if png.is_some() {
+        ", canvas.png for the layout"
+    } else {
+        " (Yoke couldn't draw a picture of it)"
+    };
+    let text = format!(
+        "Sent to agents: {dir}/ (brief.md first{picture}). A snapshot: later edits to the canvas don't change it."
+    );
+    beads::write(b, project, bead, &Write::Comment { text }, actor)?;
+    Ok(dir)
+}
 
 /// The scene in `bead`'s canvas `canvas`, or `None` when it has no file yet.
 pub fn load_named(
@@ -603,6 +677,144 @@ esac
             w[1],
             ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
         );
+    }
+
+    #[test]
+    fn send_stamps_are_utc_seconds() {
+        assert_eq!(send_stamp(0), "19700101T000000Z");
+        // 2024-02-29 23:59:59 UTC.
+        assert_eq!(send_stamp(1_709_251_199_000), "20240229T235959Z");
+    }
+
+    #[test]
+    fn a_send_freezes_the_scene_picture_and_brief_and_names_the_folder_once() {
+        for host in ["local", "box"] {
+            let (rig, folder) = rig_with_folder();
+            let p = rig.project(host, "chef", &folder);
+            let dir = send(
+                &rig.bridge,
+                &p,
+                "b-1",
+                "c1",
+                SCENE,
+                Some(PNG),
+                "# Brief\n",
+                "Pat",
+                0,
+            )
+            .unwrap();
+            assert_eq!(dir, ".yoke/canvas/b-1/sends/19700101T000000Z-c1", "{host}");
+            let at = |f: &str| fs::read(format!("{folder}/{dir}/{f}")).unwrap();
+            assert_eq!(at("canvas.excalidraw"), SCENE.as_bytes(), "{host}");
+            assert_eq!(at("canvas.png"), PNG, "{host}");
+            assert_eq!(at("brief.md"), b"# Brief\n", "{host}");
+            // A second click in the same second writes nothing over the first.
+            let other = SCENE.replace("rectangle", "ellipse");
+            let again = send(
+                &rig.bridge,
+                &p,
+                "b-1",
+                "c1",
+                &other,
+                None,
+                "# Other\n",
+                "Pat",
+                999,
+            );
+            assert!(
+                again.unwrap_err().to_string().contains("a moment ago"),
+                "{host}"
+            );
+            assert_eq!(at("brief.md"), b"# Brief\n", "{host}");
+            assert_eq!(at("canvas.excalidraw"), SCENE.as_bytes(), "{host}");
+        }
+        // The bd stub runs only on this Mac: one comment, naming the folder.
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let dir = send(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            Some(PNG),
+            "# B\n",
+            "Pat",
+            0,
+        )
+        .unwrap();
+        let w = bd_writes(&rig);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(&w[0][..4], ["comment", "b-1", "--actor", "Pat"]);
+        assert!(w[0][5].contains(&format!("{dir}/ (brief.md first, canvas.png")));
+    }
+
+    #[test]
+    fn a_send_is_frozen_against_later_saves_and_refuses_bad_input() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let dir = send(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            "# B\n",
+            "Pat",
+            0,
+        )
+        .unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            &SCENE.replace("rectangle", "ellipse"),
+            false,
+            true,
+            "Pat",
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(format!("{folder}/{dir}/canvas.excalidraw")).unwrap(),
+            SCENE
+        );
+        assert!(!std::path::Path::new(&format!("{folder}/{dir}/canvas.png")).exists());
+        assert!(bd_writes(&rig)[0][5].contains("couldn't draw a picture"));
+        for (bead, canvas, brief) in [
+            ("../x", "c1", "b"),
+            ("b-1", "../c", "b"),
+            ("b-1", "c1", " "),
+        ] {
+            assert!(
+                send(
+                    &rig.bridge,
+                    &p,
+                    bead,
+                    canvas,
+                    SCENE,
+                    None,
+                    brief,
+                    "Pat",
+                    5_000
+                )
+                .is_err(),
+                "{bead} {canvas}"
+            );
+        }
+        assert!(send(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            Some(b"not a png"),
+            "b",
+            "Pat",
+            6_000
+        )
+        .is_err());
     }
 
     #[test]
