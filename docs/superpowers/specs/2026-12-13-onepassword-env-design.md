@@ -303,3 +303,14 @@ PR 1 notes: there is no global stop in the app yet (its design is a separate spe
   says Yoke can't tell whether git would commit the file.
 - The "What leaves the Mac" entry in AGENTS.md ships with the backup in this PR rather than in
   the docs PR, since that list must name everything that leaves.
+
+### PR 4 notes (checked with a scratch item, then deleted)
+- `op document get --out-file F` writes `F` with mode 0600 and refuses to replace an existing
+  file unless `--force` is passed, so each restore downloads into a fresh folder and never
+  passes `--force`.
+- An ignore rule in a `.gitignore` beats one in `info/exclude`, so a negation such as `!.env`
+  keeps a file committable even after Yoke adds its line. The restore checks with
+  `git check-ignore` after adding, and stops (taking its lines out again) when the file is
+  still not ignored.
+- The rule names the path from the repository's top (`git rev-parse --show-prefix`), so a
+  project inside a larger repository gets the right line, with glob characters escaped.
