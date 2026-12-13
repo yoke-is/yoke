@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import "./boardEpicPills.css";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
