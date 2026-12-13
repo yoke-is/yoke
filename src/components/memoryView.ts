@@ -43,6 +43,7 @@ let picked: string | null = null;
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
 let focusKey: string | null = null;
+let revealKey: string | null = null;
 let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
@@ -59,7 +60,7 @@ function edit(key: string | null) {
 
 /** Show saved memory `key` ready to edit, as a chat pill asks; the caller switches to this view. */
 export function focusMemory(key: string) {
-  focusKey = key;
+  focusKey = revealKey = key;
   edit(key);
   picked = `mem:${key}`;
   filter = "all";
@@ -70,7 +71,7 @@ let shown: string | null = null;
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
   shown = null;
-  focusKey = null;
+  focusKey = revealKey = null;
   edit(null);
 }
 
@@ -156,10 +157,12 @@ async function write(p: Project, key: string, text: string, priority: number | n
 }
 
 function revealFocus() {
-  const row = focusKey ? document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`) : null;
-  const found = focusKey ? document.querySelector(`.mem-timeline [data-id="${CSS.escape(focusKey)}"]`) : document.querySelector(".mem-timeline .mem-row.memory.on");
-  if (!row && found) {
-    found.querySelector<HTMLButtonElement>(".mem-pill")?.click();
+  const key = revealKey ?? focusKey;
+  revealKey = null;
+  if (!key) return;
+  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${key}`)}"]`);
+  if (!row) {
+    document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(key)}"] .mem-pill`)?.click();
     return;
   }
   row?.scrollIntoView({ block: "nearest" });
@@ -172,7 +175,7 @@ export function memoryView(p: Project): HTMLElement {
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
-      focusKey = null;
+      focusKey = revealKey = null;
       edit(null);
     }
     shown = p.id;
@@ -384,7 +387,7 @@ function timeline(items: Item[]): HTMLElement {
         h("p", { class: "mem-text" }, it.text),
         it.category === "memory" ? memoryPill(it.id, () => {
           edit(null);
-          focusKey = null;
+          focusKey = revealKey = null;
           picked = it.id;
           render();
           document.querySelector(`.mem-timeline [data-id="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "nearest" });
@@ -404,7 +407,7 @@ export function resetMemory() {
   filter = "all";
   picked = null;
   shown = null;
-  focusKey = null;
+  focusKey = revealKey = null;
   edit(null);
   forPills.clear();
   asking.clear();
