@@ -21,6 +21,17 @@ describe('Memory design preview data', () => {
     expect([...graph.nodes.values()].filter(node => node.item?.id === 'm02')).toHaveLength(1);
     expect(view.edges.filter(edge => edge.kind === 'context' && edge.to === 'item:m02')).toHaveLength(2);
   });
+  it('resolves every displayed provenance pill and edge to a fixture node', () => {
+    const graph = previewGraph();
+    for (const item of graph.items) {
+      for (const bead of item.beads) expect(graph.nodes.has(`bead:${bead}`)).toBe(true);
+      if (item.message) expect(graph.nodes.has(`chat:${item.message}`)).toBe(true);
+    }
+    for (const edge of graph.edges) {
+      expect(graph.nodes.has(edge.from)).toBe(true);
+      expect(graph.nodes.has(edge.to)).toBe(true);
+    }
+  });
   it('refocuses on task context and keeps unlinked memories in the complete history', () => {
     const graph = previewGraph();
     const view = neighborhood(graph, 'bead:srch-44');
