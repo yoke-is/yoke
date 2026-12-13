@@ -54,6 +54,8 @@ export const adapter: CanvasAdapter = {
           initialData: data
             ? { elements: data.elements, appState: { viewBackgroundColor: data.appState.viewBackgroundColor }, files: data.files, scrollToContent: data.elements.length > 0 }
             : null,
+          // A pasted video or page link stays a link: an embed would be an iframe the CSP refuses.
+          validateEmbeddable: false,
           UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: null } },
           onChange: (elements, appState, files) => {
             if (!loaded && !appState.isLoading) {

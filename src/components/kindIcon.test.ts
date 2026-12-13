@@ -4,18 +4,28 @@ import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
 
 describe("an agent kind's mark", () => {
-  it("is a two-letter monogram named for screen readers, never a product logo", () => {
-    for (const [backend, mono, label] of [
-      ["claude", "Cl", "Claude Code"],
-      ["codex", "Cx", "Codex"],
-      ["gemini", "Ge", "Gemini"],
-      ["antigravity", "Ag", "Antigravity"],
-      ["grok", "Gr", "Grok"],
+  it("is the product's own logo, inline in the text colour, named for screen readers", () => {
+    for (const [backend, label] of [
+      ["claude", "Claude Code"],
+      ["codex", "Codex"],
+      ["gemini", "Gemini"],
+      ["antigravity", "Antigravity"],
+      ["grok", "Grok"],
     ]) {
       const el = kindIcon(kindOf(backend)!);
-      expect(el.querySelector("svg, img")).toBeNull();
-      expect(el.querySelector(".mono")!.textContent).toBe(mono);
-      expect(el.getAttribute("aria-label")).toBe(label);
+      const svg = el.querySelector("svg")!;
+      expect(svg).not.toBeNull();
+      // currentColor, so the mark takes the agent's status colour from its row.
+      expect(svg.outerHTML).toContain("currentColor");
+      // The logo's own <title> would override the row's tooltip.
+      expect(svg.querySelector("title")).toBeNull();
+      expect(el.querySelector(".mono")).toBeNull();
+      expect([el.getAttribute("role"), el.getAttribute("aria-label"), el.title]).toEqual(["img", label, label]);
     }
+  });
+
+  it("draws each kind's own logo, not one shared picture", () => {
+    const shapes = ["claude", "codex", "gemini", "antigravity", "grok"].map((b) => kindIcon(kindOf(b)!).innerHTML);
+    expect(new Set(shapes).size).toBe(shapes.length);
   });
 });

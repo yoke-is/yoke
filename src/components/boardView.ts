@@ -9,6 +9,7 @@ import { h } from "../dom";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
 import { showInChat } from "./chatView";
+import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current;
@@ -37,5 +38,6 @@ export function boardView(p: Project): HTMLElement {
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     show: (key) => showInChat(p.id, key),
+    refer: (id) => referTo(p, id),
   }, () => workers(p)));
 }

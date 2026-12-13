@@ -8,17 +8,17 @@ import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, elapsed, OPENING_QUESTION, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Rect } from "./selection";
 import { selectionTagLine } from "./tag";
 
+export { OPENING_QUESTION };
+
 /** Wide enough for the composer's controls in one row, Auto-send included (they need ~430 px). */
 const WIDTH = 520;
-/** Sent the moment a drag opens the popover, so the answer starts at once. */
-export const OPENING_QUESTION = "Tell me about this.";
 const GAP = 8;
 
 export interface Popover {

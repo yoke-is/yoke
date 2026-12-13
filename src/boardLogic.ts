@@ -106,6 +106,11 @@ export interface BeadMark {
   words: string;
 }
 
+/** It's open and labelled needs-you: waiting on its person. */
+export function needsYou(b: Bead): boolean {
+  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+}
+
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
  * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
@@ -113,15 +118,17 @@ export interface BeadMark {
  * board's done colour once it's closed or all its tasks are.
  */
 export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
-  const needs = (x: Bead) => x.status !== "closed" && x.labels.includes(NEEDS_YOU);
   const column = columnOf(b, byId);
-  if (!isEpic(b)) return { epic: false, color: pillDot(column, needs(b)), words: pillWords(column, needs(b)) };
+  if (!isEpic(b)) {
+    const needs = needsYou(b);
+    return { epic: false, color: pillDot(column, needs), words: pillWords(column, needs) };
+  }
   const s = summarizeEpic(b, all, byId);
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
   if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
-  if (needs(b) || kids.some(needs)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
 }
@@ -235,9 +242,9 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 /**
  * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children.
+ * epic's children; with a label too, only those of them carrying the label.
  */
-export function buildBoard(all: Bead[], filter: string | null): BoardModel {
+export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
@@ -250,6 +257,7 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   for (const b of all) {
     if (isEpic(b)) continue;
     if (filter && b.parent !== filter) continue;
+    if (label !== null && !b.labels.includes(label)) continue;
     columns[columnOf(b, byId)].push(b);
   }
   columns.backlog.sort(byPriorityThenAge);
@@ -295,10 +303,22 @@ const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {
   for (const l of b.labels) {
-    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
-    if (code && SIZES[code]) return { code, meaning: SIZES[code] };
+    const code = sizeCode(l);
+    if (code) return { code, meaning: SIZES[code] };
   }
   return null;
+}
+
+/** "M" for a known `size:m` label; null for any other label. */
+function sizeCode(label: string): string | null {
+  const code = /^size:(\w+)$/i.exec(label)?.[1].toUpperCase();
+  return code && SIZES[code] ? code : null;
+}
+
+/** A bead's labels as the panel lists them: the size label the Size row shows left out. */
+export function plainLabels(b: Bead): string[] {
+  const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
+  return b.labels.filter((_, i) => i !== shown);
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */

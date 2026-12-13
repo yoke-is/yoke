@@ -8,6 +8,8 @@ const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
 
 export const AUTH_TIMEOUT_MS = 5_000;
 export const BACKLOG_MAX = 500;
+/** `yjs` updates keep their own budget, so a burst of them can't push a guest's `send` out before the host replays it. */
+export const YJS_BACKLOG_MAX = 500;
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
@@ -75,6 +77,19 @@ export class Room extends DurableObject<RoomEnv> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.seq = Number(this.meta("seq") ?? 0);
+    this.upgrade();
+  }
+
+  /** Brings a room made by an older relay up to this schema: its frames table predates the `yjs` column. */
+  private upgrade() {
+    if (!this.exists()) return;
+    const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
+    if (!table || /\byjs\b/.test(table.sql)) return;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
+      this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
+      this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+    });
   }
 
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
@@ -99,7 +114,8 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
     `);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
@@ -393,8 +409,16 @@ export class Room extends DurableObject<RoomEnv> {
     frame.seq = seq;
     const now = Date.now();
     this.setMeta("seq", String(seq));
-    this.sql.exec("INSERT INTO frames (seq, ts, frame) VALUES (?, ?, ?)", seq, now, JSON.stringify(frame));
-    this.sql.exec("DELETE FROM frames WHERE seq <= ? OR ts < ?", seq - BACKLOG_MAX, now - BACKLOG_MS);
+    const yjs = frame.type === "yjs" ? 1 : 0;
+    this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, JSON.stringify(frame), yjs);
+    // Prune only the new frame's class (yjs updates, or everything else): drop what is older than its budget allows.
+    this.sql.exec(
+      "DELETE FROM frames WHERE ts < ? OR (yjs = ? AND seq <= (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq DESC LIMIT 1 OFFSET ?))",
+      now - BACKLOG_MS,
+      yjs,
+      yjs,
+      yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX,
+    );
     return seq;
   }
 

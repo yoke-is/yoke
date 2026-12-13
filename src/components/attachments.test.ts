@@ -31,6 +31,7 @@ describe("composer attachments", () => {
     call.mockReset();
     call.mockImplementation(async (cmd: string, a: { path?: string }) => {
       if (cmd === "screenshot_access") return access;
+      if (cmd === "screenshot_request_access") return access;
       if (cmd === "screenshot_take") {
         if (access === "not_granted") throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
         return shot;
@@ -40,8 +41,7 @@ describe("composer attachments", () => {
     });
     at = await import("./attachments");
     app.render.mockImplementation(() => {
-      const s = at.attachmentStrip(here as never);
-      document.body.replaceChildren(...(s ? [s] : []));
+      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null));
     });
   });
   afterEach(() => {
@@ -72,6 +72,22 @@ describe("composer attachments", () => {
     expect(at.messageFor("B", "Look").message).toBe("Look");
     at.sentWith("A", at.messageFor("A", "Look"));
     expect(at.messageFor("A", "Again").message).toBe("Again");
+  });
+
+  it("show an image as its thumbnail, named for screen readers, and anything else by name", async () => {
+    call.mockImplementation(async (cmd: string, a: { path?: string }) =>
+      cmd === "chat_attach" ? { path: a.path, name: a.path!.split("/").pop(), ...(a.path!.endsWith(".png") ? { thumb: "data:image/png;base64,AAAA" } : {}) } : null,
+    );
+    open.mockResolvedValue(["/Users/me/shot.png", "/Users/me/AGENTS.md"]);
+    icons()[0].click();
+    await flush();
+    const img = document.querySelector<HTMLImageElement>(".attach-strip .attach-image img.attach-thumb")!;
+    expect([img.getAttribute("src"), img.alt]).toEqual(["data:image/png;base64,AAAA", "shot.png"]);
+    expect(chips()).toEqual(["AGENTS.md"]);
+    // The thumbnail's own remove button takes it off.
+    document.querySelector<HTMLButtonElement>(".attach-image .attach-x")!.click();
+    expect(document.querySelector(".attach-image")).toBeNull();
+    expect(at.messageFor("A", "Look").message).toBe("Look\n\nAttached:\n- /Users/me/AGENTS.md");
   });
 
   it("keep what was attached while a message was on its way", async () => {
@@ -141,22 +157,62 @@ describe("composer attachments", () => {
     access = "granted";
     buttons[0].click();
     await flush();
+    expect(calls("screenshot_request_access")).toHaveLength(1);
     expect(calls("screenshot_take")).toHaveLength(1);
     expect(chips()).toEqual(["Screenshot-1.png"]);
   });
 
-  it("drop a shot taken without the permission, and point to System Settings", async () => {
+  it("on Continue, ask macOS itself, so Yoke is listed in System Settings, and don't capture a blank", async () => {
+    access = "not_granted";
+    icons()[1].click();
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".attach-note button")].find((b) => b.textContent === "Continue")!.click();
+    await flush();
+    expect(calls("screenshot_request_access")).toHaveLength(1);
+    expect(calls("screenshot_take")).toEqual([]);
+    const card = document.querySelector(".attach-note.permission")!;
+    expect(card.textContent).toContain("Privacy & Security, Screen Recording");
+    expect(card.textContent).toContain("click +");
+  });
+
+  it("once explained, ask macOS again instead of capturing, and point to System Settings", async () => {
     access = "not_granted";
     store.set(at.EXPLAINED_KEY, "1");
     icons()[1].click();
     await flush();
-    // Explained once: it goes straight to the capture, but macOS gave back only the desktop.
-    expect(calls("screenshot_take")).toHaveLength(1);
-    expect(calls("chat_attach")).toEqual([]);
+    expect(calls("screenshot_request_access")).toHaveLength(1);
+    expect(calls("screenshot_take")).toEqual([]);
     const card = document.querySelector(".attach-note.permission")!;
     expect(card.textContent).toContain("Privacy & Security, Screen Recording");
     [...card.querySelectorAll("button")].find((b) => b.textContent === "Open System Settings")!.click();
     expect(calls("screenshot_open_settings")).toHaveLength(1);
+  });
+
+  it("show the card, not a capture, when asking macOS fails", async () => {
+    access = "not_granted";
+    store.set(at.EXPLAINED_KEY, "1");
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "screenshot_access") return "not_granted";
+      if (cmd === "screenshot_request_access") throw { kind: "failed", message: "no answer" };
+      return null;
+    });
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toEqual([]);
+    expect(document.querySelector(".attach-note.permission")!.textContent).toContain("Privacy & Security, Screen Recording");
+  });
+
+  it("drop a shot macOS blanked, and point to System Settings", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "screenshot_access") return "granted";
+      if (cmd === "screenshot_take") throw { kind: "screen-denied", message: "Yoke doesn't have Screen Recording." };
+      return null;
+    });
+    icons()[1].click();
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(1);
+    expect(calls("chat_attach")).toEqual([]);
+    expect(document.querySelector(".attach-note.permission")!.textContent).toContain("Privacy & Security, Screen Recording");
   });
 
   it("clear a note the message went out under, but not one raised while it was on its way", async () => {

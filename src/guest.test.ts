@@ -64,6 +64,37 @@ describe("keepingFocus", () => {
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
   });
+
+  it("gives focus back to any moved element, a caretless field too, but not over focus taken on purpose", async () => {
+    const { keepingFocus } = await import("./dom");
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    document.body.replaceChildren(a, b);
+    try {
+      const send = document.createElement("button");
+      a.append(send);
+      send.focus();
+      keepingFocus(() => b.replaceChildren(send));
+      expect(document.activeElement).toBe(send);
+
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      a.append(box);
+      box.focus();
+      keepingFocus(() => b.replaceChildren(box));
+      expect(document.activeElement).toBe(box);
+
+      const other = document.createElement("textarea");
+      a.replaceChildren(other);
+      keepingFocus(() => {
+        b.replaceChildren(box);
+        other.focus();
+      });
+      expect(document.activeElement).toBe(other);
+    } finally {
+      document.body.replaceChildren();
+    }
+  });
 });
 
 describe("choosing to host", () => {
@@ -87,5 +118,69 @@ describe("choosing to host", () => {
     done();
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(setup.roleAtSetup).toBe("host"); // its first render is the checklist, not the welcome screen
+  });
+});
+
+describe("an invite link Yoke was opened with", () => {
+  it("fills the Join form on a first launch and joins only on the person's click", async () => {
+    const { takeJoinLink } = await import("./guest");
+    app.state.role = "fresh";
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+    await takeJoinLink();
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+    const form = welcome(() => {});
+    expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
+  });
+
+  it("tells a host or a guest why it can't join, and leaves the form alone", async () => {
+    const { takeJoinLink } = await import("./guest");
+    welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "typed";
+    for (const [role, words] of [
+      ["host", "This Yoke hosts projects"],
+      ["guest", "Leave this room before joining another"],
+    ]) {
+      app.state.role = role;
+      app.call.mockReset();
+      app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+      await takeJoinLink();
+      expect(document.querySelector(".toast")?.textContent).toContain(words);
+    }
+    expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
+  });
+
+  it("does nothing when Yoke wasn't opened with one", async () => {
+    const { takeJoinLink } = await import("./guest");
+    app.state.role = "fresh";
+    app.render.mockReset();
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce(null);
+    await takeJoinLink();
+    expect(app.render).not.toHaveBeenCalled();
+  });
+});
+
+describe("watching for invite links", () => {
+  it("takes the link Yoke was opened with only once it is listening for the next", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    let listening!: () => void;
+    let onLink!: (e: never) => void;
+    vi.mocked(listen).mockImplementationOnce((_, handler) => {
+      onLink = handler;
+      return new Promise((ok) => {
+        listening = () => ok(() => {});
+      });
+    });
+    app.call.mockReset();
+    app.call.mockResolvedValue(null);
+    const watched = watchJoinLinks();
+    await Promise.resolve();
+    expect(app.call).not.toHaveBeenCalled();
+    listening();
+    await watched;
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+    onLink({ payload: "" } as never);
+    await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
   });
 });
