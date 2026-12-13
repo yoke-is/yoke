@@ -1,0 +1,32 @@
+/* Yoke for iPhone: a calm, phone-shaped frame. Colour only for status. */
+:root {
+  --ink: #15140f;
+  --amber: #ffb200;
+  --muted: #55534b;
+  --rule: #e5e3dd;
+  --side: #f1f0ec;
+  --white: #ffffff;
+  --danger: #8a1c12;
+  --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+/* The whole web view, safe areas included (viewport-fit=cover): 100% stops short of it in WKWebView. */
+html, body { margin: 0; height: 100vh; overflow: hidden; }
+body { font: 400 16px/1.45 var(--text); color: var(--ink); background: var(--white); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
+#app { height: 100vh; }
+.phone { display: flex; flex-direction: column; height: 100%; padding-top: env(safe-area-inset-top); }
+.phone-head { padding: 12px 20px 10px; border-bottom: 1px solid var(--rule); }
+.phone-head h1 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700; }
+.phone-head .link { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.phone-head .link.mismatch { color: var(--danger); }
+.phone-page { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 20px; }
+.empty { margin-top: 18vh; text-align: center; }
+.empty h2 { margin: 0 0 8px; font-size: 20px; }
+.empty p { margin: 0 auto; max-width: 300px; color: var(--muted); }
+.settings h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.settings p { margin: 0 0 12px; }
+.settings .version { color: var(--muted); font-size: 13px; }
+.tabs { display: flex; border-top: 1px solid var(--rule); background: var(--side); padding-bottom: env(safe-area-inset-bottom); }
+.tab { flex: 1; min-height: 50px; font-size: 13px; color: var(--muted); }
+.tab.on { color: var(--ink); font-weight: 600; box-shadow: inset 0 2px 0 var(--amber); }
