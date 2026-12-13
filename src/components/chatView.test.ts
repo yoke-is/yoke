@@ -135,7 +135,7 @@ describe("Run in terminal on a reply's command blocks", () => {
 });
 
 describe("a message's More menu", () => {
-  it("opens the message, or the reply, in Grok or Codex", async () => {
+  it("labels desktop handoffs as drafts, explains the destinations, and hands over the selected text", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -150,7 +150,9 @@ describe("a message's More menu", () => {
     try {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
-      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open in Grok", "Open in Codex"]);
+      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Draft in Grok", "Draft in Codex"]);
+      expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
+      expect(menus[0].querySelector("button")?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
       menus[0].querySelector<HTMLButtonElement>("button")!.click();
       expect(menus[0].open).toBe(false);
