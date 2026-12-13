@@ -333,6 +333,8 @@ describe("beadMentions", () => {
     expect(found.map((m) => m.key)).toEqual(["m3#0", "m1#0", "m1"]);
     expect(found[2]).toMatchObject({ who: "DROdio", at: 10, snippet: "is yoke-7k2 done? not yoke-7k2.4" });
     expect(found[1].snippet).toBe("yoke-7k2 shipped.");
+    expect(found[1].text).toBe("yoke-7k2 shipped.");
+    expect(found[0].text).toBe(`Started yoke-7k2 follow-up. ${"word ".repeat(40)}`);
     expect(found[0].snippet.endsWith("…")).toBe(true);
     expect(found[0].snippet.length).toBeLessThanOrEqual(111);
     expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
