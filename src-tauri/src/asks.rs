@@ -4,8 +4,7 @@
 //! and answers it in one tap; the host checks the ask is still there first.
 
 use serde::Serialize;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
@@ -102,16 +101,26 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     })
 }
 
+/// A stable digest of `parts` (ids are kept on disk and on the phone, so
+/// they must not change with the toolchain).
 fn hash(parts: &[&str]) -> String {
-    let mut h = DefaultHasher::new();
-    parts.hash(&mut h);
-    format!("{:016x}", h.finish())
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p.as_bytes());
+    }
+    h.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-/// The ask for a prompt on `agent`'s screen. Its id stays the same while the
-/// same question and options are up, so seeing it again is not a new ask.
+/// The ask for a prompt on `agent`'s screen. Its id covers the screen around
+/// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
+/// about a different command each time, and an answer must only ever go to
+/// the one the person saw.
 pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
-    let mut parts = vec![project, agent, p.question.as_str()];
+    let mut parts = vec![project, agent, p.question.as_str(), p.excerpt.as_str()];
     parts.extend(p.options.iter().map(String::as_str));
     Ask {
         id: format!("p{}", hash(&parts)),
@@ -205,5 +214,29 @@ mod tests {
             task_ask("P", "yoke-1", "Log in to Apple").question,
             "Log in to Apple"
         );
+    }
+
+    #[test]
+    fn the_same_question_about_another_command_is_another_ask() {
+        let a = prompt(&lines(EDIT)).unwrap();
+        let b = prompt(&lines(
+            &EDIT.replace("Update(src/room.rs)", "Bash(rm -rf ~)"),
+        ))
+        .unwrap();
+        assert_eq!((&a.question, &a.options), (&b.question, &b.options));
+        assert_ne!(
+            prompt_ask("P", "eng1", &a).id,
+            prompt_ask("P", "eng1", &b).id
+        );
+    }
+
+    #[test]
+    fn ids_are_fixed_digests() {
+        assert_eq!(
+            task_ask("P", "yoke-1", "").id,
+            format!("t{}", hash(&["P", "yoke-1"]))
+        );
+        assert_eq!(hash(&["P", "yoke-1"]), "65c26d1d983d84f7");
+        assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
     }
 }

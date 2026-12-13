@@ -1172,13 +1172,13 @@ pub fn run() {
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
+            std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
             // Whatever the mode: a guest who leaves, or a first launch, may host in
             // this same run, and its rooms need the callback. A guest has no
             // projects or saved rooms, so this starts nothing for one.
-            std::thread::spawn(move || paired.start_saved());
             std::thread::spawn(move || {
                 started.start_saved(Arc::new(move |project: &str| {
                     drop(app.emit("room-changed", project))
