@@ -25,8 +25,9 @@ interface Loaded {
   memory: MemoryState | "loading";
   beads: Bead[];
   saved: SavedMemory[] | UiError | "loading";
-  /** A save landed but the list couldn't be read again; the list shown is from before it. */
-  stale?: string;
+  /** What the person must know about the list that no editor can show: a save that failed after
+   *  they moved on, or one that landed while the list couldn't be read again. */
+  note?: string;
 }
 const loaded = new Map<string, Loaded>();
 let filter: Filter = "all";
@@ -88,11 +89,13 @@ async function save(p: Project, key: string, text: string, priority: number | nu
   try {
     await call("memory_save", { id: p.id, key, text, priority });
   } catch (e) {
-    // A failure belongs to the editor that saved; if that one is gone, there's nowhere to say it.
-    if (session === mine) {
-      saveError = (e as UiError).message;
-      render();
+    // The editor that saved shows its own failure; if the person has moved on, the list says it.
+    if (session === mine) saveError = (e as UiError).message;
+    else {
+      const got = loaded.get(p.id);
+      if (got) got.note = `Couldn't save mem:${key}: ${(e as UiError).message}`;
     }
+    render();
     return;
   }
   // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
@@ -102,11 +105,11 @@ async function save(p: Project, key: string, text: string, priority: number | nu
     const got = loaded.get(p.id);
     if (got) {
       got.saved = saved;
-      delete got.stale;
+      delete got.note;
     }
   } catch (e) {
     const got = loaded.get(p.id);
-    if (got) got.stale = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
+    if (got) got.note = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
   }
   render();
 }
@@ -168,7 +171,7 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
   else if (filter !== "all") list.append(h("li", { class: "mem-empty" }, "Saved memories show under All."));
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, "None yet."));
-  if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
+  if (got.note) list.append(h("li", { class: "mem-empty" }, got.note));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;
