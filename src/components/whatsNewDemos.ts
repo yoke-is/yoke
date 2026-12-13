@@ -266,7 +266,7 @@ const SKETCHES: Record<string, { label: string; svg: string }> = {
   },
   "shared-canvas": {
     label: "Sketch: teammates design a mobile app on a task's shared canvas live, each with their own pointer and name",
-    svg: `${teammateSketch(54, 58, 32)}${teammateSketch(266, 58, -32)}<path d="M27 118 H293 M39 118 L34 157 M281 118 L287 157"/>${phoneSketch(112, 39)}${phoneSketch(171, 48, .85)}<path d="M84 104 L107 94 M211 100 L234 107 M88 45 V61 L93 57 L96 65 L100 63 L97 55 H104 Z M72 70 H104 Q108 70 108 74 V80 Q108 84 104 84 H72 Q68 84 68 80 V74 Q68 70 72 70 Z M224 72 V88 L229 84 L232 92 L236 90 L233 82 H240 Z M241 99 H267 Q271 99 271 103 V109 Q271 113 267 113 H241 Q237 113 237 109 V103 Q237 99 241 99 Z M80 26 Q153 6 239 26 M230 19 L239 26 L228 29"/>`,
+    svg: `${teammateSketch(54, 58, 32)}${teammateSketch(266, 58, -32)}<path d="M27 118 H293 M39 118 L34 157 M281 118 L287 157"/>${phoneSketch(112, 39)}${phoneSketch(171, 48, .85)}<path d="M84 104 L107 94 M211 100 L234 107 M88 45 V61 L93 57 L96 65 L100 63 L97 55 H104 Z M72 70 H104 Q108 70 108 74 V80 Q108 84 104 84 H72 Q68 84 68 80 V74 Q68 70 72 70 Z M224 72 V88 L229 84 L232 92 L236 90 L233 82 H240 Z M209 88 H235 Q239 88 239 92 V98 Q239 102 235 102 H209 Q205 102 205 98 V92 Q205 88 209 88 Z M80 26 Q153 6 239 26 M230 19 L239 26 L228 29"/>`,
   },
 };
 
@@ -277,10 +277,11 @@ function sketch(id: string): HTMLElement | null {
   el.classList.add("demo-sketch");
   const drawing = pencil(s.svg, 320, 180);
   if (id === "shared-canvas") {
-    for (const [name, x, y] of [["Maya", 88, 80], ["Jon", 254, 109]] as const) {
+    for (const [name, x, y] of [["Maya", 88, 80], ["Jon", 222, 98]] as const) {
       const label = document.createElementNS(drawing.namespaceURI, "text");
       label.setAttribute("x", String(x)); label.setAttribute("y", String(y));
       label.setAttribute("text-anchor", "middle"); label.setAttribute("font-size", "10");
+      label.setAttribute("font-family", "inherit");
       label.setAttribute("fill", GRAPHITE); label.textContent = name; drawing.append(label);
     }
   }
