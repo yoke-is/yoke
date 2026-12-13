@@ -72,7 +72,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip, .board-view .drawer .chip {
+.board-view .chip:not(:where(.task-id-pill)), .board-view .drawer .chip:not(:where(.task-id-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -131,7 +131,6 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
-.board-view .drawer .mentions-list .bead-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font: 500 11.5px/1.5 ui-monospace, "SF Mono", monospace; vertical-align: 1px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
@@ -286,4 +285,14 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
   font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F);
   background: #f3f2ee; border: 1px solid var(--b-rule);
+}
+
+/* The same task editor can sit beside Chat without mounting the Board’s lanes. */
+.window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) 420px; }
+.board-view.task-panel { margin: 0; padding: 0; overflow: hidden; }
+.task-panel .board-content { height: 100%; }
+.board-view.task-panel .drawer { position: static; width: 100%; height: 100%; box-shadow: none; border: 0; }
+@media (max-width: 1000px) {
+  .window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
+  .board-view.task-panel { position: absolute; right: 0; top: 52px; bottom: 0; width: min(420px, 100vw); height: auto; z-index: 20; box-shadow: -4px 0 16px #15140f22; }
 }

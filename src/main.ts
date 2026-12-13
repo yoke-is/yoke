@@ -12,6 +12,7 @@ import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { composerShown, dropComposers } from "./components/composer";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
+import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
 import { stopBoard } from "./board";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
@@ -77,6 +78,7 @@ function renderWindow() {
 function draw(top: HTMLElement[]) {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
+  if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind !== "settings" && inSettings) {
@@ -103,10 +105,10 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else {
     main = chatView(p);
-    panel = agentsPanel(p);
+    panel = chatTaskPanel(p) ?? agentsPanel(p);
   }
   // The board polls bd only while it's on screen.
-  if (!main.classList.contains("board")) stopBoard();
+  if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
@@ -114,7 +116,7 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}${panel?.classList.contains("task-panel") ? " with-task-panel" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !panel.classList.contains("task-panel") ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
 }
 

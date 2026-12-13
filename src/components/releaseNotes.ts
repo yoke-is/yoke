@@ -2,18 +2,27 @@
 // and beside each bullet that names one, its demo: a small looping thumbnail that a click
 // enlarges, over the dialog, with the bullet's words under it.
 
+import { releaseCapture } from "./releaseCaptures";
 import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
 import { demo, sectionBanner } from "./whatsNewDemos";
 
-export function releaseNotes(notes: string): HTMLElement[] {
+export function releaseNotes(notes: string, version?: string): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
     const body = markdown(part.body);
-    for (const block of body) for (const [li, id] of takeMarks(block)) withDemo(li, id);
+    const key = part.section === null ? "" : sectionKey(part.section);
+    for (const block of body) {
+      const marked = takeMarks(block);
+      const items = block.matches("li") ? [block as HTMLLIElement] : [...block.querySelectorAll<HTMLLIElement>("li")];
+      for (const li of items) {
+        const captured = releaseCapture(version, key, li);
+        const scene = captured ?? (marked.has(li) ? demo(marked.get(li)!) : null);
+        if (scene) withDemo(li, scene);
+      }
+    }
     if (part.section === null) return body;
-    const key = sectionKey(part.section);
     return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
   });
 }
@@ -35,9 +44,7 @@ function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
   return found;
 }
 
-function withDemo(li: HTMLLIElement, id: string) {
-  const scene = demo(id);
-  if (!scene) return;
+function withDemo(li: HTMLLIElement, scene: HTMLElement) {
   const words = h("div", { class: "demo-words" }, ...li.childNodes);
   li.replaceChildren(thumb(scene, words), words);
   li.classList.add("has-demo");
