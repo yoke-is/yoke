@@ -4,12 +4,13 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { prPill, prText } from "./components/prPill";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
-import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -960,20 +961,20 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      if (run.kind === "pr") return prPill({ ...run, repo: new URL(run.url).pathname.split("/").slice(1, 3).join("/"), number: Number(run.url.split("/").pop()) }, this.project.id, this.call);
+      const mark = beadMark(byId.get(run.text)!, beads, byId);
+      const label = beadLabel(run.text, mark.epic);
+      const pill = h("button", { type: "button", class: "chip task-reference bead-pill", title: `${run.text} · ${mark.words} · open on the board` }, markIcon(mark), label);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (run.kind === "bead") void this.open(run.text);
-        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        void this.open(run.text);
       });
       return pill;
-    })));
+    })), this.call));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
