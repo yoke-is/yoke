@@ -373,7 +373,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&text)
+                text: crate::secrets::redact(&crate::chat::text_only(&text))
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -465,6 +465,26 @@ pub struct Read {
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
+/// `got` placed in the chat and merged into `kept` by moment id.
+fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+    for m in place(got, origins) {
+        match kept.iter_mut().find(|k| k.id == m.id) {
+            // One whose lines have scrolled out keeps the credit and time it was placed with.
+            Some(k) if m.message.is_none() && k.message.is_some() => {
+                let (human, message, at) = (k.human.take(), k.message.take(), k.at);
+                *k = Moment {
+                    human,
+                    message,
+                    at,
+                    ..m
+                };
+            }
+            Some(k) => *k = m,
+            None => kept.push(m),
+        }
+    }
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then the
 /// conversation's stream is followed for what Sparkle found, for `wait` after sending and
@@ -536,12 +556,16 @@ pub fn read(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if cache
+    if let Some(old) = cache
         .open
-        .as_ref()
-        .is_some_and(|o| now.saturating_sub(o.added_at) > IDLE_MS)
+        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
     {
-        cache.open = None;
+        // What Sparkle found since the last read is collected before the conversation goes. If
+        // that fails, it goes anyway: those moments are not read again.
+        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
+            changed |= !got.moments.is_empty();
+            merge(&mut cache.moments, got.moments, &origins);
+        }
     }
     if new.is_empty() && cache.open.is_none() {
         if changed {
@@ -626,22 +650,7 @@ pub fn read(
     if got.ended {
         cache.open = None;
     }
-    for m in place(got.moments, &origins) {
-        match cache.moments.iter_mut().find(|k| k.id == m.id) {
-            // One whose lines have scrolled out keeps the credit and time it was placed with.
-            Some(k) if m.message.is_none() && k.message.is_some() => {
-                let (human, message, at) = (k.human.take(), k.message.take(), k.at);
-                *k = Moment {
-                    human,
-                    message,
-                    at,
-                    ..m
-                };
-            }
-            Some(k) => *k = m,
-            None => cache.moments.push(m),
-        }
-    }
+    merge(&mut cache.moments, got.moments, &origins);
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
@@ -668,12 +677,8 @@ pub fn needed_seconds(dir: &Path, project: &str, events: &[Event], host: &str) -
     if seconds > 0 {
         return Some(seconds.min(2000));
     }
-    (cache.chat_metered
-        && cache
-            .open
-            .as_ref()
-            .is_some_and(|o| crate::chat::now_ms().saturating_sub(o.added_at) <= IDLE_MS))
-    .then_some(1)
+    // Current readers collect final moments even from an idle written stream before retiring it.
+    (cache.chat_metered && cache.open.is_some()).then_some(1)
 }
 
 pub fn cached(dir: &Path, project: &str) -> MemoryState {
@@ -826,7 +831,8 @@ pub(crate) fn conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `turns` as they leave the Mac: names and text screened for secrets. Turn ids stay as they
+/// The last upload guard, even for turns built outside `turns`; strip before clipping there
+/// so clipping cannot leave part of an image payload. Names and text are screened for secrets. Turn ids stay as they
 /// are, so moments still map to their lines; random ids can look like high-entropy secrets.
 fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
@@ -834,7 +840,7 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
         .map(|t| Turn {
             name: crate::secrets::redact(&t.name),
             speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&t.text),
+            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
             ..t.clone()
         })
         .collect()
@@ -924,6 +930,17 @@ mod tests {
     }
 
     #[test]
+    fn image_bytes_never_leave_for_memory() {
+        let text = "Choose A\n\n![A](data:image/png;base64,aGVsbG8=)";
+        let events = vec![sent("m1", 1000, text, Author::default(), None)];
+        let (mut out, _) = turns(&events, "You");
+        assert!(!out[0].text.contains("base64,"));
+        out[0].text = text.into();
+        assert!(!screened(&out)[0].text.contains("base64,"));
+        assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == text));
+    }
+
+    #[test]
     fn turns_redact_before_clipping_and_leave_local_events_intact() {
         let token = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL";
         let text = format!("{}{}", "safe ".repeat(1597), token);
@@ -992,6 +1009,19 @@ mod tests {
             cached(dir.path(), "p1"),
             MemoryState::Ready { notice: None, .. }
         ));
+    }
+
+    #[test]
+    fn an_idle_written_stream_still_gets_a_small_final_catch_up_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = vec![sent("m1", 1000, "Hello", Author::default(), None)];
+        go(&fake(), dir.path(), &events).unwrap();
+        let mut cache = kept(dir.path());
+        cache["chat_metered"] = serde_json::json!(true);
+        cache["open"]["added_at"] =
+            serde_json::json!(crate::chat::now_ms().saturating_sub(IDLE_MS + 1));
+        write_json(&dir.path().join("memory/p1.json"), &cache).unwrap();
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), Some(1));
     }
 
     #[test]
@@ -1096,6 +1126,8 @@ mod tests {
         turn: &'static str,
         /// What the moment says.
         says: &'static str,
+        /// Sparkle has found nothing yet.
+        quiet: std::cell::Cell<bool>,
     }
     fn defined(name: &str, status: &str) -> CustomMoment {
         CustomMoment {
@@ -1190,6 +1222,7 @@ mod tests {
             follow_fails: std::cell::Cell::new(None),
             turn: "sent-m1",
             says: "Ship it at 5%",
+            quiet: std::cell::Cell::new(false),
         }
     }
     impl Fake {
@@ -1227,17 +1260,21 @@ mod tests {
                 return Err(e.into());
             }
             Ok(Followed {
-                moments: vec![RawMoment {
-                    id: "mom_1".into(),
-                    kind: "decision".into(),
-                    title: Some("Marcus Webb · Ship at 5%".into()),
-                    text: self.says.into(),
-                    speaker: Speaker {
-                        key: "person:Marcus Webb".into(),
-                        name: Some("Marcus Webb".into()),
-                    },
-                    turn_ids: vec![self.turn.into()],
-                }],
+                moments: if self.quiet.get() {
+                    vec![]
+                } else {
+                    vec![RawMoment {
+                        id: "mom_1".into(),
+                        kind: "decision".into(),
+                        title: Some("Marcus Webb · Ship at 5%".into()),
+                        text: self.says.into(),
+                        speaker: Speaker {
+                            key: "person:Marcus Webb".into(),
+                            name: Some("Marcus Webb".into()),
+                        },
+                        turn_ids: vec![self.turn.into()],
+                    }]
+                },
                 last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
                 ended: self.ends.get(),
             })
@@ -1384,6 +1421,33 @@ mod tests {
             (Some("Lena Ortiz"), Some("m1"), 1_000)
         );
         assert_eq!(m[0].text, "Ship it at 10%", "Sparkle's revision is taken");
+    }
+
+    #[test]
+    fn what_sparkle_found_after_the_last_read_is_collected_before_an_idle_conversation_goes() {
+        for with_new_line in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            assert!(go(&api, dir.path(), &events).unwrap().moments.is_empty());
+            let mut old = kept(dir.path());
+            old["open"]["added_at"] = (crate::chat::now_ms() - IDLE_MS - 1).into();
+            std::fs::write(dir.path().join("memory/p1.json"), old.to_string()).unwrap();
+            api.quiet.set(false);
+            if with_new_line {
+                events.push(sent("m2", 9, "And the docs", Author::default(), None));
+            }
+            let r = go(&api, dir.path(), &events).unwrap();
+            assert_eq!(r.moments.len(), 1, "with a new line: {with_new_line}");
+            let followed = api.followed.borrow();
+            assert_eq!(
+                followed[1],
+                ("cnv_1".into(), Some("evt_1".into()), CATCH_UP)
+            );
+            let sent = api.sent_ids();
+            assert_eq!(sent.len(), 1 + with_new_line as usize, "no line goes twice");
+        }
     }
 
     #[test]

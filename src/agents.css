@@ -79,7 +79,7 @@
 .live-view footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--rule); }
 .live-view .live-type { flex: 1; display: flex; gap: 8px; }
 @media (prefers-color-scheme: dark) { .live-view .screen { background: #1f2124; color: #e3e4e6; } }
-.live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 7px; }
+.live-view .live-input { flex: 1; font: 12px ui-monospace, "SF Mono", Menlo, monospace; padding: 6px 9px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
 
 /* Sidebar: the initial's square carries the project's status, in the colours of the agent marks
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
