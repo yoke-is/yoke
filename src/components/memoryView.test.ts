@@ -375,3 +375,17 @@ describe("the Memory view", () => {
     expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(1);
   });
 });
+
+it("discards an earlier person's late Memory response after the identity changes", async () => {
+  const { memoryIdentityChanged } = await import("../memoryIdentity");
+  let release!: (value: unknown) => void;
+  memory = new Promise((resolve) => { release = resolve; });
+  resetMemory(); memoryView(p);
+  memoryIdentityChanged();
+  memory = { state: "error", message: "Bob's current result" };
+  memoryView(p); await flush();
+  release({ state: "error", message: "Alice's private result" }); await flush();
+  const text = memoryView(p).textContent;
+  expect(text).toContain("Bob's current result");
+  expect(text).not.toContain("Alice's private result");
+});

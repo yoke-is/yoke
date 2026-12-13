@@ -26,6 +26,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+pub mod memory_account;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -157,6 +158,7 @@ const HOST_ONLY: &[&str] = &[
     "memory_save",
     "set_sparkle",
     "set_sparkle_key",
+    "memory_setup",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -188,6 +190,8 @@ const GUEST_SAFE: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_device",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "app_mode",
@@ -467,8 +471,23 @@ async fn on_auth<T: Send + 'static>(
 
 /// Who is signed in to Clerk; a missing or unreadable session is signed out.
 #[tauri::command]
-async fn auth_person() -> Option<auth::Person> {
-    on_auth(auth::person).await.ok().flatten()
+async fn auth_person(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Option<auth::Person>> {
+    let b = Arc::clone(b.inner());
+    let s = Arc::clone(s.inner());
+    on_auth(move || {
+        // Local cleanup must remain possible after the remote identity has been deleted.
+        let _ =
+            memory_account::cleanup_requested_deletions(b.store().dir(), &memory_account::Keychain);
+        let p = auth::person()?;
+        if p.is_some() && !s.is_stopped() {
+            let _ = with_memory(&b, |a| a.ensure());
+        }
+        Ok(p)
+    })
+    .await
 }
 
 /// Whether signing in can work in this build (false when Clerk isn't set up).
@@ -479,8 +498,18 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<auth::Person> {
+    let b = Arc::clone(b.inner());
+    let s = Arc::clone(s.inner());
+    on_auth(move || {
+        let p = auth::sign_in()?;
+        // A provisioning outage must not turn a successful Clerk sign-in into a failure.
+        if !s.is_stopped() {
+            let _ = with_memory(&b, |a| a.ensure());
+        }
+        Ok(p)
+    })
+    .await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -492,6 +521,70 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
+}
+
+fn with_memory<T>(
+    b: &KitchenBridge,
+    f: impl FnOnce(&memory_account::Account<'_>) -> Result<T, String>,
+) -> Result<T, auth::AuthError> {
+    auth::with_session(|p, token| {
+        let relay = memory_account::Http::new(relay::base(), token.into());
+        let account = memory_account::Account::new(
+            b.store().dir(),
+            &p.user_id,
+            &memory_account::Keychain,
+            &relay,
+        )?;
+        f(&account)
+    })
+}
+
+fn memory_person() -> Result<Option<auth::Person>, auth::AuthError> {
+    match auth::person() {
+        Err(auth::AuthError::NotConfigured(_)) | Err(auth::AuthError::SignedOut) => Ok(None),
+        other => other,
+    }
+}
+
+#[tauri::command]
+async fn memory_setup(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| Ok(with_memory(b, |a| a.ensure())?)).await
+}
+
+#[tauri::command]
+async fn auth_remove_device(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let b = Arc::clone(b.inner());
+    on_auth(move || {
+        auth::end_session(&expected_user, |p, token| {
+            let relay = memory_account::Http::new(relay::base(), token.into());
+            memory_account::Account::new(
+                b.store().dir(),
+                &p.user_id,
+                &memory_account::Keychain,
+                &relay,
+            )?
+            .remove_device()
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let b = Arc::clone(b.inner());
+    on_auth(move || {
+        auth::end_session(&expected_user, |p, token| {
+            let relay = memory_account::Http::new(relay::base(), token.into());
+            memory_account::Account::new(
+                b.store().dir(),
+                &p.user_id,
+                &memory_account::Keychain,
+                &relay,
+            )?
+            .delete_account()
+        })
+    })
+    .await
 }
 
 /// Open the organization's page in Clerk's Account Portal, where the team is managed.
@@ -1179,12 +1272,40 @@ struct SettingsView {
 struct SparkleView {
     projects: Vec<String>,
     has_key: bool,
+    managed: bool,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let managed = memory_person()?.is_some();
+        let sparkle = if managed {
+            with_memory(b, |a| {
+                let projects = b
+                    .store()
+                    .load_projects()
+                    .map_err(|_| "Couldn't list projects.")?
+                    .unwrap_or_default();
+                let mut enabled = Vec::new();
+                for p in projects {
+                    if a.enabled(&p.id)? {
+                        enabled.push(p.id);
+                    }
+                }
+                Ok(SparkleView {
+                    projects: enabled,
+                    has_key: a.key()?.is_some(),
+                    managed: true,
+                })
+            })?
+        } else {
+            SparkleView {
+                projects: c.sparkle_projects.clone(),
+                has_key: sparkle::has_key(),
+                managed: false,
+            }
+        };
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         Ok(SettingsView {
             bots: bots::load(b.store())?,
@@ -1194,10 +1315,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
-            sparkle: SparkleView {
-                projects: c.sparkle_projects,
-                has_key: sparkle::has_key(),
-            },
+            sparkle,
         })
     })
     .await
@@ -1224,11 +1342,31 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
     blocking(&b, move |b| {
-        let projects = b.set_sparkle(&id, on)?;
-        if !on {
-            sparkle::forget(b.store().dir(), &id);
+        b.store().get_project(&id)?;
+        if memory_person()?.is_some() {
+            Ok(with_memory(b, |a| {
+                a.set_enabled(&id, on)?;
+                let projects = b
+                    .store()
+                    .load_projects()
+                    .map_err(|_| "Couldn't list projects.")?
+                    .unwrap_or_default();
+                projects
+                    .into_iter()
+                    .filter_map(|p| match a.enabled(&p.id) {
+                        Ok(true) => Some(Ok(p.id)),
+                        Ok(false) => None,
+                        Err(e) => Some(Err(e)),
+                    })
+                    .collect()
+            })?)
+        } else {
+            let projects = b.set_sparkle(&id, on)?;
+            if !on {
+                sparkle::forget(b.store().dir(), &id);
+            }
+            Ok(projects)
         }
-        Ok(projects)
     })
     .await
 }
@@ -1535,10 +1673,18 @@ async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> 
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
     // one-shot: saves one key in the Keychain
-    let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        if memory_person().map_err(|e| e.to_string())?.is_some() {
+            return Err(
+                "Signed-in Memory keys are managed by Yoke. Sign out before using your own key."
+                    .into(),
+            );
+        }
+        sparkle::set_key(&key)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
     from_room(r)
 }
 
@@ -1585,13 +1731,38 @@ async fn memory_read(
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        if !b.config().sparkle_projects.contains(&id) {
-            return Ok(sparkle::MemoryState::Off);
-        }
-        let key = match sparkle::key() {
-            Ok(Some(k)) => k,
-            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        let person = memory_person()?;
+        let (root, key, user) = if person.is_some() {
+            match with_memory(b, |a| {
+                a.ensure()?;
+                Ok((
+                    a.root.clone(),
+                    a.user.to_string(),
+                    if a.enabled(&id)? {
+                        a.key()?.map(|k| k.raw_key)
+                    } else {
+                        None
+                    },
+                ))
+            }) {
+                Ok((_, _, None)) => return Ok(sparkle::MemoryState::Off),
+                Ok((root, user, Some(key))) => (root, key, Some(user)),
+                Err(e) => {
+                    return Ok(sparkle::MemoryState::Error {
+                        message: e.to_string(),
+                    })
+                }
+            }
+        } else {
+            if !b.config().sparkle_projects.contains(&id) {
+                return Ok(sparkle::MemoryState::Off);
+            }
+            let key = match sparkle::key() {
+                Ok(Some(k)) => k,
+                Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+                Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+            };
+            (b.store().dir().to_path_buf(), key, None)
         };
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
@@ -1600,13 +1771,20 @@ async fn memory_read(
         Ok(
             match sparkle::read(
                 &http,
-                b.store().dir(),
+                &root,
                 &id,
                 &p.name,
                 &events,
                 &host,
                 sparkle::WAIT,
-                &|| b.config().sparkle_projects.contains(&id),
+                &|| {
+                    if let Some(user) = &user {
+                        with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?)).unwrap_or(false)
+                    } else {
+                        matches!(memory_person(), Ok(None))
+                            && b.config().sparkle_projects.contains(&id)
+                    }
+                },
             ) {
                 Ok(sparkle::Read { moments, reading }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
@@ -2606,6 +2784,9 @@ pub fn run() {
             auth_available,
             auth_sign_in,
             auth_sign_out,
+            auth_remove_device,
+            auth_delete_account,
+            memory_setup,
             auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,

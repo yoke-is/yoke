@@ -2,6 +2,7 @@
 // remembered and agreed to do as Sparkle found it in the chat. A reserved map area
 // sits above saved memories beside a vertical timeline.
 import "../memory.css";
+import { memoryIdentity } from "../memoryIdentity";
 import { Bot, Gavel, SquareCheckBig, User } from "lucide";
 import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
@@ -35,6 +36,7 @@ interface Loaded {
   failed?: Map<string, string>;
 }
 const loaded = new Map<string, Loaded>();
+let identity = memoryIdentity();
 let filter: Filter = "all";
 let picked: string | null = null;
 /** The saved memory open for editing, and the one a chat pill asked to show. */
@@ -72,6 +74,7 @@ export function leaveMemory() {
 }
 
 async function load(p: Project, redraw = true) {
+  const mine = memoryIdentity();
   const was = loaded.get(p.id);
   loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed });
   if (redraw) render();
@@ -80,6 +83,7 @@ async function load(p: Project, redraw = true) {
     call<Bead[]>("beads_list", { id: p.id }),
     call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
+  if (mine !== memoryIdentity()) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
@@ -148,6 +152,7 @@ function revealFocus() {
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
+  if (identity !== memoryIdentity()) { resetMemory(); identity = memoryIdentity(); }
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {

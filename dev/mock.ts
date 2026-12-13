@@ -436,6 +436,8 @@ mockIPC(async (cmd, args) => {
     case "auth_sign_in":
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
+    case "auth_remove_device":
+    case "auth_delete_account":
     case "auth_sign_out":
       return (person = null);
     case "auth_cancel_sign_in":
@@ -830,6 +832,9 @@ mockIPC(async (cmd, args) => {
       else localStorage.removeItem(OP_KEY);
       return before;
     }
+    case "memory_setup":
+      saveSparkle({ ...sparkle(), has_key: true });
+      return null;
     case "set_sparkle": {
       const v = sparkle();
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
@@ -893,7 +898,7 @@ mockIPC(async (cmd, args) => {
       signin = null;
       return null;
     case "get_settings":
-      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { sparkle: { ...sparkle(), managed: !!person }, auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

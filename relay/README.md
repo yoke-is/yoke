@@ -204,3 +204,12 @@ integer. `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`.
 The desktop sign-in, Keychain and deletion lifecycle integration is separate;
 these endpoints alone do not enable Memory in the app. API contract:
 [sparklecomputer/sparkle#30](https://github.com/sparklecomputer/sparkle/pull/30).
+
+### Account deletion
+
+`DELETE /api/account` requires the person's verified Clerk bearer token and both
+server-side credentials. It purges that subject's Sparkle member first, then
+calls Clerk's user deletion endpoint for the same subject. If Sparkle refuses the
+purge, Clerk is left intact for retry. Provisioning checks Clerk user existence
+before minting, because a JWT can remain unexpired after account deletion.
+No account or partner secrets are returned, logged, or accepted from a client.
