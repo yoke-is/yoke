@@ -259,3 +259,17 @@ it("closes an open priority menu when another task pill opens its task", async (
   await vi.waitFor(() => expect(el.querySelector(".drawer-head .pill-id")?.textContent).toBe("task-2"));
   expect(el.querySelector(".prio-menu")).toBeNull();
 });
+
+it("switches priority menus between cards and applies an item to the second card", async () => {
+  const tasks = [beads[0], { ...beads[0], id: "demo-2", priority: 3 }];
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? tasks : null);
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+  el.querySelector<HTMLElement>('[data-bead="demo-1"] .prio')!.click();
+  el.querySelector<HTMLElement>('[data-bead="demo-2"] .prio')!.click();
+  expect(el.querySelectorAll(".prio-menu")).toHaveLength(1);
+  expect(el.querySelector('.prio-menu [aria-checked="true"] .prio')?.textContent).toBe("P3");
+  [...el.querySelectorAll<HTMLButtonElement>(".prio-menu button")].find(b => b.textContent?.includes("P4"))!.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "r1", bead: "demo-2", priority: 4 }));
+  expect(el.querySelector(".prio-menu")).toBeNull();
+});

@@ -230,5 +230,36 @@ it("keeps the current task and comment draft when its header pill is activated",
   const reads = call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
   el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
   expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(reads);
+  expect(document.activeElement).toBe(el.querySelector(".title-edit"));
   expect(el.querySelector<HTMLTextAreaElement>('textarea[name="comment"]')?.value).toBe("Unsent comment");
+  document.body.replaceChildren();
+});
+
+it("focuses a guest's read-only task title from the header pill", async () => {
+  const el = boardView(room, vi.fn(async () => beads) as never, true);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
+  expect(document.activeElement).toBe(el.querySelector(".drawer h2"));
+  document.body.replaceChildren();
+});
+
+it("focuses the current loading or error status without re-fetching from the header", async () => {
+  let fail!: (error: unknown) => void;
+  const detail = new Promise((_, reject) => { fail = reject; });
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : detail);
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  const opening = openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
+  el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
+  expect(document.activeElement).toBe(el.querySelector(".drawer .muted"));
+  fail({ kind: "failed", message: "offline" }); await opening;
+  await vi.waitFor(() => expect(el.querySelector(".drawer .error")?.textContent).toBe("offline"));
+  el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
+  expect(document.activeElement).toBe(el.querySelector(".drawer .error"));
+  expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(1);
+  document.body.replaceChildren();
 });
