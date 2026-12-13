@@ -22,9 +22,13 @@ fn view(p: &pairing::Paired) -> PairedView {
     }
 }
 
-/// Pair with the Mac whose code was scanned, replacing any earlier pairing.
+/// Pair with the Mac whose code was scanned. An existing pairing is only
+/// replaced after Unpair, so a stray code can't move the phone to another room.
 fn pair_with(s: &dyn Secret, link: &str) -> Result<PairedView, String> {
     let p = pairing::parse(link)?;
+    if store::load(s).ok().flatten().is_some() {
+        return Err("This phone is already paired. Unpair it first.".into());
+    }
     store::save(s, &p)?;
     Ok(view(&p))
 }
@@ -74,10 +78,16 @@ mod tests {
         );
         assert_eq!(store::load(&s).unwrap().unwrap().room, "r1");
         assert!(pair_with(&s, "yoke://pair/other").is_err());
+        let other = link.replace("pair/r1", "pair/r2");
+        assert!(pair_with(&s, &other)
+            .unwrap_err()
+            .contains("Unpair it first"));
         assert_eq!(
             store::load(&s).unwrap().unwrap().room,
             "r1",
-            "a bad code keeps the pairing"
+            "neither a bad code nor another Mac's replaces the pairing"
         );
+        store::forget(&s).unwrap();
+        assert!(pair_with(&s, &other).is_ok());
     }
 }

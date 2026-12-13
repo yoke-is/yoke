@@ -27,7 +27,9 @@ pub fn forget(s: &dyn Secret) -> Result<(), String> {
     s.delete()
 }
 
-/// A generic password in the Keychain, readable only by this app, and not synced.
+/// A generic password in the Keychain, readable only by this app, kept on this
+/// device only (no iCloud Keychain, no move to a new phone), and readable after
+/// the first unlock. Like any Keychain item it outlives deleting the app.
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 pub struct Keychain {
     pub service: &'static str,
@@ -45,13 +47,25 @@ impl Secret for Keychain {
         match passwords::get_generic_password(self.service, self.account) {
             Ok(v) => Ok(Some(v)),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("The Keychain couldn't be read ({}).", e.code())),
+            Err(_) => Err("The Keychain couldn't be read.".into()),
         }
     }
 
     fn set(&self, value: &[u8]) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(self.service, self.account, value)
-            .map_err(|e| format!("The Keychain couldn't save the pairing ({}).", e.code()))
+        use security_framework::access_control::{ProtectionMode, SecAccessControl};
+        use security_framework::passwords::{self, PasswordOptions};
+        let failed = |_| "The Keychain couldn't save the pairing.".to_string();
+        // Added fresh, so the item always carries this protection.
+        self.delete()?;
+        let mut o = PasswordOptions::new_generic_password(self.service, self.account);
+        o.set_access_control(
+            SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                0,
+            )
+            .map_err(failed)?,
+        );
+        passwords::set_generic_password_options(value, o).map_err(failed)
     }
 
     fn delete(&self) -> Result<(), String> {
@@ -59,10 +73,7 @@ impl Secret for Keychain {
         match passwords::delete_generic_password(self.service, self.account) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(format!(
-                "The Keychain couldn't forget the pairing ({}).",
-                e.code()
-            )),
+            Err(_) => Err("The Keychain couldn't forget the pairing.".into()),
         }
     }
 }

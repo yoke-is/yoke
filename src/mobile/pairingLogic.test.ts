@@ -32,6 +32,16 @@ describe("pairing by scanning the Mac's code", () => {
     expect(no.scan).not.toHaveBeenCalled();
   });
 
+  it("treats a camera permission call that fails as a refusal", async () => {
+    const d = deps({
+      checkPermissions: vi.fn(async () => Promise.reject(new Error("plugin missing"))),
+      requestPermissions: vi.fn(async () => Promise.reject(new Error("plugin missing"))),
+    });
+    const r = await scanAndPair(d);
+    expect(r.kind).toBe("error");
+    expect(d.scan).not.toHaveBeenCalled();
+  });
+
   it("says nothing when the scan is cancelled", async () => {
     expect(await scanAndPair(deps({ scan: vi.fn(async () => Promise.reject("cancelled")) }))).toEqual({
       kind: "cancelled",
