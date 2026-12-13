@@ -9,13 +9,13 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import type { Column } from "../boardLogic";
-import { Monitor, Pencil } from "lucide";
+import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
-import { agentPreview, previewOf } from "./agentPreview";
+import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -66,14 +66,19 @@ function row(p: Project, a: AgentState): HTMLElement {
   const line = heldLine(a) || (previewing ? "" : named ? ticketWords(first!, bead!) : workingLine(a, tickets));
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
-  // Live view and Take control act with the host's own sign-ins (D9).
-  const live = state.role === "guest" ? null : withContext(
-    button(icon(Monitor, 15), () => openLive(p, a.name), "live-btn"),
+  const now = line ? h("span", { class: "now" }, line) : null;
+  // Nothing else to show: a quiet hint keeps the live view one click away.
+  const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
+  // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
+  const peek = !preview ? now : withContext(
+    button([now, hint, preview], () => openLive(p, a.name), "peek"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
-  live?.setAttribute("aria-label", `Live view of ${shown}`);
-  live?.setAttribute("title", "Live view");
-  if (watching) live?.setAttribute("aria-pressed", "true");
+  if (preview) {
+    peek!.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
+    peek!.setAttribute("title", "Open the live view");
+    if (watching) peek!.setAttribute("aria-pressed", "true");
+  }
   const tone = agentTone(a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${stateWord(a)}`);
@@ -108,9 +113,8 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, pill, live),
-    line ? h("span", { class: "now" }, line) : null,
-    preview,
+    h("span", { class: "acts" }, pill),
+    peek,
     hover,
     // Retire's question takes a line of its own.
     retire?.classList.contains("ask-del") ? retire : null,

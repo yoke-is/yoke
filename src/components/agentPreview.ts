@@ -21,7 +21,7 @@ let timer = 0;
 /** At most this many peeks at once: each is a process, or an ssh round trip for another Mac. */
 export const MAX_PEEKS = 4;
 /** Failed peeks in a row before the lines go: old lines must not look live. */
-const STALE_AFTER = 2;
+export const STALE_AFTER = 2;
 const FAILING_MS = 30_000;
 
 const keyOf = (project: string, cook: string) => `${project}\u0000${cook}`;
@@ -31,16 +31,22 @@ export function previewOf(project: string, cook: string): string[] {
   return shown.get(keyOf(project, cook)) ?? [];
 }
 
+/** Its screen failed to read often enough that its lines were dropped. */
+export function previewFailing(project: string, cook: string): boolean {
+  return (failures.get(keyOf(project, cook)) ?? 0) >= STALE_AFTER;
+}
+
 /** The preview under an agent's name. Drawing one starts the poll. */
 export function agentPreview(project: string, cook: string): HTMLElement {
-  const el = h("div", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
+  // Spans: the preview sits inside the row's live-view button.
+  const el = h("span", { class: "preview", "data-project": project, "data-cook": cook, "aria-hidden": "true" });
   paint(el, previewOf(project, cook));
   if (!timer) timer = window.setInterval(() => void pollPreviews(), PREVIEW_MS);
   return el;
 }
 
 function paint(el: HTMLElement, lines: string[]) {
-  el.replaceChildren(...lines.map((l) => h("div", { class: "line" }, l)));
+  el.replaceChildren(...lines.map((l) => h("span", { class: "line" }, l)));
   el.hidden = lines.length === 0;
 }
 
@@ -81,6 +87,7 @@ export async function pollPreviews() {
 
 async function read(project: string, cook: string) {
   const k = keyOf(project, cook);
+  const wasFailing = previewFailing(project, cook);
   peeking.add(k);
   askedAt.set(k, Date.now());
   let lines: string[];
@@ -100,9 +107,12 @@ async function read(project: string, cook: string) {
   const before = previewOf(project, cook);
   const els = [...document.querySelectorAll<HTMLElement>(".preview[data-cook]")].filter((el) => el.dataset.project === project && el.dataset.cook === cook);
   // Forgotten while the peek ran: nothing to keep it for.
-  if (!els.length || lines.join("\n") === before.join("\n")) return;
-  shown.set(k, lines);
-  // The row's ticket line gives way to a preview, and comes back without one.
-  if (!before.length !== !lines.length) return render();
+  if (!els.length) return;
+  const same = lines.join("\n") === before.join("\n");
+  if (!same) shown.set(k, lines);
+  // The row's ticket line gives way to a preview and comes back without one, and its hint
+  // says whether the screen can be read.
+  if (!before.length !== !lines.length || previewFailing(project, cook) !== wasFailing) return render();
+  if (same) return;
   for (const el of els) paint(el, lines);
 }
