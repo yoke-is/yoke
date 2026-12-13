@@ -133,7 +133,7 @@ describe("a guest's live canvas tab", () => {
     vi.useRealTimers();
   });
 
-  it("on the host, a picture of a canvas the room saved is dropped once a newer save lands", async () => {
+  it.each([false, true])("on the host, a picture of a canvas the room saved is dropped once a newer save lands (room closed between: %s)", async (reopened) => {
     vi.resetModules();
     const live = await import("./live");
     const pictures: string[] = [];
@@ -145,8 +145,9 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "canvas_picture") pictures.push(atob(a.png!));
       return null;
     };
-    const guest = new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest");
-    const c = await guest.open("yoke-1/c1");
+    // A guest that joins a room fresh: its first edit carries its whole canvas.
+    const joined = () => new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest").open("yoke-1/c1");
+    let c = await joined();
     const draw = async (version: number) => {
       c.edit([{ id: "x", version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 1, height: 1 }], {});
       await new Promise((r) => setTimeout(r, 300));
@@ -155,11 +156,16 @@ describe("a guest's live canvas tab", () => {
       await vi.waitFor(() => expect([...drawing.held.keys()].filter((k) => k.includes(`"id":"x","version":${version}`))).toHaveLength(1), { timeout: 3000 });
     };
     await draw(1);
+    if (reopened) {
+      live.hostClosed("p1");
+      c = await joined();
+    }
     await draw(2);
     // The first picture finishes last, after the second save.
     const [first, second] = [...drawing.held.keys()];
     drawing.held.get(second)!();
     drawing.held.get(first)!();
+    drawing.held.clear();
     await new Promise((r) => setTimeout(r, 50));
     expect(pictures).toHaveLength(1);
     expect(pictures[0]).toContain('"id":"x","version":2');
