@@ -24,6 +24,7 @@ import {
   columnOf,
   columnTitle,
   commentTicket,
+  newestComments,
   moveComment,
   moveTicket,
   moveTo,
@@ -1191,13 +1192,13 @@ class Board {
         // Each child opens from its status column with the shared chat pill.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
-          return beadPill(id, open, { mark: beadMark(child, this.beads ?? [], byId), priority: child.priority, size: sizeOf(child) });
+          return beadPill(id, open, { taskTitle: child.title, mark: beadMark(child, this.beads ?? [], byId), priority: child.priority, size: sizeOf(child) });
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         this.room ? null : this.commentBox(b),
-        ...[...data.comments].reverse().map((c) =>
+        ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.references(c.text))),
 
         ),

@@ -450,3 +450,12 @@ export function beadLabel(id: string, epic?: boolean): string {
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
 }
+
+/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
+export function newestComments(comments: readonly Comment[]): Comment[] {
+  const time = (c: Comment) => {
+    const parsed = Date.parse(c.created_at ?? "");
+    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+  };
+  return [...comments].reverse().sort((a, b) => time(b) - time(a));
+}
