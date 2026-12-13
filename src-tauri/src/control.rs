@@ -145,6 +145,10 @@ pub struct Record {
     /// Thread events already looked at, per project.
     #[serde(default)]
     seen: BTreeMap<String, usize>,
+    /// The phone asked to stop everything and its ack is recorded; cleared once the stop has
+    /// run, so a quit in between still stops at the next launch.
+    #[serde(default)]
+    stop_pending: bool,
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -186,8 +190,6 @@ pub struct Control {
     high: u64,
     /// Unpaired: this room and key are forgotten, and nothing saves them again.
     retired: bool,
-    /// The phone asked to stop everything: done by the connection once its ack is sent.
-    stop_asked: bool,
 }
 
 /// One read of every project, taken without holding the control room.
@@ -331,7 +333,6 @@ impl Control {
             looked: false,
             unread: Vec::new(),
             held: Vec::new(),
-            stop_asked: false,
             high: rec.last_seq,
             retired: false,
             rec,
@@ -624,7 +625,7 @@ impl Control {
                 done(r)
             }
             Op::Stop {} => {
-                self.stop_asked = true;
+                self.rec.stop_pending = true;
                 (Ack::Done, Vec::new())
             }
             Op::Answer { ask, option, text } => {
@@ -881,12 +882,18 @@ impl Control {
         out
     }
 
-    /// The open asks, as the Mac's own window could show them.
-    /// Whether the phone asked to stop everything since the last call.
-    pub fn take_stop(&mut self) -> bool {
-        std::mem::take(&mut self.stop_asked)
+    /// Whether the phone asked to stop everything and the stop hasn't run yet.
+    pub fn stop_pending(&self) -> bool {
+        self.rec.stop_pending
     }
 
+    /// The phone's stop has run: saved, so a relaunch doesn't run it again.
+    pub fn stop_done(&mut self) {
+        self.rec.stop_pending = false;
+        self.persist();
+    }
+
+    /// The open asks, as the Mac's own window could show them.
     pub fn asks(&self) -> &[Ask] {
         &self.asks
     }
@@ -1232,6 +1239,12 @@ impl Controls {
     pub fn start_saved(&self) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
+            // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
+            // stopped changes nothing, so one that did run is harmless.
+            Ok(Some(mut c)) if c.stop_pending() => {
+                self.stop.stop("phone");
+                c.stop_done();
+            }
             Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
                 if self.running().is_none() {
                     self.start(c);
@@ -1267,6 +1280,7 @@ impl Controls {
                             done: VecDeque::new(),
                             announced: Vec::new(),
                             seen: BTreeMap::new(),
+                            stop_pending: false,
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -1452,9 +1466,11 @@ fn session(
 
 /// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it).
 fn stop_if_asked(ctl: &Mutex<Control>, host: &(dyn Host + Sync)) {
-    let asked = ctl.lock().unwrap_or_else(|e| e.into_inner()).take_stop();
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let asked = lock().stop_pending();
     if asked {
         host.stop_all();
+        lock().stop_done();
     }
 }
 
@@ -1567,6 +1583,7 @@ mod tests {
             done: VecDeque::new(),
             announced: Vec::new(),
             seen: BTreeMap::new(),
+            stop_pending: false,
         };
         cs.start(Control::new(d.path(), rec()).unwrap());
         assert!(cs.running().is_some());
@@ -1760,6 +1777,7 @@ mod tests {
                 done: VecDeque::new(),
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
+                stop_pending: false,
             },
         )
         .unwrap();
@@ -1820,15 +1838,18 @@ mod tests {
             !h.calls().contains(&"stop".to_string()),
             "not while handling the frame: the ack goes out first"
         );
-        assert!(c.take_stop(), "the connection stops once the ack is sent");
-        assert!(!c.take_stop(), "once");
+        assert!(
+            c.stop_pending(),
+            "the connection stops once the ack is sent"
+        );
+        c.stop_done();
         // After Resume the phone retries the same id.
         let again = c.on_frame(cmd(&c, 2, "s1", serde_json::json!({"op": "stop"})), &h);
         assert_eq!(
             acks(&c, &again),
             [serde_json::json!({"status": "already_handled"})]
         );
-        assert!(!c.take_stop(), "a retry stops nothing");
+        assert!(!c.stop_pending(), "a retry stops nothing");
         // Kept across a relaunch, like every other command.
         c.save().unwrap();
         let mut back = Control::load(d.path()).unwrap().unwrap();
@@ -1854,7 +1875,35 @@ mod tests {
             &h,
         );
         assert_eq!(acks(&c, &out)[0]["status"], "refused");
-        assert!(!c.take_stop());
+        assert!(!c.stop_pending());
+    }
+
+    #[test]
+    fn a_phone_stop_acked_just_before_a_quit_still_stops_at_the_next_launch() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        // Yoke quits here: the ack is recorded and saved, the stop never ran.
+        drop(c);
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::clone(&stop),
+        );
+        cs.start_saved();
+        assert_eq!(stop.state().by.as_deref(), Some("phone"));
+        assert!(
+            !Control::load(d.path()).unwrap().unwrap().stop_pending(),
+            "once"
+        );
+        // After Resume the next launch doesn't stop again.
+        stop.resume(&[]).unwrap();
+        cs.start_saved();
+        assert!(!stop.is_stopped());
     }
 
     /// The Mac as the control loop sees it: no projects, and a stop that is the real one,
