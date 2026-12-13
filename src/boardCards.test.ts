@@ -232,18 +232,30 @@ describe("a priority change racing bd and the poll", () => {
 });
 
 it("uses the shared kind/priority/size pill inside task cards and their clickable headers", async () => {
- const task = { ...beads[0], labels: ["size:XL"] };
- const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [task] : { bead: task, comments: [] });
- const el = boardView(room, call as never, true);
- await vi.waitFor(() => expect(el.querySelector(".card .task-id-pill")).not.toBeNull());
- const cardPill = el.querySelector<HTMLElement>(".card .task-id-pill")!;
- expect(cardPill.querySelector(".pill-id")?.textContent).toBe("task-1");
- expect(cardPill.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
- cardPill.querySelector<HTMLButtonElement>(".pill-open")!.click();
- await vi.waitFor(() => expect(el.querySelector(".drawer-head .task-id-pill")).not.toBeNull());
- const header = el.querySelector<HTMLElement>(".drawer-head .task-id-pill")!;
- expect(header.querySelector(".pill-id")?.textContent).toBe("task-1");
- expect(header.querySelector(".prio")?.textContent).toBe("P1");
- expect(header.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
- expect(header.querySelector("button.pill-open")).not.toBeNull();
+  const task = { ...beads[0], labels: ["size:XL"] };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [task] : { bead: task, comments: [] });
+  const el = boardView(room, call as never, true);
+  await vi.waitFor(() => expect(el.querySelector(".card .task-id-pill")).not.toBeNull());
+  const cardPill = el.querySelector<HTMLElement>(".card .task-id-pill")!;
+  expect(cardPill.querySelector(".pill-id")?.textContent).toBe("task-1");
+  expect(cardPill.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+  cardPill.querySelector<HTMLButtonElement>(".pill-open")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer-head .task-id-pill")).not.toBeNull());
+  const header = el.querySelector<HTMLElement>(".drawer-head .task-id-pill")!;
+  expect(header.querySelector(".pill-id")?.textContent).toBe("task-1");
+  expect(header.querySelector(".prio")?.textContent).toBe("P1");
+  expect(header.querySelector(".prio")?.nextElementSibling?.textContent).toBe("XL");
+  expect(header.querySelector("button.pill-open")).not.toBeNull();
+});
+
+it("closes an open priority menu when another task pill opens its task", async () => {
+  const tasks = [beads[0], { ...beads[0], id: "demo-2" }];
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? tasks : { bead: tasks.find(b => b.id === args?.bead), comments: [] });
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+  el.querySelector<HTMLElement>('[data-bead="demo-1"] .prio')!.click();
+  expect(el.querySelector(".prio-menu")).not.toBeNull();
+  el.querySelector<HTMLButtonElement>('[data-bead="demo-2"] .pill-open')!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer-head .pill-id")?.textContent).toBe("task-2"));
+  expect(el.querySelector(".prio-menu")).toBeNull();
 });
