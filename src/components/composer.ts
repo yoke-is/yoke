@@ -2,6 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
+import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { chat, projectCooks, sendMessage } from "../chat";
@@ -31,8 +32,11 @@ interface Choice {
 function choicesFor(query: string, leading: boolean): Choice[] {
   const q = query.toLowerCase();
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
-    .filter((id) => id.toLowerCase().startsWith(q) || id.slice(id.lastIndexOf("-") + 1).toLowerCase().startsWith(q))
-    .map((id) => ({ insert: "", bead: id, name: `@${id}`, detail: chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic ? "Epic" : "Task" }));
+    .map((id) => {
+      const epic = chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic;
+      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
+    })
+    .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
   // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
   if (state.role === "guest") return tasks;
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.

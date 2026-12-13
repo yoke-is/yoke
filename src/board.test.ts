@@ -146,7 +146,7 @@ describe("the board's layout", () => {
     const el = boardView({ ...room, folder: "/work" }, show as never, false);
     await vi.waitFor(() => expect(el.querySelector(".epic .task-bar")).not.toBeNull());
     el.querySelector<HTMLElement>('.epic .col-in_progress .task-bar')!.click();
-    await vi.waitFor(() => expect(el.querySelector(".drawer .chip")?.textContent).toBe("e-1.3"));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .chip")?.textContent).toBe("task-1.3"));
     expect(el.querySelector(".epic.on")).toBeNull();
   });
 
@@ -169,7 +169,7 @@ describe("the board's layout", () => {
     const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
     expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
     bar.click();
-    await vi.waitFor(() => expect(panel().querySelector(".chip")?.textContent).toBe("e-1.1"));
+    await vi.waitFor(() => expect(panel().querySelector(".chip")?.textContent).toBe("task-1.1"));
     // A task's panel has no mini board.
     expect(panel().querySelector(".epic-board")).toBeNull();
   });
@@ -463,6 +463,24 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
 
+  it("draws code in the description, the Needs you box and comments as chat does: a code chip with a copy button", async () => {
+    const description = "Run `npm test` first.\n\n```sh\ncargo fmt --check\n```\nThen ship.";
+    const { el, comments } = setup("open", { labels: ["needs-you"], description });
+    comments.push({ author: "ops", text: "Unblock: run `gh auth login` on the Mac.", created_at: null });
+    comments.push({ author: "AD", text: "Fixed with `bd close yoke-9`.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    const chips = (sel: string) => [...drawer(el)!.querySelectorAll(`${sel} .code-chip`)].map((c) => [c.querySelector("code")!.textContent, !!c.querySelector("button.code-copy")]);
+    expect(chips(".unblock .how")).toEqual([["gh auth login", true]]);
+    expect(chips(".desc")).toEqual([["npm test", true]]);
+    const block = drawer(el)!.querySelector(".desc .code-block")!;
+    expect([block.querySelector("pre")!.textContent, !!block.querySelector("button.code-copy")]).toEqual(["cargo fmt --check", true]);
+    expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Then ship.");
+    expect(drawer(el)!.querySelector(".desc")!.textContent).not.toContain("`");
+    expect(chips(".comment")).toContainEqual(["bd close yoke-9", true]);
+  });
+
   it("links a card waiting on another task to that task", async () => {
     const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
     const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
@@ -472,7 +490,7 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish yoke-5si.7 first");
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open yoke-5si.7")!;
     open.click();
-    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("yoke-5si.7"));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("task-5si.7"));
   });
 
   it("posts a comment sent while a rename is still saving", async () => {
@@ -675,7 +693,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       expect(toggle.textContent).toBe("Mentioned in chat (2)");
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       expect(document.activeElement).toBe(toggle);
-      expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed demo-1.", "is demo-1 done?"]);
+      expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed task-1.", "is task-1 done?"]);
       // Unchanged mentions leave the panel as it is.
       const panel = el.querySelector(".drawer");
       boardView(proj, call as never, false, undefined, undefined, links);
@@ -689,6 +707,86 @@ describe("a card's 'Mentioned in chat' list", () => {
     } finally {
       vi.useRealTimers();
       document.body.replaceChildren();
+    }
+  });
+
+  it("keeps focus on the same mention control across chat-only redraws", async () => {
+    const found = [{ key: "m1", who: "Sam", at: 1, ...said("is demo-1 done?") }];
+    const links = { mentions: () => found, show: vi.fn() };
+    const call = vi.fn(async () => two) as never;
+    const el = boardView(room, call, true, undefined, undefined, links);
+    const { keepingFocus } = await import("./dom");
+    const host = document.createElement("div");
+    host.append(el);
+    document.body.append(host);
+    const redraw = async () => {
+      keepingFocus(() => {
+        const main = document.createElement("main");
+        main.append(boardView(room, call, true, undefined, undefined, links));
+        host.replaceChildren(main);
+      });
+      await Promise.resolve();
+    };
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const jump = el.querySelector<HTMLButtonElement>(".mention-jump")!;
+      jump.focus();
+      expect(document.activeElement).toBe(jump);
+      found.unshift({ key: 'm2#"quoted"', who: "AD", at: 2, ...said("Filed demo-1.") });
+      await redraw();
+      const sameMessage = [...el.querySelectorAll<HTMLButtonElement>(".mention-jump")].find((button) => button.closest("li")?.querySelector(".who b")?.textContent === "Sam");
+      expect(sameMessage).not.toBe(jump);
+      expect(sameMessage).toBeDefined();
+      expect(document.activeElement).toBe(sameMessage);
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      expand.click();
+      expand.focus();
+      found[1] = { ...found[1], ...said("is demo-1 done now?") };
+      await redraw();
+      expect(document.activeElement).toBe(el.querySelector('.mention-expand[data-msg="m1"]'));
+      expect(document.activeElement?.getAttribute("aria-expanded")).toBe("true");
+      // The next keyboard activation still targets the same original message.
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.click();
+      expect(links.show).toHaveBeenCalledWith("m1");
+      el.querySelector<HTMLButtonElement>('.mention-jump[data-msg="m1"]')!.focus();
+      found[0] = { ...found[0], ...said("Filed demo-1 again.") };
+      const pending = redraw();
+      const close = el.querySelector<HTMLButtonElement>(".drawer button.close")!;
+      close.focus();
+      await pending;
+      expect(document.activeElement).toBe(close);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("keeps a contextual accessible name while expanding and collapsing a mention", async () => {
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show: vi.fn() });
+    document.body.append(el);
+    try {
+      await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+      await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
+      const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
+      const label = expand.getAttribute("aria-label");
+      expect(label).toBe(`Message from Sam: ${expand.textContent}`);
+      expect(label).toContain(expand.textContent);
+      const body = document.getElementById(expand.getAttribute("aria-controls")!)!;
+      expect(body).not.toBeNull();
+      expect(body.hidden).toBe(true);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(label).toContain(expand.textContent);
+      expect(expand.getAttribute("aria-expanded")).toBe("true");
+      expect(body.hidden).toBe(false);
+      expand.click();
+      expect(expand.getAttribute("aria-label")).toBe(label);
+      expect(expand.getAttribute("aria-expanded")).toBe("false");
+      expect(body.hidden).toBe(true);
+    } finally {
+      el.remove();
     }
   });
 
@@ -709,14 +807,15 @@ describe("a card's 'Mentioned in chat' list", () => {
       el.remove();
     }
     const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list .mention-expand")];
-    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed demo-1 for the blue button.", "is demo-1 done?"]);
+    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed task-1 for the blue button.", "is task-1 done?"]);
     expect(items[1].closest("li")!.querySelector(".who b")?.textContent).toBe("Sam");
     expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
     items[1].click();
     expect(show).not.toHaveBeenCalled();
     expect(items[1].getAttribute("aria-expanded")).toBe("true");
     const entry = items[1].closest("li")!;
-    expect(entry.querySelector(".mention-full")?.textContent).toContain("is demo-1 done?");
+    expect(entry.querySelector(".mention-full")?.textContent).toContain("is task-1 done?");
+    expect(entry.querySelector(".mention-full .bead-pill")?.textContent).toBe("task-1");
     const jump = entry.querySelector<HTMLButtonElement>(".mention-jump")!;
     expect(jump.textContent).toBe("msg");
     jump.click();
@@ -757,11 +856,11 @@ describe("a card's 'Mentioned in chat' list", () => {
     await openBead("demo-1");
     el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
     const snippet = el.querySelector(".drawer .mentions-list .snippet")!;
-    expect(snippet.textContent).toBe("Filed: demo-1 and demo-9, run npm test; demo-404 isn't one.");
+    expect(snippet.textContent).toBe("Filed: task-1 and task-9, run npm test; demo-404 isn't one.");
     expect(snippet.querySelector("strong")?.textContent).toBe("Filed:");
     expect(snippet.querySelector("code")?.textContent).toBe("npm test");
     const pills = [...snippet.querySelectorAll(".bead-pill")];
-    expect(pills.map((p) => p.textContent)).toEqual(["demo-1", "demo-9"]);
+    expect(pills.map((p) => p.textContent)).toEqual(["task-1", "task-9"]);
     expect(pills[0].querySelector(".dot")).not.toBeNull();
     // The row is the one button: nothing clickable inside it.
     expect(snippet.querySelector("button, a")).toBeNull();
