@@ -1817,16 +1817,16 @@ async fn phone_pair(c: ControlsState<'_>) -> R<control::Pairing> {
     on_controls(c, |c| c.pair()).await
 }
 
-/// The phones registered for this Mac's pushes.
+/// Whether a phone may hold this Mac's key, and the phones that get its alerts.
 #[tauri::command]
-async fn phone_devices(c: ControlsState<'_>) -> R<Vec<control::api::Device>> {
-    on_controls(c, |c| c.devices()).await
+async fn phone_devices(c: ControlsState<'_>) -> R<control::Phones> {
+    on_controls(c, |c| c.phones()).await
 }
 
-/// Stop pushing to phone `device`.
+/// Cut off every paired phone: the room key is forgotten.
 #[tauri::command]
-async fn phone_unpair(c: ControlsState<'_>, device: String) -> R<()> {
-    on_controls(c, move |c| c.unpair(&device)).await
+async fn phone_unpair(c: ControlsState<'_>) -> R<()> {
+    on_controls(c, |c| c.unpair()).await
 }
 
 /// Open a room for project `id` on the relay, so guests can be invited.
