@@ -774,6 +774,16 @@ mockIPC(async (cmd, args) => {
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
+    case "ai_status": {
+      const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
+      const unavailable = params.has("credits-unavailable");
+      const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const balance = unavailable ? null : Math.max(0, value);
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+    }
+    case "set_ai_enabled":
+      localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
+      return a.on;
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;

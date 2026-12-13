@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accounts;
 pub mod agents;
+pub mod ai;
 pub mod applog;
 pub mod asks;
 pub mod attention;
@@ -157,6 +158,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_save",
     "set_sparkle",
     "set_sparkle_key",
+    "ai_status",
+    "set_ai_enabled",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -1219,6 +1222,25 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn ai_status(b: State<'_, Bridge>) -> R<ai::Status> {
+    blocking(&b, |b| Ok(ai::status(!b.config().no_ai_enabled))).await
+}
+
+#[tauri::command]
+async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let enabled = b.set_ai_enabled(on)?;
+        applog::write(if enabled {
+            "AI Enabled turned on in Settings"
+        } else {
+            "AI Enabled turned off in Settings"
+        });
+        Ok(enabled)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2645,6 +2667,8 @@ pub fn run() {
             open_url,
             open_in_app,
             get_settings,
+            ai_status,
+            set_ai_enabled,
             set_guidelines,
             set_replacements,
             set_bot_alias,
