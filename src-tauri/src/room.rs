@@ -98,14 +98,17 @@ struct Done {
     ack: Ack,
 }
 
-/// A room as kept in app support (`rooms/<project id>.json`). Holds the host
-/// token and room key: never logged, never sent anywhere but the relay.
+/// A room as kept in app support (`rooms/<project id>.json`). Holds the room
+/// key: never logged, never sent anywhere but the relay.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Room {
     pub project: String,
     pub relay: String,
     pub room: String,
-    pub host_token: String,
+    /// The Clerk organization the room belongs to. Required: a room saved
+    /// before Clerk sign-in has none and reads as unreadable, so the host is
+    /// offered "Forget saved room" instead of a room that can never reconnect.
+    pub org: String,
     pub key: String,
     #[serde(default)]
     pub hold: bool,
@@ -252,9 +255,9 @@ impl HostRoom {
         }
     }
 
-    /// The first frame on a new socket: the host token and the last `seq` handled.
-    pub fn auth(&self) -> String {
-        serde_json::json!({"type": "auth", "token": self.room.host_token, "since": self.room.last_seq}).to_string()
+    /// The first frame on a new socket: the host's Clerk access token and the last `seq` handled.
+    pub fn auth(&self, token: &str) -> String {
+        serde_json::json!({"type": "auth", "token": token, "since": self.room.last_seq}).to_string()
     }
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
@@ -877,12 +880,12 @@ fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_jso
 
 /// A new room's key and record. `shown`: the thread's length now; what was
 /// said before the room opened stays the host's.
-pub fn new_room(project: &str, relay: &str, room: &str, host_token: &str, shown: usize) -> Room {
+pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize) -> Room {
     Room {
         project: project.into(),
         relay: relay.trim_end_matches('/').into(),
         room: room.into(),
-        host_token: host_token.into(),
+        org: org.into(),
         key: RoomKey::random().encode(),
         hold: false,
         last_seq: 0,
@@ -1157,11 +1160,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn host_room(dir: &Path) -> HostRoom {
-        HostRoom::new(
-            dir,
-            new_room("P", "https://relay.test", "r1", "host-secret", 0),
-        )
-        .unwrap()
+        HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap()
     }
 
     pub(crate) fn send(

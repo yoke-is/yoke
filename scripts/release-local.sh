@@ -2,7 +2,7 @@
 # Build Yoke (with voice), sign it with your Developer ID, notarize and staple it, on this Mac.
 #
 #   APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]
-#     [--notes FILE] [--test-config JSON] [--update-url URL_BASE]
+#     [--notes FILE] [--waive KEY=REASON]... [--test-config JSON] [--update-url URL_BASE]
 #
 # Needs:
 #   - that identity in your keychain (`security find-identity -v -p codesigning` lists it);
@@ -22,6 +22,11 @@
 # the auto-update files from the stapled app (scripts/updater-artifacts.sh). --install then
 # copies the app to /Applications.
 #
+# Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
+# since the last release and stops the release when the docs, the yoke.is Features page or the
+# changelog didn't catch up. --waive KEY=REASON (repeatable) lets one gap through; the reason
+# goes into the gate's report, kept as bundle/release-gate.log. Test builds skip the gate.
+#
 # --notes FILE puts the release notes (Markdown, as in the GitHub Release) into latest.json, so
 # the app can show "What's new" after the update restarts it.
 #
@@ -30,16 +35,21 @@
 # nothing to upload.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A release compiles everything in this checkout's own target/, never in a build cache shared
+# with other worktrees (a parent .cargo/config.toml can set one), so nothing built elsewhere
+# ends up in a signed release.
+export CARGO_BUILD_BUILD_DIR='{workspace-root}/target'
 
 PROFILE="${NOTARY_PROFILE:-yoke-notary}"
-install=0 test_config="" update_url="" notes=""
-usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--notes FILE] [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
+install=0 test_config="" update_url="" notes="" waivers=()
+usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--notes FILE] [--waive KEY=REASON]... [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --install) install=1 ;;
     --test-config) [ $# -ge 2 ] || usage; test_config="$2"; shift ;;
     --update-url) [ $# -ge 2 ] || usage; update_url="$2"; shift ;;
     --notes) [ $# -ge 2 ] || usage; notes="$2"; shift ;;
+    --waive) [ $# -ge 2 ] || usage; waivers+=(--waive "$2"); shift ;;
     *) usage ;;
   esac
   shift
@@ -74,6 +84,14 @@ fi
 
 bundle=src-tauri/target/release/bundle
 rm -rf "$bundle/macos" "$bundle/dmg" "$bundle/updater"
+
+if [ -z "$test_build" ]; then
+  echo "==> Release gate: docs, Features page and changelog…"
+  mkdir -p "$bundle"
+  rm -f "$bundle/release-gate.log"
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+    || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
+fi
 
 echo "==> Building and signing (team $team)…"
 scripts/build-tmux.sh >/dev/null
@@ -167,6 +185,7 @@ echo "  $dmg"
 if [ -n "$test_build" ]; then
   echo "TEST BUILD: not for release. Update files: $bundle/updater"
 else
+  echo "Release gate report: $bundle/release-gate.log"
   echo "To upload to the release, with the DMG also as Yoke.dmg:"
   for f in "$dmg" "$bundle"/updater/*; do echo "  $f"; done
 fi

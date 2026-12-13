@@ -159,12 +159,19 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .row { display: flex; gap: 6px; }
 .dialog .hire input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .dialog .hire .actions { justify-content: flex-end; }
+.dialog .hire .account-pick { display: grid; gap: 8px; }
+.dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.dialog .hire .signin { display: grid; gap: 8px; }
+.dialog .hire .signin:empty { display: none; }
+.dialog .hire .signin p { margin: 0; }
+.dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
 .dialog .key-link { display: flex; align-items: center; gap: 6px; }
 .dialog .key-link .code-chip code { font-size: 12px; }
 .dialog .key-link .btn { flex: none; white-space: nowrap; }
 .dialog .key-link .help { margin: 0; }
+.dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
@@ -218,6 +225,19 @@ input, select { font: inherit; color: inherit; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
 .msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
+.msg .msg-menu { position: relative; align-self: center; }
+.msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .msg-menu > summary::-webkit-details-marker { display: none; }
+.msg .msg-menu > summary:hover { color: var(--ink); background: var(--side); }
+.msg:hover > .who .msg-menu > summary, .msg.me:hover .msg-menu > summary, .msg .msg-menu > summary:focus-visible, .msg .msg-menu[open] > summary { opacity: 1; }
+.msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; min-width: 150px; display: grid; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
+.msg .msg-menu .item { padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
+.msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
+.msg.me .bubble .msg-menu { position: absolute; top: -9px; right: 18px; }
+.msg.me .bubble .msg-menu > summary { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble .msg-menu .items { left: auto; right: 0; }
+/* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
+.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
@@ -251,9 +271,10 @@ input, select { font: inherit; color: inherit; }
 .working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
-.msg .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
-.msg .chip:hover { background: var(--side-sel); }
-.msg .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
+.msg .chip, .filed .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
+.msg .chip:hover, .filed .chip:hover { background: var(--side-sel); }
+.msg .bead-pill, .filed .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
+.working.filed { gap: 6px; flex-wrap: wrap; }
 .bead-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #cfccc4; }
 
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
@@ -268,6 +289,28 @@ input, select { font: inherit; color: inherit; }
 button.link { text-decoration: underline; font-weight: 500; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }
 .banner .spacer { flex: 1; }
+.kitchens { width: min(980px, 100% - 64px); margin-inline: auto; }
+.kitchens .k-top { display: flex; align-items: center; justify-content: space-between; }
+.k-cards { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.k-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: 100%; box-sizing: border-box; padding: 12px 14px; text-align: left; border-radius: 8px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; }
+button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--side); }
+.k-card > span { display: block; }
+.k-card > .k-head { display: flex; }
+.k-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.k-tag { margin-left: auto; font-size: 11px; color: var(--muted); padding: 0 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
+.k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
+.k-dot.ok { background: var(--ok); }
+.k-dot.problem { background: var(--warn); }
+.k-dot.blocked { background: var(--bad); }
+.k-place { color: var(--muted); overflow-wrap: anywhere; }
+.k-state { font-weight: 600; }
+.k-unread { font-weight: 600; }
+.k-problem { color: var(--muted); overflow-wrap: anywhere; }
+.team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
+.team-line > p { margin: 0; flex: 1 1 320px; }
+.team-line .muted { color: var(--muted); }
+.team-line .btn { padding: 4px 10px; }
+.team-line .error { flex-basis: 100%; }
 .btn { padding: 6px 14px; border-radius: 7px; font-weight: 600; box-shadow: inset 0 0 0 1px #cfccc4; }
 /* The main call to action: amber with ink text (about 11:1 contrast). */
 .btn.primary { background: var(--amber); color: var(--ink); box-shadow: none; }
@@ -381,3 +424,9 @@ button.link { text-decoration: underline; font-weight: 500; }
 /* A command block's copy and Run in terminal buttons, one above the other */
 .code-actions { display: flex; flex-direction: column; gap: 2px; }
 .term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* A message brought into view from a card's "Mentioned in chat" list. */
+.thread .msg, .thread .msg.me .bubble { transition: background-color 0.6s, box-shadow 0.6s; }
+.thread .msg.shown:not(.me) { background: rgba(255, 178, 0, 0.14); border-radius: 8px; }
+/* Your own message sits right-aligned in a full-width row: ring its bubble, not the row. */
+.thread .msg.me.shown .bubble { box-shadow: 0 0 0 3px rgba(255, 178, 0, 0.55); }
