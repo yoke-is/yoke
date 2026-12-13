@@ -1,4 +1,4 @@
-import { call, render, state } from "../app";
+import { call, render, setView, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
 import { chat, lightFactsChange, noteBeads, tellConcierge, threadTurns } from "../chat";
@@ -10,6 +10,7 @@ import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
 import { showInChat } from "./chatView";
+import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
@@ -40,5 +41,6 @@ export function boardView(p: Project): HTMLElement {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
+    memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
   }, () => workers(p), () => taskStartReason(state.status.get(p.id))));
 }
