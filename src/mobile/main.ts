@@ -14,6 +14,7 @@ import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
+import { afterLink, afterState, type CommandState, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
 
@@ -29,6 +30,7 @@ const state: ShellState = {
   account: null,
   pending: null,
   accountError: null,
+  stop: { kind: "idle" },
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
@@ -36,7 +38,7 @@ let accountTurn = 0;
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut }));
+  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
 }
 
 function go(tab: Tab) {
@@ -89,6 +91,8 @@ async function unpair() {
     await invoke("unpair");
     state.link = { kind: "unpaired" };
     state.pairError = null;
+    // The core drops a stop queued for the Mac this phone just left.
+    state.stop = { kind: "idle" };
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -116,6 +120,50 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
 const signIn = () => accountCall("sign_in", "Sign-in didn't finish. Try again.");
 const signOut = () => accountCall("sign_out", "Sign-out didn't finish. Try again.");
 
+async function stop(does: StopAction) {
+  if (does === "ask" || does === "cancel") {
+    state.stop = { kind: does === "ask" ? "confirm" : "idle" };
+    return render();
+  }
+  if (does === "withdraw") {
+    if (state.stop.kind !== "sent") return;
+    const id = state.stop.id;
+    // False: it left the phone meanwhile, and the refresh says so.
+    if (await invoke<boolean>("withdraw_command", { id }).catch(() => false)) state.stop = { kind: "idle" };
+    render();
+    return refreshStop();
+  }
+  if (state.stop.kind !== "confirm") return;
+  state.stop = { kind: "sending" };
+  render();
+  try {
+    state.stop = { kind: "sent", id: await invoke<string>("stop_mac"), phase: "queued" };
+  } catch (e) {
+    state.stop = { kind: "error", message: typeof e === "string" ? e : "The stop couldn't be sent. Try again." };
+  }
+  render();
+  // The Mac may have answered before the id came back.
+  refreshStop();
+}
+
+/** Read where the stop on its way is: events can be missed while the page sleeps. */
+function refreshStop() {
+  if (state.stop.kind !== "sent") return;
+  const id = state.stop.id;
+  invoke<CommandState | null>("command_state", { id }).then(
+    (c) => {
+      state.stop = afterState(state.stop, id, c);
+      render();
+    },
+    () => {},
+  );
+}
+
+listen<{ id: string; state: CommandState }>("control-command", (e) => {
+  state.stop = afterState(state.stop, e.payload.id, e.payload.state);
+  render();
+}).catch(() => {});
+
 render();
 // Outside the app (the mock page in a browser) there is no version or pairing to read.
 getVersion().then(
@@ -131,12 +179,16 @@ followLink({
   read: () => invoke<Link | null>("link_state"),
   apply: (l) => {
     state.link = l;
+    state.stop = afterLink(state.stop, l);
     render();
+    refreshStop();
   },
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") invoke("link_wake").catch(() => {});
+  if (document.visibilityState !== "visible") return;
+  invoke("link_wake").catch(() => {});
+  refreshStop();
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(
