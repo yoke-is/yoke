@@ -774,6 +774,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
+      s.epic.status !== "closed" && s.epic.labels.includes("needs-you") ? h("p", { class: "epic-decision-note" }, "Needs you label on this epic · open details") : null,
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -1234,13 +1235,13 @@ class Board {
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
    *  Its text may hold a code block, so it sits in divs, not paragraphs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
-    if (isEpic(b) && b.status !== "closed" && b.labels.includes("needs-you")) {
-      return h("section", { class: "unblock", "aria-label": "Epic decision" },
+    const epicNote = isEpic(b) && b.status !== "closed" && b.labels.includes("needs-you")
+      ? h("section", { class: "unblock", "aria-label": "Epic decision" },
         h("h3", {}, "Choose a task for this decision"),
-        h("p", {}, "This epic has a Needs you label. Label the specific task that needs your decision so it appears in the review."));
-    }
+        h("p", {}, "This epic has a Needs you label. Ask the host or Concierge to label the task requiring a decision; only labelled tasks appear in the review."))
+      : null;
     const plan = unblockPlan(b, byId, comments, !this.room);
-    if (!plan) return null;
+    if (!plan) return epicNote;
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
@@ -1253,7 +1254,7 @@ class Board {
       approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
       actions.push(approve);
     }
-    return h(
+    const section = h(
       "section",
       { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's waiting" },
       h("h3", {}, needsYou(b) ? "Needs you" : "Waiting"),
@@ -1262,6 +1263,7 @@ class Board {
       h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
+    return epicNote ? h("div", {}, epicNote, section) : section;
   }
 
   /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
