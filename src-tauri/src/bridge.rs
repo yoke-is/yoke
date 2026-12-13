@@ -771,6 +771,7 @@ impl KitchenBridge {
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .clone()
         });
+        // Serialize screen recovery only; ticket sends retain their existing async order.
         let recovered = {
             let _guard = target_lock
                 .as_ref()

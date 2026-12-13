@@ -454,23 +454,34 @@ impl Threads {
     /// Persist internal recovery activity under the same lock as other thread writes.
     pub(crate) fn recovery_activity(&self, thread: &str, event: &Event) -> io::Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if let Event::AgentChat { to, text, .. } = event {
+        if let Event::AgentChat { to, text, at, .. } = event {
             if text.starts_with("<!-- yoke:needs-answer -->") {
-                let last = self
-                    .load(thread)?
-                    .into_iter()
-                    .rev()
-                    .find_map(|event| match event {
+                // One minute bounds suppression; observed progress ends it early.
+                // Routine keypress records must neither erase actions nor reset it.
+                for old in self.load(thread)?.into_iter().rev() {
+                    match old {
+                        Event::Sent { to: project, .. } if project == to.project => break,
                         Event::AgentChat {
                             from,
                             to: old_to,
-                            text,
+                            text: old_text,
+                            at: old_at,
                             ..
-                        } if from.name == "Yoke" && old_to == *to => Some(text),
-                        _ => None,
-                    });
-                if last.as_deref() == Some(text) {
-                    return Ok(());
+                        } if from.name == "Yoke" && old_to == *to => {
+                            if old_text.starts_with("The permission prompt cleared")
+                                || old_text.starts_with("Message queued")
+                            {
+                                break;
+                            }
+                            if old_text.starts_with("<!-- yoke:needs-answer -->")
+                                && old_text == *text
+                                && at.checked_sub(old_at).is_some_and(|age| age < 60_000)
+                            {
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

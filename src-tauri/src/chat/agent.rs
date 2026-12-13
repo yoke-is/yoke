@@ -135,7 +135,12 @@ impl Threads {
             } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
-            if self.dispatch_not_delivered(id) {
+            let result_id = format!("not-delivered-{id}");
+            if self.dispatch_not_delivered(id)
+                || events
+                    .iter()
+                    .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
+            {
                 self.not_delivered_note(
                     &source.id,
                     id,
@@ -232,12 +237,16 @@ impl Threads {
         ) {
             eprintln!("yoke: agent request {id}: {error}");
             if matches!(error, BridgeError::NotDelivered(_)) {
-                crate::store::write_json(&self.dispatch_path(&id), &false)?;
                 self.not_delivered_note(
                     &source.id,
                     &id,
                     crate::remote_recovery::running(bridge).is_ok(),
                 )?;
+                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                    crate::report::record(&format!(
+                        "not-delivered receipt could not be saved: {error}"
+                    ));
+                }
             } else {
                 self.uncertain_note(&source.id, &id)?;
             }
@@ -627,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_delivery_is_not_retried_after_a_restart() {
+    fn failed_remote_preflight_is_not_retried_after_a_restart() {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
@@ -649,6 +658,47 @@ mod tests {
         assert_eq!(
             reopened.outbox(&rig.bridge, &source.id).unwrap().events,
             first.events
+        );
+    }
+
+    #[test]
+    fn uncertain_ticket_failure_is_not_retried_after_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("box", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let tool = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&tool).unwrap();
+        let line = original
+            .lines()
+            .find(|line| line.trim_start().starts_with("ticket)"))
+            .unwrap();
+        assert!(line.trim_end().ends_with(";;"));
+        let modified = original.replace(
+            line,
+            "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
+        );
+        assert_ne!(modified, original);
+        fs::write(tool, modified).unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        assert!(first.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery"))));
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        assert_eq!(
+            Threads::new(rig.bridge.store().dir())
+                .outbox(&rig.bridge, &source.id)
+                .unwrap()
+                .events,
+            first
+        );
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count(),
+            1
         );
     }
 
