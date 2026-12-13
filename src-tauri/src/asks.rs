@@ -117,9 +117,12 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // command, but the command's line is on screen only for its prompt. Lines
     // above the box may be old output, so without a box (or with nothing past
     // the header) the question is the anchor.
+    // The box must still be open above the options: a closed box higher up is
+    // old output.
     let top = screen[..first]
         .iter()
-        .rposition(|l| l.trim_start().starts_with(['╭', '┌']));
+        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']))
+        .filter(|&t| screen[t].trim_start().starts_with(['╭', '┌']));
     let anchor = top
         .map_or(&screen[first..first], |t| &screen[t + 1..first])
         .iter()
@@ -206,6 +209,7 @@ mod tests {
             ]
         );
         assert!(p.excerpt.contains("Update(src/room.rs)"));
+        // An edit's box holds only its header and question; the question names the file.
         assert_eq!(p.anchor, "Do you want to make this edit to room.rs?");
         let bare = prompt(&lines("Proceed?\n❯ 1. Yes\n  2. No")).unwrap();
         assert_eq!(bare.anchor, "Proceed?");
@@ -225,6 +229,19 @@ mod tests {
 │   2. No                      │
 ╰──────────────────────────────╯";
         assert_eq!(prompt(&lines(s)).unwrap().anchor, "git push origin main");
+        // A closed box above a prompt drawn without one is old output, not the prompt's.
+        let old = "\
+╭────────────────────────────────────────────╮
+│ Bash command                               │
+│   a long command that ran a while ago here │
+╰────────────────────────────────────────────╯
+Proceed with the deploy?
+❯ 1. Yes
+  2. No";
+        assert_eq!(
+            prompt(&lines(old)).unwrap().anchor,
+            "Proceed with the deploy?"
+        );
     }
 
     #[test]
