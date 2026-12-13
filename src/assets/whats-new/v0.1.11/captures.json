@@ -1,88 +1,88 @@
 {
-  "source": "01292ca866646ac1dabddd9e60f12c959a58b861",
-  "dirty": true,
+  "source": "c6047332df29d7cb60a73a8101e2998048e6b2e8",
+  "dirty": false,
   "mock": true,
   "images": [
     {
       "file": "task-epic-pills.png",
-      "alt": "Task and epic reference pills in a chat message",
+      "alt": "Task and epic reference pills in chat",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "task-details.png",
-      "alt": "The task details opened beside its chat reference",
+      "alt": "Task details beside chat",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "keep-reading-place.png",
-      "alt": "A chat reading position retained through a redraw",
+      "alt": "Chat retains its reading position through a refresh",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "epic-mini-board.png",
-      "alt": "An epic’s tasks grouped by column in its details",
+      "alt": "An epic’s tasks grouped by column",
       "width": 403,
       "height": 227,
       "kind": "feature"
     },
     {
       "file": "start-now.png",
-      "alt": "An unassigned task with its Start now action",
+      "alt": "An unassigned task’s Start now action",
       "width": 444,
       "height": 250,
       "kind": "feature"
     },
     {
       "file": "task-detail-fields.png",
-      "alt": "Task Status, outlined Size and label fields",
+      "alt": "Task Status, Size and labels",
       "width": 403,
       "height": 227,
       "kind": "feature"
     },
     {
       "file": "memory-live-updates.png",
-      "alt": "Memory is reading new chat lines with Sparkle",
+      "alt": "Memory reads new chat into an attributed timeline",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "memory-timeline.png",
-      "alt": "Newest-first Memory timeline with People selected and Saved alongside",
+      "alt": "Newest-first Memory cards and People filter",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "sparkle-key-saved.png",
-      "alt": "Sparkle key Saved in Keychain with Replace and Remove",
+      "alt": "Sparkle key Saved in Keychain, Replace and Remove",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "settings-navigation.png",
-      "alt": "Settings section navigation beside the selected Risk levels",
+      "alt": "Settings navigation beside the selected section",
       "width": 720,
       "height": 405,
       "kind": "feature"
     },
     {
       "file": "redacted-sharing.png",
-      "alt": "Selection sharing reports that secret-looking strings were redacted",
+      "alt": "The sharing screen reports redacted secret-looking strings",
       "width": 544,
       "height": 306,
       "kind": "feature"
     },
     {
       "file": "visual-whats-new.png",
-      "alt": "An enlarged real feature capture in What’s new",
+      "alt": "An enlarged feature capture in What’s new",
       "width": 720,
       "height": 405,
       "kind": "feature"

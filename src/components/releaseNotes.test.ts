@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import capturesJson from "../assets/whats-new/v0.1.11/captures.json?raw";
+import { RELEASE_FEATURES } from "./releaseCaptures";
 import release011 from "../../docs/releases/v0.1.11.md?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
@@ -221,4 +223,21 @@ describe("authored feature walkthroughs", () => {
     next.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
     expect(scrim.querySelector(".demo-zoom")).toBeNull();expect(notes.isConnected).toBe(true);expect(document.activeElement).toBe(opener);
   });
+});
+
+it("bundles captures from committed source with matching accessible descriptions", () => {
+  const provenance = JSON.parse(capturesJson) as {source: string; dirty: boolean; images: {file:string;alt:string}[]};
+  expect(provenance.source).toMatch(/^[a-f0-9]{40}$/);
+  expect(provenance.dirty).toBe(false);
+  expect(provenance.images.map(image => [image.file, image.alt]).sort(([a], [b]) => a.localeCompare(b))).toEqual(RELEASE_FEATURES.map(feature => [feature.id + ".png", feature.alt]).sort(([a], [b]) => a.localeCompare(b)));
+  const scrim = document.createElement("div");
+  scrim.className = "whats-new-scrim";
+  scrim.append(...releaseNotes("### Agents and chat\n- **Task and epic pills:** task references.", "0.1.11"));
+  document.body.replaceChildren(scrim);
+  const button = scrim.querySelector<HTMLButtonElement>(".demo-open")!;
+  expect(button.getAttribute("aria-label")).toBe("Show how it works: Task and epic pills");
+  button.click();
+  expect(scrim.querySelector(".demo-zoom")?.getAttribute("aria-label")).toBe(RELEASE_FEATURES[0].alt);
+  closeDemo();
+  document.body.replaceChildren();
 });
