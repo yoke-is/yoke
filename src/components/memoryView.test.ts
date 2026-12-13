@@ -98,7 +98,7 @@ describe("the Memory view", () => {
     expect(el.querySelector(".mem-notice")!.textContent).toContain("Add a Sparkle API key in Settings, under Memory");
   });
 
-  it("graphs and lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
+  it("lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
     memory = {
       state: "ready",
       moments: [
@@ -110,7 +110,7 @@ describe("the Memory view", () => {
       ],
     };
     const el = await drawn();
-    expect(el.querySelectorAll(".mem-hub")).toHaveLength(1);
+    expect(el.querySelectorAll(".mem-hub")).toHaveLength(0);
     const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
     expect(rows()).toEqual([
       ["Crawls stall on Fridays", "crawler, unasked"],
@@ -120,11 +120,6 @@ describe("the Memory view", () => {
     ]);
     // Saved memories name their human and when too, or say nobody is on record.
     expect([...el.querySelectorAll(".mem-saved .mem-row .mem-who")].map((w) => w.textContent)).toEqual(["Lena Ortiz", "Not recorded"]);
-    // A saved memory that names a task is in the graph too, marked as saved; Sparkle's memory as found.
-    const saved = el.querySelector<HTMLElement>('.mem-node[data-id="mem:crawl-cap"]')!;
-    expect(saved.textContent).toContain("Saved");
-    expect(el.querySelector<HTMLElement>('.mem-node[data-id="m"]')!.textContent).toContain("Found");
-
     [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
     const agents = memoryView(p);
     // An agent's answer to Marcus is his; only what an agent raised unasked is the agents'.
@@ -135,6 +130,25 @@ describe("the Memory view", () => {
     expect(people.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(3);
     // A memory with nobody on record is under All only.
     expect([...people.querySelectorAll(".mem-saved .mem-row")].map((r) => r.getAttribute("data-id"))).toEqual(["mem:crawl-cap"]);
+  });
+
+  it("reserves an empty map above newest-first timeline cards and keeps Saved beside them", async () => {
+    memory = { state: "ready", moments: [
+      moment("old", "memory", "Older memory", "person:Pat", 1_000, "Pat"),
+      moment("new", "decision", "Newest decision", "person:Pat", 3_000, "Pat"),
+      moment("middle", "request.do", "Middle action", "agent:helper", 2_000, null),
+    ] };
+    const el = await drawn();
+    const body = el.querySelector(".mem-body")!;
+    const map = body.querySelector('[aria-label="Memory map"]')!;
+    expect(map).not.toBeNull();
+    expect(map.childElementCount).toBe(0);
+    expect(body.firstElementChild).toBe(map);
+    expect(body.lastElementChild?.contains(el.querySelector(".mem-saved"))).toBe(true);
+    const cards = [...el.querySelectorAll(".mem-timeline .mem-card")];
+    expect(cards.map((card) => card.querySelector(".mem-text")!.textContent)).toEqual(["Newest decision", "Middle action", "Older memory"]);
+    expect(cards.every((card) => card.querySelector("time") && card.querySelector(".mem-credit"))).toBe(true);
+    expect([...el.querySelectorAll(".mem-filter button")].map((b) => b.textContent)).toEqual(["All", "People", "Agents"]);
   });
 
   it("credits Sparkle with a link to sparkle.ai, opened outside the app", async () => {
