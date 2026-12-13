@@ -23,7 +23,12 @@ export type OpStatus = (
   | { state: "account_ambiguous"; accounts: OpAccount[] }
   | { state: "ready"; account: OpAccount }
   | { state: "no_answer"; message: string }
-) & { choice: OpChoice | null; chosen_account_missing: boolean };
+) & {
+  choice: OpChoice | null;
+  /** Every account signed in on this Mac (empty when the CLI didn't answer). */
+  accounts: OpAccount[];
+  chosen_account_missing: boolean;
+};
 
 export type OpStep =
   | { kind: "install" }
@@ -53,14 +58,19 @@ export function opStep(s: OpStatus, picked: string | null = null, changing = fal
     // Its text is 1Password's own; Settings says only that it didn't answer.
     case "no_answer":
       return { kind: "retry", text: "1Password didn't answer." };
-    case "account_ambiguous": {
-      const account = s.accounts.find((a) => a.user_uuid === picked);
-      return account ? { kind: "vault", account, accounts: s.accounts } : { kind: "account", accounts: s.accounts };
-    }
+    case "account_ambiguous":
+      return pickAccount(s.accounts, picked);
     case "ready":
       if (s.choice && !changing) return { kind: "ready", choice: s.choice, account: s.account };
+      // Changing a saved choice may move it to another signed-in account.
+      if (s.choice && s.accounts.length > 1) return pickAccount(s.accounts, picked);
       return { kind: "vault", account: s.account, accounts: [s.account] };
   }
+}
+
+function pickAccount(accounts: OpAccount[], picked: string | null): OpStep {
+  const account = accounts.find((a) => a.user_uuid === picked);
+  return account ? { kind: "vault", account, accounts } : { kind: "account", accounts };
 }
 
 /** Who an account is, for a picker or a sentence. */

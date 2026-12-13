@@ -262,6 +262,8 @@ pub struct Status {
     pub readiness: Readiness,
     /// The saved choice, when its account is the one ready now.
     pub choice: Option<Choice>,
+    /// Every account signed in on this Mac, so a saved choice can move to another one.
+    pub accounts: Vec<Account>,
     /// A choice is saved but its account isn't signed in on this Mac now.
     pub chosen_account_missing: bool,
 }
@@ -280,6 +282,8 @@ pub fn status(listed: Result<OpOutput, OpError>, saved: Option<&Choice>) -> Stat
                 false,
             )
         }
+        // No accounts may come back as an empty answer rather than `[]`.
+        Ok(out) if out.stdout.trim().is_empty() => Vec::new(),
         Ok(out) => match serde_json::from_str::<Vec<Account>>(out.stdout.trim()) {
             Ok(a) => a,
             Err(_) => {
@@ -292,16 +296,15 @@ pub fn status(listed: Result<OpOutput, OpError>, saved: Option<&Choice>) -> Stat
             }
         },
     };
-    let missing = saved.is_some_and(|c| !accounts.iter().any(|a| a.user_uuid == c.account));
-    if let Some(c) = saved.filter(|_| !missing) {
-        let account = accounts
-            .iter()
-            .find(|a| a.user_uuid == c.account)
-            .cloned()
-            .expect("found above");
+    if let Some((c, account)) =
+        saved.and_then(|c| Some((c, accounts.iter().find(|a| a.user_uuid == c.account)?)))
+    {
         return Status {
-            readiness: Readiness::Ready { account },
+            readiness: Readiness::Ready {
+                account: account.clone(),
+            },
             choice: Some(c.clone()),
+            accounts: accounts.clone(),
             chosen_account_missing: false,
         };
     }
@@ -310,15 +313,23 @@ pub fn status(listed: Result<OpOutput, OpError>, saved: Option<&Choice>) -> Stat
         1 => Readiness::Ready {
             account: accounts[0].clone(),
         },
-        _ => Readiness::AccountAmbiguous { accounts },
+        _ => Readiness::AccountAmbiguous {
+            accounts: accounts.clone(),
+        },
     };
-    unsettled(readiness, missing)
+    Status {
+        readiness,
+        choice: None,
+        accounts,
+        chosen_account_missing: saved.is_some(),
+    }
 }
 
 fn unsettled(readiness: Readiness, missing: bool) -> Status {
     Status {
         readiness,
         choice: None,
+        accounts: Vec::new(),
         chosen_account_missing: missing,
     }
 }
@@ -329,6 +340,19 @@ pub fn vaults(out: &OpOutput) -> Result<Vec<Vault>, OpError> {
         code: None,
         message: "the vault list wasn't readable".into(),
     })
+}
+
+/// A choice the person could have made in Settings: ids `op` could have written, and a vault
+/// name short and plain enough to show and log.
+pub fn check_choice(c: &Choice) -> Result<(), &'static str> {
+    if !is_id(&c.account) || !is_id(&c.vault.id) {
+        return Err("that isn't a 1Password account or vault");
+    }
+    let name = c.vault.name.trim();
+    if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
+        return Err("that vault's name can't be shown");
+    }
+    Ok(())
 }
 
 /// An account or vault id as `op` writes them: letters and digits only, so one can't be
@@ -555,6 +579,40 @@ mod tests {
         assert_eq!(v["state"], "ready");
         assert_eq!(v["account"]["email"], "a@x.com");
         assert_eq!(v["choice"]["vault"]["name"], "Backups");
+    }
+
+    #[test]
+    fn an_empty_answer_reads_as_no_accounts() {
+        assert_eq!(
+            status(listed(""), None).readiness,
+            Readiness::IntegrationOff
+        );
+    }
+
+    #[test]
+    fn every_signed_in_account_comes_back_with_a_settled_choice() {
+        let s = status(listed(TWO), Some(&chosen("AAA")));
+        assert_eq!(
+            s.accounts
+                .iter()
+                .map(|a| a.user_uuid.as_str())
+                .collect::<Vec<_>>(),
+            ["AAA", "BBB"]
+        );
+    }
+
+    #[test]
+    fn a_choice_needs_plain_ids_and_a_showable_vault_name() {
+        assert!(check_choice(&chosen("AAA")).is_ok());
+        assert!(check_choice(&chosen("--vault")).is_err());
+        let mut odd = chosen("AAA");
+        for name in ["", "   ", "line\nbreak", &"n".repeat(201)] {
+            odd.vault.name = name.to_string();
+            assert!(check_choice(&odd).is_err(), "{name:?}");
+        }
+        odd.vault.id = "v 1".into();
+        odd.vault.name = "Fine".into();
+        assert!(check_choice(&odd).is_err());
     }
 
     #[test]
