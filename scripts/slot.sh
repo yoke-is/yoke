@@ -41,6 +41,10 @@ cap() {
 # A process's start time, trimmed: ps pads it, and `read` strips what it reads back.
 started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 
+# kill -0 fails for another user's process, and ps may be unavailable in a sandbox: either
+# one seeing the PID counts.
+alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" > /dev/null 2>&1; }
+
 # A slot is stale when its owner file names a process that no longer exists, or a different
 # process that reused the PID. When a start time can't be read, a live PID counts as the holder.
 # A slot with no owner file yet is being taken right now; it is stale only once it is older
@@ -55,7 +59,7 @@ stale() {
   fi
   { read -r pid; read -r start; } < "$d/owner"
   [ -n "$pid" ] || return 0
-  kill -0 "$pid" 2>/dev/null || return 0
+  alive "$pid" || return 0
   local now
   now=$(started "$pid")
   [ -n "$now" ] && [ -n "$start" ] && [ "$now" != "$start" ]
@@ -122,8 +126,9 @@ fi
 
 skip=""
 if [ -n "${CI:-}" ] && [ -z "${YOKE_SLOT_DIR:-}" ]; then skip=1; fi
-# Work started under a slot (say `slot.sh -- npm test`, whose vitest asks again) uses that slot.
-if [ -n "${YOKE_SLOT_HELD:-}" ]; then skip=1; fi
+# Work started under a slot (say `slot.sh -- npm test`, whose vitest asks again) uses that slot,
+# while the slot.sh holding it is still running.
+if [ -n "${YOKE_SLOT_HELD:-}" ] && alive "$YOKE_SLOT_HELD"; then skip=1; fi
 
 # The work runs in the foreground, so Ctrl-C reaches it and its children as usual. A trap runs
 # once the work has ended, so the slot is held exactly as long as the work runs.
@@ -134,15 +139,17 @@ trap 'release; exit 143' TERM
 if [ "$mode" = hold ]; then
   [ -n "$skip" ] || acquire || true
   echo held
-  # Keep the slot until the caller closes our stdin or dies.
-  cat > /dev/null
+  # Keep the slot until the caller closes our stdin or dies. cat runs in the background so a
+  # signal to this process releases the slot at once rather than when stdin closes.
+  cat > /dev/null <&0 &
+  wait $!
   exit 0
 fi
 
 [ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
 [ -n "$skip" ] || acquire || true
-YOKE_SLOT_HELD=1 "$@"
+if [ -n "$held" ]; then YOKE_SLOT_HELD=$$ "$@"; else "$@"; fi
 status=$?
 release
 exit "$status"

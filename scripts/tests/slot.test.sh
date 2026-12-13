@@ -56,9 +56,17 @@ expect "--hold keeps the slot while stdin is open" vitest "$(sed -n 3p "$YOKE_SL
 exec 3>&-; wait $holder
 expect "--hold gives the slot back when stdin closes" "" "$(ls "$YOKE_SLOT_DIR")"
 
+fresh; mkfifo "$tmp/in$n"
+YOKE_SLOTS=1 bash "$slot" --hold < "$tmp/in$n" > /dev/null & holder=$!
+exec 3> "$tmp/in$n"
+for _ in $(seq 50); do [ -f "$YOKE_SLOT_DIR/0/owner" ] && break; sleep 0.1; done
+kill -TERM $holder; for _ in $(seq 30); do [ -z "$(ls "$YOKE_SLOT_DIR")" ] && break; sleep 0.1; done
+expect "a stopped --hold gives its slot back with stdin still open" "" "$(ls "$YOKE_SLOT_DIR")"
+exec 3>&-; wait $holder 2>/dev/null
+
 fresh
 YOKE_SLOTS=1 bash "$slot" -- sh -c "echo \$\$ > $tmp/work; exec sleep 30" & runner=$!
-for _ in $(seq 50); do [ -f "$YOKE_SLOT_DIR/0/owner" ] && break; sleep 0.1; done
+for _ in $(seq 50); do [ -s "$tmp/work" ] && break; sleep 0.1; done
 # As when a whole process group is stopped (Ctrl-C, or killing an agent's tree).
 s=$(date +%s); kill -TERM $runner "$(cat "$tmp/work")"; wait $runner 2>/dev/null
 expect "a stopped run gives its slot back at once" "yes " "$([ $(( $(date +%s) - s )) -lt 5 ] && echo yes) $(ls "$YOKE_SLOT_DIR")"
@@ -66,6 +74,7 @@ expect "a stopped run gives its slot back at once" "yes " "$([ $(( $(date +%s) -
 fresh
 s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=20 bash "$slot" -- bash "$slot" -- true
 expect "work under a slot that asks again uses the same slot" yes "$([ $(( $(date +%s) - s )) -lt 5 ] && echo yes)"
+expect "a marker left by a finished holder is ignored: the work takes a slot" 0 "$(YOKE_SLOT_HELD=999999 bash "$slot" -- ls "$YOKE_SLOT_DIR")"
 
 fresh; mkdir -p "$YOKE_SLOT_DIR"; chmod 500 "$YOKE_SLOT_DIR"
 s=$(date +%s); YOKE_SLOT_TIMEOUT=20 bash "$slot" -- sh -c 'exit 4'
