@@ -126,6 +126,7 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
     if let Some(input) = spec.stdin {
         let mut pipe = child.stdin.take().expect("stdin piped");
         let input = input.to_string();
+        // one-shot: writes one command's input
         thread::spawn(move || {
             let _ = pipe.write_all(input.as_bytes());
         });
@@ -175,6 +176,7 @@ fn drain<R: Read + Send + 'static>(mut r: R) -> Drained {
     let buf = Arc::new(Mutex::new(Vec::new()));
     let done = Arc::new(Mutex::new(false));
     let (b, d) = (buf.clone(), done.clone());
+    // one-shot: reads one command's output until it exits
     thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {

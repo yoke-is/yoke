@@ -7,6 +7,7 @@
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
+import { onStop } from "../stopSignal";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -160,6 +161,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       autosize();
     },
   });
+  // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
+  // draft stays in the box, and voice stays off until the person turns it on again.
+  const unstop = onStop(() => controller.setMode("send"));
 
   function render(v: VoiceView) {
     const bar = barState(v);
@@ -293,6 +297,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       unbindPtt();
+      unstop();
       controller.destroy();
       root.remove();
     },

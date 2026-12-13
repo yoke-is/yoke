@@ -178,6 +178,7 @@ pub fn overview(b: &KitchenBridge) -> Result<Vec<KitchenCard>> {
             hosts.push(p.kitchen.host.clone());
         }
     }
+    // one-shot: reads each host's kitchens once, in parallel
     let reads: BTreeMap<String, HostRead> = std::thread::scope(|s| {
         let running: Vec<_> = hosts
             .iter()
@@ -198,6 +199,7 @@ pub fn overview(b: &KitchenBridge) -> Result<Vec<KitchenCard>> {
 
 fn read_host(b: &KitchenBridge, host: &str) -> HostRead {
     let kitchens = b.list_kitchens(host)?;
+    // one-shot: reads one host's kitchens once, in parallel
     Ok(std::thread::scope(|s| {
         let reading: Vec<_> = kitchens
             .into_iter()

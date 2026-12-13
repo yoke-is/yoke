@@ -136,6 +136,7 @@ impl Terminals {
         let reaped = Arc::clone(&exited);
         let (read_done, read_ended) = std::sync::mpsc::channel::<()>();
         let out = Arc::clone(&sink);
+        // one-shot: reads the person's own terminal, which keeps running while stopped
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let mut pending = Vec::new();
@@ -153,6 +154,7 @@ impl Terminals {
             let _ = read_done.send(());
         });
         // Apart from the reader, so a read error can't hold back the exit.
+        // one-shot: waits for the person's terminal shell to exit
         std::thread::spawn(move || {
             let waited = pid
                 .and_then(|p| libc::pid_t::try_from(p).ok())
@@ -324,6 +326,7 @@ fn hang_up(s: Session) {
     if !signal(&exited, shell, job, libc::SIGHUP) {
         return;
     }
+    // one-shot: waits for a closed terminal's shell to exit
     std::thread::spawn(move || {
         let step = Duration::from_millis(50);
         let mut waited = Duration::ZERO;
@@ -417,6 +420,7 @@ pub async fn terminal_open(
     let label = window.label().to_string();
     let to = label.clone();
     let sink: Sink = Arc::new(move |e| drop(window.emit_to(to.as_str(), "terminal://event", e)));
+    // one-shot: opens one of the person's own terminals
     tauri::async_runtime::spawn_blocking(move || {
         t.open(&label, Path::new(&folder), cols, rows, sink)
     })
