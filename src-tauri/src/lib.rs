@@ -22,6 +22,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
+pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
@@ -119,6 +120,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_updates",
+    "instruction_update_accept",
+    "instruction_update_skip",
+    "instruction_update_undo",
     "agent_paste_image",
     "agent_attach_command",
     "room_view",
@@ -1850,6 +1855,39 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
+/// Recommended updates from the weekly instructions scan, for Settings → Agents.
+#[tauri::command]
+async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, |b| Ok(instruction_updates::list(b.store())?)).await
+}
+
+#[tauri::command]
+async fn instruction_update_accept(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| {
+        Ok(instruction_updates::accept(b.store(), &id)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn instruction_update_skip(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| Ok(instruction_updates::skip(b.store(), &id)?)).await
+}
+
+#[tauri::command]
+async fn instruction_update_undo(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<Vec<instruction_updates::UpdateView>> {
+    blocking(&b, move |b| Ok(instruction_updates::undo(b.store(), &id)?)).await
+}
+
 /// An agent's own instructions, or the default to start from (its ⋯ menu).
 #[tauri::command]
 async fn agent_instructions(
@@ -2277,6 +2315,10 @@ pub fn run() {
             agent_instructions_set,
             agent_instructions_reset,
             set_default_instructions,
+            instruction_updates,
+            instruction_update_accept,
+            instruction_update_skip,
+            instruction_update_undo,
             agent_paste_image,
             agent_attach_command,
             room_view,

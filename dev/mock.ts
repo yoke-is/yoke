@@ -5,7 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
-import { agentMock, conciergeAtPrompt, defaultInstructions, setDefaultInstructions } from "./mockAgents";
+import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -809,6 +809,12 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
+    case "instruction_updates":
+      return instructionUpdates.list();
+    case "instruction_update_accept":
+    case "instruction_update_skip":
+    case "instruction_update_undo":
+      return instructionUpdates.act(cmd, String(a.id));
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;
