@@ -41,3 +41,8 @@ user-facing surface is a defect against that premise, not a style nit: judge cop
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
 `cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
 with them green.
+
+Before merging, rebase on the latest `origin/main` and rerun the affected checks.
+For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
+if the branch passed its earlier checks: main may have added a formatting gate
+since the branch was created. Confirm CI passes on the rebased head before merging.
