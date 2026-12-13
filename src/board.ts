@@ -4,10 +4,12 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { taskTextRuns } from "./taskTextLogic";
+import { codeChip } from "./components/codeSnippet";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -944,6 +946,25 @@ class Board {
     window.addEventListener("pointercancel", cancel, true);
   }
 
+  /** Reference controls stop at their own action, even inside a clickable card. */
+  private references(text: string): (Node | string)[] {
+    const beads = this.beads ?? [];
+    const byId = new Map(beads.map((b) => [b.id, b]));
+    return taskTextRuns(text, new Set(byId.keys())).map((run) => {
+      if (run.kind === "text") return run.text;
+      if (run.kind === "code") return codeChip(run.text);
+      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
+      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), run.text);
+      pill.addEventListener("pointerdown", (e) => e.stopPropagation());
+      pill.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (run.kind === "bead") void this.open(run.text);
+        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+      });
+      return pill;
+    });
+  }
+
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
@@ -951,9 +972,10 @@ class Board {
     const size = sizeOf(b);
     const needs = needsYou(b);
     const el = h(
-      "button",
+      "div",
       {
-        type: "button",
+        role: "button",
+        tabindex: "0",
         class: "card",
         "data-bead": b.id,
         "data-bead-id": b.id,
@@ -963,7 +985,7 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("p", { class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, blockedWhy(b, byId)) : null,
+      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -974,6 +996,12 @@ class Board {
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
+    el.addEventListener("keydown", (e) => {
+      if (e.target === el && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        void this.open(b.id);
+      }
+    });
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
   }
@@ -1111,7 +1139,7 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...this.references(b.description)) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1119,7 +1147,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, ...this.references(c.text))),
         ),
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
