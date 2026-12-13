@@ -103,8 +103,10 @@ impl Push {
         Ok(())
     }
     /// Whether any registration still waits to be deleted from its relay.
+    /// A queue that can't be read counts, so `retry` runs and reports the failure.
     pub fn pending(&self) -> bool {
-        !self.snapshot().is_empty()
+        let unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        !unsaved.is_empty() || self.queued().map_or(true, |q| !q.is_empty())
     }
     /// Asks for a retry run. True when the caller should start one; false when one is
     /// already running, which then runs once more so it sees the latest queue.
@@ -142,7 +144,8 @@ impl Push {
         let account = subject(jwt).ok_or("Couldn't read the sign-in.")?;
         // Re-pairing the same room renews the same device id: that registration is
         // current again and must not be deleted by its old Unpair.
-        // The id is the device, whichever account registered it.
+        // The relay keys a room's devices by id alone, so the id is the device,
+        // whichever account registered it.
         let current = self.saved();
         let renewed = |r: &Receipt| {
             current
@@ -157,9 +160,10 @@ impl Push {
         }
         // Removals queued while the requests were out stay queued.
         let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
-        unsaved.retain(|r| !settled.contains(r));
-        // An unreadable queue is left as it is: settled entries come back as 404s.
+        // An unreadable queue is left as it is, and so is memory: the next run settles
+        // the same entries again (a deleted one answers 404).
         let mut queue = self.queued()?;
+        unsaved.retain(|r| !settled.contains(r));
         queue.retain(|r| !settled.contains(r));
         for r in unsaved.iter() {
             if !queue.contains(r) {
@@ -819,6 +823,12 @@ mod tests {
         let kept: Vec<Receipt> = serde_json::from_slice(&revokes.get().unwrap().unwrap()).unwrap();
         assert_eq!(kept, vec![at("room-1", ID)]);
         assert_eq!(push.snapshot().len(), 2, "the second waits in memory");
+        push.unsaved.lock().unwrap().clear();
+        revokes.1.store(true, SeqCst);
+        assert!(
+            push.pending(),
+            "an unreadable queue may still hold removals"
+        );
     }
 
     #[test]
