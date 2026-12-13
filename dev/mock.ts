@@ -898,10 +898,10 @@ mockIPC(async (cmd, args) => {
       return null;
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
-        low: "Wording, styling, tests, docs, internal tooling, easy to undo, nobody else affected.",
-        medium: "New or changed visible features and normal-path fixes, undone by the next release.",
-        high: "Data formats and migrations, sign-in and security, billing logic, relay protocol, releases: harder to undo or affects others.",
-        very_high: "Irreversible or outward: real money, live secrets or partner accounts, deleting someone's data, emailing or posting to users, legal/trademark.",
+        low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
+        medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
+        high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
+        very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
       }, sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
