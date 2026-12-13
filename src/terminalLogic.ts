@@ -32,25 +32,6 @@ export function iconAction(open: boolean, tabs: TabInfo[], active: number, p: st
   return last >= 0 ? { kind: "show", tab: last } : { kind: "open-new" };
 }
 
-/** A name that can go into a shell command as it is: no spaces, quotes or shell syntax, and not
- *  read as an option. */
-const PLAIN = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-const PLAIN_HOST = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:@[A-Za-z0-9_][A-Za-z0-9._-]*)?$/;
-
-/**
- * The command that shows a cook's own terminal (its tmux pane) in the person's shell, over ssh
- * for another Mac; null while the kitchen is unknown or when a name doesn't pass as plain text,
- * so nothing odd is ever pasted.
- */
-export function attachCommand(p: Project, cook: string): string | null {
-  // Until Yoke knows the kitchen, a bare attach could open another project's agent.
-  if (!PLAIN.test(cook) || !PLAIN.test(p.kitchen.name)) return null;
-  const attach = `kitchen attach --kitchen ${p.kitchen.name} -- ${cook}`;
-  if (!isRemote(p.kitchen.host)) return attach;
-  const host = p.kitchen.host.trim();
-  return PLAIN_HOST.test(host) ? `ssh -t ${host} ${attach}` : null;
-}
-
 /** The tab to show after closing tab `closed`: its right-hand neighbour, else its left. */
 export function afterClose(count: number, active: number, closed: number): number {
   const left = count - 1;
