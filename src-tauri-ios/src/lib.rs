@@ -14,11 +14,13 @@ struct Pairing(Box<dyn Secret>);
 #[derive(Debug, PartialEq, Serialize)]
 struct PairedView {
     relay: String,
+    mac: Option<String>,
 }
 
 fn view(p: &pairing::Paired) -> PairedView {
     PairedView {
         relay: p.relay.clone(),
+        mac: p.mac.clone(),
     }
 }
 
@@ -78,7 +80,7 @@ mod tests {
         let v = pair_with(&s, link).unwrap();
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
-            serde_json::json!({"relay": "https://relay-staging.yoke.is"})
+            serde_json::json!({"relay": "https://relay-staging.yoke.is", "mac": null})
         );
         assert_eq!(store::load(&s).unwrap().unwrap().room, "r1");
         assert!(pair_with(&s, "yoke://pair/other").is_err());
