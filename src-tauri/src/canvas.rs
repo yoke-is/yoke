@@ -494,6 +494,7 @@ esac
         let err = err.unwrap_err().to_string();
         assert!(err.contains("c1.excalidraw: Permission denied"), "{err}");
         assert!(!dir.join("c1.png").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
     }
 
     #[test]
