@@ -1,3 +1,4 @@
+import { remoteAccessHelp } from "./remoteAccessHelp";
 import { CircleAlert, Unplug } from "lucide";
 import { h } from "../dom";
 import type { Project } from "../logic";
@@ -11,5 +12,6 @@ export function remoteProblemNote(p: Project, problem: RemoteProblem): HTMLEleme
     h("span", { class: "remote-problem-label" }, icon(problem.connected ? CircleAlert : Unplug), problem.label),
     time,
     h("p", { class: "remote-action" }, problem.action),
+    problem.help ? remoteAccessHelp(p, problem.help) : null,
   );
 }
