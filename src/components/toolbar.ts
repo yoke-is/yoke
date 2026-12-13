@@ -5,7 +5,7 @@ import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, iconButton } from "./icons";
+import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
@@ -25,13 +25,17 @@ export function toolbar(): HTMLElement {
   // Memory sends the chat to Sparkle, which only the host can turn on.
   const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];
   for (const v of views) {
-    const [glyph, label, says] =
+    const [glyph, word, label, says] =
       v === "chat"
-        ? [MessageSquare, "Chat", `Show the chat with ${conciergeName(p)}`]
+        ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
         : v === "board"
-          ? [SquareKanban, boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
-          : [Brain, "Memory", "Show what this project's chat decided, remembered and assigned"];
-    const b = withContext(iconButton(glyph, label, () => setView(v), ""), controlContext(says, p));
+          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
+          : [Brain, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
+    // Each tab names itself: an icon alone left Memory easy to miss.
+    const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
+    tab.setAttribute("aria-label", label);
+    tab.setAttribute("title", label);
+    const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);

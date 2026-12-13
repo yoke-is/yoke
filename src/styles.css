@@ -98,9 +98,10 @@ input, select { font: inherit; color: inherit; }
 .bar .spacer { flex: 1; }
 .modes { display: inline-flex; padding: 2px; border-radius: 8px; background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: 6px; font-weight: 500; color: var(--muted); }
-.view-toggle button { display: inline-flex; padding: 3px 9px; }
+.view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
 .view-toggle button { position: relative; }
-.view-toggle .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; box-shadow: 0 0 0 1.5px var(--white); pointer-events: none; }
+/* Inline after the tab's name: a corner badge would sit over the next tab. */
+.view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
