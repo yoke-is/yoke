@@ -50,6 +50,12 @@ export const hooliMoments = (): Moment[] => [
   m("m15", 0.3, "decision", "Dev Okafor", "Lunch order goes in at noon"),
 ];
 
+/** What Hooli's agents said in their own terminal sessions, credited to the person each belongs to. */
+export const hooliSessionMoments = (): Moment[] => [
+  { ...m("s01", 6, "decision", "crawler", "Throttle per host, not globally, so one slow site can't stall srch-44", null), human: "Marcus Webb", message: null, session: true },
+  { ...m("s02", 1.5, "memory", "ranker", "The fresh_first flag is read once per query; changing it needs no restart (srch-42)", null), human: "Lena Ortiz", message: null, session: true },
+];
+
 /** Hooli's chat, as the thread the moments came from: each person's message, then the
  *  agents' answers to it; a line an agent wrote unasked is posted. */
 export function hooliThread(project: string): ChatEvent[] {

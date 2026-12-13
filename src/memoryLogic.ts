@@ -16,6 +16,8 @@ export interface Moment {
   human?: string | null;
   /** The Yoke message its first line belongs to. */
   message?: string | null;
+  /** Found in an agent's terminal session rather than the chat; `human` is its owner. */
+  session?: boolean;
 }
 
 /** What the core reports for a project's Memory view. */
@@ -51,6 +53,8 @@ export interface Item {
   origin: "saved" | "found";
   key?: string;
   priority?: number | null;
+  /** Found in `via`'s terminal session; `human` is the person the agent belongs to. */
+  session?: boolean;
 }
 
 /** A memory saved in the project's beads, as the core reads it. */
@@ -109,6 +113,14 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
   for (const m of moments) {
     const category = categoryOf(m.kind);
     if (!category) continue;
+    if (m.session) {
+      // The agent raised it at its terminal; its owner is the human it traces back to.
+      const source: Source = "agent";
+      if (!passes(source, filter)) continue;
+      const human = m.human ?? null;
+      items.push({ id: m.id, category, text: headline(m), human, via: m.speaker.name, source, at: m.at, message: null, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found", session: true });
+      continue;
+    }
     const said = sourceOf(m.speaker.key);
     // A read the core couldn't trace has no message; one it could has a human or none on purpose.
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
@@ -218,8 +230,9 @@ export function chatKey(turns: Turn[], message: string | null, at?: number): str
   return n >= 0 ? `${t.id}#${n}` : t.id;
 }
 
-/** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked" or "Not recorded". */
-export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
+/** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked", "ranker, Lena Ortiz's agent, in its session" or "Not recorded". */
+export function creditLine(it: Pick<Item, "human" | "via" | "source" | "session">): string {
+  if (it.session) return it.human ? `${it.via}, ${it.human}'s agent, in its session` : `${it.via}, in its session`;
   if (it.human) return it.via ? `${it.human} via ${it.via}` : it.human;
   if (it.source === "agent") return `${it.via ?? "An agent"}, unasked`;
   return "Not recorded";

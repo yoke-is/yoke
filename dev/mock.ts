@@ -8,7 +8,7 @@ import voiceEvents from "./voice-events.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
-import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
+import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliSessionMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
@@ -103,7 +103,8 @@ const updateChecks: string[] = [];
 // Memory: the local project is opted in with a key and gets Hooli's moments (add `?hooli=1` for
 // their beads on the board, so the graph links them). `?memory=error` fails the read.
 const SPARKLE_KEY = "yoke-mock-sparkle";
-const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
+const sparkle = (): { projects: string[]; sessions?: string[]; has_key: boolean } =>
+  JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], sessions: ["01SEEDLOCAL"], has_key: true };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 const hooli = params.has("hooli");
 let attachFailed = false;
@@ -841,6 +842,14 @@ mockIPC(async (cmd, args) => {
       saveSparkle(v);
       return v.projects;
     }
+    case "set_sessions": {
+      const v = sparkle();
+      v.sessions = (v.sessions ?? []).filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
+      saveSparkle(v);
+      return v.sessions;
+    }
+    case "sessions_tick":
+      return Object.fromEntries((sparkle().sessions ?? []).map((id) => [id, { lines: 14, sent: 0, found: 0, sent_today: 37, day_cap: 600, errors: [] }]));
     case "set_sparkle_key": {
       const key = String(a.key).trim();
       if (key && !/^spk_(test|live)_/.test(key)) throw { kind: "failed", message: "That isn't a Sparkle API key: they start with spk_test_ or spk_live_." };
@@ -862,14 +871,16 @@ mockIPC(async (cmd, args) => {
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
-      if (!v.projects.includes(a.id)) return { state: "off" };
-      if (!v.has_key) return { state: "no_key" };
+      const chatOn = v.projects.includes(a.id);
+      const found = v.sessions?.includes(a.id) ? hooliSessionMoments() : [];
+      if (!chatOn && !found.length) return { state: "off" };
+      if (!v.has_key) return found.length ? { state: "ready", moments: found } : { state: "no_key" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), missing: [], reading: true };
-      return { state: "ready", moments: hooliMoments(), missing: [] };
+      if (params.get("memory") === "reading") return { state: "ready", moments: [...(chatOn ? hooliMoments() : []), ...found], missing: [], reading: true };
+      return { state: "ready", moments: [...(chatOn ? hooliMoments() : []), ...found], missing: [] };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };

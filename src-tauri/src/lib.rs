@@ -39,6 +39,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+pub mod sessions;
 pub mod setup;
 pub mod sparkle;
 pub mod sparkle_live;
@@ -54,6 +55,7 @@ pub mod whatsnew;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use store::{KitchenRef, Project, Store};
 use tauri::State;
@@ -170,6 +172,8 @@ const HOST_ONLY: &[&str] = &[
     "env_restore",
     "env_undo_restore",
     "env_delete_replaced",
+    "set_sessions",
+    "sessions_tick",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -806,6 +810,12 @@ async fn remove_project(
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
         sparkle::forget(b.store().dir(), &id);
+        let _ = sessions::set_enabled(b.store().dir(), &id, false);
+        if let Ok(entries) = std::fs::read_dir(b.store().dir().join("memory-accounts")) {
+            for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+                let _ = sessions::set_enabled(&entry.path(), &id, false);
+            }
+        }
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -1298,10 +1308,12 @@ struct SettingsView {
     sparkle: SparkleView,
 }
 
-/// Which projects send their chat to Sparkle, and whether a key is saved (never the key).
+/// Which projects send their chat, and which their agents' sessions, to Sparkle, and whether
+/// a key is saved (never the key).
 #[derive(Serialize)]
 struct SparkleView {
     projects: Vec<String>,
+    sessions: Vec<String>,
     has_key: bool,
     managed: bool,
 }
@@ -1326,6 +1338,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
                 }
                 Ok(SparkleView {
                     projects: enabled,
+                    sessions: sessions::projects(&a.root).unwrap_or_default(),
                     has_key: a.key()?.is_some(),
                     managed: true,
                 })
@@ -1333,6 +1346,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         } else {
             SparkleView {
                 projects: c.sparkle_projects.clone(),
+                sessions: sessions::projects(b.store().dir()).unwrap_or_default(),
                 has_key: sparkle::has_key(),
                 managed: false,
             }
@@ -1701,6 +1715,158 @@ async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> 
     .await
 }
 
+/// Session consent and logs follow the same account boundary as chat Memory.
+struct SessionScope {
+    root: std::path::PathBuf,
+    user: Option<String>,
+    epoch: Option<String>,
+}
+fn session_scope(b: &KitchenBridge) -> Result<SessionScope, auth::AuthError> {
+    if memory_managed(b)? {
+        with_memory(b, |a| {
+            Ok(SessionScope {
+                root: a.root.clone(),
+                user: Some(a.user.into()),
+                epoch: a.session_epoch()?,
+            })
+        })
+    } else {
+        Ok(SessionScope {
+            root: b.store().dir().into(),
+            user: None,
+            epoch: None,
+        })
+    }
+}
+fn session_current(b: &KitchenBridge, scope: &SessionScope) -> bool {
+    match &scope.user {
+        Some(user) => with_memory(b, |a| {
+            Ok(a.user == user && scope.epoch.is_some() && a.session_epoch()? == scope.epoch)
+        })
+        .unwrap_or(false),
+        None => matches!(memory_managed(b), Ok(false)),
+    }
+}
+fn sessions_on(b: &KitchenBridge, scope: &SessionScope, id: &str) -> bool {
+    session_current(b, scope)
+        && sessions::projects(&scope.root)
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p == id)
+}
+
+#[tauri::command]
+async fn set_sessions(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        if memory_managed(b)? {
+            Ok(with_memory(b, |a| sessions::set_enabled(&a.root, &id, on))?)
+        } else {
+            from_room(sessions::set_enabled(b.store().dir(), &id, on))
+        }
+    })
+    .await
+}
+
+/// One round over every project whose agent sessions go to Sparkle: each agent's new screen
+/// lines are taken, and batches that are ready go (only with a saved key). Project id → what
+/// it did.
+#[tauri::command]
+async fn sessions_tick(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<BTreeMap<String, sessions::Tick>> {
+    let stopped = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let mut out = BTreeMap::new();
+        let scope = session_scope(b)?;
+        let projects = from_room(sessions::projects(&scope.root))?;
+        if projects.is_empty() {
+            return Ok(out);
+        }
+        let key = if let Some(user) = &scope.user {
+            with_memory(b, |a| {
+                if a.user != user {
+                    return Ok(None);
+                }
+                Ok(a.key()?.map(|k| k.raw_key))
+            })?
+        } else {
+            from_room(sparkle::key())?
+        };
+        let http = key.map(sparkle::Http::new);
+        let active = || !stopped.is_stopped();
+        let guarded = http.as_ref().map(|h| sessions::WhileRunning {
+            api: h,
+            running: &active,
+        });
+        let home = std::env::var("HOME").ok();
+        for id in projects {
+            if stopped.is_stopped() {
+                break;
+            }
+            let Ok(p) = b.store().get_project(&id) else {
+                continue;
+            };
+            let failed = |e: String| sessions::Tick {
+                errors: vec![e],
+                sent_today: sessions::sent_today(&scope.root, &id, chat::now_ms()),
+                day_cap: sessions::DAY_TURNS,
+                ..Default::default()
+            };
+            let mut st = match b.status(&p) {
+                Ok(st) => st,
+                Err(e) => {
+                    out.insert(id.clone(), failed(e.to_string()));
+                    continue;
+                }
+            };
+            // Without owners the lines are still taken; credit waits for a later round.
+            if let Err(e) = owners::stamp(b.store(), &id, &mut st, || owners::current(b)) {
+                eprintln!("yoke: agent sessions for {id}: owners: {e}");
+            }
+            // Each ticket's first line, which starts with its bead's id by the sous' convention.
+            let tickets = agents::brief(b, &p)
+                .map(|br| br.tickets)
+                .unwrap_or_default();
+            let list: Vec<sessions::Agent> = st
+                .agents
+                .iter()
+                .map(|a| sessions::Agent {
+                    cook: a.name.clone(),
+                    screen: agents::peek(b, &p, &a.name, true)
+                        .map(|s| s.lines)
+                        .map_err(|e| e.to_string()),
+                    owner: a.owner.as_ref().map(|o| o.name.clone()),
+                    bead: a
+                        .active
+                        .as_ref()
+                        .and_then(|t| tickets.get(t))
+                        .and_then(|line| sessions::bead_of(line)),
+                })
+                .collect();
+            let tick = sessions::tick(
+                &scope.root,
+                &id,
+                &p.name,
+                &list,
+                guarded.as_ref().map(|h| h as &dyn sparkle::Api),
+                chat::now_ms(),
+                home.as_deref(),
+                &|| sessions_on(b, &scope, &id),
+            );
+            // Turned off while it ran: nothing to report for a project that is off.
+            if !sessions_on(b, &scope, &id) {
+                continue;
+            }
+            let t = tick.unwrap_or_else(&failed);
+            out.insert(id, t);
+        }
+        Ok(out)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn set_sparkle_key(b: State<'_, Bridge>, key: String) -> R<()> {
     let b = Arc::clone(b.inner());
@@ -1763,22 +1929,27 @@ async fn memory_read(
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        let managed = memory_managed(b)?;
-        let (root, key, user) = if managed {
+        let scope = session_scope(b)?;
+        let chat_on = if let Some(user) = &scope.user {
+            with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?))?
+        } else {
+            b.config().sparkle_projects.contains(&id)
+        };
+        let session_on = sessions::projects(&scope.root)
+            .unwrap_or_default()
+            .contains(&id);
+        if !chat_on && !session_on {
+            return Ok(sparkle::MemoryState::Off);
+        }
+        let key = if let Some(user) = &scope.user {
             match with_memory(b, |a| {
+                if a.user != user {
+                    return Ok(None);
+                }
                 a.ensure()?;
-                Ok((
-                    a.root.clone(),
-                    a.user.to_string(),
-                    if a.enabled(&id)? {
-                        a.key()?.map(|k| k.raw_key)
-                    } else {
-                        None
-                    },
-                ))
+                Ok(a.key()?.map(|k| k.raw_key))
             }) {
-                Ok((_, _, None)) => return Ok(sparkle::MemoryState::Off),
-                Ok((root, user, Some(key))) => (root, key, Some(user)),
+                Ok(key) => key,
                 Err(e) => {
                     return Ok(sparkle::MemoryState::Error {
                         message: e.to_string(),
@@ -1786,16 +1957,36 @@ async fn memory_read(
                 }
             }
         } else {
-            if !b.config().sparkle_projects.contains(&id) {
-                return Ok(sparkle::MemoryState::Off);
-            }
-            let key = match sparkle::key() {
-                Ok(Some(k)) => k,
-                Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+            match sparkle::key() {
+                Ok(key) => key,
                 Err(message) => return Ok(sparkle::MemoryState::Error { message }),
-            };
-            (b.store().dir().to_path_buf(), key, None)
+            }
         };
+        let found = if session_on && (scope.user.is_none() || session_current(b, &scope)) {
+            sessions::moments(&scope.root, &id)
+        } else {
+            Vec::new()
+        };
+        let key = match key {
+            Some(key) => key,
+            None if !chat_on && !found.is_empty() => {
+                return Ok(sparkle::MemoryState::Ready {
+                    moments: found,
+                    missing: vec![],
+                    reading: false,
+                })
+            }
+            None => return Ok(sparkle::MemoryState::NoKey),
+        };
+        if !chat_on {
+            return Ok(sparkle::MemoryState::Ready {
+                moments: found,
+                missing: vec![],
+                reading: false,
+            });
+        }
+        let root = &scope.root;
+        let user = &scope.user;
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
@@ -1810,7 +2001,7 @@ async fn memory_read(
                 &host,
                 sparkle::WAIT,
                 &|| {
-                    if let Some(user) = &user {
+                    if let Some(user) = user {
                         with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?)).unwrap_or(false)
                     } else {
                         matches!(memory_managed(b), Ok(false))
@@ -1818,7 +2009,10 @@ async fn memory_read(
                     }
                 },
             ) {
-                Ok(sparkle::Read { moments, reading }) => {
+                Ok(sparkle::Read {
+                    mut moments,
+                    reading,
+                }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
                     // memory kind. Asked only while none are found; a check that fails, or a list
                     // it can't read whole, says nothing rather than guess.
@@ -1829,6 +2023,12 @@ async fn memory_read(
                             .map(|d| sparkle::missing_kinds(&d))
                             .unwrap_or_default()
                     };
+                    if !session_current(b, &scope) {
+                        return Ok(sparkle::MemoryState::Off);
+                    }
+                    if sessions_on(b, &scope, &id) {
+                        moments.extend(found.clone());
+                    }
                     sparkle::MemoryState::Ready {
                         moments,
                         missing,
@@ -2872,6 +3072,8 @@ pub fn run() {
             env_restore,
             env_undo_restore,
             env_delete_replaced,
+            set_sessions,
+            sessions_tick,
             memory_read,
             memories_list,
             memory_save,

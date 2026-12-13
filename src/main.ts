@@ -1,6 +1,7 @@
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { startSessionTicks } from "./sessionsTick";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -131,6 +132,7 @@ function start() {
     void loadAliases();
     // Its first sweep needs the project list.
     void loaded.then(startAutoRetire);
+    startSessionTicks();
     watchRooms();
   }
   installDragToChat();

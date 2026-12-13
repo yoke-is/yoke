@@ -907,6 +907,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("sessions_tick", "send agent sessions to Sparkle"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
     ("account_add", "sign in an account"),
@@ -929,6 +930,7 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    "set_sessions",
     "stop_state",
     "stop_suspended_kitchens",
     "stop_all",

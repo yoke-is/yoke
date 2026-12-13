@@ -254,6 +254,12 @@ impl<'a> Account<'a> {
         }
         Ok(())
     }
+    /// A device lifetime for session reads; removal invalidates in-flight work even if the
+    /// same person sets Memory up again before an old network request finishes.
+    pub fn session_epoch(&self) -> Result<Option<String>> {
+        let p = self.prefs()?;
+        Ok((p.enabled_at.is_some() && !p.removing && !p.deleting).then_some(p.device))
+    }
     pub fn enabled(&self, project: &str) -> Result<bool> {
         let p = self.prefs()?;
         Ok(p.enabled_at.is_some() && !p.removing && !p.off.iter().any(|id| id == project))
@@ -736,5 +742,24 @@ mod tests {
         *r.fail.borrow_mut() = false;
         a.remove_device().unwrap();
         assert!(v.get("user_a").unwrap().is_none());
+    }
+    #[test]
+    fn session_epoch_survives_a_missing_key_but_changes_after_device_removal() {
+        let d = tempfile::tempdir().unwrap();
+        let v = FakeVault::default();
+        let r = FakeRelay::default();
+        let a = Account::new(d.path(), "user_a", &v, &r).unwrap();
+        assert!(a.session_epoch().unwrap().is_none());
+        a.ensure().unwrap();
+        let before = a.session_epoch().unwrap().unwrap();
+        v.clear("user_a").unwrap();
+        assert_eq!(a.session_epoch().unwrap().as_deref(), Some(before.as_str()));
+        a.ensure().unwrap();
+        a.remove_device().unwrap();
+        assert!(a.session_epoch().unwrap().is_none());
+        a.ensure().unwrap();
+        assert_ne!(a.session_epoch().unwrap().unwrap(), before);
+        let b = Account::new(d.path(), "user_b", &v, &r).unwrap();
+        assert!(b.session_epoch().unwrap().is_none());
     }
 }
