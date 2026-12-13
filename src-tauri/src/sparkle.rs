@@ -591,13 +591,9 @@ impl Api for Http {
     }
 
     fn ended(&self, conversation: &str) -> Result<bool, String> {
-        let v = self.get(&format!("/conversations/{conversation}"), &[])?;
-        let status = v
-            .pointer("/conversation/status")
-            .or_else(|| v.get("status"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("");
-        Ok(status == "ended")
+        Ok(ended(
+            &self.get(&format!("/conversations/{conversation}"), &[])?,
+        ))
     }
 
     fn moments(&self, conversation: &str) -> Result<Vec<RawMoment>, String> {
@@ -608,24 +604,39 @@ impl Api for Http {
             if let Some(c) = &cursor {
                 query.push(("cursor", c));
             }
-            let v = self.get(&format!("/conversations/{conversation}/moments"), &query)?;
-            let page: Vec<RawMoment> =
-                serde_json::from_value(v.get("items").cloned().unwrap_or_default())
-                    .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
-            all.extend(page);
-            let next = v
-                .pointer("/page_info/has_next_page")
-                .and_then(|b| b.as_bool())
-                .unwrap_or(false);
-            cursor = v
-                .pointer("/page_info/end_cursor")
-                .and_then(|c| c.as_str())
-                .map(String::from);
-            if !next || cursor.is_none() {
-                return Ok(all);
+            let (items, next) =
+                page(&self.get(&format!("/conversations/{conversation}/moments"), &query)?)?;
+            all.extend(items);
+            match next {
+                Some(c) => cursor = Some(c),
+                None => return Ok(all),
             }
         }
     }
+}
+
+/// Whether a conversation Sparkle sent (`GET /conversations/{id}`) has been read to the end.
+/// Sparkle puts `status` at the top; an object under `conversation` is read too.
+fn ended(v: &serde_json::Value) -> bool {
+    v.get("status")
+        .or_else(|| v.pointer("/conversation/status"))
+        .and_then(|s| s.as_str())
+        == Some("ended")
+}
+
+/// One page of moments, and the cursor for the next page when there is one.
+fn page(v: &serde_json::Value) -> Result<(Vec<RawMoment>, Option<String>), String> {
+    let items: Vec<RawMoment> = serde_json::from_value(v.get("items").cloned().unwrap_or_default())
+        .map_err(|e| format!("Sparkle sent something unexpected ({e})"))?;
+    let more = v
+        .pointer("/page_info/has_next_page")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let cursor = v
+        .pointer("/page_info/end_cursor")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    Ok((items, cursor.filter(|_| more)))
 }
 
 #[cfg(test)]
@@ -1055,6 +1066,63 @@ mod tests {
         let api = fake();
         assert!(go(&api, dir.path(), &[]).unwrap().is_empty());
         assert_eq!(*api.imports.borrow(), 0);
+    }
+
+    /// A moment as api.sparkle.ai sends it: its keys as seen on a real read (the values made up).
+    fn real_moment(kind: &str, title: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "id": "mom_01", "object": "moment", "conversation_id": "cnv_01", "kind": kind,
+            "title": title, "text": "We're going with Postgres.",
+            "speaker": { "key": "person:Host", "name": "Host" },
+            "at": 12, "confidence": 1, "turn_ids": ["sent-m1"], "settled_ms": 900,
+            "classifier": "llm", "definition": null, "created_at": "2026-12-13T06:00:00Z"
+        })
+    }
+
+    #[test]
+    fn a_moments_page_as_sparkle_sends_it_reads_with_or_without_a_title() {
+        let v = serde_json::json!({
+            "items": [real_moment("decision", None), real_moment("request.do", Some("Host · Plan by Thursday"))],
+            "page_info": { "end_cursor": null, "start_cursor": "c0", "has_next_page": false, "has_previous_page": false }
+        });
+        let (items, next) = page(&v).unwrap();
+        assert_eq!(next, None);
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            (items[0].kind.as_str(), items[0].title.as_deref()),
+            ("decision", None)
+        );
+        assert_eq!(items[1].title.as_deref(), Some("Host · Plan by Thursday"));
+        assert_eq!(items[0].turn_ids, ["sent-m1"]);
+        assert_eq!(items[0].speaker.name.as_deref(), Some("Host"));
+    }
+
+    #[test]
+    fn a_moments_page_names_the_next_page_only_when_sparkle_says_there_is_one() {
+        let at = |more: bool, cursor: Option<&str>| {
+            page(&serde_json::json!({ "items": [], "page_info": { "end_cursor": cursor, "has_next_page": more } }))
+                .unwrap()
+                .1
+        };
+        assert_eq!(at(true, Some("c1")), Some("c1".into()));
+        assert_eq!(at(false, Some("c1")), None);
+        assert_eq!(at(true, None), None);
+    }
+
+    #[test]
+    fn a_conversation_is_ended_by_its_top_level_status_as_sparkle_sends_it() {
+        let conv = |status: &str| {
+            serde_json::json!({
+                "id": "cnv_01", "environment": "test", "origin": "import", "status": status,
+                "progress": { "turns_done": 8, "turns_total": 8 }, "moments_count": 6
+            })
+        };
+        assert!(ended(&conv("ended")));
+        assert!(!ended(&conv("processing")));
+        assert!(ended(
+            &serde_json::json!({ "conversation": { "status": "ended" } })
+        ));
+        assert!(!ended(&serde_json::json!({})));
     }
 
     #[test]
