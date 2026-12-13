@@ -170,7 +170,14 @@ fn git_run(
 /// won't trust) is an error, because reading it as "not a repository" would let a tracked file
 /// through as if nothing tracked it. No git message text is read, so a translated git works too.
 fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
-    if !root.ancestors().any(|d| d.join(".git").exists()) {
+    // git looks from the real folder, so the walk does too (a project folder may be a symlink
+    // into a repository). Only a sure "no .git anywhere above" skips git; a folder or `.git`
+    // that can't be looked at leaves the answer to git.
+    let no_git_above = root.canonicalize().is_ok_and(|real| {
+        real.ancestors()
+            .all(|d| matches!(d.join(".git").try_exists(), Ok(false)))
+    });
+    if no_git_above {
         return Ok(false);
     }
     let args = ["rev-parse", "--is-inside-work-tree"].map(String::from);
@@ -409,9 +416,27 @@ mod tests {
         assert!(scan(d.path(), Some(broken.to_str().unwrap())).is_err());
         // Outside any repository git isn't asked, so the same git still reads "not a repository".
         let plain = tempfile::tempdir().unwrap();
+        let real = plain.path().canonicalize().unwrap();
+        if real.ancestors().any(|a| a.join(".git").exists()) {
+            return; // The temp folder sits inside a checkout here; this half can't be checked.
+        }
         write(plain.path(), ".env", "A=1\n");
         let (state, _) = scan(plain.path(), Some(broken.to_str().unwrap())).unwrap();
         assert_eq!(state, GitState::NotRepo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_folder_that_is_a_symlink_into_a_repository_is_still_in_it() {
+        let d = repo();
+        write(d.path(), "apps/web/.env", "A=1\n");
+        git(d.path(), &["add", "apps/web/.env"]);
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("web");
+        std::os::unix::fs::symlink(d.path().join("apps/web"), &link).unwrap();
+        let (state, found) = scan(&link, Some(git_bin())).unwrap();
+        assert_eq!(state, GitState::Repo);
+        assert!(found[0].tracked, "{found:?}");
     }
 
     #[cfg(unix)]
