@@ -463,9 +463,12 @@ impl GuestRoom {
     /// True when this admits us now, so what the relay refused before goes again.
     pub fn hello(&mut self, admitted: bool, host: Option<&str>) -> bool {
         self.connected = true;
-        self.canvas_resync = true;
-        if let Some(n) = &self.on_canvas {
-            n();
+        // Before Admit the relay refuses canvas parts; the hello that admits us syncs.
+        if admitted {
+            self.canvas_resync = true;
+            if let Some(n) = &self.on_canvas {
+                n();
+            }
         }
         let now_in = admitted && !self.j.admitted;
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
@@ -616,9 +619,10 @@ impl GuestRoom {
         }
     }
 
-    /// Seal canvas parts for the socket to send. None are kept while
-    /// disconnected or past the connection: the sync each new connection
-    /// asks for (`resync`) brings what they carried.
+    /// Seal canvas parts for the socket to send. Ok means sent or dropped:
+    /// none are kept while disconnected or past the connection, because the
+    /// sync each admitted connection asks for (`resync`) brings what they
+    /// carried. Err only for parts that can't be sent at all.
     pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
@@ -1273,6 +1277,11 @@ mod tests {
         g.take_canvas();
         g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
         assert!(g.take_canvas_out().is_empty());
+        g.hello(false, None);
+        assert!(
+            !g.take_canvas().resync,
+            "not admitted: the relay would refuse a sync"
+        );
         g.hello(true, None);
         assert!(g.take_canvas().resync);
     }

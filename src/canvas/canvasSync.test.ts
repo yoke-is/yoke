@@ -210,6 +210,12 @@ describe("live canvas", () => {
     expect(() => c.text()).not.toThrow();
   });
 
+  it("keeps an element no peer could draw out of the document, so the file never silently drops it", () => {
+    const c = new Shared();
+    c.edit([el("ok", 1), { ...el("bad", 1), width: Number.NaN }, { id: "typeless", version: 1, versionNonce: 1 } as El], {});
+    expect([...c.elements.keys()]).toEqual(["ok"]);
+  });
+
   it("hands the editor copies, so what it changes in place never touches the document", async () => {
     const r = room();
     const g = r.join("m1");
@@ -217,10 +223,11 @@ describe("live canvas", () => {
     await settle();
     let got: El[] = [];
     c.onRemote((els) => (got = els));
-    (await r.host.open("yoke-1")).edit([el("z", 1, { index: "a0" })], {});
+    (await r.host.open("yoke-1")).edit([el("z", 1, { index: "a0", groupIds: [] })], {});
     await settle();
     got[0].index = "zz";
-    expect(c.elements.get("z")).toMatchObject({ index: "a0" });
+    (got[0].groupIds as string[]).push("g9");
+    expect(c.elements.get("z")).toMatchObject({ index: "a0", groupIds: [] });
   });
 
   it("says a whole canvas is too big, not a change, when a late joiner can't be sent it", async () => {
