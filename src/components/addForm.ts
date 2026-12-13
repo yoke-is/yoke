@@ -1,15 +1,20 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { addProject, call, setMode, type KitchenInfo } from "../app";
+import { addProject, setMode } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, validateNewProject, type UiError } from "../logic";
+import { isRemote, validateNewProject } from "../logic";
 
 export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
   const folder = h("input", { name: "folder", placeholder: "/path/to/project" });
   const host = h("input", { name: "host", value: "local", placeholder: "local or ssh host" });
-  const kitchen = h("select", { name: "kitchen" });
   const kitchenText = h("input", { name: "kitchenText", placeholder: "kitchen name (blank = discover)" });
+  const kitchenLabel = h("label", {}, "Kitchen", kitchenText);
+  const ownTeam = h(
+    "p",
+    { class: "muted" },
+    "This project gets its own Concierge and agents, started in its folder, and its own beads if the folder has none.",
+  );
   const errors = h("ul", { class: "errors" });
 
   const pick = withContext(
@@ -23,25 +28,14 @@ export function addForm(): HTMLElement {
     controlContext("Pick the new project's folder"),
   );
 
-  const refreshKitchenField = async () => {
+  const refreshKitchenField = () => {
     const remote = isRemote(host.value);
-    kitchen.hidden = remote;
-    kitchenText.hidden = !remote;
+    kitchenLabel.hidden = !remote;
+    ownTeam.hidden = remote;
     pick.disabled = remote;
-    if (remote) return;
-    kitchen.replaceChildren(h("option", { value: "" }, "loading kitchens…"));
-    try {
-      const ks = await call<KitchenInfo[]>("list_kitchens", { host: "local" });
-      kitchen.replaceChildren(
-        h("option", { value: "" }, ks.length ? "Choose a kitchen" : "No kitchens on this Mac"),
-        ...ks.map((k) => h("option", { value: k.name }, `${k.name}${k.running ? "" : " (not running)"}`)),
-      );
-    } catch (e) {
-      kitchen.replaceChildren(h("option", { value: "" }, `can't list kitchens: ${(e as UiError).message}`));
-    }
   };
-  host.addEventListener("change", refreshKitchenField);
-  queueMicrotask(refreshKitchenField);
+  host.addEventListener("input", refreshKitchenField);
+  refreshKitchenField();
 
   const form = withContext(
     h(
@@ -50,7 +44,8 @@ export function addForm(): HTMLElement {
       h("label", {}, "Name", name),
       h("label", {}, "Host", host),
       h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
-      h("label", {}, "Kitchen", kitchen, kitchenText),
+      kitchenLabel,
+      ownTeam,
       errors,
       h(
         "div",
@@ -59,7 +54,7 @@ export function addForm(): HTMLElement {
         button("Cancel", () => setMode({ kind: "view" }), "btn"),
       ),
     ),
-    controlContext("Form for adding a project: name, ssh host, folder and kitchen"),
+    controlContext("Form for adding a project: name, ssh host, folder, and a kitchen for another Mac"),
   );
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -67,7 +62,7 @@ export function addForm(): HTMLElement {
       name: name.value,
       folder: folder.value,
       host: host.value.trim() || "local",
-      kitchen: isRemote(host.value) ? kitchenText.value : kitchen.value,
+      kitchen: isRemote(host.value) ? kitchenText.value : "",
     };
     const errs = validateNewProject(f);
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));

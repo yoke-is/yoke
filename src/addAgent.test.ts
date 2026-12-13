@@ -84,9 +84,9 @@ describe("chats with people in them", () => {
 });
 
 describe("the agent types Add agent offers", () => {
-  it("starts Claude and Codex cooks, opens Plow chats, and offers nothing for the rest yet", () => {
+  it("starts Claude and Codex cooks, opens Plow chats, adds Grok, and offers nothing for the rest yet", () => {
     expect(AGENT_TYPES.map((t) => [t.label, t.action.kind === "hire" ? t.action.backend : t.action.kind])).toEqual([
-      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "soon"], ["Muse", "soon"],
+      ["Claude", "claude"], ["Codex", "codex"], ["Plow agent", "plow"], ["Grok", "grok"], ["Muse", "soon"],
     ]);
   });
 

@@ -8,9 +8,11 @@ pub mod auth;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
+pub mod canvas;
 pub mod chat;
 pub mod devserver;
 pub mod exec;
+pub mod grok;
 pub mod guest;
 pub mod links;
 pub mod preamble;
@@ -60,6 +62,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "canvas_load",
+    "canvas_save",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -69,6 +73,10 @@ const HOST_ONLY: &[&str] = &[
     "set_tool_path",
     "bot_send",
     "bot_poll",
+    "grok_status",
+    "grok_save_key",
+    "grok_add",
+    "grok_ask",
     "set_agent_alias",
     "agent_peek",
     "agent_brief",
@@ -375,6 +383,10 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
+        // A project on this Mac always gets its own kitchen, so its own sous.
+        if host == store::LOCAL {
+            return Ok(setup::open_named(b, folder.trim(), &name)?);
+        }
         Ok(b.store().add_project(
             &name,
             folder.trim(),
@@ -690,6 +702,40 @@ async fn bead_write(
     .await
 }
 
+/// A bead's canvas scene, or null when nothing has been drawn on it yet.
+#[tauri::command]
+async fn canvas_load(b: State<'_, Bridge>, id: String, bead: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(canvas::load(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Save a bead's canvas scene as the host, linking it from a bead that doesn't yet.
+#[tauri::command]
+async fn canvas_save(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    scene: String,
+    empty: bool,
+    linked: bool,
+) -> R<canvas::Saved> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(canvas::save(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &scene,
+            empty,
+            linked,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
 #[derive(Serialize)]
 struct SettingsView {
@@ -740,6 +786,26 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_bot_alias(b: State<'_, Bridge>, alias: String, chat: String) -> R<bots::BotSettings> {
     blocking(&b, move |b| Ok(bots::set_alias(b.store(), &alias, &chat)?)).await
+}
+
+#[tauri::command]
+async fn grok_status(b: State<'_, Bridge>) -> R<grok::KeyStatus> {
+    blocking(&b, |_| Ok(grok::status(tauri::is_dev())?)).await
+}
+
+#[tauri::command]
+async fn grok_save_key(b: State<'_, Bridge>, key: String) -> R<grok::KeyStatus> {
+    blocking(&b, move |_| Ok(grok::save_key(tauri::is_dev(), &key)?)).await
+}
+
+#[tauri::command]
+async fn grok_add(b: State<'_, Bridge>, alias: String) -> R<bots::BotSettings> {
+    blocking(&b, move |b| Ok(bots::add_grok(b.store(), &alias)?)).await
+}
+
+#[tauri::command]
+async fn grok_ask(b: State<'_, Bridge>, messages: Vec<grok::Message>) -> R<grok::Answer> {
+    blocking(&b, move |_| Ok(grok::ask(tauri::is_dev(), &messages)?)).await
 }
 
 #[tauri::command]
@@ -1210,11 +1276,17 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            canvas_load,
+            canvas_save,
             open_url,
             get_settings,
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            grok_status,
+            grok_save_key,
+            grok_add,
+            grok_ask,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,

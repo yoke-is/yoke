@@ -40,14 +40,16 @@ describe("routeBot", () => {
 });
 
 describe("botSuggestions", () => {
-  it("offers Settings when Grok isn't configured", () => {
-    expect(botSuggestions("gr", none)).toEqual([{ kind: "setup", label: "Set up Grok in Settings" }]);
-    expect(botSuggestions("", none)).toEqual([{ kind: "setup", label: "Set up Grok in Settings" }]);
+  it("offers Add agent when Grok isn't configured", () => {
+    expect(botSuggestions("gr", none)).toEqual([{ kind: "setup", label: "Add Grok with Add agent" }]);
+    expect(botSuggestions("", none)).toEqual([{ kind: "setup", label: "Add Grok with Add agent" }]);
     expect(botSuggestions("ap", none)).toEqual([]);
   });
 
   it("offers configured aliases", () => {
-    expect(botSuggestions("g", grok)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Plow chat", insert: "@grok " }]);
+    expect(botSuggestions("g", grok)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Plow chat", insert: "@grok ", detail: "Plow chat" }]);
+    const viaXai: BotSettings = { aliases: { grok: "xai" }, plow_home: null };
+    expect(botSuggestions("g", viaXai)).toEqual([{ kind: "alias", alias: "grok", label: "@grok · Grok", insert: "@grok ", detail: "Grok" }]);
   });
 });
 
