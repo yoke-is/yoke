@@ -12,10 +12,12 @@ pub mod bridge;
 pub mod canvas;
 pub mod capture;
 pub mod chat;
+pub mod control;
 pub mod desktop;
 pub mod devserver;
 pub mod envbackup;
 pub mod envfiles;
+pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
@@ -119,6 +121,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_act",
+    "phone_pair",
+    "phone_devices",
+    "phone_unpair",
     "setup_status",
     "setup_install",
     "setup_open",
@@ -141,6 +146,9 @@ const HOST_ONLY: &[&str] = &[
     "env_list",
     "env_backup",
     "env_undo_backup",
+    "env_restore",
+    "env_undo_restore",
+    "env_delete_replaced",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -1194,6 +1202,133 @@ async fn env_undo_backup(
     .await
 }
 
+/// A local project and the git restoring needs.
+fn local_with_git(
+    b: &KitchenBridge,
+    id: &str,
+) -> Result<(store::Project, &'static str), BridgeError> {
+    let p = b.store().get_project(id)?;
+    if !p.is_local() {
+        return Err(BridgeError::Invalid(
+            "Restore on the Mac that runs this project.".into(),
+        ));
+    }
+    let git = envfiles::git_path().ok_or_else(|| {
+        BridgeError::Invalid("Restoring needs git, and it isn't installed.".into())
+    })?;
+    Ok((p, git))
+}
+
+#[derive(Serialize)]
+struct EnvRestored {
+    path: String,
+    outcome: envrestore::Outcome,
+}
+
+/// Restore `paths` of a project from its backups. A file here that differs is replaced only
+/// with `overwrite`, and is kept beside it as `<name>.yoke-replaced`. Each outcome is logged.
+#[tauri::command]
+async fn env_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    paths: Vec<String>,
+    overwrite: bool,
+) -> R<Vec<EnvRestored>> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let (_, git) = local_with_git(b, &id)?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let run = |a| op.run(a);
+        let saved = envbackup::backups(&run, &choice.vault.id, &p.id).map_err(op_failed)?;
+        let t = envrestore::Target {
+            root: std::path::Path::new(&p.folder),
+            git,
+            vault: &choice.vault.id,
+        };
+        Ok(envbackup::once_each(paths)
+            .into_iter()
+            .map(|path| {
+                let outcome = envrestore::restore(&run, &t, &saved, &path, overwrite);
+                let what = match &outcome {
+                    envrestore::Outcome::Restored {
+                        replaced, excluded, ..
+                    } => format!(
+                        "restored{}{}",
+                        if *replaced {
+                            ", earlier file kept beside it"
+                        } else {
+                            ""
+                        },
+                        if excluded.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", added to info/exclude: {}", excluded.join(" "))
+                        }
+                    ),
+                    envrestore::Outcome::Same => "already matched the backup".into(),
+                    envrestore::Outcome::Differs => "differs, not replaced".into(),
+                    envrestore::Outcome::Failed { message } => format!("not restored: {message}"),
+                };
+                applog::write(&format!(
+                    "1password: {:?} {path:?} from vault {:?}: {what}",
+                    p.name, choice.vault.name
+                ));
+                EnvRestored { path, outcome }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Undo a restore while the file still holds what was restored.
+#[tauri::command]
+async fn env_undo_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    path: String,
+    sha256: String,
+    replaced: bool,
+    excluded: Vec<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, git) = local_with_git(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let r = envrestore::undo(root, git, &path, &sha256, replaced, &excluded);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: undo restore: {}",
+            p.name,
+            match &r {
+                Ok(()) if replaced => "earlier file put back".to_string(),
+                Ok(()) => "restored file removed".to_string(),
+                Err(e) => format!("left alone: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Delete the copy a restore kept as `<path>.yoke-replaced`. Can't be undone; the UI asks first.
+#[tauri::command]
+async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, _) = local_with_git(b, &id)?;
+        let r = envrestore::delete_replaced(std::path::Path::new(&p.folder), &path);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: delete the replaced copy: {}",
+            p.name,
+            match &r {
+                Ok(()) => "deleted".to_string(),
+                Err(e) => format!("not deleted: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
     let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
@@ -1499,6 +1634,43 @@ async fn on_rooms<T: Send + 'static>(
 #[tauri::command]
 async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| Ok(r.view(&id))).await
+}
+
+type ControlsState<'a> = State<'a, Arc<control::Controls>>;
+
+async fn on_controls<T: Send + 'static>(
+    c: ControlsState<'_>,
+    f: impl FnOnce(&control::Controls) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let c = Arc::clone(c.inner());
+    tauri::async_runtime::spawn_blocking(move || f(&c))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+}
+
+/// Pair a phone: the control room's link and QR code (they carry its key: show, never log).
+#[tauri::command]
+async fn phone_pair(c: ControlsState<'_>) -> R<control::Pairing> {
+    on_controls(c, |c| c.pair()).await
+}
+
+/// The phones registered for this Mac's pushes.
+#[tauri::command]
+async fn phone_devices(c: ControlsState<'_>) -> R<Vec<control::api::Device>> {
+    on_controls(c, |c| c.devices()).await
+}
+
+/// Stop pushing to phone `device`.
+#[tauri::command]
+async fn phone_unpair(c: ControlsState<'_>, device: String) -> R<()> {
+    on_controls(c, move |c| c.unpair(&device)).await
 }
 
 /// Open a room for project `id` on the relay, so guests can be invited.
@@ -1889,11 +2061,17 @@ pub fn run() {
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
     let rooms = Arc::new(rooms::Rooms::new(
-        store_dir,
+        store_dir.clone(),
         Arc::clone(&bridge),
         Arc::clone(&threads),
     ));
     let started = Arc::clone(&rooms);
+    let controls = Arc::new(control::Controls::new(
+        store_dir,
+        Arc::clone(&bridge),
+        Arc::clone(&threads),
+    ));
+    let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     let gate = Arc::clone(&stop);
@@ -1906,6 +2084,7 @@ pub fn run() {
         .manage(bridge)
         .manage(threads)
         .manage(rooms)
+        .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
@@ -1924,6 +2103,7 @@ pub fn run() {
             updater::spawn_checks(app.handle().clone(), move || !b.config().no_auto_update);
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
+            std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();
             let told = app.clone();
             stop.subscribe(move |_| drop(told.emit("stop-changed", "")));
@@ -1947,6 +2127,9 @@ pub fn run() {
             stop_all,
             resume_all,
             relay_up,
+            phone_pair,
+            phone_devices,
+            phone_unpair,
             auth_person,
             auth_available,
             auth_sign_in,
@@ -1998,6 +2181,9 @@ pub fn run() {
             env_list,
             env_backup,
             env_undo_backup,
+            env_restore,
+            env_undo_restore,
+            env_delete_replaced,
             memory_read,
             memories_list,
             memory_save,
