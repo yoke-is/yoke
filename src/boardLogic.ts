@@ -383,11 +383,6 @@ export function isNoBeads(message: string): boolean {
   return /no beads database/i.test(message);
 }
 
-/** Tokens shaped like a bead id; `beadIdsIn` and the chat's lookup gate share it. */
-export function beadTokens(text: string): string[] {
-  return [...text.matchAll(/[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9]+(?:\.[0-9]+)*/g)].map((m) => m[0]);
-}
-
 /**
  * Bead ids named in a chat reply, among the ids the board knows, in order of
  * first mention: the chat renders each as a chip that opens its card.
@@ -449,7 +444,7 @@ export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
 }
 
-/** A display alias only; commands, references and stored data keep the canonical bead id. */
+/** A human-facing label; bd calls and stored bead identities keep the canonical id. */
 export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
