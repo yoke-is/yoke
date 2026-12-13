@@ -162,7 +162,6 @@ let mockStop: {
   at?: number;
   by?: string;
   running: string[];
-  unproven: string[];
   kitchens: MockKitchen[];
   settled: boolean;
   checked: boolean;
@@ -174,7 +173,6 @@ let mockStop: {
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
   running: ["Terminals"],
-  unproven: ["Schedules may still run"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
   settled: true,
   checked: params.get("stopped") !== "unreadable",

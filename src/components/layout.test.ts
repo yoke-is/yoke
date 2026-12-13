@@ -199,6 +199,15 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
+  it("keeps Stop after every host toolbar action", async () => {
+    const { stop } = await import("../stop");
+    stop.state = { stopped: false, running: [], saved: true, global_key: true };
+    const bar = (await import("./toolbar")).toolbar();
+    expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
+    expect(bar.querySelector(".bar-acts")?.nextElementSibling).toBe(bar.querySelector(".stop-act"));
+    stop.state = null;
+  });
+
   it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
