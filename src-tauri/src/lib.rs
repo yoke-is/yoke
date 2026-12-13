@@ -326,9 +326,11 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             stop::MENU_ID,
             "Stop Everything",
             true,
-            Some("Ctrl+Alt+Cmd+."),
+            // The same key as the global one; muda reads this string as the plugin does.
+            Some(stop::GLOBAL_KEY),
         )?;
-        // The app menu comes first on macOS: About, a separator, then Stop and its own separator.
+        // Tauri's default macOS app menu is About, a separator, then Services: Stop goes after
+        // About's separator, with its own.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
             first.insert(&item, 2)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 3)?;

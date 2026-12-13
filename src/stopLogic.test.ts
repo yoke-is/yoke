@@ -65,8 +65,15 @@ describe("stopNote", () => {
     expect(rest).toEqual([]);
   });
 
-  it("says when macOS refused the key, and that the other ways still work", () => {
-    expect(stopNote({ ...s, global_key: false })[1]).toMatch(/^macOS didn't give Yoke ⌃⌥⌘\./);
+  it("says when macOS refused the key, and never claims it works from anywhere then", () => {
+    const lines = stopNote({ ...s, global_key: false });
+    expect(lines[0]).toMatch(/^⌃⌥⌘\. stops everything Yoke runs while Yoke is in front\./);
+    expect(lines.join(" ")).not.toContain("from anywhere");
+    expect(lines[1]).toMatch(/^macOS didn't give Yoke ⌃⌥⌘\. for the whole Mac/);
+  });
+
+  it("is still true about the bar for a stop the menu made", () => {
+    expect(stopLine({ ...s, stopped: true, by: "menu" })).toBe("Nothing new starts. Still running: Terminals.");
   });
 
   it("doesn't claim the key failed before the state is known", () => {

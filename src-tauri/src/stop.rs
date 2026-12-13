@@ -15,7 +15,8 @@ pub const FILE: &str = "stopped.json";
 /// always keep running; the rest leave this list as each one learns to halt on the stop.
 pub const STILL_RUNNING: &[&str] = &["Agents and their schedules", "Terminals"];
 
-/// What saved the stop: the window's key or button, or (later) the menu or the phone.
+/// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
+/// (later) the phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Stopped {
     /// Milliseconds since the epoch.
@@ -112,12 +113,12 @@ impl Stop {
         }
     }
 
-    /// `f(true)` on each stop, `f(false)` on each resume.
     /// Record whether macOS took ⌃⌥⌘., for Settings.
     pub fn set_global_key(&self, works: bool) {
         self.global_key.store(works, Ordering::SeqCst);
     }
 
+    /// `f(true)` on each stop, `f(false)` on each resume.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
         self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
     }
