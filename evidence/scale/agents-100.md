@@ -1,6 +1,6 @@
 # Running 100 agents on one Mac: what actually uses the machine
 
-Measured on DROdio's Mac (18 cores, 128 GB RAM, macOS 27.2) on 2026-12-13, 07:56–08:25 Pacific,
+Measured on a maintainer's Mac (18 cores, 128 GB RAM, macOS 27.2) on 2026-12-13, 07:56–08:25 Pacific,
 while the Yoke kitchen ran 10 agents: 5 Claude Code (sous, improver, ios5, ui3, perf) and 5 Codex.
 Every number below comes from a command run during that window. The method and scripts are
 at the end.
@@ -16,7 +16,7 @@ at the end.
    A Claude CLI takes about 120 MB of physical memory (330 MB RSS), a Codex CLI about 70 MB.
 3. **Spotlight is the largest single CPU user, and the kitchen causes it.** `mdworker` used
    **0.8–2.2 cores on average, 5.0 at peak**, across 44 worker processes (section 1 explains the range). Spotlight indexes the
-   worktrees under `~/Plow/agents/yoke` in full: **1.9 million items**, still growing by about
+   worktrees under the kitchen's agents folder in full: **1.9 million items**, still growing by about
    62 items a second. A fresh worktree adds about 23,700 files (mostly `node_modules`), and a
    Rust `target/` adds 35,000 or more. Sparkle kept its agent worktrees under
    `~/Library/Application Support/…`, where Spotlight indexed **0** of their files.
@@ -41,12 +41,12 @@ time. They miss very short-lived processes.
 |---|---|---|---|---|
 | Everything else (desktop apps and macOS daemons) | 3.01 | 5.14 | 28.2 | 1717 |
 | Spotlight (`mdworker`, `mds`) | **2.19** | 4.98 | 3.9 | 44 |
-| Desktop Chrome (DROdio's browser) | 1.02 | 6.12 | 58.9 | 208 |
+| Desktop Chrome (the person's own browser) | 1.02 | 6.12 | 58.9 | 208 |
 | node (vitest, tsc, vite, esbuild) | 0.93 | 4.97 | 3.1 | 20 |
 | WindowServer | 0.46 | 0.73 | 0.3 | 1 |
 | cargo / rustc | 0.39 | 3.37 | 0.8 | 4 |
 | Claude Code CLIs (10 processes, 5 agents plus helpers) | 0.19 | 0.56 | 3.2 | 10 |
-| searchpartyd (Find My) | 0.15 | 1.00 | 0.0 | 1 |
+| a macOS system daemon | 0.15 | 1.00 | 0.0 | 1 |
 | Codex CLIs and app server | 0.09 | 0.18 | 1.1 | 14 |
 | bd / dolt | 0.04 | 0.56 | 0.1 | 1 |
 | git | 0.03 | 0.37 | 0.1 | 13 |
@@ -55,15 +55,15 @@ time. They miss very short-lived processes.
 | headless Chrome (agents' screenshots) | 0.01 | 0.30 | 0.7 | 5 |
 | roborev | 0.01 | 0.17 | 0.1 | 1 |
 
-In "everything else", one item stands out: `mediaanalysisd` (Photos analysing
-`~/Pictures/Photos`) used **1.6 cores** over a 167-second CPU-time window.
+In "everything else", one item stands out: a macOS media-analysis daemon used **1.6 cores**
+over a 167-second CPU-time window. The kitchen did not cause it.
 
 ### CPU time per agent
 
 Over 167 seconds, measured from the CPU time each process had used: each Claude agent's own
 process tree used 3–4 CPU-seconds (about 0.02 cores). The sous used 13 (0.07 cores). Each
 Codex agent used about 3 (0.02 cores). Over the same window Spotlight used 137 CPU-seconds,
-desktop Chrome 109 and mediaanalysisd 275.
+desktop Chrome 109 and the media-analysis daemon 275.
 
 This misses CPU used by processes that started and ended between the two readings: an
 agent's short-lived children, such as a test run, and most `mdworker` processes, which live
@@ -94,7 +94,7 @@ build.
   69, which macOS counts as no pressure: much of the "used" memory is file cache and
   compressible pages. I did not measure how much of it could be reclaimed.
 - Physical memory by owner (`top` MEM column): desktop Chrome **64.7 GB**,
-  WindowServer 4.3 GB, WebKit 2.0 GB, Sublime Text 1.7 GB, esbuild (vite) 1.2 GB,
+  WindowServer 4.3 GB, WebKit 2.0 GB, a text editor 1.7 GB, esbuild (vite) 1.2 GB,
   the Yoke app 1.2 GB, Claude CLIs about 0.12 GB each, Codex CLIs about 0.07 GB each.
 
 ## 2. Is load average the right gate? No.
@@ -142,7 +142,7 @@ brake:
 
 ## 3. Work each agent repeats
 
-At 08:05 under `~/Plow/agents/yoke`:
+At 08:05 under the kitchen's agents folder:
 
 | What | Count | Size |
 |---|---|---|
@@ -199,7 +199,7 @@ Read from the local Sparkle checkout (read-only). In summary:
 - **Worktrees Spotlight ignores.** Agent worktrees lived under
   `~/Library/Application Support/ai.sparkle.desktop/worktrees/` (196 of them), plus a
   pre-warmed worktree pool. `mdfind` finds **0** items in a full Sparkle agent worktree. The
-  canonical clone's `apps/` folder in `~/Projects` has 39,494.
+  main clone's `apps/` folder, in an ordinary folder in the home directory, has 39,494.
 - **A shared Rust compile cache** (sccache), so worktrees did not each rebuild the Rust target
   from cold. Yoke's seeded build-dir does the same job.
 
@@ -213,12 +213,12 @@ runs and indexing.
 |---|---|---|---|---|
 | 1 | **Machine-wide heavy-work slots**: about 6 slots shared by cargo, vitest, tsc, vite build, npm ci and headless Chrome. When the limiter fails, it lets the work through. Write it fresh for Yoke from the idea above: porting Sparkle's files would need a person's approval and Apache-2.0 attribution (`NOTICE-sparkle`). | Caps bursts at about 6 heavy jobs and stops 100 × 17-worker test runs. This is what makes the other fixes safe | M: one script, a vitest `globalSetup`, and a house rule to wrap cargo | Low–medium: a queued build waits longer, so it must let work through rather than hang |
 | 2 | **Replace the load-average gate** with the memory + busy-CPU gate in section 2. **Only together with fix 1**: without slots, admitting more agents admits more concurrent builds. | Agents stop being refused while about 8 cores sit idle. The agent count is then limited by memory | S: a sous rule or kitchen setting | Medium without fix 1, low with it |
-| 3 | **Keep Spotlight out of worktrees.** DROdio adds `~/Plow` to System Settings → Spotlight → Privacy (a click only they can make), or the house rule creates worktrees under a hidden parent such as `~/Plow/agents/yoke/.wt/<bead>-<ticket>`. Tested here with four probe folders of 5 files each: a plain folder got 5 indexed, a folder holding a `.metadata_never_index` file also got 5 (macOS ignores that marker), and both a `x.noindex` folder and a `.hidden` folder got 0. `.build-cache` (roughly 900,000 files) also has 0 indexed. The plain folder was indexed at 08:17 while the `.noindex` and hidden folders, made at the same moment, still had 0. Only probe folders were tested: confirm with one real worktree (with `node_modules`) under `.wt/` or `wt.noindex/` before changing the rule. | 0.8–2.2 cores on average and up to 5 at peak, and about 310–850 CPU-s per new worktree (an estimate, see section 3). Also stops re-indexing 1.9 M items | S | Low: you can no longer find code with Spotlight. `rg` and `git grep` still work |
+| 3 | **Keep Spotlight out of worktrees.** The Mac's owner adds the agents' folder to System Settings → Spotlight → Privacy (a click only they can make), or the house rule creates worktrees under a hidden parent such as `<agents folder>/.wt/<bead>-<ticket>`. Tested here with four probe folders of 5 files each: a plain folder got 5 indexed, a folder holding a `.metadata_never_index` file also got 5 (macOS ignores that marker), and both a `x.noindex` folder and a `.hidden` folder got 0. `.build-cache` (roughly 900,000 files) also has 0 indexed. The plain folder was indexed at 08:17 while the `.noindex` and hidden folders, made at the same moment, still had 0. Only probe folders were tested: confirm with one real worktree (with `node_modules`) under `.wt/` or `wt.noindex/` before changing the rule. | 0.8–2.2 cores on average and up to 5 at peak, and about 310–850 CPU-s per new worktree (an estimate, see section 3). Also stops re-indexing 1.9 M items | S | Low: you can no longer find code with Spotlight. `rg` and `git grep` still work |
 | 4 | **Cap vitest workers per run** (`test.maxWorkers: 4` in `vite.config.ts` when `CI` is unset) | Per run: median CPU 43 → 30 CPU-s (about −30%) and 17 → 4 worker processes (up to about 7 GB less peak memory: 13 workers × up to 540 MB); median wall time 12.1 → 14.5 s | S | Low. CI keeps full speed |
 | 5 | **Delete stale build output**: the 53 old per-worktree `src-tauri/target/` folders (101 GB), and the `node_modules` of worktrees idle for more than 2 days. Remove worktrees when their PR merges. | Disk (100+ GB), and 1 M or more fewer items for Spotlight to keep indexed | S: a cleanup script run by the sous. Never delete a live agent's worktree | Medium if it touches a worktree in use. Check that no agent's process has it as its working folder |
 | 6 | **Stop dev servers after UI checks** (kill the `vite` started for the dev mock once the screenshot is taken) | About 240 MB and a file watcher per server (5 were left running) | S: a house rule, or a helper that runs vite only for the check | Low |
-| 7 | **Raise roborev workers to 8** when the kitchen passes about 40 agents | Keeps review queue wait near today's 1 s | S: `max_workers` (DROdio's config: theirs to change) | Low; reviews are network-bound |
-| 8 | **Outside the kitchen:** desktop Chrome (65 GB physical memory), `mediaanalysisd` (1.6 cores analysing the Photos library), `searchpartyd` (up to 1 core) | Chrome's 65 GB is the largest block of memory that 100 agents could use | DROdio's choice | n/a |
+| 7 | **Raise roborev workers to 8** when the kitchen passes about 40 agents | Keeps review queue wait near today's 1 s | S: `max_workers` (the owner's config: theirs to change) | Low; reviews are network-bound |
+| 8 | **Outside the kitchen:** desktop Chrome (65 GB physical memory), a media-analysis daemon (1.6 cores) and another system daemon (up to 1 core) | Chrome's 65 GB is the largest block of memory that 100 agents could use | the owner's choice | n/a |
 | 9 | **Stuck `git for-each-ref` probes** (36 processes, up to 34 h old) | Small (memory and process count only) | Report upstream; reaping them is the owning agent's job | Low |
 
 ### Memory budget for 100 agents (estimate)
@@ -230,7 +230,7 @@ runs and indexing.
   Sparkle budgeted 1.5 GB per agent, which would be 150 GB, more than the Mac has.
 - Heavy slots: 6 at once, up to about 14 GB (6 × 2.3 GB rustc in the worst case).
 - Today the desktop apps hold at least 74 GB of physical memory: Chrome 64.7, WindowServer 4.3,
-  WebKit 2.0, Sublime Text 1.7 and the Yoke app 1.2.
+  WebKit 2.0, a text editor 1.7 and the Yoke app 1.2.
 
 So, under that assumption, 100 agents fit only if about 65 GB (50 + 14) is free for the kitchen. That means closing most of
 desktop Chrome's tabs, or running fewer agents. With Chrome as it is today, the memory gate
@@ -253,11 +253,13 @@ the slot queue at each step.
   done
   ```
 
-  Each `ps` snapshot was grouped by regex on the process name: Spotlight
-  `mdworker|mds|spotlightknowledge`; Claude `claude`; Codex `codex`; Rust
-  `rustc|cargo|clippy|ld`; node `node|vitest|tsc|esbuild|vite`; headless Chrome
-  `Chrome for Testing`; desktop Chrome `Chrome`; `roborev`, `tmux`, `git`, `dolt|bd`, `kitchen`.
-  Per group, `pcpu` was summed and divided by 100 to give cores, and `rss` was summed.
+  Each process went to the first group whose regex matched its path or name, in this order:
+  Spotlight `mdworker|/mds($|_)|mds_stores|spotlightknowledge|corespotlight`; Claude
+  `(^|/)claude$`; Codex `codex`; Rust `rustc|cargo|clippy|rust-analyzer|build-script|/ld$|ld64|cc1|clang`;
+  node `(^|/)node$|vitest|tsc|esbuild|vite`; headless Chrome `Chrome for Testing`; desktop
+  Chrome `Chrome|chrome`; roborev `roborev`; tmux `tmux`; git `(^|/)git(-|$)`; bd `dolt|(^|/)bd$`;
+  shells; the kitchen `kitchen`; everything else. Per group, `pcpu` was summed and divided by 100
+  to give cores (an approximation: macOS's `%cpu` is a decayed average), and `rss` was summed.
 - `top -l 30 -s 20 -n 0` for busy CPU, physical memory and the compressor.
 - `ps -axS -o pid,ppid,time,args` at two moments, 167 s apart, for CPU-seconds per agent
   process tree. Trees were rooted at each `claude --name <agent>` and `codex resume` process.
