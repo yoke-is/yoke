@@ -2115,6 +2115,7 @@ pub fn run() {
     let paired = Arc::clone(&controls);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
