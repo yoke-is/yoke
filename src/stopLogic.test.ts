@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failedWhileStopped, isStopKey, stopLine, stopNote, stopSince, stopTitle } from "./stopLogic";
+import { canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -32,6 +32,54 @@ describe("the stop bar", () => {
     // The person's own clock: 9:41 AM, or 09:41 on a 24-hour one.
     expect(stopSince(new Date(2026, 11, 13, 9, 41).getTime())).toMatch(/^since 0?9:41/);
     expect(stopSince(undefined)).toBe("");
+  });
+});
+
+describe("the bar's kitchens", () => {
+  const base = { stopped: true, saved: true, global_key: true, running: ["Terminals"] };
+  const k = (over: Partial<KitchenStop>): KitchenStop => ({ host: "local", name: "yoke", result: "suspended", before: "running", ...over });
+
+  it("says everything is stopped only once every kitchen is suspended", () => {
+    expect(stopTitle({ ...base, kitchens: [k({}), k({ name: "site", before: "suspended" })] })).toBe("Everything is stopped");
+    for (const result of ["pending", "running", "unreachable"] as const) {
+      expect(stopTitle({ ...base, kitchens: [k({}), k({ name: "site", result })] })).toBe("Not everything stopped");
+    }
+  });
+
+  it("never says everything is stopped before the kitchens were checked", () => {
+    expect(stopTitle({ ...base, settled: false, checked: false, kitchens: [] })).toBe("Not everything stopped");
+    expect(stopTitle({ ...base, settled: true, checked: false, kitchens: [] })).toBe("Not everything stopped");
+    expect(stopTitle({ ...base, settled: true, checked: true, kitchens: [] })).toBe("Everything is stopped");
+    expect(stopTitle({ ...base, settled: true, checked: true, kitchens: [], kitchens_problem: "Couldn't read the projects" })).toBe("Not everything stopped");
+    expect(kitchensUnchecked({ ...base, settled: false, checked: false })).toBeNull();
+    expect(kitchensUnchecked({ ...base, settled: true, checked: false })).toBe("Agents may still run: their kitchens haven't been stopped yet.");
+    expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: "Couldn't read the projects" })).toBe("Agents may still run: Couldn't read the projects");
+    expect(kitchensUnchecked({ ...base, settled: true, checked: true })).toBeNull();
+  });
+
+  it("gives each kitchen a line, naming the host when it isn't this Mac", () => {
+    expect(kitchenLine(k({}))).toBe("yoke: suspended");
+    expect(kitchenLine(k({ before: "suspended" }))).toBe("yoke: was already suspended, and stays so on Resume");
+    expect(kitchenLine(k({ before: "suspended", problem: "not found on local" }))).toBe("yoke: was already suspended, and stays so on Resume (not found on local)");
+    expect(kitchenLine(k({ result: "pending" }))).toBe("yoke: stopping…");
+    expect(kitchenLine(k({ result: "running", problem: "busy" }))).toBe("yoke: still running (busy)");
+    expect(kitchenLine(k({ host: "studio", result: "unreachable", before: undefined }))).toBe("yoke on studio: couldn't be reached");
+  });
+
+  it("offers Retry only for a kitchen the stop didn't suspend", () => {
+    expect(canRetry(k({ result: "running" }))).toBe(true);
+    expect(canRetry(k({ result: "unreachable" }))).toBe(true);
+    expect(canRetry(k({}))).toBe(false);
+    expect(canRetry(k({ result: "pending" }))).toBe(false);
+  });
+
+  it("holds Resume until every kitchen has answered", () => {
+    expect(canResume({ ...base, settled: false })).toBe(false);
+    expect(canResume({ ...base, settled: true })).toBe(true);
+  });
+
+  it("doesn't claim schedules stopped", () => {
+    expect(stopLine({ ...base, unproven: ["Schedules may still run"] })).toBe("Nothing new starts. Still running: Terminals. Schedules may still run.");
   });
 });
 

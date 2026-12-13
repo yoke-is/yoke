@@ -550,6 +550,16 @@ impl KitchenBridge {
     }
 
     pub(crate) fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
+        self.kitchen_call_within(host, kitchen, args, CALL_TIMEOUT)
+    }
+
+    fn kitchen_call_within(
+        &self,
+        host: &str,
+        kitchen: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
         if !kitchen.is_empty() {
@@ -557,7 +567,7 @@ impl KitchenBridge {
             argv.push(kitchen.into());
         }
         argv.extend(rest.iter().map(|s| s.to_string()));
-        let out = self.run(host, None, &argv, CALL_TIMEOUT)?;
+        let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
             let msg = if out.stderr.trim().is_empty() {
                 out.stdout.trim()
@@ -569,6 +579,51 @@ impl KitchenBridge {
             )));
         }
         Ok(out.stdout)
+    }
+
+    /// Stop kitchen `id` on `host`, saving its agents' conversations, tickets and notes for
+    /// `reopen_kitchen`. Never `close` or `clock-out`: those lose work.
+    pub fn suspend_kitchen(&self, host: &str, id: &str) -> Result<()> {
+        self.kitchen_call_within(
+            host,
+            "",
+            &["suspend", "--kitchen-id", id],
+            crate::stop::SUSPEND_TIMEOUT,
+        )
+        .map(drop)
+    }
+
+    /// Bring back a kitchen `suspend_kitchen` stopped, with its sous in the kitchen's own host
+    /// rather than a terminal.
+    pub fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+        let (flag, which) = match id {
+            Some(id) => ("--kitchen-id", id),
+            None => ("--kitchen", k.name.as_str()),
+        };
+        self.kitchen_call(
+            &k.host,
+            "",
+            &["open", flag, which, "--resume", "--detach", "--no-wait"],
+        )
+        .map(drop)
+    }
+
+    /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
+    /// up, and kept by its empty name when that fails, so the stop shows it as not found.
+    pub fn project_kitchens(&self) -> std::result::Result<Vec<KitchenRef>, String> {
+        let projects = self
+            .store
+            .load_projects()
+            .map_err(|e| format!("Couldn't read the projects to find their kitchens: {e}"))?
+            .unwrap_or_default();
+        let mut out: Vec<KitchenRef> = Vec::new();
+        for p in &projects {
+            let k = self.kitchen_of(p).unwrap_or_else(|_| p.kitchen.clone());
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        Ok(out)
     }
 
     /// The PATH Yoke gives the CLIs it runs on this Mac.
@@ -914,6 +969,24 @@ impl KitchenBridge {
             )));
         }
         Ok(out.stdout)
+    }
+}
+
+impl crate::stop::Kitchens for KitchenBridge {
+    fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
+        self.project_kitchens()
+    }
+
+    fn list(&self, host: &str) -> Result<Vec<KitchenInfo>> {
+        self.list_kitchens(host)
+    }
+
+    fn suspend(&self, host: &str, id: &str) -> Result<()> {
+        self.suspend_kitchen(host, id)
+    }
+
+    fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
+        self.reopen_kitchen(k, id)
     }
 }
 
@@ -1766,6 +1839,63 @@ HOME={home} exec /bin/sh -s
                 )
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn the_stop_suspends_and_reopens_kitchens_by_id_and_never_closes_one() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            rig.bridge.suspend_kitchen(host, "i1").unwrap();
+            let k = KitchenRef {
+                host: host.into(),
+                name: "chef".into(),
+            };
+            rig.bridge.reopen_kitchen(&k, Some("i1")).unwrap();
+            rig.bridge.reopen_kitchen(&k, None).unwrap();
+            assert_eq!(
+                rig.calls(),
+                [
+                    vec!["suspend", "--kitchen-id", "i1"],
+                    vec![
+                        "open",
+                        "--kitchen-id",
+                        "i1",
+                        "--resume",
+                        "--detach",
+                        "--no-wait"
+                    ],
+                    vec![
+                        "open",
+                        "--kitchen",
+                        "chef",
+                        "--resume",
+                        "--detach",
+                        "--no-wait"
+                    ],
+                ],
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stop_finds_each_project_kitchen_once() {
+        let rig = Rig::new();
+        rig.project(LOCAL, "chef", "/work/chef");
+        rig.project(LOCAL, "chef", "/work/chef2");
+        rig.project("box", "chef", "/work/chef");
+        // Not known yet: found as this host's running kitchen.
+        rig.project(LOCAL, "", "/work/new");
+        let mut found = crate::stop::Kitchens::targets(&rig.bridge).unwrap();
+        found.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
+        let want: Vec<KitchenRef> = [("box", "chef"), (LOCAL, "chef")]
+            .iter()
+            .map(|(h, n)| KitchenRef {
+                host: h.to_string(),
+                name: n.to_string(),
+            })
+            .collect();
+        assert_eq!(found, want);
     }
 
     #[test]
