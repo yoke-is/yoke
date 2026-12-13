@@ -110,7 +110,7 @@ describe("the Memory view", () => {
       ],
     };
     const el = await drawn();
-    expect(el.querySelectorAll(".mem-hub")).toHaveLength(0);
+    expect(el.querySelector(".mem-map")!.childElementCount).toBe(0);
     const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
     expect(rows()).toEqual([
       ["Crawls stall on Fridays", "crawler, unasked"],
@@ -118,6 +118,8 @@ describe("the Memory view", () => {
       ["Start srch-44 with 500 sites", "Marcus Webb"],
       ["Infra caps the crawl at 4x", "Marcus Webb"],
     ]);
+    expect(el.querySelector('.mem-timeline [data-id="m"] .mem-origin')!.textContent).toBe("Found");
+    expect(el.querySelector('.mem-saved [data-id="mem:crawl-cap"] .mem-origin')!.textContent).toBe("Saved");
     // Saved memories name their human and when too, or say nobody is on record.
     expect([...el.querySelectorAll(".mem-saved .mem-row .mem-who")].map((w) => w.textContent)).toEqual(["Lena Ortiz", "Not recorded"]);
     [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
@@ -149,6 +151,12 @@ describe("the Memory view", () => {
     expect(cards.map((card) => card.querySelector(".mem-text")!.textContent)).toEqual(["Newest decision", "Middle action", "Older memory"]);
     expect(cards.every((card) => card.querySelector("time") && card.querySelector(".mem-credit"))).toBe(true);
     expect([...el.querySelectorAll(".mem-filter button")].map((b) => b.textContent)).toEqual(["All", "People", "Agents"]);
+  });
+
+  it("keeps rendering a moment whose timestamp is invalid", async () => {
+    memory = { state: "ready", moments: [moment("bad", "memory", "Timestamp unavailable", "person:Pat", NaN, "Pat")] };
+    const el = await drawn();
+    expect(el.querySelector(".mem-card .mem-text")!.textContent).toBe("Timestamp unavailable");
   });
 
   it("credits Sparkle with a link to sparkle.ai, opened outside the app", async () => {
