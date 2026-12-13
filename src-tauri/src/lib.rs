@@ -359,8 +359,11 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             first.insert(&item, 4)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
         }
-        // Emergency Stop… (asks first) goes right after Stop Everything.
-        shortcuts::add_to_menu(app, &menu, 5)?;
+        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
+        // the menu without shortcuts but keeps Settings… and Stop Everything.
+        if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
+            eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
+        }
         app.set_menu(menu)?;
         tauri::Result::Ok(())
     })();
@@ -379,6 +382,11 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
                 eprintln!("couldn't open Settings from the menu: {error}");
             }
         } else if let Some(id) = shortcuts::from_menu_id(e.id().as_ref()) {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
             if let Err(error) = app.emit(shortcuts::EVENT, id) {
                 eprintln!("couldn't run the {id} shortcut from the menu: {error}");
             }
