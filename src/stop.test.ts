@@ -5,14 +5,30 @@ const call = vi.fn();
 vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-const { stop, stopAll, stopBar } = await import("./stop");
+const { loadStop, stop, stopAll, stopBar } = await import("./stop");
 const running = { stopped: false, running: ["Terminals"], saved: true };
 
 describe("the stop bar's errors", () => {
   beforeEach(() => {
     call.mockReset();
     stop.state = running;
-    stop.error = "";
+    stop.error = stop.readError = "";
+  });
+
+  it("keeps a failed stop's message when the state is read again", async () => {
+    stop.error = "Couldn't stop: no reply";
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    expect(stopBar()!.textContent).toContain("Couldn't stop: no reply");
+  });
+
+  it("drops a failed read once a read works", async () => {
+    call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
+    await loadStop();
+    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: no reply");
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    expect(stopBar()).toBeNull();
   });
 
   it("shows a stop that failed, and Dismiss clears it", async () => {
