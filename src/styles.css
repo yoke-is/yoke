@@ -485,3 +485,10 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .window:has(> .app-bar .needs-you-review) { grid-template-rows: auto minmax(0, 1fr); }
 .app-bar:has(.needs-you-review) { flex-wrap: wrap; padding-block: 8px; align-content: center; row-gap: 6px; }
 .needs-you-review { order: 10; }
+
+.message-media { margin: 8px 0; }
+.message-image { display: block; padding: 0; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; cursor: zoom-in; background: transparent; max-width: 100%; }
+.message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
+.image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: #15140fcc; padding: 24px; }
+.image-dialog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; max-height: 100%; }
+.image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }
