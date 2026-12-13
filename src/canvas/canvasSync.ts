@@ -94,6 +94,27 @@ const warned = new Set<string>();
 const LOCAL = "local";
 const REMOTE = "remote";
 const SEED = "seed";
+/** The file changed outside Yoke and was taken in: it is the file, so nothing is written back. */
+const RELOAD = "reload";
+
+/** Fields Excalidraw changes on every edit: two elements that differ only in these are the same drawing. */
+const STAMPS = new Set(["version", "versionNonce", "updated"]);
+
+/** Whether two elements draw the same, whatever their versions. */
+function sameDrawing(a: El, b: El): boolean {
+  const key = (e: El) => JSON.stringify(Object.keys(e).filter((k) => !STAMPS.has(k)).sort().map((k) => [k, e[k]]));
+  return key(a) === key(b);
+}
+
+function nonce(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
+}
+
+/** The SHA-256 of `text`'s UTF-8 bytes, in lowercase hex, as `canvas_stamp` gives a file's. */
+async function sha256(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 /** One canvas's document. */
 export class SharedCanvas {
@@ -120,6 +141,28 @@ export class SharedCanvas {
     const s = JSON.parse(text) as { elements?: El[]; files?: Files; appState?: Record<string, unknown> };
     this.appState = s.appState ?? {};
     this.edit(s.elements ?? [], s.files ?? {}, SEED);
+  }
+
+  /** The file as edited outside Yoke: it wins. What differs from the document goes in
+   *  with a version above every peer's, and what it no longer has is deleted, so every
+   *  editor takes the change instead of putting its own back. Throws on a file it can't read. */
+  reload(text: string) {
+    const s = JSON.parse(text) as { elements?: unknown[]; files?: Files; appState?: Record<string, unknown> };
+    const elements = (s.elements ?? []).filter((e): e is El => isElement(e));
+    const inFile = new Set(elements.map((e) => e.id));
+    this.doc.transact(() => {
+      for (const e of elements) {
+        const cur = this.elements.get(e.id);
+        if (isElement(cur, e.id) && sameDrawing(cur, e)) continue;
+        const version = Math.max(isElement(cur, e.id) ? cur.version : 0, e.version) + 1;
+        this.elements.set(e.id, { ...e, version, versionNonce: nonce() });
+      }
+      for (const [id, cur] of [...this.elements.entries()]) {
+        if (!inFile.has(id) && isElement(cur, id) && !cur.isDeleted) this.elements.set(id, { ...cur, isDeleted: true, version: cur.version + 1, versionNonce: nonce() });
+      }
+      for (const [id, f] of Object.entries(s.files ?? {})) if (!this.files.has(id)) this.files.set(id, f);
+    }, RELOAD);
+    this.appState = s.appState ?? {};
   }
 
   /** What the document holds that an editor can draw: anything malformed is left out. */
@@ -219,7 +262,16 @@ interface Entry {
   /** Open in a canvas tab on this Mac, which saves it itself. */
   shown: number;
   saver?: SaveQueue;
+  /** Host: the SHA-256 of the file as the room last read or wrote it; null for no file,
+   *  undefined when a tab may have written it since. */
+  known?: string | null;
+  /** Host: room saves of it under way. */
+  writing: number;
 }
+
+/** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
+export const CHECK_MS = 5000;
+export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the room keeps its own copy.`;
 
 /** How long a guest waits for the host to say which canvases a bead has. */
 export const LIST_MS = 8000;
@@ -242,7 +294,19 @@ export class CanvasRoom {
     private hostOnline = true,
     /** Host only: the canvases added to a bead. */
     private readonly list: (bead: string) => Promise<string[]> = async () => [],
-  ) {}
+    /** Host only: the SHA-256 of a canvas's file now, or null with none. Given, the room checks every CHECK_MS. */
+    private readonly stamp?: (doc: string) => Promise<string | null>,
+  ) {
+    if (role === "host" && stamp) this.checker = setInterval(() => void this.check(), CHECK_MS);
+  }
+  private checker?: ReturnType<typeof setInterval>;
+  private checking = false;
+
+  /** Host: the room closed; stop checking files. */
+  close() {
+    clearInterval(this.checker);
+    this.checker = undefined;
+  }
 
   /** Guest: the canvases added to `bead`, as the host says; null when it doesn't answer in time. */
   canvases(bead: string, ms = LIST_MS): Promise<string[] | null> {
@@ -265,11 +329,12 @@ export class CanvasRoom {
     const known = this.docs.get(doc);
     if (known) return known.ready;
     const canvas = new SharedCanvas();
-    const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0 };
+    const entry: Entry = { canvas, ready: Promise.resolve(canvas), pending: [], shown: 0, writing: 0 };
     this.docs.set(doc, entry);
     if (this.role === "host") {
-      entry.ready = this.load(doc).then((text) => {
+      entry.ready = this.load(doc).then(async (text) => {
         canvas.seed(text);
+        entry.known = text === null ? null : await sha256(text);
         return canvas;
       });
       entry.ready.catch(() => this.docs.delete(doc));
@@ -281,7 +346,41 @@ export class CanvasRoom {
   /** A tab shows this canvas and saves it; while it does, the room doesn't. */
   show(doc: string, on: boolean) {
     const e = this.docs.get(doc);
-    if (e) e.shown = Math.max(0, e.shown + (on ? 1 : -1));
+    if (!e) return;
+    e.shown = Math.max(0, e.shown + (on ? 1 : -1));
+    // The tab saved it its own way: the next check takes the file as it finds it.
+    if (!e.shown) e.known = undefined;
+  }
+
+  /** Host: take in each file edited outside Yoke whose canvas no tab shows. One whose
+   *  edit the room hasn't written yet waits: its own write would look like an outside edit. */
+  private async check() {
+    if (this.checking) return;
+    this.checking = true;
+    const idle = (e: Entry) => !e.shown && !e.writing && !e.saver?.unsaved && this.checker !== undefined;
+    try {
+      for (const [doc, e] of [...this.docs]) {
+        if (!idle(e) || !(await e.ready.then(() => true, () => false))) continue;
+        // Unreachable (a stop, a Mac asleep): next time.
+        const now = await this.stamp!(doc).catch(() => undefined);
+        if (now === undefined || !idle(e)) continue;
+        if (e.known === undefined || now === null || now === e.known) {
+          e.known = now;
+          continue;
+        }
+        const text = await this.load(doc).catch(() => undefined);
+        if (text === undefined || !idle(e)) continue;
+        e.known = text === null ? null : await sha256(text);
+        if (text === null || !idle(e)) continue;
+        try {
+          e.canvas.reload(text);
+        } catch {
+          this.problem(FILE_UNREADABLE(doc.split("/")[0]));
+        }
+      }
+    } finally {
+      this.checking = false;
+    }
   }
 
   /** Guest: whether the host is online. Edits made while it was away go with the sync when it's back. */
@@ -342,8 +441,16 @@ export class CanvasRoom {
 
   private changed(doc: string, e: Entry, update: Uint8Array, origin: unknown) {
     if (origin === SEED) return;
-    if (this.role === "host" && !e.shown) {
-      e.saver ??= new SaveQueue((s) => this.save(doc, s.text, s.empty), (s) => {
+    if (this.role === "host" && !e.shown && origin !== RELOAD) {
+      e.saver ??= new SaveQueue(async (s) => {
+        e.writing++;
+        try {
+          await this.save(doc, s.text, s.empty);
+          e.known = await sha256(s.text);
+        } finally {
+          e.writing--;
+        }
+      }, (s) => {
         if (s.kind === "failed") this.problem(`Couldn't save a canvas of ${doc.split("/")[0]}: ${s.message}`);
       });
       e.saver.push({ text: e.canvas.text(), empty: e.canvas.empty() });

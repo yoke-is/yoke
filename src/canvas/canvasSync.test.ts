@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+
+async function sha(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -16,8 +21,12 @@ function room(file: string | null = null) {
     { send: async (parts) => (hostSent.forEach((f) => f(parts)), void queueMicrotask(() => guests.filter((g) => online.has(g)).forEach((g) => void g.receive(structuredClone(parts))))) },
     "host",
     async (bead) => (loads.push(bead), file),
-    async (bead, text) => void saves.push({ bead, text }),
+    // The room's save is the file on disk from then on.
+    async (bead, text) => void (saves.push({ bead, text }), (file = text)),
     (m) => problems.push(m),
+    true,
+    async () => [],
+    async () => (file === null ? null : sha(file)),
   );
   const join = (name: string, hostOnline = true) => {
     const g: CanvasRoom = new CanvasRoom(
@@ -41,7 +50,9 @@ function room(file: string | null = null) {
     online.add(g);
     return g;
   };
-  return { host, join, loads, saves, problems, online, onHostSend: (f: (parts: Part[]) => void) => void hostSent.push(f) };
+  /** Someone edits the file outside Yoke (a text editor, git pull). */
+  const writeFile = (text: string | null) => void (file = text);
+  return { host, join, loads, saves, problems, online, writeFile, onHostSend: (f: (parts: Part[]) => void) => void hostSent.push(f) };
 }
 
 /** A view of a canvas, as the editor keeps one: it draws others' edits and writes back its own winners. */
@@ -295,6 +306,113 @@ describe("live canvas", () => {
     await settle();
     expect(r.problems).toEqual([TOO_BIG]);
     expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+  });
+});
+
+describe("a shared canvas's file edited outside Yoke", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const scene = (...elements: El[]) => JSON.stringify({ type: "excalidraw", elements, appState: { viewBackgroundColor: "#fff" }, files: {} });
+  const ids = (c: SharedCanvas) => c.scene().elements.filter((e) => !e.isDeleted).map((e) => e.id).sort();
+
+  it("is taken in while no tab shows it: the file wins, guests see it, and nothing is written back", async () => {
+    const r = room(scene(el("a", 5), el("b", 5)));
+    const g = await r.join("m1").open("yoke-1/c1");
+    await settle();
+    const host = await r.host.open("yoke-1/c1");
+    // The guest has moved b on since: version 9.
+    g.edit([el("b", 9, { x: 50 })], {});
+    await settle();
+    r.saves.length = 0;
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    // A git pull brings a file where a moved, b is gone, and c is new: with versions lower than the room's.
+    r.writeFile(scene(el("a", 1, { x: 99 }), el("c", 1)));
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    await settle();
+    expect(ids(host)).toEqual(["a", "c"]);
+    expect(ids(g)).toEqual(["a", "c"]);
+    expect(g.elements.get("a")).toMatchObject({ x: 99 });
+    // Each beats what every editor holds, so no one's editor puts its own back.
+    expect(g.elements.get("a")!.version).toBeGreaterThan(5);
+    expect(g.elements.get("b")).toMatchObject({ isDeleted: true });
+    expect(g.elements.get("b")!.version).toBeGreaterThan(9);
+    expect(r.saves).toEqual([]);
+    expect(r.problems).toEqual([]);
+  });
+
+  it("isn't taken in again when the file is unchanged, or when the room wrote it", async () => {
+    const r = room(scene(el("a", 1)));
+    const g = await r.join("m1").open("yoke-1/c1");
+    await settle();
+    const seen = vi.fn();
+    g.onRemote(seen);
+    for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(seen).not.toHaveBeenCalled();
+    // The guest's edit: the room saves it, and a check after that save finds its own file.
+    g.edit([el("a", 2, { x: 7 })], {});
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(r.saves).toHaveLength(1);
+    const versions = () => (r.host as unknown as { docs: Map<string, { canvas: SharedCanvas }> }).docs.get("yoke-1/c1")!.canvas.elements.get("a")!.version;
+    for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(versions()).toBe(2);
+  });
+
+  it("waits while a change the room hasn't written yet is pending, so it never undoes one", async () => {
+    const r = room(scene(el("a", 1)));
+    const g = await r.join("m1").open("yoke-1/c1");
+    await settle();
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    // A guest moves a just as the next check comes, before the room's save.
+    await vi.advanceTimersByTimeAsync(CHECK_MS - 300);
+    r.writeFile(scene(el("a", 1, { x: 1 })));
+    g.edit([el("a", 2, { x: 42 })], {});
+    await vi.advanceTimersByTimeAsync(BATCH_MS);
+    await vi.advanceTimersByTimeAsync(400);
+    await settle();
+    expect(g.elements.get("a")).toMatchObject({ x: 42 });
+  });
+
+  it("is left to the tab that shows it, and checked again from what that tab saved once it closes", async () => {
+    const r = room(scene(el("a", 1)));
+    await r.join("m1").open("yoke-1/c1");
+    await settle();
+    const host = await r.host.open("yoke-1/c1");
+    r.host.show("yoke-1/c1", true);
+    // The tab saves its own scene; the file loses to the live document while it's open.
+    r.writeFile(scene(el("a", 1), el("tab", 1)));
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
+    expect(ids(host)).toEqual(["a"]);
+    r.host.show("yoke-1/c1", false);
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
+    expect(ids(host)).toEqual(["a"]);
+    r.writeFile(scene(el("a", 1), el("later", 1)));
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+    await settle();
+    expect(ids(host)).toEqual(["a", "later"]);
+  });
+
+  it("says so once when the changed file can't be read, and keeps the room's copy", async () => {
+    const r = room(scene(el("a", 1)));
+    await r.join("m1").open("yoke-1/c1");
+    await settle();
+    const host = await r.host.open("yoke-1/c1");
+    r.writeFile("{ not json");
+    for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
+    expect(ids(host)).toEqual(["a"]);
+    expect(r.problems).toEqual([FILE_UNREADABLE("yoke-1")]);
+  });
+
+  it("stops checking once the room closes", async () => {
+    const r = room(scene(el("a", 1)));
+    await r.join("m1").open("yoke-1/c1");
+    await settle();
+    const host = await r.host.open("yoke-1/c1");
+    r.host.close();
+    r.writeFile(scene(el("z", 1)));
+    await vi.advanceTimersByTimeAsync(CHECK_MS * 2);
+    expect(ids(host)).toEqual(["a"]);
   });
 });
 

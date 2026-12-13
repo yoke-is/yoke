@@ -53,6 +53,31 @@ fn stem(bead: &str, canvas: &str) -> Result<String> {
 /// Prints the file, or exits 3 when there is none.
 const LOAD: &str = r#"[ -f "$1" ] || exit 3; exec cat "$1""#;
 
+/// Prints the file's SHA-256, or exits 3 when there is none.
+const STAMP: &str = r#"[ -f "$1" ] || exit 3
+{ shasum -a 256 2>/dev/null || sha256sum; } < "$1" | cut -c1-64"#;
+
+/// The SHA-256 of `bead`'s canvas `canvas` as its file holds it now, or `None`
+/// when it has no file: how the host notices an edit made outside Yoke without
+/// reading the whole scene, which may live on another Mac.
+pub fn stamp_named(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    canvas: &str,
+) -> Result<Option<String>> {
+    let rel = canvas_path(bead, canvas)?;
+    let out = sh(b, project, STAMP, &[&rel])?;
+    let h = out.stdout.trim();
+    match out.code {
+        Some(0) if h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            Ok(Some(h.to_string()))
+        }
+        Some(3) => Ok(None),
+        _ => Err(failed("checking", &rel, &out.stderr)),
+    }
+}
+
 /// Copies the uploaded temp file `$1` over `$2`, in `$2`'s own folder first
 /// so the rename is atomic, then removes `$3` if given.
 const SAVE: &str = r#"set -e
@@ -444,6 +469,26 @@ esac
         save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE)).unwrap();
         save(&rig, &p, "c1", &SCENE.replace("rectangle", "ellipse"), true);
         assert!(!pic.exists());
+    }
+
+    #[test]
+    fn a_canvas_files_stamp_is_the_sha256_of_what_it_holds_now() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        assert_eq!(stamp_named(&rig.bridge, &p, "b-1", "c1").unwrap(), None);
+        save(&rig, &p, "c1", SCENE, false);
+        assert_eq!(
+            stamp_named(&rig.bridge, &p, "b-1", "c1").unwrap(),
+            Some(scene_sha(SCENE))
+        );
+        // Edited outside Yoke: the stamp follows the file.
+        let file = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.excalidraw");
+        std::fs::write(&file, "edited").unwrap();
+        assert_eq!(
+            stamp_named(&rig.bridge, &p, "b-1", "c1").unwrap(),
+            Some(scene_sha("edited"))
+        );
+        assert!(stamp_named(&rig.bridge, &p, "b-1", "../x").is_err());
     }
 
     #[test]
