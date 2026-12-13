@@ -113,6 +113,8 @@ pub enum Event {
         reply_to: Option<String>,
         #[serde(default)]
         is_final: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_hash: Option<String>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
@@ -598,7 +600,10 @@ impl Threads {
                 if !deliver() {
                     continue;
                 }
-                self.agent_outbox(bridge, project, &post)?;
+                if let Err(error) = self.agent_outbox(bridge, project, &post, deliver) {
+                    eprintln!("yoke: agent outbox file {}: {error}", post.file);
+                    continue;
+                }
             } else {
                 ordinary.push(post.clone());
             }
