@@ -52,10 +52,10 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
     // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
-    for (const [tone, color, colour] of [["ok", "green", "--ok"], ["problem", "amber", "--warn"], ["blocked", "red", "--bad"]]) {
-      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind { color: var(${colour}); }`);
-      expect(css).toContain(`.bar .concierge-mark.${tone} .kind { color: var(${colour}); }`);
+    for (const [color, colour] of [["green", "--ok"], ["amber", "--warn"], ["red", "--bad"]]) {
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
     }
+    expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
     expect(css).toMatch(/\.bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
@@ -371,23 +371,38 @@ describe("agents panel", () => {
     status.agents[0].backend = "claude";
     let mark = toolbar().querySelector(".concierge-mark")!;
     expect(toolbar().querySelector("img")).toBeNull();
-    expect(mark.classList.contains("idle")).toBe(true);
+    expect(mark.classList.contains("mark-gray")).toBe(true);
     expect(mark.querySelector(".kind .mono")!.textContent).toBe("Cl");
     expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
     status.agents[0].state = "busy";
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect(mark.classList.contains("ok")).toBe(true);
+    expect(mark.classList.contains("mark-green")).toBe(true);
     expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
     (status.agents[0] as { blocked?: unknown }).blocked = "waiting on a login";
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("blocked"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
     delete (status.agents[0] as { blocked?: unknown }).blocked;
+    // Like its agents-panel row, it takes red or amber from its task bead too.
+    status.agents[0].state = "idle";
+    const { chat } = await import("../chat");
+    chat.beadIds.set("p", new Set(["yoke-9rp"]));
+    chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
+    chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
+    chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
+    chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
+    chat.beadNeedsYou.delete("p");
+    mark = toolbar().querySelector(".concierge-mark")!;
+    expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);
     // Before its status is known, or when it can't be read: a plain gray dot.
     for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
       if (st === undefined) app.state.status.delete("p");
       else app.state.status.set("p", st as never);
       mark = toolbar().querySelector(".concierge-mark")!;
-      expect(mark.classList.contains("idle")).toBe(true);
+      expect(mark.classList.contains("mark-gray")).toBe(true);
       expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
       expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
     }
