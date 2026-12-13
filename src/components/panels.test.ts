@@ -180,10 +180,12 @@ describe("agents panel", () => {
     expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
     expect(owner("app")!.textContent).toBe("Dan Rodio's agent · this Mac");
     expect(owner("rev")).toBeNull();
-    // Under the name, above what it's doing.
+    // Under the name, above what it's doing (the live preview, or its line).
     const kids = [...row(el, "app").children].map((c) => c.className);
+    const doing = kids.findIndex((c) => c === "now" || c === "peek");
     expect(kids.indexOf("owner")).toBeGreaterThan(kids.indexOf("who"));
-    expect(kids.indexOf("owner")).toBeLessThan(kids.indexOf("now"));
+    expect(doing).toBeGreaterThan(-1);
+    expect(kids.indexOf("owner")).toBeLessThan(doing);
   });
 
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
