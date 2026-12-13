@@ -19,9 +19,11 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
-import { iconButton } from "./icons";
-import { Trash2 } from "lucide";
+import { icon, iconButton } from "./icons";
+import { Brain, Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
+import { splitMemoryKeys } from "../memoryLogic";
+import { focusMemory } from "./memoryView";
 import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
@@ -231,13 +233,18 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
   );
 }
 
-/** Reply text as Markdown, with the project's bead ids as chips that open the card. */
+/** Reply text as Markdown, with the project's bead ids as chips that open the card and
+ *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
   const columns = chat.beadColumns.get(p.id);
   return markdown(
     text,
-    (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)),
+    (t) =>
+      // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
+      splitMemoryKeys(t).flatMap((m) =>
+        m.key ? [memoryChip(m.key)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, columns?.get(r.text)) : r.text)),
+      ),
     runAction(p),
   );
 }
@@ -251,6 +258,19 @@ export function beadChip(id: string, column?: Column): HTMLElement {
   const pill = button([h("i", { class: `dot col-${column ?? "unknown"}`, "aria-hidden": "true", ...(column ? { style: `background: ${STATUS_COLOR[column]}` } : {}) }), id], open, "chip bead-pill");
   if (column) pill.title = `${columnTitle(column)} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
+}
+
+/** A saved memory's pill: the memory icon in green and its key. The host's opens it in the
+ *  Memory view to edit; a guest has no Memory view, so theirs is only a label. */
+export function memoryChip(key: string): HTMLElement {
+  const parts = [icon(Brain, 13), key];
+  if (state.role === "guest") return h("span", { class: "chip mem-pill", title: `Memory mem:${key}` }, ...parts);
+  const pill = button(parts, () => {
+    focusMemory(key);
+    setView("memory");
+  }, "chip mem-pill");
+  pill.title = "Open in Memory";
+  return withContext(pill, controlContext(`Open memory mem:${key} in the Memory view`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

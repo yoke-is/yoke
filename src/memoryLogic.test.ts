@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadFinder, categoryOf, headline, graphOf, memoryItems, sourceOf, type Moment } from "./memoryLogic";
+import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -83,5 +83,27 @@ describe("the relationship graph", () => {
   it("puts a bead with no epic under its own topic", () => {
     const g = graphOf(memoryItems([moment("y", "decision", "Close srch-50", "person:Lena Ortiz", "Lena Ortiz")], known, "all"), beads);
     expect(g.topics.map((t) => [t.id, t.title])).toEqual([["srch-50", "Loose task"]]);
+  });
+});
+
+describe("saved memories (bd remember)", () => {
+  it("finds mem:<key> in a reply, leaving trailing punctuation and look-alikes as text", () => {
+    expect(splitMemoryKeys("Got it, added to memory mem:deploys-no-approval. See mem:golden-rule-never-idle")).toEqual([
+      { text: "Got it, added to memory " },
+      { text: "mem:deploys-no-approval", key: "deploys-no-approval" },
+      { text: ". See " },
+      { text: "mem:golden-rule-never-idle", key: "golden-rule-never-idle" },
+    ]);
+    expect(splitMemoryKeys("item:mem:x, mem:, Mem:Up")).toEqual([{ text: "item:mem:x, mem:, Mem:Up" }]);
+  });
+
+  it("are memory items marked saved, linked to the beads they name, apart from what Sparkle found", () => {
+    const items = savedItems([{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "idle", text: "Never idle", priority: null }], new Set(["srch-44"]));
+    expect(items.map((i) => [i.id, i.origin, i.category, i.key, i.priority, i.beads])).toEqual([
+      ["mem:crawl-cap", "saved", "memory", "crawl-cap", 1, ["srch-44"]],
+      ["mem:idle", "saved", "memory", "idle", null, []],
+    ]);
+    const found = memoryItems([moment("1", "memory", "x", "person:Lena Ortiz", "Lena Ortiz")], new Set(), "all");
+    expect(found[0].origin).toBe("found");
   });
 });
