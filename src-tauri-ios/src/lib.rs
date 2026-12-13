@@ -1,11 +1,15 @@
 //! Yoke for iPhone. The phone is a thin remote: it shows what the paired Mac
 //! sends and asks the Mac to act; it never runs agents itself.
 
+pub mod auth;
 mod pairing;
 mod store;
 
+use auth::{Attempt, Auth, AuthError, Config, Person};
 use serde::Serialize;
+use std::sync::Mutex;
 use store::Secret;
+use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
 
 /// The app's pairing store.
 struct Pairing(Box<dyn Secret>);
@@ -54,17 +58,97 @@ fn unpair(s: tauri::State<'_, Pairing>) -> Result<(), String> {
     store::forget(s.0.as_ref())
 }
 
+/// The sign-in session; `None` when this build has no Clerk settings.
+struct Session(Mutex<Option<Auth>>);
+
+/// What Settings shows about signing in.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Account {
+    NotConfigured,
+    SignedOut,
+    SignedIn {
+        person: Person,
+    },
+    /// Couldn't tell (Clerk unreachable, say): what went wrong, in words.
+    Unknown {
+        error: String,
+    },
+}
+
+fn account(r: Result<Option<Person>, AuthError>) -> Account {
+    match r {
+        Ok(Some(person)) => Account::SignedIn { person },
+        Ok(None) | Err(AuthError::SignedOut) => Account::SignedOut,
+        Err(AuthError::NotConfigured) => Account::NotConfigured,
+        Err(e) => Account::Unknown {
+            error: e.to_string(),
+        },
+    }
+}
+
+fn with<T>(s: &Session, f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthError> {
+    let mut guard =
+        s.0.lock()
+            .map_err(|_| AuthError::Failed("try again".into()))?;
+    f(guard.as_mut().ok_or(AuthError::NotConfigured)?)
+}
+
+// Async so the Keychain and Clerk calls run off the main thread.
+#[tauri::command]
+async fn account_state(session: tauri::State<'_, Session>) -> Result<Account, ()> {
+    Ok(account(with(&session, Auth::person)))
+}
+
+/// Shows Clerk's page in the sign-in sheet and finishes the sign-in from its redirect.
+#[tauri::command]
+async fn sign_in(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<Account, String> {
+    let attempt = Attempt::new();
+    let url = with(&session, |a| Ok(attempt.url(a.config()))).map_err(|e| e.to_string())?;
+    // The sheet blocks until the person finishes with it.
+    let redirect = tauri::async_runtime::spawn_blocking(move || {
+        app.web_auth().authenticate(&url, auth::SCHEME)
+    })
+    .await
+    .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?
+    .map_err(|e| match e {
+        WebAuthError::Cancelled => AuthError::Cancelled.to_string(),
+        WebAuthError::Failed(why) => AuthError::Failed(why).to_string(),
+    })?;
+    let person = with(&session, |a| a.finish(&attempt, &redirect)).map_err(|e| e.to_string())?;
+    Ok(Account::SignedIn { person })
+}
+
+#[tauri::command]
+async fn sign_out(session: tauri::State<'_, Session>) -> Result<Account, String> {
+    with(&session, Auth::sign_out).map_err(|e| e.to_string())?;
+    Ok(Account::SignedOut)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    let auth = Config::built_in().map(|cfg| Auth::new(cfg, auth::keychain()));
     builder
+        .plugin(tauri_plugin_yoke_web_auth::init())
+        .manage(Session(Mutex::new(auth)))
         .manage(Pairing(Box::new(store::Keychain {
             service: "is.yoke.ios",
             account: "pairing",
         })))
-        .invoke_handler(tauri::generate_handler![pair, paired, unpair])
+        .invoke_handler(tauri::generate_handler![
+            pair,
+            paired,
+            unpair,
+            account_state,
+            sign_in,
+            sign_out
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Yoke");
 }
@@ -72,6 +156,24 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_hears_signed_out_for_a_dead_session_and_words_for_the_rest() {
+        assert_eq!(account(Ok(None)), Account::SignedOut);
+        assert_eq!(account(Err(AuthError::SignedOut)), Account::SignedOut);
+        assert_eq!(
+            account(Err(AuthError::NotConfigured)),
+            Account::NotConfigured
+        );
+        let unknown = serde_json::to_value(account(Err(AuthError::Failed(
+            "couldn't reach Clerk".into(),
+        ))))
+        .unwrap();
+        assert_eq!(
+            unknown,
+            serde_json::json!({"kind": "unknown", "error": "Sign-in didn't finish: couldn't reach Clerk"})
+        );
+    }
 
     #[test]
     fn pairing_keeps_the_key_and_tells_the_page_only_the_relay() {
