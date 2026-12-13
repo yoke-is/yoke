@@ -290,7 +290,39 @@ function eventKey(e: ChatEvent): string {
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
 export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
-export const stripRoomMarker = (text: string) => (isRoomConversation(text) ? text.trimStart().slice(ROOM_MARKER.length).trimStart() : text);
+
+/** An agent's message that begins with this asks the person something it can't go on without.
+ *  Until they write in the thread again, it waits on them. It never shows. */
+export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
+export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+
+/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
+function leadingMarkers(text: string): { markers: string[]; rest: string } {
+  const markers: string[] = [];
+  let rest = text;
+  for (;;) {
+    const s = rest.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
+    if (!m) return { markers, rest };
+    markers.push(m);
+    rest = s.slice(m.length).trimStart();
+  }
+}
+
+export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+
+/** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
+ *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
+ *  not timestamps, which come from more than one clock. */
+export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
+  let n = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) n++;
+  }
+  return n;
+}
 
 /** The final answers in a thread marked as room conversation and given to the viewer's own
  *  messages (another's mic isn't theirs), each once. */
@@ -387,7 +419,7 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   for (const t of turns) {
     if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
     t.replies.forEach((r, n) => {
-      const text = stripRoomMarker(r.text);
+      const text = stripMarkers(r.text);
       if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
     });
   }
