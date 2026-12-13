@@ -1,6 +1,7 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { grokMessages, isGrok, runGrokExchange } from "./grok";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
@@ -154,13 +155,9 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     cancelTry = () => (cancelled = true);
     tryLog.replaceChildren(h("li", { class: "me" }, h("b", {}, "You"), ` @${a} ${text}`));
     tryText.value = "";
-    runBotExchange(
-      a,
-      text,
-      { call: (c, args) => call(c, args), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now() },
-      addEvent,
-      () => cancelled || !el.isConnected,
-    );
+    const deps = { call, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: () => Date.now() };
+    if (data && isGrok(data.bots, a)) void runGrokExchange(a, grokMessages([], a, text, ""), deps, (e) => !cancelled && el.isConnected && addEvent(e));
+    else runBotExchange(a, text, deps, addEvent, () => cancelled || !el.isConnected);
   };
   tryText.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") sendTry();
