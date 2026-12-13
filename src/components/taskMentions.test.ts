@@ -1,0 +1,102 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const app = {
+  call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
+    cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" } : null,
+  ),
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, view: "board" },
+};
+vi.mock("../app", () => app);
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+async function load() {
+  const { chat } = await import("../chat");
+  chat.beadIds.set("p", new Set(["yoke-msd7", "yoke-msd7.1"]));
+  chat.beadMarks.set("p", new Map([["yoke-msd7", { epic: true, color: "black", words: "Epic" }]]));
+  const { composer } = await import("./composer");
+  app.render.mockImplementation(() => document.body.replaceChildren(composer(p as never)));
+  app.render();
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  const type = (value: string) => {
+    box.value = value;
+    box.setSelectionRange(value.length, value.length);
+    box.dispatchEvent(new Event("input"));
+  };
+  return { box, type };
+}
+
+describe("task mentions in the composer", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it.each(["yoke-msd7", "msd7"])("picks a task or epic by @%s, showing a pill and sending its canonical id", async (query) => {
+    const { box, type } = await load();
+    type(`look at @${query}`);
+    const list = document.querySelector<HTMLElement>(".mentions")!;
+    expect(list.hidden).toBe(false);
+    expect(list.querySelectorAll('[role="option"]')).toHaveLength(2);
+    expect(list.textContent).toContain("Epic");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(0);
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7");
+    expect(box.value).toBe("look at ");
+    expect(document.activeElement).toBe(box);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "@yoke-msd7 look at" }));
+    expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
+  });
+
+  it("moves through the picker with arrow keys and accepts the selected task with Tab", async () => {
+    const { box, type } = await load();
+    type("@msd7");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(document.querySelector('.mentions [aria-selected="true"]')?.textContent).toContain("yoke-msd7.1");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7.1");
+  });
+
+  it("accepts a child task by mouse, allows a mention alone, and removes it without losing words", async () => {
+    const { box, type } = await load();
+    type("@msd7.1");
+    document.querySelector<HTMLElement>('.mentions [role="option"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    expect(box.value).toBe("");
+    expect(document.querySelector<HTMLButtonElement>(".vc-send")!.disabled).toBe(false);
+    type("keep these words");
+    document.querySelector<HTMLButtonElement>('.task-mentions .attach-x')!.click();
+    expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
+    expect(box.value).toBe("keep these words");
+  });
+
+  it("keeps a failed send's pill and doesn't offer another project's ids", async () => {
+    const { chat } = await import("../chat");
+    const { type } = await load();
+    chat.beadIds.set("q", new Set(["other-secret"]));
+    type("@secret");
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    type("@msd7.1");
+    document.querySelector<HTMLElement>('.mentions [role="option"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    app.call.mockImplementationOnce(async () => { throw { kind: "send", message: "offline" }; });
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("yoke-msd7.1");
+  });
+});
