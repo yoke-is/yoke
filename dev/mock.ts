@@ -198,7 +198,7 @@ mockIPC(async (cmd, args) => {
           : (voiceEvents as { t: number; type: string }[]).map((e) => {
               const judged = {
                 notyou: { score: 0.12, matched: false },
-                unchecked: { score: 0, matched: false, unchecked: "voice model missing" },
+                unchecked: { score: 0, matched: false, unchecked: "model" },
               }[params.get("voice") ?? ""];
               const ev = judged && e.type === "partial" ? { ...e, voice: judged } : e;
               return window.setTimeout(() => void emit("voice://event", ev), e.t);
