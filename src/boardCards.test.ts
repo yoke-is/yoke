@@ -29,13 +29,13 @@ describe("a task card", () => {
   it("has no colour fill; its bead pill's dot shows the status", async () => {
     const statuses: [Partial<Bead>, string, string][] = [
       [{}, "var(--idle, #a8a69f)", "Backlog"],
-      [{ labels: ["blocked"] }, "var(--bad, #a61b1b)", "Blocked"],
+      [{ labels: ["blocked"] }, "var(--warn, #e07b00)", "Blocked"],
       [{ status: "in_progress" }, "var(--ok, #2f9e5b)", "In progress"],
       [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
       // The chat pills' four states: needing you is amber, unless it's blocked or done.
-      [{ labels: ["needs-you"] }, "var(--warn, #e07b00)", "Backlog, needs you"],
-      [{ status: "in_progress", labels: ["needs-you"] }, "var(--warn, #e07b00)", "In progress, needs you"],
-      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)", "Blocked"],
+      [{ labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Backlog, needs you"],
+      [{ status: "in_progress", labels: ["needs-you"] }, "var(--bad, #a61b1b)", "In progress, needs you"],
+      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)", "Blocked, needs you"],
       [{ status: "closed", labels: ["needs-you"] }, "var(--ink, #15140f)", "Done"],
     ];
     const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));

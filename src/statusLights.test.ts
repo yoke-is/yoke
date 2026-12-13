@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("status lights", () => {
-  it("turns red when a host that was fine stops answering, and stays put on other failures", async () => {
+  it("turns amber when a host that was fine stops answering, and stays put on other failures", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] });
@@ -38,10 +38,10 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)?.color).toBe("green");
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
-    expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+    expect(lightOf(p)).toEqual({ color: "amber", why: "Can't reach imac" });
   });
 
-  it("turns red when the project's board has a blocked task, read every few rounds", async () => {
+  it("turns amber when the project's board has a blocked task, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -53,7 +53,7 @@ describe("status lights", () => {
     expect(lightOf(p)?.color).toBe("green");
     beads = blocked;
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 task is blocked; 1 agent is working" });
     expect(chat.blocked.get("p")).toBe(1);
     // A board that can no longer be read doesn't keep claiming blocked tasks.
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
@@ -96,7 +96,7 @@ describe("status lights", () => {
     expect(app.render).toHaveBeenCalled();
   });
 
-  it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
+  it("goes red for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -112,7 +112,7 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "green", why: "1 task is in progress; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"])];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 task needs you; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"]), task("b", "blocked")];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(lightOf(p)?.color).toBe("red");

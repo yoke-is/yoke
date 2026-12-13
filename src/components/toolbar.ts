@@ -8,6 +8,7 @@ import { openDialog } from "./dialogs";
 import { icon, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { needsYouReview } from "./needsYouReview";
 import { stopButton } from "../stop";
 import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
@@ -22,7 +23,10 @@ export function toolbar(): HTMLElement {
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
-  const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
+  const needs = chat.needsYou.get(p.id) ?? 0;
+  const count = needs || blocked;
+  const summary = needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : blocked ? `${blocked} waiting` : "";
+  const boardLabel = summary ? `Board, ${summary}` : "Board";
   // Memory sends the chat to Sparkle, which only the host can turn on.
   const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];
   for (const v of views) {
@@ -30,14 +34,14 @@ export function toolbar(): HTMLElement {
       v === "chat"
         ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
         : v === "board"
-          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
+          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${summary ? ` (${summary})` : ""}`]
           : [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
     // Each tab names itself: an icon alone left Memory easy to miss.
     const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
     tab.setAttribute("aria-label", label);
     tab.setAttribute("title", label);
     const b = withContext(tab, controlContext(says, p));
-    if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
+    if (v === "board" && count) b.append(h("span", { class: `badge${needs ? "" : " waiting"}`, "aria-hidden": "true" }, String(count)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);
   }
@@ -51,6 +55,7 @@ export function toolbar(): HTMLElement {
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
     stopButton(),
+    needsYouReview(p.id),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null

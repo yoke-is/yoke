@@ -3,7 +3,7 @@
 // A bar opens its task. Drawn on the board's epic cards and in an epic's side panel.
 
 import { h } from "../dom";
-import { columnTitle, STATUS_COLOR, type StripGroup } from "../boardLogic";
+import { columnTitle, pillDot, type StripGroup } from "../boardLogic";
 
 /**
  * `strip` as columns of bars; clicking a bar calls `open` with its task's id. `titled` adds each
@@ -21,8 +21,8 @@ export function epicBoard(strip: StripGroup[], open: (id: string) => void, title
       const bars = g.tasks.map((t) => {
         const label = `${t.id}: ${t.title}`;
         const bar = titled
-          ? h("button", { type: "button", class: "task-bar", title: label, "aria-label": `Open ${label}`, style: `background: ${STATUS_COLOR[g.column]}` })
-          : h("span", { class: "task-bar", title: label, style: `background-color: ${STATUS_COLOR[g.column]}` });
+          ? h("button", { type: "button", class: "task-bar", title: label, "aria-label": `Open ${label}`, style: `background: ${pillDot(g.column, t.needsYou)}` })
+          : h("span", { class: "task-bar", title: label, style: `background-color: ${pillDot(g.column, t.needsYou)}` });
         bar.addEventListener("click", (e) => {
           // On a card, the card's own click would filter the board to the epic instead.
           e.stopPropagation();

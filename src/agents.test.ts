@@ -134,7 +134,7 @@ describe("status lights", () => {
     });
     const { ensureLights, lightOf } = await import("./statusLights");
     ensureLights();
-    await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("red"));
+    await vi.waitFor(() => expect(lightOf(app.state.projects[1] as never)?.color).toBe("amber"));
     expect(_cmds().filter((c) => c === "kitchen_status")).toEqual(["kitchen_status", "kitchen_status"]);
     ensureLights();
     expect(asked).toEqual(["slow", "fast"]);
