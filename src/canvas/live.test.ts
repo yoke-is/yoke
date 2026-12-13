@@ -284,3 +284,38 @@ describe("a guest's Send to agents for a canvas the task hasn't added", () => {
     expect(calls.find((c) => c[0] === "room_canvas_refuse")![1].error).toContain("isn't added to its task");
   });
 });
+
+describe("an ask offered again while the host is still snapshotting it", () => {
+  it("is snapshotted once, and can be answered again once the first is done", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    let finish: () => void = () => {};
+    const sends: unknown[] = [];
+    const call = (async (cmd: string) => {
+      if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }], files: {} });
+      if (cmd === "bead_show") return added;
+      if (cmd === "room_canvas_send_for") {
+        sends.push(cmd);
+        return new Promise<void>((r) => (finish = r));
+      }
+      return null;
+    }) as never;
+    const a = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
+    const first = live.answerAsk("p5", call, a);
+    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
+    for (const go of drawing.held.values()) go();
+    drawing.held.clear();
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    await live.answerAsk("p5", call, a);
+    expect(sends).toHaveLength(1);
+    finish();
+    await first;
+    const again = live.answerAsk("p5", call, a);
+    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
+    for (const go of drawing.held.values()) go();
+    drawing.held.clear();
+    await vi.waitFor(() => expect(sends).toHaveLength(2));
+    finish();
+    await again;
+  });
+});
