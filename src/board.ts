@@ -215,7 +215,7 @@ class Board {
       const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || this.startReason() !== this.drawnStartReason;
+      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
@@ -1078,7 +1078,7 @@ class Board {
   }
 
   private startAvailability(b: Bead): HTMLElement | null {
-    if (this.room || b.assignee || b.issue_type === "epic" || b.status === "closed") return null;
+    if (this.room || b.assignee || b.issue_type === "epic" || b.status === "closed" || this.onCards.get(b.id)?.length) return null;
     const why = this.startReason();
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
@@ -1280,7 +1280,8 @@ class Board {
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
     if (this.startReason() !== this.drawnStartReason) {
-      this.render();
+      this.drawnStartReason = this.startReason();
+      if (this.detail) this.render();
       return;
     }
     const id = this.detail?.id;

@@ -6,12 +6,12 @@ const project = { id: "p", name: "Project", folder: "/project", kitchen: { host:
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [] };
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(over = {}) {
+async function setup(over = {}, working = false) {
   const bead = { ...task, ...over };
   let why: string | null = "All agents are busy right now. The Concierge can queue the start request.";
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : cmd === "bead_show" ? { bead, comments: [] } : null);
   const reason = () => why;
-  const draw = () => boardView(project as never, call as never, false, undefined, undefined, undefined, undefined, reason);
+  const draw = () => boardView(project as never, call as never, false, undefined, undefined, undefined, () => working ? new Map([["demo-1", [{ agent: "worker", owner: null }]]]) : new Map(), reason);
   const el = draw();
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
@@ -38,5 +38,11 @@ it("updates when only agent availability changes and clears the explanation when
 
 it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("does not show a scheduling explanation where no start is needed: %j", async (over) => {
   const { el } = await setup(over);
+  expect(el.querySelector(".start-availability")).toBeNull();
+});
+
+it("does not imply an agent is missing when a worker is already on the unassigned task", async () => {
+  const { el } = await setup({ status: "in_progress" }, true);
+  expect(el.querySelector(".drawer .worker")?.textContent).toContain("worker");
   expect(el.querySelector(".start-availability")).toBeNull();
 });
