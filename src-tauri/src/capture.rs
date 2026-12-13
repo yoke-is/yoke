@@ -225,7 +225,9 @@ fn take_with(program: &Path, dir: &Path) -> Result<Option<PathBuf>> {
 /// Open System Settings at Privacy & Security > Screen Recording, with Yoke in its list.
 pub fn open_screen_settings() -> Result<()> {
     // Without asking first, Yoke isn't in the list and there is nothing to turn on.
-    request_screen_access();
+    if screen_access() == "not_granted" {
+        request_screen_access();
+    }
     let args = [
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".to_string(),
     ];
