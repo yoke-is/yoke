@@ -13,7 +13,13 @@ const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./s
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
-const ANA = { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: "Zight hackathon" };
+const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
+  user_id: "user_1",
+  name: "Ana Lee",
+  email: "ana@example.com",
+  org: "org_9",
+  org_name: "Zight hackathon",
+};
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
 const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
@@ -187,17 +193,26 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p4" }), "Invite someone to this project");
     expect(signInOverlay()).not.toBeNull();
   });
+
+  it("never shows the org's id when Clerk gave no name", async () => {
+    await signInFrom({ ...ANA, org_name: null }, "p6");
+    const chip = personChip()!;
+    expect(chip.textContent).toBe("Ana Lee");
+    click(chip, "Ana Lee");
+    expect(personChip()!.textContent).not.toContain("org_9");
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage team");
+  });
 });
 
 /** Let the room controls read the project's room before they're clicked. */
-async function loadRoom(room: unknown, id = "p1") {
-  backend(room);
+async function loadRoom(room: unknown, id = "p1", as = ANA) {
+  backend(room, as);
   roomFacts({ ...project, id });
   await settle();
 }
 
-async function signInFrom() {
-  await loadRoom(null, "p5");
-  click(roomFacts({ ...project, id: "p5" }), "Invite someone to this project");
+async function signInFrom(as = ANA, id = "p5") {
+  await loadRoom(null, id, as);
+  click(roomFacts({ ...project, id }), "Invite someone to this project");
   await signInFromStep("Sign in to create a room");
 }
