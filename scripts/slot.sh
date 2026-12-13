@@ -1,0 +1,159 @@
+#!/bin/bash
+# Machine-wide slots for heavy work (cargo, test runs, typechecks, bundling, headless browsers),
+# so many agents on one Mac can't all build at once. Agents spend most of their time waiting on
+# the network; it is their builds and test runs that pile up and swamp the machine.
+#
+#   scripts/slot.sh [--label TEXT] -- COMMAND [ARGS...]   run COMMAND holding one slot
+#   scripts/slot.sh --hold [--label TEXT]                 take a slot, print "held", keep it until
+#                                                         stdin closes (for a caller that can't
+#                                                         wrap its work in one command)
+#   scripts/slot.sh --status                              print the cap and current holders
+#
+# A slot is a directory slots/<i> under YOKE_SLOT_DIR; mkdir is atomic, so exactly one process
+# wins it. The holder writes its PID and start time there, and a waiter reclaims a slot whose
+# holder is gone (killed, crashed), so a dead holder can't wedge everyone.
+#
+# Never in the way: if no slot comes free within YOKE_SLOT_TIMEOUT seconds, or the slot folder
+# can't be used, COMMAND runs anyway. The exit status is always COMMAND's.
+#
+# Settings:
+#   YOKE_SLOTS        how many at once (default: cores / 3, at least 1)
+#   YOKE_SLOT_DIR     where slots live (default: ~/.cache/yoke/slots)
+#   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 900)
+#   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
+#                     machine to itself.
+# Works with macOS's bash 3.2.
+
+slots_dir="${YOKE_SLOT_DIR:-$HOME/.cache/yoke/slots}"
+timeout="${YOKE_SLOT_TIMEOUT:-900}"
+label=""
+mode=run
+
+cap() {
+  local n="${YOKE_SLOTS:-}"
+  if ! [[ $n =~ ^[1-9][0-9]*$ ]]; then
+    n=$(( $(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 3) / 3 ))
+    [ "$n" -ge 1 ] || n=1
+  fi
+  echo "$n"
+}
+
+# A process's start time, trimmed: ps pads it, and `read` strips what it reads back.
+started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+
+# kill -0 fails for another user's process, and ps may be unavailable in a sandbox: either
+# one seeing the PID counts.
+alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" > /dev/null 2>&1; }
+
+# A slot is stale when its owner file names a process that no longer exists, or a different
+# process that reused the PID. When a start time can't be read, a live PID counts as the holder.
+# A slot with no owner file yet is being taken right now; it is stale only once it is older
+# than a few seconds.
+stale() {
+  local d="$1" pid start
+  if [ ! -f "$d/owner" ]; then
+    local m
+    m=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null) || return 1
+    [ $(( $(date +%s) - m )) -gt 5 ]
+    return
+  fi
+  { read -r pid; read -r start; } < "$d/owner"
+  [ -n "$pid" ] || return 0
+  alive "$pid" || return 0
+  local now
+  now=$(started "$pid")
+  [ -n "$now" ] && [ -n "$start" ] && [ "$now" != "$start" ]
+}
+
+held=""
+acquire() {
+  local n i d deadline
+  n=$(cap)
+  mkdir -p "$slots_dir" 2>/dev/null && [ -w "$slots_dir" ] || return 1
+  deadline=$(( $(date +%s) + timeout ))
+  local said=""
+  while :; do
+    for (( i = 0; i < n; i++ )); do
+      d="$slots_dir/$i"
+      if mkdir "$d" 2>/dev/null; then
+        # Written aside and renamed in, so a reader never sees a half-written owner.
+        if ! { printf '%s\n%s\n%s\n' "$$" "$(started $$)" "$label" > "$d/.owner" &&
+               mv "$d/.owner" "$d/owner"; }; then
+          rm -rf "$d"; return 1
+        fi
+        held="$d"
+        return 0
+      fi
+      # Reclaim by renaming first, so two waiters don't both remove the same slot. A waiter can
+      # still, rarely, move a slot that a third process took a moment after it was judged stale:
+      # that lets one extra job through, which a limiter that fails open already tolerates.
+      if stale "$d" && mv "$d" "$d.stale.$$" 2>/dev/null; then
+        rm -rf "$d.stale.$$"
+      fi
+    done
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    if [ -z "$said" ]; then
+      echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
+      said=1
+    fi
+    sleep 1
+  done
+}
+
+release() {
+  if [ -n "$held" ]; then rm -rf "$held"; held=""; fi
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label) label="$2"; shift 2 ;;
+    --hold) mode=hold; shift ;;
+    --status) mode=status; shift ;;
+    --) shift; break ;;
+    *) echo "slot.sh: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$mode" = status ]; then
+  echo "slots: $(cap) in $slots_dir"
+  for d in "$slots_dir"/*; do
+    [ -f "$d/owner" ] || continue
+    { read -r pid; read -r _; read -r what; } < "$d/owner"
+    echo "  ${d##*/}: pid $pid ${what}"
+  done
+  exit 0
+fi
+
+skip=""
+if [ -n "${CI:-}" ] && [ -z "${YOKE_SLOT_DIR:-}" ]; then skip=1; fi
+# Work started under a slot (say `slot.sh -- npm test`, whose vitest asks again) uses that slot,
+# while the slot.sh holding it is still running.
+if [ -n "${YOKE_SLOT_HELD:-}" ] && alive "$YOKE_SLOT_HELD"; then skip=1; fi
+
+# The work runs in the foreground, so Ctrl-C reaches it and its children as usual. A trap runs
+# once the work has ended, so the slot is held exactly as long as the work runs.
+reader=""
+finish() { [ -z "$reader" ] || kill "$reader" 2>/dev/null; reader=""; release; }
+trap finish EXIT
+trap 'finish; exit 130' INT
+trap 'finish; exit 143' TERM
+
+if [ "$mode" = hold ]; then
+  [ -n "$skip" ] || acquire || true
+  echo held
+  # Keep the slot until the caller closes our stdin or dies. cat runs in the background so a
+  # signal to this process releases the slot at once rather than when stdin closes.
+  cat > /dev/null <&0 &
+  reader=$!
+  wait "$reader"
+  exit 0
+fi
+
+[ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
+[ -n "$label" ] || label="$*"
+[ -n "$skip" ] || acquire || true
+# Nested work defers to this run, whether it got a slot or waited out the timeout.
+if [ -z "$skip" ]; then YOKE_SLOT_HELD=$$ "$@"; else "$@"; fi
+status=$?
+release
+exit "$status"

@@ -13,6 +13,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Format: `cd src-tauri && cargo fmt --check`
 - Lint: `cd src-tauri && cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
 - Voice code: the same test and clippy lines with `--features voice,dev-tools`
+- Heavy work on a Mac many agents share: run it through `scripts/slot.sh -- <command>` (cargo, `npm run build`, headless browsers), which allows about cores ÷ 3 at once machine-wide and never blocks for good. `npm test` takes a slot by itself.
 - Release-script tests: `bash scripts/tests/<name>.test.sh` (CI runs every file in `scripts/tests/`)
 - Changelog script tests: `npx vitest run scripts/changelog`
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
