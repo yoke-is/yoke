@@ -202,7 +202,8 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         why.textContent = `${t.label} didn't work: ${(e as UiError).message}`;
         b.disabled = false;
         b.textContent = t.label;
-        if (!why.isConnected) b.parentElement!.before(why);
+        // A newer result may have replaced the button meanwhile; then there is nothing to retry.
+        if (!why.isConnected) b.parentElement?.before(why);
       }
     }, "btn");
     return h("div", { class: "actions" }, b);
