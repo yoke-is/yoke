@@ -342,7 +342,7 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .window > main.board { display: flex; flex-direction: column; overflow: hidden; }
 .board > .notice { margin: 16px 20px 0; }
 .board .board-view { margin: 0; flex: 1; }
-.form-view .settings { width: min(720px, 100% - 64px); margin-inline: auto; }
+.form-view .settings { width: min(940px, 100% - 64px); margin-inline: auto; }
 
 /* Add-project form */
 .form-view { padding: 28px 0; }
