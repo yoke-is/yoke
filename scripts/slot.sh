@@ -42,8 +42,9 @@ cap() {
 started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 
 # A slot is stale when its owner file names a process that no longer exists, or a different
-# process that reused the PID. A slot with no owner file yet is being taken right now; it is
-# stale only once it is older than a few seconds.
+# process that reused the PID. When a start time can't be read, a live PID counts as the holder.
+# A slot with no owner file yet is being taken right now; it is stale only once it is older
+# than a few seconds.
 stale() {
   local d="$1" pid start
   if [ ! -f "$d/owner" ]; then
@@ -54,15 +55,19 @@ stale() {
   fi
   { read -r pid; read -r start; } < "$d/owner"
   [ -n "$pid" ] || return 0
-  [ "$(started "$pid")" != "$start" ]
+  kill -0 "$pid" 2>/dev/null || return 0
+  local now
+  now=$(started "$pid")
+  [ -n "$now" ] && [ -n "$start" ] && [ "$now" != "$start" ]
 }
 
 held=""
 acquire() {
   local n i d deadline
   n=$(cap)
-  mkdir -p "$slots_dir" 2>/dev/null || return 1
+  mkdir -p "$slots_dir" 2>/dev/null && [ -w "$slots_dir" ] || return 1
   deadline=$(( $(date +%s) + timeout ))
+  local said=""
   while :; do
     for (( i = 0; i < n; i++ )); do
       d="$slots_dir/$i"
@@ -75,12 +80,18 @@ acquire() {
         held="$d"
         return 0
       fi
-      # Reclaim by renaming first, so two waiters can't both remove a slot a third just took.
+      # Reclaim by renaming first, so two waiters don't both remove the same slot. A waiter can
+      # still, rarely, move a slot that a third process took a moment after it was judged stale:
+      # that lets one extra job through, which a limiter that fails open already tolerates.
       if stale "$d" && mv "$d" "$d.stale.$$" 2>/dev/null; then
         rm -rf "$d.stale.$$"
       fi
     done
     [ "$(date +%s)" -lt "$deadline" ] || return 1
+    if [ -z "$said" ]; then
+      echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
+      said=1
+    fi
     sleep 1
   done
 }
@@ -111,30 +122,27 @@ fi
 
 skip=""
 if [ -n "${CI:-}" ] && [ -z "${YOKE_SLOT_DIR:-}" ]; then skip=1; fi
+# Work started under a slot (say `slot.sh -- npm test`, whose vitest asks again) uses that slot.
+if [ -n "${YOKE_SLOT_HELD:-}" ]; then skip=1; fi
 
-# The work runs in the background and we wait for it: bash runs a trap only once the foreground
-# command ends, so a stopped slot.sh would otherwise keep its slot until the work finished.
-# `<&0` keeps the work's stdin, which a background job would otherwise lose.
-child=""
-stop() { [ -z "$child" ] || kill "-$1" "$child" 2>/dev/null; release; exit "$2"; }
+# The work runs in the foreground, so Ctrl-C reaches it and its children as usual. A trap runs
+# once the work has ended, so the slot is held exactly as long as the work runs.
 trap release EXIT
-trap 'stop INT 130' INT
-trap 'stop TERM 143' TERM
+trap 'release; exit 130' INT
+trap 'release; exit 143' TERM
 
 if [ "$mode" = hold ]; then
   [ -n "$skip" ] || acquire || true
   echo held
   # Keep the slot until the caller closes our stdin or dies.
-  cat > /dev/null <&0 & child=$!
-  wait "$child"
+  cat > /dev/null
   exit 0
 fi
 
 [ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
 [ -n "$skip" ] || acquire || true
-"$@" <&0 & child=$!
-wait "$child"
+YOKE_SLOT_HELD=1 "$@"
 status=$?
 release
 exit "$status"

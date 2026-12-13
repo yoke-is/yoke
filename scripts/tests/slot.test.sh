@@ -23,7 +23,7 @@ expect "the exit status is the command's" 7 $?
 expect "the slot is given back afterwards" "" "$(ls "$YOKE_SLOT_DIR")"
 
 fresh; d="$tmp/one"; mkdir -p "$d"
-for i in 1 2 3; do YOKE_SLOTS=1 bash "$slot" -- sh -c "$(job "$d")" & done; wait
+for i in 1 2 3; do YOKE_SLOTS=1 bash "$slot" -- sh -c "$(job "$d")" 2>/dev/null & done; wait
 expect "one slot: three jobs never overlap" "" "$(cat "$d/overlap" 2>/dev/null)"
 
 fresh; d="$tmp/three"; mkdir -p "$d"
@@ -39,8 +39,9 @@ expect "a slot whose holder died is taken back at once" yes "$([ $(( $(date +%s)
 fresh; mkdir -p "$YOKE_SLOT_DIR/0"
 sleep 30 & live=$!
 printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
-s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=2 bash "$slot" -- sh -c 'exit 3'
+s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=2 bash "$slot" -- sh -c 'exit 3' 2> "$tmp/err"
 st=$?; waited=$(( $(date +%s) - s ))
+expect "a waiter says it is waiting" yes "$(grep -q 'slots are busy' "$tmp/err" && echo yes)"
 expect "a full pool runs the command anyway after the timeout" 3 "$st"
 expect "and waited for the timeout first" yes "$([ "$waited" -ge 2 ] && [ "$waited" -lt 10 ] && echo yes)"
 expect "a live holder's slot is left alone" "$live" "$(head -1 "$YOKE_SLOT_DIR/0/owner")"
@@ -58,9 +59,18 @@ expect "--hold gives the slot back when stdin closes" "" "$(ls "$YOKE_SLOT_DIR")
 fresh
 YOKE_SLOTS=1 bash "$slot" -- sh -c "echo \$\$ > $tmp/work; exec sleep 30" & runner=$!
 for _ in $(seq 50); do [ -f "$YOKE_SLOT_DIR/0/owner" ] && break; sleep 0.1; done
-s=$(date +%s); kill -TERM $runner; wait $runner 2>/dev/null
+# As when a whole process group is stopped (Ctrl-C, or killing an agent's tree).
+s=$(date +%s); kill -TERM $runner "$(cat "$tmp/work")"; wait $runner 2>/dev/null
 expect "a stopped run gives its slot back at once" "yes " "$([ $(( $(date +%s) - s )) -lt 5 ] && echo yes) $(ls "$YOKE_SLOT_DIR")"
-sleep 0.5; expect "and stops its command" gone "$(kill -0 "$(cat "$tmp/work")" 2>/dev/null && echo running || echo gone)"
+
+fresh
+s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=20 bash "$slot" -- bash "$slot" -- true
+expect "work under a slot that asks again uses the same slot" yes "$([ $(( $(date +%s) - s )) -lt 5 ] && echo yes)"
+
+fresh; mkdir -p "$YOKE_SLOT_DIR"; chmod 500 "$YOKE_SLOT_DIR"
+s=$(date +%s); YOKE_SLOT_TIMEOUT=20 bash "$slot" -- sh -c 'exit 4'
+st=$?; expect "an unwritable slot folder runs the work at once" "4 yes" "$st $([ $(( $(date +%s) - s )) -lt 5 ] && echo yes)"
+chmod 700 "$YOKE_SLOT_DIR"
 
 fresh
 expect "the command keeps its stdin" hi "$(echo hi | bash "$slot" -- cat)"
