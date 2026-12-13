@@ -24,6 +24,58 @@ pub struct Attachment {
     pub path: String,
     /// What the composer calls it.
     pub name: String,
+    /// A small PNG of an image, as a data URL, for the composer to show; none for other files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+}
+
+/// The longest side of a thumbnail in pixels: sharp at the composer's size on a Retina screen.
+const THUMB_PX: u32 = 160;
+/// A thumbnail bigger than this isn't worth carrying to the UI.
+const THUMB_MAX: usize = 256 << 10;
+const IMAGE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp",
+];
+
+/// A small PNG of `file` as a data URL when it is an image macOS's sips can read; None otherwise.
+fn thumbnail(file: &Path) -> Option<String> {
+    thumbnail_in(file, &private_dir("yoke-thumbs").ok()?)
+}
+
+/// `thumbnail`, made in `dir` and deleted from it once read.
+fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
+    use base64::Engine;
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let out = dir.join(format!("{}.png", ulid::Ulid::new()));
+    let args = [
+        "-Z".to_string(),
+        THUMB_PX.to_string(),
+        "-s".into(),
+        "format".into(),
+        "png".into(),
+        file.to_string_lossy().into_owned(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+    ];
+    let ran = exec::run(Spec {
+        program: "/usr/bin/sips",
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(10),
+    });
+    let bytes = fs::read(&out).ok();
+    let _ = fs::remove_file(&out);
+    let bytes = bytes
+        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= THUMB_MAX)?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
@@ -76,6 +128,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         return Ok(Attachment {
             path: resolved.to_string_lossy().into_owned(),
             name,
+            thumb: thumbnail(&resolved),
         });
     }
     let too_big = || {
@@ -102,7 +155,11 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         &format!("yoke-attach-{}-{}", ulid::Ulid::new(), safe_name(&name)),
         &bytes,
     )?;
-    Ok(Attachment { path, name })
+    Ok(Attachment {
+        path,
+        name,
+        thumb: thumbnail(&resolved),
+    })
 }
 
 /// Whether macOS lets Yoke capture the screen: "granted", "not_granted", or "unavailable"
@@ -153,7 +210,12 @@ pub fn request_screen_access() -> &'static str {
 
 /// Yoke's own folder for screenshots, readable only by the person.
 fn shots_dir() -> Result<PathBuf> {
-    let dir = std::env::temp_dir().join("yoke-shots");
+    private_dir("yoke-shots")
+}
+
+/// A folder of Yoke's under the temp dir, readable only by the person.
+fn private_dir(name: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(name);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -358,6 +420,49 @@ mod tests {
         let a = attach(&rig.bridge, &p, &f).unwrap();
         assert_eq!(a.name, "notes.txt");
         assert_eq!(Path::new(&a.path), fs::canonicalize(&f).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_image_comes_with_a_thumbnail_and_other_files_without() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("dot.png");
+        // A 1x1 PNG.
+        fs::write(&png, b64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==").unwrap()).unwrap();
+        let thumb = attach(&rig.bridge, &p, &png)
+            .unwrap()
+            .thumb
+            .expect("a thumbnail");
+        let bytes = b64
+            .decode(
+                thumb
+                    .strip_prefix("data:image/png;base64,")
+                    .expect("a PNG data URL"),
+            )
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        // Not an image, or not one sips can read: a plain chip.
+        let txt = d.path().join("notes.txt");
+        fs::write(&txt, "hi").unwrap();
+        let fake = d.path().join("fake.png");
+        fs::write(&fake, b"PNG bytes").unwrap();
+        for f in [&txt, &fake] {
+            assert_eq!(
+                attach(&rig.bridge, &p, f).unwrap().thumb,
+                None,
+                "{}",
+                f.display()
+            );
+        }
+        // Made in its own folder, and gone from it once read.
+        let own = tempfile::tempdir().unwrap();
+        assert!(thumbnail_in(&png, own.path()).is_some());
+        assert!(thumbnail_in(&fake, own.path()).is_none());
+        assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
     }
 
     #[test]
