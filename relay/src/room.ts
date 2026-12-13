@@ -77,6 +77,19 @@ export class Room extends DurableObject<RoomEnv> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.seq = Number(this.meta("seq") ?? 0);
+    this.upgrade();
+  }
+
+  /** Brings a room made by an older relay up to this schema: its frames table predates the `yjs` column. */
+  private upgrade() {
+    if (!this.exists()) return;
+    const cols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('frames')").toArray();
+    if (cols.some((c) => c.name === "yjs")) return;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
+      this.sql.exec("UPDATE frames SET yjs = 1 WHERE json_extract(frame, '$.type') = 'yjs'");
+      this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+    });
   }
 
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
