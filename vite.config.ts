@@ -1,6 +1,6 @@
+/// <reference types="vitest/config" />
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-/// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from "vite";
 import { configDefaults } from "vitest/config";
 import type { Plugin as EsbuildPlugin } from "esbuild";
