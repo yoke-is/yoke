@@ -65,7 +65,7 @@ async function resumeAll() {
  *  failed shows here too, so pressing Stop never does nothing. */
 export function stopBar(): HTMLElement | null {
   const s = stop.state;
-  const error = stop.error || stop.readError;
+  const error = [stop.error, stop.readError].filter(Boolean).join(" ");
   if (!s?.stopped) {
     if (!error) return null;
     const dismiss = button("Dismiss", () => {

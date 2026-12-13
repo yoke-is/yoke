@@ -38,3 +38,9 @@ function listed(xs: string[]): string {
 export function isStopKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
   return e.key === "." && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
 }
+
+/** What a failed step says: a refusal while stopped names Resume, anything else is `otherwise`. */
+export function failedWhileStopped(e: unknown, otherwise: string): string {
+  const err = e as { kind?: unknown; message?: unknown } | null | undefined;
+  return err && typeof err === "object" && err.kind === "stopped" && typeof err.message === "string" ? err.message : otherwise;
+}
