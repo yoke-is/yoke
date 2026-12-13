@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(a.session_epoch().unwrap().as_deref(), Some(before.as_str()));
         a.ensure().unwrap();
         a.remove_device().unwrap();
-        assert!(a.session_epoch().unwrap().is_none());
+        assert_ne!(a.session_epoch().unwrap().unwrap(), before);
         a.ensure().unwrap();
         assert_ne!(a.session_epoch().unwrap().unwrap(), before);
         let b = Account::new(d.path(), "user_b", &v, &r).unwrap();

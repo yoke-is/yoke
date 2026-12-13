@@ -105,7 +105,7 @@ describe("the Memory view", () => {
   it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
-    expect(el.textContent).toContain("When chat is sent to Sparkle");
+    expect(el.textContent).toContain("When chat or opted-in agent sessions are sent to Sparkle");
     expect(el.textContent).toContain("may miss secrets");
   });
 

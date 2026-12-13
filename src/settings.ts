@@ -13,7 +13,7 @@ import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { stopNote } from "./stopLogic";
-import { lastTick } from "./sessionsTick";
+import { sessionTick, sessionError } from "./sessionsTick";
 import { sessionsLine } from "./sessionsLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -313,8 +313,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
           on ? `What ${p.name}'s agents say in their terminals will go to Sparkle.` : `${p.name}'s agent sessions no longer go to Sparkle.`,
         );
       });
-      const t = lastTick.get(p.id);
-      const line = t ? sessionsLine(t) : "";
+      const t = sessionTick(p.id);
+      const line = sessionError() ?? (t ? sessionsLine(t) : "");
       return h(
         "span",
         {},
