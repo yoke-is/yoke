@@ -7,6 +7,8 @@ let memory: unknown = { state: "off" };
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
+/** When set, each memory_save waits here until the test lets it finish. */
+let gated: (() => void)[] | null = null;
 type Said = { by: string; at: number; message: string | null } | null;
 let saved: { key: string; text: string; priority: number | null; said: Said }[] = [
   { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
@@ -24,6 +26,7 @@ vi.mock("../app", () => ({
     }
     if (cmd === "memory_save") {
       if (holdSave) await holdSave;
+      if (gated) await new Promise<void>((done) => gated!.push(done));
       if (saveFails) throw { kind: "failed", message: "bd is locked" };
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
@@ -142,6 +145,33 @@ describe("the Memory view", () => {
     const after = memoryView(p);
     expect(after.querySelector(".mem-edit")).toBeNull();
     expect(after.querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
+    memory = { state: "no_key" };
+    gated = [];
+    try {
+      focusMemory("never-idle");
+      const el = await drawn();
+      const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+      const text = editor.querySelector("textarea")!;
+      const save = () => [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      text.value = "first";
+      save();
+      text.value = "latest";
+      save();
+      // Each write finishes in the reverse of the order it was asked for, as far as it can.
+      for (let i = 0; i < 10; i++) {
+        await flush();
+        gated.pop()?.();
+      }
+      await flush();
+      expect(calls.filter(([c]) => c === "memory_save").map(([, a]) => a?.text)).toEqual(["first", "latest"]);
+      expect(saved.find((m) => m.key === "never-idle")?.text).toBe("latest");
+      expect(memoryView(p).querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("latest");
+    } finally {
+      gated = null;
+    }
   });
 
   it("says so when a pill names a memory the project doesn't have", async () => {
