@@ -17,6 +17,7 @@ pub mod desktop;
 pub mod devserver;
 pub mod envbackup;
 pub mod envfiles;
+pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
@@ -144,6 +145,9 @@ const HOST_ONLY: &[&str] = &[
     "env_list",
     "env_backup",
     "env_undo_backup",
+    "env_restore",
+    "env_undo_restore",
+    "env_delete_replaced",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -1164,6 +1168,133 @@ async fn env_undo_backup(
     .await
 }
 
+/// A local project and the git restoring needs.
+fn local_with_git(
+    b: &KitchenBridge,
+    id: &str,
+) -> Result<(store::Project, &'static str), BridgeError> {
+    let p = b.store().get_project(id)?;
+    if !p.is_local() {
+        return Err(BridgeError::Invalid(
+            "Restore on the Mac that runs this project.".into(),
+        ));
+    }
+    let git = envfiles::git_path().ok_or_else(|| {
+        BridgeError::Invalid("Restoring needs git, and it isn't installed.".into())
+    })?;
+    Ok((p, git))
+}
+
+#[derive(Serialize)]
+struct EnvRestored {
+    path: String,
+    outcome: envrestore::Outcome,
+}
+
+/// Restore `paths` of a project from its backups. A file here that differs is replaced only
+/// with `overwrite`, and is kept beside it as `<name>.yoke-replaced`. Each outcome is logged.
+#[tauri::command]
+async fn env_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    paths: Vec<String>,
+    overwrite: bool,
+) -> R<Vec<EnvRestored>> {
+    blocking(&b, move |b| {
+        let (p, choice) = env_setup(b, &id)?;
+        let (_, git) = local_with_git(b, &id)?;
+        let op = onepassword::Op::installed(Some(&choice.account)).map_err(op_failed)?;
+        let run = |a| op.run(a);
+        let saved = envbackup::backups(&run, &choice.vault.id, &p.id).map_err(op_failed)?;
+        let t = envrestore::Target {
+            root: std::path::Path::new(&p.folder),
+            git,
+            vault: &choice.vault.id,
+        };
+        Ok(envbackup::once_each(paths)
+            .into_iter()
+            .map(|path| {
+                let outcome = envrestore::restore(&run, &t, &saved, &path, overwrite);
+                let what = match &outcome {
+                    envrestore::Outcome::Restored {
+                        replaced, excluded, ..
+                    } => format!(
+                        "restored{}{}",
+                        if *replaced {
+                            ", earlier file kept beside it"
+                        } else {
+                            ""
+                        },
+                        if excluded.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", added to info/exclude: {}", excluded.join(" "))
+                        }
+                    ),
+                    envrestore::Outcome::Same => "already matched the backup".into(),
+                    envrestore::Outcome::Differs => "differs, not replaced".into(),
+                    envrestore::Outcome::Failed { message } => format!("not restored: {message}"),
+                };
+                applog::write(&format!(
+                    "1password: {:?} {path:?} from vault {:?}: {what}",
+                    p.name, choice.vault.name
+                ));
+                EnvRestored { path, outcome }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Undo a restore while the file still holds what was restored.
+#[tauri::command]
+async fn env_undo_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    path: String,
+    sha256: String,
+    replaced: bool,
+    excluded: Vec<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, git) = local_with_git(b, &id)?;
+        let root = std::path::Path::new(&p.folder);
+        let r = envrestore::undo(root, git, &path, &sha256, replaced, &excluded);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: undo restore: {}",
+            p.name,
+            match &r {
+                Ok(()) if replaced => "earlier file put back".to_string(),
+                Ok(()) => "restored file removed".to_string(),
+                Err(e) => format!("left alone: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Delete the copy a restore kept as `<path>.yoke-replaced`. Can't be undone; the UI asks first.
+#[tauri::command]
+async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (p, _) = local_with_git(b, &id)?;
+        let r = envrestore::delete_replaced(std::path::Path::new(&p.folder), &path);
+        applog::write(&format!(
+            "1password: {:?} {path:?}: delete the replaced copy: {}",
+            p.name,
+            match &r {
+                Ok(()) => "deleted".to_string(),
+                Err(e) => format!("not deleted: {e}"),
+            }
+        ));
+        r.map_err(BridgeError::Invalid)?;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
     let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
@@ -2008,6 +2139,9 @@ pub fn run() {
             env_list,
             env_backup,
             env_undo_backup,
+            env_restore,
+            env_undo_restore,
+            env_delete_replaced,
             memory_read,
             memories_list,
             memory_save,
