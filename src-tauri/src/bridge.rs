@@ -780,7 +780,13 @@ impl KitchenBridge {
                 Vec::new()
             }
         };
-        scope_of(project, &projects)
+        let mut scope = scope_of(project, &projects);
+        // The concierge's sous on this Mac can message the Plow-chat agents itself.
+        let concierge = projects.first().is_some_and(|c| c.id == scope.id);
+        if concierge && project.kitchen.host == LOCAL {
+            scope.plow = crate::bots::for_sous(self);
+        }
+        scope
     }
 
     /// Reply files for `message_id` on the sous's machine, progress notes first.
@@ -1046,6 +1052,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         name: me.name.clone(),
         folder: me.folder.clone(),
         peers,
+        plow: None,
     }
 }
 
@@ -2289,6 +2296,32 @@ HOME={home} exec /bin/sh -s
         // A copy loaded before its folder was discovered gets the stored folder.
         let stale = proj("site", LOCAL, "site", "");
         assert_eq!(scope_of(&stale, &all).folder, "/s");
+    }
+
+    #[test]
+    fn only_the_concierge_on_this_mac_learns_the_plow_agents() {
+        let rig = Rig::new();
+        let all = [
+            proj("yoke", LOCAL, "yoke", "/y"),
+            proj("site", LOCAL, "site", "/s"),
+        ];
+        rig.bridge.store().save_projects(&all).unwrap();
+        assert_eq!(rig.bridge.scope(&all[0]).plow, None, "no agents set up");
+        crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_a").unwrap();
+        crate::bots::set_plow_home(rig.bridge.store(), Some("/my home")).unwrap();
+        let plow = rig.bridge.config().tools.plow.unwrap();
+        assert_eq!(
+            rig.bridge.scope(&all[0]).plow,
+            Some(preamble::PlowAgents {
+                command: format!("PLOW_HOME='/my home' {}", sh_quote(&plow)),
+                agents: vec![("cedar".into(), "cht_a".into())],
+            })
+        );
+        assert_eq!(rig.bridge.scope(&all[1]).plow, None);
+        // A concierge whose kitchen is on another Mac can't use this Mac's plow.
+        let remote = [proj("yoke", "box", "yoke", "/y")];
+        rig.bridge.store().save_projects(&remote).unwrap();
+        assert_eq!(rig.bridge.scope(&remote[0]).plow, None);
     }
 
     #[test]
