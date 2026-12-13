@@ -1,5 +1,6 @@
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
+import { deleteAccount, type AccountEnv } from "./account";
 import { joinResponse } from "./join";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
@@ -10,7 +11,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SparkleEnv, CreditEnv {
+export interface Env extends ClerkEnv, SparkleEnv, CreditEnv, AccountEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -72,6 +73,8 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+
+    if (pathname === "/api/account") return deleteAccount(request, env);
 
     // The app shows room controls only when this names a protocol it speaks.
     if (pathname === "/api/health") {

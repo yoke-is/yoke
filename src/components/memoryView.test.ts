@@ -496,3 +496,17 @@ it("keeps newer typing back to the original value while a save is pending", asyn
     expect(saved.find((m) => m.key === "crawl-cap")!.text).toBe("Submitted change");
   } finally { land(); holdSave = null; saved = before; }
 });
+
+it("discards an earlier person's late Memory response after the identity changes", async () => {
+  const { memoryIdentityChanged } = await import("../memoryIdentity");
+  let release!: (value: unknown) => void;
+  memory = new Promise((resolve) => { release = resolve; });
+  resetMemory(); memoryView(p);
+  memoryIdentityChanged();
+  memory = { state: "error", message: "Bob's current result" };
+  memoryView(p); await flush();
+  release({ state: "error", message: "Alice's private result" }); await flush();
+  const text = memoryView(p).textContent;
+  expect(text).toContain("Bob's current result");
+  expect(text).not.toContain("Alice's private result");
+});

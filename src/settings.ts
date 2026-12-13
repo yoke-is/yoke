@@ -39,7 +39,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; has_key: boolean };
+  sparkle?: { projects: string[]; has_key: boolean; managed?: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -326,7 +326,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     });
     saveSparkleKey.disabled = !sparkleKey.value.trim();
     sparkleKey.oninput = () => (saveSparkleKey.disabled = !sparkleKey.value.trim());
-    const keyControl = d?.sparkle?.has_key && !replacingSparkleKey
+    const keyControl = d?.sparkle?.managed
+      ? h("div", { class: "field" }, "Memory key", h("span", { role: "status" }, d.sparkle.has_key ? "Saved in Keychain for your account on this device" : "Memory setup is pending"),
+          !d.sparkle.has_key ? btn("Set up Memory", () => save(() => call("memory_setup"), "Memory is ready for your projects.")) : null)
+      : d?.sparkle?.has_key && !replacingSparkleKey
       ? h("div", { class: "field" }, "Sparkle API key", h("div", { class: "row" },
           h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain"),
           btn("Replace", () => {
@@ -393,7 +396,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Signed-in Memory is set up automatically for your projects; untick a project here to stop sending its chat. Sparkle keeps what it's sent, in your Sparkle account."),
         ...sendBoxes,
         keyControl,
       ),

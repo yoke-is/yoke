@@ -473,7 +473,28 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
+    let got = read_current(api, dir, project, title, events, host, wait, still_on)?;
+    if !still_on() {
+        return Err("Memory is no longer active for this account.".into());
+    }
+    Ok(got)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_current(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+    wait: Duration,
+    still_on: StillOn,
+) -> Result<Read, String> {
     let _one = Reading::take(project);
+    if !still_on() {
+        return Err("Memory is no longer active for this account.".into());
+    }
     let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
@@ -1043,6 +1064,25 @@ mod tests {
         });
         assert!(fresh.is_err());
         assert_eq!(n, MOMENT_PAGES);
+    }
+
+    #[test]
+    fn cached_read_refuses_a_changed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = read(
+            &fake(),
+            dir.path(),
+            "p",
+            "Project",
+            &[],
+            "Host",
+            Duration::ZERO,
+            &|| false,
+        );
+        assert!(
+            result.is_err(),
+            "a cached read must not return after its identity changed"
+        );
     }
 
     fn fake() -> Fake {

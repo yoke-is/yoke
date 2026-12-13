@@ -326,6 +326,22 @@ impl Auth {
         revoked
     }
 
+    fn end_session(
+        &mut self,
+        expected: &str,
+        f: impl FnOnce(&Person, &str) -> Result<(), String>,
+    ) -> Result<(), AuthError> {
+        let person = self.person()?.ok_or(AuthError::SignedOut)?;
+        if person.user_id != expected {
+            return Err(AuthError::Failed(
+                "The signed-in account changed. Close this confirmation and try again.".into(),
+            ));
+        }
+        let token = self.access_token()?;
+        f(&person, &token).map_err(AuthError::Failed)?;
+        self.forget()
+    }
+
     fn forget(&mut self) -> Result<(), AuthError> {
         self.access = None;
         self.person = None;
@@ -659,6 +675,23 @@ fn browser_grant(
     let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag));
     release_pending(&flag);
     grant
+}
+
+/// Keep the identity and token together while an account operation runs.
+pub fn with_session<T>(f: impl FnOnce(&Person, &str) -> Result<T, String>) -> Result<T, AuthError> {
+    with(|a| {
+        let person = a.person()?.ok_or(AuthError::SignedOut)?;
+        let token = a.access_token()?;
+        f(&person, &token).map_err(AuthError::Failed)
+    })
+}
+
+/// Run a destructive account operation before forgetting the session, under one lock.
+pub fn end_session(
+    expected: &str,
+    f: impl FnOnce(&Person, &str) -> Result<(), String>,
+) -> Result<(), AuthError> {
+    with(|a| a.end_session(expected, f))
 }
 
 pub fn access_token() -> Result<String, AuthError> {
@@ -995,6 +1028,30 @@ mod tests {
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
         assert_eq!(vault.get().unwrap(), None);
         assert_eq!(auth.person(), Ok(None));
+    }
+
+    #[test]
+    fn destructive_confirmation_cannot_follow_a_different_account() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(auth
+            .end_session("user_other", |_, _| panic!(
+                "must not act on the new account"
+            ))
+            .is_err());
+        assert!(vault.get().unwrap().is_some());
+        assert!(auth
+            .end_session("user_1", |_, _| Err("offline".into()))
+            .is_err());
+        assert!(vault.get().unwrap().is_some());
+        auth.end_session("user_1", |p, _| {
+            assert_eq!(p.user_id, "user_1");
+            Ok(())
+        })
+        .unwrap();
+        assert!(vault.get().unwrap().is_none());
     }
 
     #[test]

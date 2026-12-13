@@ -342,3 +342,15 @@ describe("Settings > Agents: an accepted update", () => {
     expect(el.textContent).toContain("unsaved edits");
   });
 });
+
+it("shows a person-scoped managed key without manual replacement controls", async () => {
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1"], has_key: true, managed: true } };
+    if (cmd === "accounts_list") return [];
+    return null;
+  });
+  const { closeSettings, settingsView } = await import("./settings");
+  closeSettings(); const el = settingsView(call as never, () => {}); document.body.append(el);
+  try { await flush(); expect(el.textContent).toContain("Saved in Keychain for your account on this device"); expect(el.querySelector('input[name="sparkle_key"]')).toBeNull(); expect(el.querySelector('button.replace-sparkle-key')).toBeNull(); }
+  finally { el.remove(); }
+});
