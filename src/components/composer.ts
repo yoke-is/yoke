@@ -385,7 +385,9 @@ function build(): Built {
         e.preventDefault();
         e.stopPropagation();
         accept(choices[selected]);
-      } else if (e.key === "Escape") {
+      } else if (e.key === "Escape" && choices.length) {
+        e.preventDefault();
+        e.stopPropagation();
         hide();
       } else if (e.key === "Backspace" && text.selectionStart === 0 && text.selectionEnd === 0 && current && refs.has(current.id)) {
         // Backspace at the very start takes the pill away, as if it were the first word.

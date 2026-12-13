@@ -92,7 +92,9 @@ describe("what's new", () => {
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
     expect(whatsNewModal()).toBeNull();
     backend.whats_new = () => notes;
     const again = await launch();
