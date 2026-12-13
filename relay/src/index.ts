@@ -14,8 +14,9 @@ export interface Env extends ClerkEnv {
   AUTH_TIMEOUT_MS?: string;
 }
 
-/** The room protocol: the HTTP routes, socket frames and close codes in README.md. */
-const PROTOCOL = 1;
+/** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
+ * sign-in; 1 took a host token, and apps that speak only 1 must not offer rooms here. */
+const PROTOCOL = 2;
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
