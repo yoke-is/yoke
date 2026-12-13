@@ -6,7 +6,7 @@ function deps(over: Partial<PairDeps> = {}): PairDeps {
     checkPermissions: vi.fn(async () => "granted" as const),
     requestPermissions: vi.fn(async () => "granted" as const),
     scan: vi.fn(async () => "yoke://pair/r1#k=K&r=https://yoke.is"),
-    pair: vi.fn(async () => ({ relay: "https://yoke.is" })),
+    pair: vi.fn(async () => ({ relay: "https://yoke.is", mac: "imac" })),
     ...over,
   };
 }
@@ -14,14 +14,14 @@ function deps(over: Partial<PairDeps> = {}): PairDeps {
 describe("pairing by scanning the Mac's code", () => {
   it("hands the scanned code to the core", async () => {
     const d = deps();
-    expect(await scanAndPair(d)).toEqual({ kind: "paired" });
+    expect(await scanAndPair(d)).toEqual({ kind: "paired", mac: "imac" });
     expect(d.pair).toHaveBeenCalledWith("yoke://pair/r1#k=K&r=https://yoke.is");
     expect(d.requestPermissions).not.toHaveBeenCalled();
   });
 
   it("asks for the camera first, and stops if it is refused", async () => {
     const d = deps({ checkPermissions: vi.fn(async () => "prompt" as const) });
-    expect(await scanAndPair(d)).toEqual({ kind: "paired" });
+    expect(await scanAndPair(d)).toEqual({ kind: "paired", mac: "imac" });
     expect(d.requestPermissions).toHaveBeenCalled();
     const no = deps({
       checkPermissions: vi.fn(async () => "denied" as const),

@@ -110,6 +110,7 @@ mod tests {
             room: "r1".into(),
             key: "k".into(),
             relay: "https://yoke.is".into(),
+            mac: Some("imac".into()),
         }
     }
 
@@ -122,6 +123,14 @@ mod tests {
         forget(&s).unwrap();
         assert_eq!(load(&s), Ok(None));
         forget(&s).unwrap();
+    }
+
+    #[test]
+    fn a_pairing_saved_before_macs_had_names_still_loads() {
+        let s = fake::Memory::default();
+        s.set(br#"{"room":"r1","key":"k","relay":"https://yoke.is"}"#)
+            .unwrap();
+        assert_eq!(load(&s).unwrap().unwrap().mac, None);
     }
 
     #[test]
