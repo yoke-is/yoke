@@ -5,7 +5,7 @@
 use super::*;
 use crate::store::{read_json, write_json, LOCAL};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::TryLockError;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -13,6 +13,8 @@ struct Checkpoint {
     kitchen: String,
     cursor: Option<String>,
     roster: BTreeMap<String, RosterEntry>,
+    #[serde(default)]
+    external_tickets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -55,8 +57,12 @@ struct Ticket {
     #[serde(default)]
     queued_at: Option<u64>,
 }
+// Kitchen's acknowledged flag means the sous received a report, not that a
+// person answered its question. Preserve explicit human-action markers.
 #[derive(Deserialize)]
 struct Report {
+    #[serde(default)]
+    ticket: Option<String>,
     id: String,
     #[serde(default)]
     full_id: Option<String>,
@@ -74,8 +80,8 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
 }
 
 impl Threads {
-    /// Host-only local observation. A failed capture is visible without holding
-    /// back replies already arriving through their normal channel.
+    /// Host-only local observation. A capture failure is visible and does not
+    /// discard replies arriving through their normal channel.
     pub fn poll_with_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
         let capture = self.capture_activity(bridge, thread);
         let mut result = self.poll(bridge, thread)?;
@@ -190,7 +196,13 @@ impl Threads {
                 fresh.push(Event::AgentChat {
                     id,
                     at: at.map(|t| t.saturating_mul(1000)).unwrap_or(now),
-                    from: peer(from),
+                    from: peer(
+                        if matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut) {
+                            "Yoke"
+                        } else {
+                            from
+                        },
+                    ),
                     to: peer(to),
                     text,
                     file: None,
@@ -198,10 +210,23 @@ impl Threads {
                     is_final: true,
                     request_hash: None,
                     activity: Some(kind),
+                    observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
+                        .then_some(true),
                 });
             }
         };
+        let mut external_tickets = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id)
+            .map(|p| p.external_tickets.clone())
+            .unwrap_or_default();
         for ticket in &snapshot.tickets {
+            if ticket.origin.is_some() {
+                external_tickets.insert(ticket.id.clone());
+                if let Some(full) = &ticket.full_id {
+                    external_tickets.insert(full.clone());
+                }
+            }
             // Sous tickets include human messages and cross-project transport;
             // those already have their own records, not a second audit copy.
             if ticket.cook == "sous" || ticket.origin.is_some() {
@@ -217,7 +242,12 @@ impl Threads {
             );
         }
         for report in &snapshot.reports {
-            if report.cook == "sous" {
+            if report.cook == "sous"
+                || report
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|id| external_tickets.contains(id))
+            {
                 continue;
             }
             // Older Kitchen releases expose a variable-length display prefix.
@@ -297,6 +327,7 @@ impl Threads {
                 kitchen: snapshot.kitchen_id,
                 cursor: snapshot.cursor,
                 roster,
+                external_tickets,
             },
         )?;
         Ok(())
@@ -316,7 +347,7 @@ mod tests {
             {"id":"ticket1","full_id":"ticket1-full","cook":"eng","from":"sous","text":"Build the map","queued_at":100},
             {"id":"human","cook":"sous","text":"A human asks","queued_at":99}
         ], "reports":[
-            {"id":"report1","full_id":"report1-full","cook":"eng","text":"<!-- yoke:needs-answer -->\nPlease approve the design","received_at":101}
+            {"id":"report1","full_id":"report1-full","cook":"eng","text":"<!-- yoke:needs-answer -->\nPlease approve the design","received_at":101,"acknowledged":true,"sent_to":"sous-session"}
         ]})
     }
 
@@ -395,6 +426,7 @@ mod tests {
         ingest(&t, &p, v.clone()).unwrap();
         let events = t.load(&p.id).unwrap();
         assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| matches!(event, Event::AgentChat { observed: Some(true), from, .. } if from.name == "Yoke")));
         assert!(matches!(
             &events[0],
             Event::AgentChat {
@@ -456,6 +488,28 @@ mod tests {
         let reopened = Threads::new(rig.bridge.store().dir());
         ingest(&reopened, &p, snapshot()).unwrap();
         assert_eq!(reopened.load(&p.id).unwrap(), first);
+    }
+
+    #[test]
+    fn external_handoffs_are_not_attributed_to_the_local_concierge() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let mut v = snapshot();
+        v["tickets"] = serde_json::json!([{"id":"external", "cook":"eng", "text":"External task", "origin":"/other/kitchen"}]);
+        v["reports"] = serde_json::json!([]);
+        ingest(&t, &p, v.clone()).unwrap();
+        assert!(t.load(&p.id).unwrap().is_empty());
+        v["tickets"] = serde_json::json!([]);
+        v["reports"] = serde_json::json!([
+            {"id":"external-report", "cook":"eng", "ticket":"external", "text":"Reply to other swarm"}
+        ]);
+        let reopened = Threads::new(rig.bridge.store().dir());
+        ingest(&reopened, &p, v).unwrap();
+        assert!(
+            reopened.load(&p.id).unwrap().is_empty(),
+            "incremental reports retain their original external routing"
+        );
     }
 
     #[test]
@@ -536,7 +590,23 @@ mod polling_tests {
         let t = Threads::new(rig.bridge.store().dir());
         let captured = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
         assert!(captured.errors.is_empty(), "{:?}", captured.errors);
-        assert!(!captured.events.is_empty());
+        assert!(captured.events.iter().any(|event| matches!(
+            event,
+            Event::AgentChat {
+                activity: Some(AgentActivity::Ticket),
+                ..
+            }
+        )));
+        assert!(
+            captured.events.iter().any(|event| matches!(
+                event,
+                Event::AgentChat {
+                    activity: Some(AgentActivity::Report),
+                    ..
+                }
+            )),
+            "delivered local reports must be captured too"
+        );
         let reopened = Threads::new(rig.bridge.store().dir());
         assert_eq!(
             reopened

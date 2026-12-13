@@ -127,6 +127,8 @@ pub enum Event {
         request_hash: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<AgentActivity>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed: Option<bool>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
