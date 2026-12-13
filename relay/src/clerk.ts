@@ -62,14 +62,20 @@ function reason(e: unknown): string {
     return e.claim === "client_id" && e.reason === "missing" ? "no client_id" : `"${e.claim}" ${e.reason}`;
   }
   if (e instanceof errors.JWSSignatureVerificationFailed) return "bad signature";
+  if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid) return "couldn't read Clerk's keys, not the token's fault";
   return e instanceof errors.JOSEError ? e.code : "unreadable";
 }
 
-/** Logs why a token was refused and which claims it carried (names only: a value could identify someone). */
+/**
+ * Logs why a token was refused and which claims it carried: names only, since a value could identify
+ * someone. The token may be forged, so only plain names are shown, at most 20 of them.
+ */
 function refused(token: string, why: string): null {
   let names = "unreadable";
   try {
-    names = Object.keys(decodeJwt(token)).sort().join(",");
+    const all = Object.keys(decodeJwt(token)).sort();
+    const plain = all.filter((n) => /^[A-Za-z0-9_.:-]{1,40}$/.test(n)).slice(0, 20);
+    names = plain.join(",") + (all.length > plain.length ? ` (+${all.length - plain.length} others)` : "");
   } catch {
     // Not a JWT at all.
   }
