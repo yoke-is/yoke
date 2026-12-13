@@ -92,6 +92,13 @@ export interface Banner {
   retry: boolean;
 }
 
+/** What the "Not you" line says about the speech Speak held, or null when nothing is held. */
+export function heldLine(v: VoiceView): string | null {
+  if (!v.held) return null;
+  const quoted = `“${v.held.text}”`;
+  return v.held.count > 1 ? `${v.held.count} held, not sent. Latest: ${quoted}` : `Held, not sent: ${quoted}`;
+}
+
 /** The one-line notice under the bar, or null. The System Settings link appears only when
  *  Yoke is actually listed there (denied), never for a prompt nobody answered yet. */
 export function banner(v: VoiceView): Banner | null {
