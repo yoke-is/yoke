@@ -26,3 +26,9 @@ describe("a guest's board", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Brand blue."));
   });
 });
+
+it("explains missing host folders using swarm wording", () => {
+  const call = vi.fn(async () => []);
+  const el = boardView({ ...room, id: "host", kitchen: { host: "local", name: "main" } }, call as never);
+  expect(el.textContent).toContain("Yoke learns it from the swarm once it can reach it.");
+});

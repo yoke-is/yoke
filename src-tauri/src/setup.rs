@@ -387,7 +387,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
-    .ok_or_else(|| failed("the kitchen started but isn't listed".into()))
+    .ok_or_else(|| failed("the swarm started but isn't listed".into()))
 }
 
 /// The kitchen whose folder is `folder` (the same real path), if listed; with
@@ -539,10 +539,11 @@ fn sum_for<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
 /// `sums`, if kitchen's release key signed it.
 fn signed_sums(sums: &[u8], sig: &str) -> Result<String, String> {
     let key = PublicKey::from_base64(KITCHEN_KEY).map_err(|e| e.to_string())?;
-    let sig =
-        Signature::decode(sig).map_err(|e| format!("kitchen's signature can't be read: {e}"))?;
-    key.verify(sums, &sig, false)
-        .map_err(|_| "kitchen's SHA256SUMS isn't signed by its release key".to_string())?;
+    let sig = Signature::decode(sig)
+        .map_err(|e| format!("The swarm runtime's signature can't be read: {e}"))?;
+    key.verify(sums, &sig, false).map_err(|_| {
+        "The swarm runtime's SHA256SUMS isn't signed by its release key".to_string()
+    })?;
     String::from_utf8(sums.to_vec()).map_err(|e| e.to_string())
 }
 
@@ -575,7 +576,8 @@ fn kitchen_asset_for(target_arch: &str) -> Result<&'static str, String> {
 }
 
 fn verified_kitchen_bytes(asset: &str, sums: &str, bin: Vec<u8>) -> Result<Vec<u8>, String> {
-    let want = sum_for(sums, asset).ok_or_else(|| format!("kitchen's release lists no {asset}"))?;
+    let want = sum_for(sums, asset)
+        .ok_or_else(|| format!("The swarm runtime's release lists no {asset}"))?;
     if sha256(&bin) != want {
         return Err(format!("{asset} doesn't match its signed checksum"));
     }
@@ -777,7 +779,10 @@ mod tests {
             Some("3a33466dee7f08c5c5960838c948e851bf8cd051785ba20f8b3cc83e4f5dc2a8")
         );
         let forged = SUMS.replacen("3a33", "0a33", 1);
-        assert!(signed_sums(forged.as_bytes(), SIG).is_err());
+        assert_eq!(
+            signed_sums(forged.as_bytes(), SIG).unwrap_err(),
+            "The swarm runtime's SHA256SUMS isn't signed by its release key"
+        );
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
     }
 
