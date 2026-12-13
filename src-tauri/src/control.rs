@@ -414,12 +414,21 @@ impl Control {
         }
     }
 
-    /// Sealed `{host: "online"}`, the Mac's beat; nothing once the room is retired.
+    /// The Mac's beat, sealed: `{host: "online", at}` with `at` in ms, so a replayed one
+    /// (never newer) isn't taken for the Mac. Nothing once the room is retired.
     pub fn presence(&self) -> Option<Wire> {
-        (!self.retired)
-            .then(|| self.out("presence", "host", &serde_json::json!({"host": "online"})))
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        (!self.retired).then(|| {
+            self.out(
+                "presence",
+                "host",
+                &serde_json::json!({"host": "online", "at": at}),
+            )
+        })
     }
-
     /// A new connection: resend every snapshot and open ask on the next tick.
     pub fn new_connection(&mut self) {
         self.snapshots.clear();
@@ -788,12 +797,15 @@ impl Control {
                 out.extend(self.events(&p.id, events, &look.me));
             }
         }
+        out.extend(self.reconcile(found, &unread));
+        // The asks still open ride with the roster: a phone that missed an ask's close (it aged
+        // out of the relay's backlog) drops it on the next roster.
+        let open: Vec<&str> = self.asks.iter().map(|a| a.id.as_str()).collect();
         out.extend(self.snapshot(
             "agents",
             "agents".into(),
-            serde_json::json!({"projects": roster}),
+            serde_json::json!({"projects": roster, "asks": open}),
         ));
-        out.extend(self.reconcile(found, &unread));
         self.looked = true;
         self.unread = unread;
         self.persist();
@@ -1697,7 +1709,12 @@ mod tests {
         let (mut c, h) = (control(d.path()), Fake::new());
         let out = c.on_frame(phone_beat(&c, OWNER, "remote"), &h);
         assert_eq!(kinds(&out), ["presence"]);
-        assert_eq!(open(&c, &out[0]), serde_json::json!({"host": "online"}));
+        let beat = open(&c, &out[0]);
+        assert_eq!(beat["host"], "online");
+        assert!(
+            beat["at"].as_u64().unwrap() > 1_700_000_000_000,
+            "stamped with the time"
+        );
         assert!(c
             .on_frame(phone_beat(&c, "user_other", "remote"), &h)
             .is_empty());
@@ -2695,6 +2712,27 @@ mod tests {
         );
         assert_eq!(kinds(&out).iter().filter(|k| **k == "event").count(), 3);
         assert!(!kinds(&c.tick(&h)).contains(&"notify"));
+    }
+
+    #[test]
+    fn the_roster_names_the_asks_still_open_so_a_missed_close_heals() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let roster = |c: &Control, out: &[Wire]| {
+            let f = out.iter().find(|f| f.kind == "agents").expect("a roster");
+            open(c, f)["asks"].clone()
+        };
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "open", "labels": ["needs-you"]}]);
+        let out = c.tick(&h);
+        let id = c.asks()[0].id.clone();
+        assert_eq!(roster(&c, &out), serde_json::json!([id]));
+        *h.beads.borrow_mut() = serde_json::json!([{"id": "yoke-9", "title": "T", "status": "closed", "labels": ["needs-you"]}]);
+        let out = c.tick(&h);
+        assert_eq!(
+            roster(&c, &out),
+            serde_json::json!([]),
+            "a new roster goes with the close"
+        );
     }
 
     #[test]

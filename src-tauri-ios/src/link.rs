@@ -193,8 +193,8 @@ enum Incoming {
     Out(String, CommandState),
     /// The relay counts from below our place: it started again, so catch up from its start.
     Restarted,
-    /// The Mac's beat: never stored by the relay, so it has no seq.
-    Present,
+    /// The Mac's beat, with the Mac's clock time: never stored by the relay, so it has no seq.
+    Present(u64),
     Frame(Opened),
 }
 
@@ -216,9 +216,15 @@ impl Reader {
             return Some(Incoming::Hello);
         }
         if w.kind == "presence" {
-            let from_mac = w.device.as_deref() == Some("host");
-            let opens = |b: &str| self.key.open("presence", &self.room, b).is_ok();
-            return (from_mac && opens(w.body.as_deref()?)).then_some(Incoming::Present);
+            if w.device.as_deref() != Some("host") {
+                return None;
+            }
+            let (_, plain) = self
+                .key
+                .open("presence", &self.room, w.body.as_deref()?)
+                .ok()?;
+            let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+            return Some(Incoming::Present(beat["at"].as_u64()?));
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
         self.last_seq = seq;
@@ -442,15 +448,19 @@ pub fn run(
     let mut place = (String::new(), 0u64);
     // What another Mac said, or one no longer paired, isn't shown.
     let forget_mirror = || {
-        let mut m = link.mirrored();
-        if *m
-            != (Mirror {
+        let cleared = {
+            let mut m = link.mirrored();
+            let empty = Mirror {
                 version: m.version,
                 ..Mirror::default()
+            };
+            (*m != empty).then(|| {
+                m.clear();
+                m.clone()
             })
-        {
-            m.clear();
-            let m = m.clone();
+        };
+        // Not under the lock: the page may read `control_state` in answer.
+        if let Some(m) = cleared {
             emit(Update::Mirror(m));
         }
     };
@@ -524,7 +534,7 @@ pub fn run(
             Incoming::Mac(false) => show(View::Away { mac: mac.clone() }),
             Incoming::Idle => publish(&mut unsaid, &mut said),
             // `session` ends the connection on these before they get here.
-            Incoming::Restarted | Incoming::Present => {}
+            Incoming::Restarted | Incoming::Present(_) => {}
             Incoming::Frame(f) if f.kind == "ack" => {
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
@@ -635,6 +645,8 @@ fn session(
     let (mut greeted, mut sent) = (false, Vec::new());
     // When the relay let this connection in, when the Mac last beat, and what the page was told.
     let (mut let_in, mut mac_beat, mut mac_here) = (None::<Instant>, None::<Instant>, None);
+    // The latest beat's time: an older or repeated one is a replay, not the Mac.
+    let mut beat_at = 0u64;
     loop {
         if let Some(at) = let_in {
             let here = mac_beat.is_some_and(|b| b.elapsed() < HOST_GONE_AFTER);
@@ -686,8 +698,11 @@ fn session(
                     let _ = ws.flush();
                     return Ok(End::Woken);
                 }
-                if matches!(got, Some(Incoming::Present)) {
-                    mac_beat = Some(Instant::now());
+                if let Some(Incoming::Present(at)) = got {
+                    if at > beat_at {
+                        beat_at = at;
+                        mac_beat = Some(Instant::now());
+                    }
                     continue;
                 }
                 if matches!(got, Some(Incoming::Hello)) && !greeted {
@@ -847,8 +862,16 @@ mod tests {
         "imac".into()
     }
 
+    /// The Mac's beat, stamped now (in ms, as the Mac does), as the relay passes it on.
     fn beat(key: &RoomKey) -> Message {
-        let body = key.seal("presence", ROOM, "host", br#"{"host":"online"}"#);
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let at = LAST.fetch_add(1, Ordering::Relaxed) + 1_700_000_000_000;
+        beat_at(key, at)
+    }
+
+    fn beat_at(key: &RoomKey, at: u64) -> Message {
+        let plain = serde_json::json!({"host": "online", "at": at}).to_string();
+        let body = key.seal("presence", ROOM, "host", plain.as_bytes());
         Message::text(
             serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
                 .to_string(),
@@ -997,12 +1020,22 @@ mod tests {
             started.elapsed() >= AWAY_AFTER / 2,
             "it waited for the Mac first"
         );
-        ws.send(p.beat()).unwrap();
+        let last = p.beat();
+        ws.send(last.clone()).unwrap();
         assert_eq!(p.view(), View::Connected { mac: mac() });
-        // The Mac quit: the relay is still there, its beat isn't.
+        // The Mac quit: the relay is still there, its beat isn't. Its old beat, sent again,
+        // doesn't stand in for it.
         let quiet = Instant::now();
+        std::thread::sleep(HOST_GONE_AFTER * 9 / 10);
+        ws.send(last).unwrap();
         assert_eq!(p.view(), View::Away { mac: mac() });
-        assert!(quiet.elapsed() >= HOST_GONE_AFTER / 2);
+        let gone = quiet.elapsed();
+        assert!(
+            gone >= HOST_GONE_AFTER - Duration::from_millis(100),
+            "{gone:?}"
+        );
+        // Taking the replay for the Mac would have put this off past 2.8 s.
+        assert!(gone < HOST_GONE_AFTER * 8 / 5, "{gone:?}");
         ws.send(p.beat()).unwrap();
         assert_eq!(p.view(), View::Connected { mac: mac() });
         p.link.stop();
