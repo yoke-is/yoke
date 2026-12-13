@@ -774,7 +774,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
-      s.epic.status !== "closed" && s.epic.labels.includes("needs-you") ? h("p", { class: "epic-decision-note" }, "Needs you label on this epic · open details") : null,
+      s.epic.status !== "closed" && s.epic.labels.includes("needs-you") ? h("p", { class: "epic-decision-note" }, "Needs you on epics is not counted · label a task for review") : null,
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -1238,7 +1238,7 @@ class Board {
     const epicNote = isEpic(b) && b.status !== "closed" && b.labels.includes("needs-you")
       ? h("section", { class: "unblock", "aria-label": "Epic decision" },
         h("h3", {}, "Choose a task for this decision"),
-        h("p", {}, "This epic has a Needs you label. Ask the host or Concierge to label the task requiring a decision; only labelled tasks appear in the review."))
+        h("p", {}, "This epic has a Needs you label, which is not counted in the task review. Ask your Concierge to label the task requiring a decision."))
       : null;
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return epicNote;
