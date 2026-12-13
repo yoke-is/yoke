@@ -7,6 +7,8 @@ import { problemDetail, type UiError } from "../logic";
 import { cardWords, type KitchenCard } from "../kitchensLogic";
 import "../swarms.css";
 import { workerSetup } from "./workerSetup";
+import { icon } from "./icons";
+import { SwarmIcon } from "./swarmIcon";
 
 const EVERY_MS = 10_000;
 let cards: KitchenCard[] | null = null;
@@ -63,7 +65,7 @@ function open(c: KitchenCard) {
 function cardView(c: KitchenCard): HTMLElement {
   const w = cardWords(c);
   const body = [
-    h("span", { class: "k-head" }, h("span", { class: `k-dot ${w.tone}`, "aria-hidden": "true" }), h("strong", {}, w.title), c.concierge ? h("span", { class: "k-tag" }, "Main swarm") : null),
+    h("span", { class: "k-head" }, h("span", { class: `k-dot ${w.tone}`, "aria-hidden": "true" }), h("strong", {}, w.title), c.concierge ? h("span", { class: "k-tag" }, icon(SwarmIcon, 12), "Main swarm") : null),
     c.concierge ? h("span", { class: "swarm-subline" }, "The Concierge for your main project lives here.") : null,
     h("span", { class: "k-place" }, w.place),
     h("span", { class: `k-state ${w.tone}` }, w.state),
@@ -77,7 +79,7 @@ function cardView(c: KitchenCard): HTMLElement {
 }
 
 function addSwarm(): HTMLElement {
-  const toggle = button("+ Add a swarm", () => {
+  const toggle = button([icon(SwarmIcon), "Add a swarm"], () => {
     adding = !adding;
     steps.hidden = !adding;
     toggle.setAttribute("aria-expanded", String(adding));
@@ -108,7 +110,7 @@ export function kitchensView(): HTMLElement {
     ? h("p", { class: "muted" }, problem ? `Swarms couldn't be read: ${problem}` : "Reading swarms…")
     : swarmTree(cards);
   return h("div", { class: "kitchens swarms" },
-    h("div", { class: "k-top" }, h("h2", {}, "Swarms"), button("Done", () => (stopKitchens(), setMode({ kind: "view" })), "btn")),
+    h("div", { class: "k-top" }, h("h2", {}, icon(SwarmIcon, 24), "Swarms"), button("Done", () => (stopKitchens(), setMode({ kind: "view" })), "btn")),
     h("p", { class: "swarm-explanation" }, "A swarm is a project's Concierge and agents, working together on one Mac."),
     list);
 }

@@ -41,9 +41,9 @@ const ERROR_BANNER = "#fbedeb";
 // [text colour, surfaces it is set on]
 const PAIRS: [string, string[]][] = [
   ["--ink", ["--white", "--side", "--side-sel", BUBBLE, "--amber"]],
-  ["--muted", ["--white", "--side", "--side-sel", BUBBLE]],
+  ["--muted", ["--white", "--side", "--side-sel", BUBBLE, "#fafaf8"]],
   ["--faint", ["--white", "--side", BUBBLE]],
-  ["--danger", ["--white", ERROR_BANNER]],
+  ["--danger", ["--white", ERROR_BANNER, "#fafaf8"]],
   ["--b-muted", ["--white", "--side"]],
   ["--b-faint", ["--white", "--side"]],
   ["--vc-muted", ["--white"]],
