@@ -1,3 +1,4 @@
+import "./agentReference.css";
 import { agentName, kindOf } from "../agentLogic";
 import { button } from "../dom";
 import type { AgentState, Project } from "../logic";
