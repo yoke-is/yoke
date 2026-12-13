@@ -877,8 +877,12 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
-      if (!v.has_key) return { state: "no_key" };
-      if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
+      const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
+        : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
+        : balance < 50_000 ? "Memory is paused: no credits left." : null;
+      if (notice) return { state: "ready", moments: hooliMoments(), missing: [], notice };
+      if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.

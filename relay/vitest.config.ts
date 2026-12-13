@@ -14,6 +14,8 @@ export default defineConfig({
       miniflare: {
         bindings: {
           // A short auth deadline so the timeout test doesn't wait the real 5 s.
+          SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
+          SPARKLE_API_URL: "https://sparkle.test/public/v1",
           AUTH_TIMEOUT_MS: "300",
           CLERK_ISSUER: "https://clerk.yoke.test",
           CLERK_AUDIENCE: "yoke-desktop-test",
