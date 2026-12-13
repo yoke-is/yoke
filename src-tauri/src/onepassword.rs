@@ -61,8 +61,30 @@ impl Default for Gate {
     }
 }
 
-/// The app's gate. The global stop isn't built yet; when it is, it stops and resumes this.
+/// The app's gate, which the global stop shuts and opens (see `follow`).
 pub static GATE: Gate = Gate::new();
+
+/// Keep `gate` shut while `stop` is stopped: from now, as after a relaunch while
+/// stopped, and on each stop and resume after. Each change sets the gate from the
+/// stop's state as it is then, not from the order the changes were told in.
+pub fn follow(stop: &std::sync::Arc<crate::stop::Stop>, gate: &'static Gate) {
+    // One look-and-set at a time, so a late one can't undo a newer one.
+    let turn = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let sync = move |s: Option<&crate::stop::Stop>| {
+        let _one = turn.lock().unwrap_or_else(|e| e.into_inner());
+        // A stop that's gone can't say resume: the gate stays shut.
+        if s.is_none_or(|s| s.is_stopped()) {
+            gate.stop()
+        } else {
+            gate.resume()
+        }
+    };
+    // Subscribed before the first look, so a stop between the two isn't missed.
+    let weak = std::sync::Arc::downgrade(stop);
+    let told = sync.clone();
+    stop.subscribe(move |_| told(weak.upgrade().as_deref()));
+    sync(Some(stop));
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
@@ -384,6 +406,25 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
+
+    #[test]
+    fn the_global_stop_stops_and_resumes_the_gate_and_a_launch_stopped_starts_stopped() {
+        static G: Gate = Gate::new();
+        let d = tempfile::tempdir().unwrap();
+        let before = crate::stop::Stop::load(d.path());
+        before.stop("key");
+        // Relaunched while stopped: the gate starts shut.
+        let s = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        follow(&s, &G);
+        assert!(G.is_stopped());
+        s.resume().unwrap();
+        assert!(!G.is_stopped());
+        s.stop("button");
+        assert!(G.is_stopped());
+        // A call through the gate is refused while stopped.
+        let refused = Op::with("/bin/echo", None, &G, OP_TIMEOUT).run(vault_list_argv());
+        assert_eq!(refused.unwrap_err(), OpError::Stopped);
+    }
 
     /// A fake `op` that records each argv (one per line) and acts on its first argument:
     /// `slow` sleeps, `fail` prints a secret-looking stdout and a stderr naming a home path.
