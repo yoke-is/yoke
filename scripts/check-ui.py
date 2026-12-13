@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Run a bounded browser check with its own Vite server, then stop only that server."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tempfile
+
+
+def stop(child):
+    # An unreaped live child pins its PID/group identity. Never find a process by port or name.
+    if child is None or child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=3)
+
+
+def wait_ready(child, log, port, timeout):
+    deadline = time.monotonic() + timeout
+    output, offset = b"", 0
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            raise RuntimeError("Vite exited before announcing its own listening URL")
+        # pread leaves the child's write offset alone. A file cannot fill a pipe buffer,
+        # and it keeps readiness tied to this child rather than a preexisting listener.
+        chunk = os.pread(log.fileno(), 4096, offset)
+        offset += len(chunk)
+        output = (output + chunk)[-16384:]
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", output)
+        if re.search(rb"\bLocal:\s+http://127\.0\.0\.1:" + str(port).encode() + rb"(?:/|\s)", plain):
+            return
+        if not chunk:
+            time.sleep(min(0.02, max(0, deadline - time.monotonic())))
+    raise TimeoutError("Vite did not announce readiness before the startup deadline")
+
+
+def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None):
+    if not command or timeout <= 0 or startup_timeout <= 0:
+        raise ValueError("a check command and positive timeouts are required")
+    if port is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+    argv = server_command(port) if server_command else [
+        "node", str(repo / "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1",
+        "--port", str(port), "--strictPort",
+    ]
+    server = checker = None
+    log = tempfile.TemporaryFile()
+    try:
+        server = subprocess.Popen(argv, cwd=repo, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
+        wait_ready(server, log, port, startup_timeout)
+        url = f"http://127.0.0.1:{port}/dev/mock.html"
+        print(f"Dev mock ready: {url}", flush=True)
+        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, "YOKE_MOCK_URL": url},
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        result = checker.wait(timeout=timeout)
+        return result if result >= 0 else 128 - result
+    except subprocess.TimeoutExpired:
+        print("UI check timed out; stopping its owned children", file=sys.stderr)
+        return 124
+    except (OSError, RuntimeError, TimeoutError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    finally:
+        stop(checker)
+        stop(server)
+        log.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--timeout", type=float, default=120, help="check deadline, in seconds")
+    parser.add_argument("--startup-timeout", type=float, default=30)
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command or args.timeout <= 0 or args.startup_timeout <= 0:
+        parser.error("a check command and positive timeouts are required")
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    def interrupted(signum, _frame):
+        # Later stop signals must not interrupt the owned-child cleanup.
+        for item in signals:
+            signal.signal(item, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    previous = {item: signal.signal(item, interrupted) for item in signals
+                if signal.getsignal(item) != signal.SIG_IGN}
+    try:
+        return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
