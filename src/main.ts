@@ -30,6 +30,7 @@ import { loadPanes, paneHandle } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
+import { installSettingsShortcut } from "./settingsShortcut";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -39,7 +40,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -58,12 +59,20 @@ function renderWindow() {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const top = bar ? [bar] : [];
-  if (state.role === "fresh") {
+  if (state.mode.kind !== "settings" && inSettings) {
+    // However Settings was left (Done, a project, Add project), pick up its bots;
+    // a send that finds no bot checks again, in case a save was still landing.
+    closeSettings();
+    settingsMain = null;
+    void loadBots();
+  }
+  inSettings = state.mode.kind === "settings";
+  if (state.role === "fresh" && state.mode.kind !== "settings") {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
   }
-  if (state.setup) {
+  if (state.setup && state.mode.kind !== "settings") {
     root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
@@ -79,14 +88,6 @@ function draw(top: HTMLElement[]) {
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
-  if (state.mode.kind !== "settings" && inSettings) {
-    // However Settings was left (Done, a project, Add project), pick up its bots;
-    // a send that finds no bot checks again, in case a save was still landing.
-    closeSettings();
-    settingsMain = null;
-    void loadBots();
-  }
-  inSettings = state.mode.kind === "settings";
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
@@ -114,12 +115,13 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, ...(state.mode.kind === "settings" ? [] : [liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()])),
   );
 }
 
 logUiErrors();
 onRender(render);
+installSettingsShortcut();
 loadPanes();
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
