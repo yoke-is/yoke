@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 // Yoke never uses fully rounded "pill" shapes. Buttons, inputs, chips, badges and switches get a small
 // radius (4-8px); only true circles (equal width and height: dots, avatars, a switch's knob) use 50%.
+// Nor are they square: a control's corner is never under 4px.
 
 const SRC = fileURLToPath(new URL(".", import.meta.url));
 const MAX_PX = 14; // the chat bubbles' corner, the largest radius in the app
@@ -65,6 +66,71 @@ function inlineProblems(text: string): string[] {
   }
   return out;
 }
+
+// The last compound of a selector names a control: a form field, a button, a menu, a chip or badge, a tab,
+// or the focus ring drawn around any of them.
+const CONTROL =
+  /(^|[\s>+~])(button|input|select|textarea|summary)\b|:focus-visible|\[role="?(button|tab|menuitem)|\.[\w-]*(chip|pill|badge|tag|prio|rank|menu|filter|tab)\b[\w-]*/;
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const lastCompound = (selector: string) => selector.trim().split(/\s*[\s>+~]\s*/).pop() ?? "";
+const isControl = (selector: string) =>
+  selector.split(",").some((s) => CONTROL.test(" " + lastCompound(s)));
+
+/** A control's corner outside 4-8px: square, a hairline round, or wider than the range. */
+function controlRadiusProblems(body: string): string[] {
+  const radius = decl(body, "border-radius");
+  if (!radius || radius.startsWith("var(--radius-")) return [];
+  return radius.split(/\s+/).flatMap((v) => {
+    if (v.endsWith("%")) return []; // circles and pills are the pill check's
+    const px = v.endsWith("rem") ? parseFloat(v) * 16 : parseFloat(v);
+    return px >= 4 && px <= 8 ? [] : [`${v} is outside 4-8px`];
+  });
+}
+
+/** CSS rules, comments removed, as [file, selector, body]. */
+function cssRules(): [string, string, string][] {
+  return files(SRC, [".css"]).flatMap((f) => {
+    const css = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [relative(SRC, f), sel.trim(), body] as [string, string, string]);
+  });
+}
+
+describe("controls keep a 4-8px corner", () => {
+  it("no button, field, menu, chip or focus ring declares a corner outside 4-8px", () => {
+    const bad = cssRules()
+      .filter(([, sel]) => isControl(sel))
+      .flatMap(([f, sel, body]) => controlRadiusProblems(body).map((p) => `${f}: ${sel} → ${p}`));
+    expect(bad).toEqual([]);
+  });
+
+  it("a bordered control is never left square by declaring no corner at all", () => {
+    const rules = cssRules();
+    const rounded = new Set(
+      rules.filter(([, , body]) => decl(body, "border-radius")).flatMap(([, sel]) => sel.split(",").map((s) => s.trim())),
+    );
+    const bad = rules
+      .filter(([, sel, body]) => isControl(sel) && /^(?!0|none)\S/.test(decl(body, "border") ?? "none"))
+      // A modifier (.prio.outline, .prio:hover) keeps the corner its base rule gives it.
+      .filter(([, sel]) => !sel.split(",").some((s) => [...rounded].some((r) => new RegExp(`^${escape(r)}(?![\\w-])`).test(s.trim()))))
+      .map(([f, sel]) => `${f}: ${sel}`);
+    expect(bad).toEqual([]);
+  });
+
+  it("reads which selectors are controls, and which corners are out of range", () => {
+    expect(isControl(".memory .mem-edit select")).toBe(true);
+    expect(isControl(".board-view .rank-menu button")).toBe(true);
+    expect(isControl(".board-view .prio, .board-view .size-pill")).toBe(true);
+    expect(isControl(".memory :focus-visible")).toBe(true);
+    expect(isControl(".rank-menu button span")).toBe(false);
+    expect(isControl(".settings .meter .bar")).toBe(false);
+    expect(isControl(".board-view .bead-tabs")).toBe(false);
+    expect(controlRadiusProblems("border-radius: 0")).toEqual(["0 is outside 4-8px"]);
+    expect(controlRadiusProblems("border-radius: 3px")).toEqual(["3px is outside 4-8px"]);
+    expect(controlRadiusProblems("border-radius: 12px")).toEqual(["12px is outside 4-8px"]);
+    expect(controlRadiusProblems("border-radius: 6px")).toEqual([]);
+    expect(controlRadiusProblems("border-radius: var(--radius-control)")).toEqual([]);
+  });
+});
 
 describe("no pill radii", () => {
   it("every border-radius in the app's CSS is small, or 50% on a true circle", () => {
