@@ -109,7 +109,7 @@
 .board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
 .board-view .drawer .mentions-list .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .mentions-list .who b { color: var(--ink); }
-.board-view .drawer .mentions-list .mention-jump { display: inline-flex; width: auto; padding: 0 5px; border: 1px solid var(--b-line); border-radius: 4px; font-size: 11.5px; color: var(--ink); }
+.board-view .drawer .mentions-list .mention-jump { display: inline-flex; width: auto; padding: 0 5px; border: 1px solid var(--b-rule); background: var(--side); border-radius: 4px; font-size: 11.5px; color: var(--ink); }
 .board-view .drawer .mentions-list > li { padding: 6px 0; }
 .board-view .drawer .mentions-list .mention-full { color: var(--ink); overflow-wrap: anywhere; }
 .board-view .drawer .mentions-list .mention-full p { margin: 6px 0; }
