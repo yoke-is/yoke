@@ -186,12 +186,12 @@ pub struct HostRoom {
     on_canvas: Option<CanvasNotify>,
     /// Each guest's newest cursor, until the window takes them.
     cursors: Vec<Seen>,
-    /// When each guest's last cursor was taken in.
-    cursor_at: std::collections::HashMap<String, std::time::Instant>,
+    /// When each guest's last cursor was taken in, and whether it was on a canvas.
+    cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
 }
 
-/// The longest sealed body a cursor that left every canvas can have.
-const LEFT_MAX: usize = 200;
+/// The longest sealed body a cursor that left every canvas can have (it is about 110).
+pub(crate) const LEFT_MAX: usize = 200;
 
 /// What the host's window takes in for its canvases.
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -510,13 +510,15 @@ impl HostRoom {
         };
         // Before opening it: a guest sending faster costs the host no decryption.
         let now = std::time::Instant::now();
-        let early = self
+        let (early, was_on) = self
             .cursor_at
             .get(member)
-            .is_some_and(|t| now.duration_since(*t) < crate::canvas_room::CURSOR_GAP);
-        // A cursor on a canvas is a few dozen bytes; a selection makes it longer,
-        // but the one that left every canvas is always short.
-        if early && body.len() > LEFT_MAX {
+            .map_or((false, false), |(t, on)| {
+                (now.duration_since(*t) < crate::canvas_room::CURSOR_GAP, *on)
+            });
+        // Too soon, and it can't be a guest on a canvas leaving it: a leave after
+        // a leave says nothing, and one longer than a leave is a cursor.
+        if early && (!was_on || body.len() > LEFT_MAX) {
             return Vec::new();
         }
         let cursor = match self.key.open("presence", &self.room.room, body) {
@@ -537,7 +539,8 @@ impl HostRoom {
         {
             return Vec::new();
         }
-        self.cursor_at.insert(member.into(), now);
+        self.cursor_at
+            .insert(member.into(), (now, cursor.doc.is_some()));
         let seen = Seen {
             from: member.into(),
             name,
