@@ -6,6 +6,7 @@
 
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::exec::{self, Spec};
+use crate::quote::sh_quote;
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
