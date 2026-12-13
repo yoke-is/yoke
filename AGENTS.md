@@ -69,7 +69,8 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - Everything the user sees must be true. A blocked agent never shows green. "Queued" and "done" are different states with different words. Counts match everywhere.
 - Never hide something a person must act on (no "+N more" over actionable rows).
 - A setting the user picks stays picked. The app never quietly reverts it.
-- User-facing copy is code. Never claim something the code doesn't do. No terminals, branch names or raw errors on a user-facing surface.
+- User-facing copy is code. Never claim something the code doesn't do. No branch names or raw errors on a user-facing surface.
+- No agent ever reads or types into the person's terminal, and agent work never needs a terminal from the person. The person's own terminal drawer is fine.
 
 ## Design
 - Calm interface: still at rest, colour only for status, no emoji. Amber `#FFB200` is the only accent, for marks and fills, never text; ink is `#15140F`. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
