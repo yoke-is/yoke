@@ -1206,6 +1206,10 @@ class Board {
     if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const known = byId.get(data.bead.id) ?? data.bead;
+    if (isEpic(known)) {
+      const mark = beadMark(known, this.beads ?? [], byId);
+      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
+    }
     const column = columnOf(known, byId);
     const needs = needsYou(known);
     return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
