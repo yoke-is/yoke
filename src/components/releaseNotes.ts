@@ -60,12 +60,14 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
   close.focus();
 }
 
-/** Closes the enlarged demo, if one is open, and says whether one was. */
+/** Closes the enlarged demo, if one is showing, and says whether one was. */
 export function closeDemo(): boolean {
   if (!zoom) return false;
   const { el, back } = zoom;
   zoom = null;
+  // One left behind when its dialog went some other way isn't showing: Escape is the dialog's.
+  const showing = el.isConnected;
   el.remove();
   if (back.isConnected) back.focus();
-  return true;
+  return showing;
 }
