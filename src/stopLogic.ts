@@ -53,7 +53,7 @@ export function stopNote(s: StopState | null): string[] {
 /** The bar's heading: everything only once nothing but the person's terminals still runs and
  *  every project kitchen has been checked and is suspended. */
 export function stopTitle(s: StopState): string {
-  const kitchens = s.settled !== false && s.checked !== false && (s.kitchens ?? []).every((k) => k.result === "suspended");
+  const kitchens = s.settled !== false && s.checked !== false && !s.kitchens_problem && (s.kitchens ?? []).every((k) => k.result === "suspended");
   return kitchens && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
 }
 

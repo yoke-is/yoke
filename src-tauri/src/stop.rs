@@ -379,13 +379,37 @@ impl Stop {
                 {
                     let _counted = Passing(&me.passing);
                     let _turn = me.kitchen_turn.hold();
-                    me.suspend_pass(&*k);
+                    let pass = std::panic::AssertUnwindSafe(|| me.suspend_pass(&*k));
+                    if std::panic::catch_unwind(pass).is_err() {
+                        eprintln!("stop: the pass over the kitchens failed");
+                    }
+                    me.unanswered();
                 }
                 me.changed();
             });
         }
         self.changed();
         self.state()
+    }
+
+    /// After a pass: a kitchen still waiting for an answer won't get one, so Retry may ask again
+    /// and Resume isn't held forever.
+    fn unanswered(&self) {
+        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = saved.as_mut() else { return };
+        let mut any = false;
+        for k in s
+            .kitchens
+            .iter_mut()
+            .filter(|k| k.result == Outcome::Pending)
+        {
+            k.result = Outcome::Unreachable;
+            k.problem = Some("Yoke's check ended without an answer".into());
+            any = true;
+        }
+        if any {
+            self.save(&saved);
+        }
     }
 
     /// Write the stop to `stopped.json`; a failure is shown, not fatal.
@@ -409,6 +433,7 @@ impl Stop {
                 let mut saved = self.saved.lock().unwrap();
                 if let Some(s) = saved.as_mut() {
                     s.kitchens_problem = Some(e);
+                    s.checked = false;
                 }
                 self.save(&saved);
                 return;
@@ -648,12 +673,20 @@ impl Stop {
         !*self.kitchen_turn.busy.lock().unwrap()
     }
 
-    fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], allowed: Vec<bool>) {
+    fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], held: Vec<Option<String>>) {
         let failed = Mutex::new(Vec::new());
         // one-shot: one reopen per kitchen, in parallel
         std::thread::scope(|scope| {
-            for (e, ok) in reopen.iter().zip(allowed) {
-                if !ok {
+            for (e, why) in reopen.iter().zip(held) {
+                if let Some(why) = why {
+                    eprintln!(
+                        "stop: not reopening kitchen {} on {}: {why}",
+                        e.name, e.host
+                    );
+                    failed
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} on {}: {why}", e.name, e.host));
                     continue;
                 }
                 let failed = &failed;
@@ -937,13 +970,18 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::Join
         .expect("the system couldn't start a thread")
 }
 
-/// Which of `reopen` may be opened: every kitchen this stop suspended, and a ticked one (its
-/// `before` unknown) only when a project uses it.
-fn ticked_only(k: &dyn Kitchens, reopen: &[KitchenStop]) -> Vec<bool> {
-    let targets = k.targets().unwrap_or_default();
+/// Why each of `reopen` may not be opened, or None when it may: every kitchen this stop
+/// suspended may, and a ticked one (its `before` unknown) only when a project uses it.
+fn ticked_only(k: &dyn Kitchens, reopen: &[KitchenStop]) -> Vec<Option<String>> {
+    let targets = k.targets();
     reopen
         .iter()
-        .map(|e| e.before.is_some() || targets.iter().any(|t| e.is(t)))
+        .map(|e| match &targets {
+            _ if e.before.is_some() => None,
+            Ok(t) if t.iter().any(|t| e.is(t)) => None,
+            Ok(_) => Some("no project uses it now".to_string()),
+            Err(why) => Some(format!("couldn't check that a project uses it: {why}")),
+        })
         .collect()
 }
 
@@ -1211,6 +1249,8 @@ mod tests {
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
         refuse_reopen: Mutex<Vec<String>>,
+        /// When set, suspend panics.
+        panic: Mutex<bool>,
     }
 
     fn kref(host: &str, name: &str) -> KitchenRef {
@@ -1266,6 +1306,7 @@ mod tests {
                 .ok_or_else(|| BridgeError::Unreachable(format!("{host}: timed out")))
         }
         fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError> {
+            assert!(!*self.panic.lock().unwrap(), "a suspend that panics");
             self.calls
                 .lock()
                 .unwrap()
@@ -1574,8 +1615,11 @@ mod tests {
         let s = stop_with(d.path(), &fake);
         s.stop("key");
         until("the suspend started", || !fake.calls().is_empty());
-        // Yoke quits now, mid-call; the kitchen goes on to suspend.
-        let relaunched = Arc::new(Stop::load(d.path()));
+        // Yoke quits now, mid-call (its saved stop copied as it was); the kitchen goes on to
+        // suspend.
+        let after = tempfile::tempdir().unwrap();
+        std::fs::copy(d.path().join(FILE), after.path().join(FILE)).unwrap();
+        let relaunched = Arc::new(Stop::load(after.path()));
         let k = &relaunched.state().kitchens[0];
         assert_eq!(
             (k.before, k.result),
@@ -1622,9 +1666,57 @@ mod tests {
         until("the retry ended", || s.state().settled);
         let st = s.state();
         assert!(st.checked && st.kitchens_problem.is_none());
+        // A later retry that can't read the projects takes "checked" back.
+        *fake.no_projects.lock().unwrap() = Some("gone".into());
+        s.stop("button");
+        until("the second retry ended", || s.state().settled);
+        assert!(!s.state().checked);
         // An older stopped.json has checked nothing.
         std::fs::write(d.path().join(FILE), r#"{"at":5,"by":"menu"}"#).unwrap();
         assert!(!Stop::load(d.path()).state().checked);
+    }
+
+    #[test]
+    fn a_pass_that_panics_still_lets_resume_and_the_next_stop_run() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.panic.lock().unwrap() = true;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        assert_eq!(result_of(&s, "yoke").1, Outcome::Unreachable);
+        *fake.panic.lock().unwrap() = false;
+        s.stop("button");
+        until("the retry ended", || {
+            s.state().settled && s.kitchen_turn_free()
+        });
+        assert_eq!(
+            result_of(&s, "yoke"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
+        assert!(!s.resume(&[]).unwrap().stopped);
+    }
+
+    #[test]
+    fn a_ticked_kitchen_that_cant_be_checked_is_named_not_skipped_quietly() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", false)])],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE), "{ not json").unwrap();
+        let s = stop_with(d.path(), &fake);
+        *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
+        s.resume(&[kref("local", "yoke")]).unwrap();
+        until("the reopen ran", || !s.state().not_reopened.is_empty());
+        assert_eq!(
+            s.state().not_reopened,
+            ["yoke on local: couldn't check that a project uses it: projects.json: permission denied"]
+        );
+        assert!(fake.calls().is_empty());
     }
 
     #[test]
