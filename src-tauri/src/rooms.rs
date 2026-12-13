@@ -321,7 +321,10 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     if relay::trusted(&h.room.relay, relay) {
         h.shut(&Api::new(&h.room), true)
     } else {
-        std::fs::remove_file(room::path(dir, &h.room.project)).map_err(|e| e.to_string())
+        match std::fs::remove_file(room::path(dir, &h.room.project)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 }
 
