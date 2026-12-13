@@ -20,6 +20,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
   const element = h("section", { "aria-label": "AI Enabled settings" });
   let status: AiStatus | null = null;
   let message = "";
+  let readProblem = "";
   let saving = false;
   let disposed = false;
   let revision = 0;
@@ -32,10 +33,11 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       const result = await call<AiStatus>("ai_status");
       if (disposed || current !== revision) return;
       status = result;
+      readProblem = "";
     } catch {
       if (disposed || current !== revision) return;
-      status = null;
-      message = "Can't read your credits. Try again shortly.";
+      readProblem = "Can't read your credits. Try again shortly.";
+      if (status) status = { ...status, active: false, balance_units: null, problem: readProblem };
     } finally {
       if (!disposed && current === revision) {
         loading = false;
@@ -52,6 +54,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
     try {
       await call("set_ai_enabled", { on });
       if (disposed) return;
+      if (status) status = { ...status, enabled: on, active: on && status.balance_units !== null && status.balance_units > 0 };
       message = on ? "AI Enabled is on." : "AI Enabled is off on this Mac.";
     } catch {
       if (disposed) return;
@@ -64,12 +67,12 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
 
   function draw() {
     const box = h("input", { type: "checkbox", role: "switch", "aria-label": "AI Enabled" });
-    box.checked = status?.active ?? false;
-    box.disabled = saving || status?.balance_units == null || status.balance_units === 0;
+    box.checked = status?.enabled ?? false;
+    box.disabled = saving || status === null;
     box.onchange = () => void save(box.checked);
     const balance = status?.balance_units;
     const balanceText = balance == null ? "Credit balance unavailable" : `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format(balance / status!.units_per_credit)} credits`;
-    const notice = status?.problem ?? (balance === 0
+    const notice = readProblem || status?.problem || (balance === 0
       ? status?.enabled ? "Credit-based AI is paused: no credits left. It resumes when credits are added." : "AI Enabled is off. No credits left."
       : status?.enabled === false ? "AI Enabled is off on this Mac." : status?.active ? "Credit-based AI is available." : "Reading your credits…");
     const refresh = h("button", { type: "button" }, "Refresh balance");

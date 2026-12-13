@@ -50,8 +50,8 @@ describe("AI Enabled in Settings", () => {
     const view = mount(async () => snapshot(enabled, balance));
     try {
       await flush();
-      expect(view.box().checked).toBe(false);
-      expect(view.box().disabled).toBe(true);
+      expect(view.box().checked).toBe(true);
+      expect(view.box().disabled).toBe(false);
       expect(view.balance()).toBe("0 credits");
       expect(view.element.textContent).toContain("no credits left");
       balance = 50_000;
@@ -77,8 +77,8 @@ describe("AI Enabled in Settings", () => {
     try {
       await flush();
       expect(view.balance()).toBe("Credit balance unavailable");
-      expect(view.box().checked).toBe(false);
-      expect(view.box().disabled).toBe(true);
+      expect(view.box().checked).toBe(true);
+      expect(view.box().disabled).toBe(false);
       fail = true;
       view.element.querySelector('button')!.click(); await flush();
       expect(view.balance()).toBe("Credit balance unavailable");
@@ -108,6 +108,28 @@ describe("AI Enabled in Settings", () => {
       view.box().click(); await flush();
       expect(view.box().checked).toBe(false);
       resolveOld(snapshot(true)); await flush();
+      expect(view.box().checked).toBe(false);
+    } finally { view.close(); }
+  });
+
+  it("lets people choose Off while credits are unavailable, retaining the saved choice after a failed refresh", async () => {
+    let enabled = true;
+    let failRead = false;
+    const view = mount(async (cmd, args) => {
+      if (cmd === 'set_ai_enabled') { enabled = !!args?.on; failRead = true; return enabled; }
+      if (failRead) throw Error('read unavailable');
+      return snapshot(enabled, null);
+    });
+    try {
+      await flush();
+      expect(view.box().disabled).toBe(false);
+      view.box().click(); await flush();
+      expect(view.call).toHaveBeenCalledWith('set_ai_enabled', { on: false });
+      expect(view.box().checked).toBe(false);
+      expect(view.element.textContent).toContain('off on this Mac');
+      failRead = false;
+      view.element.querySelector('button')!.click(); await flush();
+      expect(view.element.textContent).not.toContain("Can't read your credits");
       expect(view.box().checked).toBe(false);
     } finally { view.close(); }
   });

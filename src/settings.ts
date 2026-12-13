@@ -1,5 +1,5 @@
-import { aiSettings } from "./aiSettings";
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";

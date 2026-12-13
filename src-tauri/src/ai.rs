@@ -37,6 +37,22 @@ impl Status {
     }
 }
 
+fn endpoint(base: &str) -> Result<String, String> {
+    let invalid = || "Credits are unavailable. Try again shortly.".to_string();
+    let url = tauri::Url::parse(base).map_err(|_| invalid())?;
+    let local_test = cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+    if (!local_test
+        && (url.scheme() != "https" || !crate::relay::trusted(base, &crate::relay::base())))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(format!("{}/api/credits", base.trim_end_matches('/')))
+}
+
 pub fn status(enabled: bool) -> Status {
     Status::from_balance(
         enabled,
@@ -45,15 +61,19 @@ pub fn status(enabled: bool) -> Status {
 }
 
 fn balance(base: &str, token: &crate::relay::Token) -> Result<u64, String> {
+    let endpoint = endpoint(base)?;
     let token = token().map_err(|_| "Sign in to Yoke to see your credits.".to_string())?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(5))
         .redirects(0)
         .build()
-        .get(&format!("{}/api/credits", base.trim_end_matches('/')))
+        .get(&endpoint)
         .set("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(|_| "Credits are unavailable. Try again shortly.".to_string())?;
+    if response.status() != 200 {
+        return Err("Credits are unavailable. Try again shortly.".into());
+    }
     let reader = std::io::Read::take(response.into_reader(), 128 * 1024);
     let balance: Balance = serde_json::from_reader(reader)
         .map_err(|_| "Credits are unavailable. Try again shortly.".to_string())?;
@@ -113,6 +133,25 @@ mod tests {
         base
     }
 
+    #[test]
+    fn rejects_untrusted_or_insecure_relays_before_asking_for_a_token() {
+        let token: crate::relay::Token =
+            Arc::new(|| panic!("must validate before reading a token"));
+        for base in [
+            "https://untrusted.example",
+            "http://untrusted.example",
+            "file:///tmp/credits",
+            "https://name:password@yoke.is",
+            "https://yoke.is?redirect=elsewhere",
+        ] {
+            assert!(balance(base, &token).is_err());
+        }
+        assert_eq!(
+            endpoint("https://yoke.is").unwrap(),
+            "https://yoke.is/api/credits"
+        );
+    }
+
     fn test_token() -> crate::relay::Token {
         Arc::new(|| Ok("test-only-token".into()))
     }
@@ -147,6 +186,10 @@ mod tests {
             ("200 OK", "private-upstream-body"),
             ("401 Unauthorized", "private-upstream-body"),
             ("302 Found", "private-upstream-body"),
+            (
+                "302 Found",
+                r#"{"balance_units":100000000,"units_per_credit":1000000}"#,
+            ),
         ] {
             let base = serve(code, body, |_| {});
             let error = balance(&base, &test_token()).unwrap_err();
