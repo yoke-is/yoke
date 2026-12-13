@@ -113,6 +113,7 @@ function asUiError(e: unknown): UiError {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
   /** The open card's canvas, if its Canvas tab is open. */
@@ -650,6 +651,7 @@ class Board {
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
+    const focusedResize = active === this.resize;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
@@ -665,6 +667,7 @@ class Board {
     if (drawer) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
+      else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
@@ -1219,7 +1222,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, taskPanelResize(this.el), h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
