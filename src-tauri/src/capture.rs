@@ -241,6 +241,12 @@ pub fn take_screenshot() -> Result<Shot> {
 /// The most a drawing from the composer's canvas may be.
 pub const MAX_DRAWING: usize = 20 << 20;
 
+/// Whether a drawing sent as `len` characters of base64 is bigger than `MAX_DRAWING` could
+/// encode to, so it can be refused before decoding (4 characters for every 3 bytes).
+pub fn drawing_too_big(len: usize) -> bool {
+    len > MAX_DRAWING.div_ceil(3) * 4
+}
+
 /// Keep a drawing from the composer's canvas (PNG bytes) beside the screenshots, and give back its path.
 pub fn save_drawing(png: &[u8]) -> Result<PathBuf> {
     save_drawing_in(png, &shots_dir()?)
@@ -508,6 +514,20 @@ mod tests {
         big.resize(MAX_DRAWING + 1, 0);
         assert!(save_drawing_in(&big, d.path()).is_err());
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_oversize_drawing_is_refused_before_decoding() {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let largest = b64.encode(vec![0u8; MAX_DRAWING]).len();
+        assert!(!drawing_too_big(largest));
+        assert!(drawing_too_big(largest + 1));
+        // A write that fails leaves no file behind.
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("missing");
+        assert!(save_drawing_in(b"\x89PNG\r\n\x1a\n", &gone).is_err());
+        assert!(!gone.exists());
     }
 
     #[test]
