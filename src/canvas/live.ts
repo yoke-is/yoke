@@ -8,6 +8,8 @@ import type { Call, LivePanel } from "./panel";
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
+/** What the guest's window last saw, so a canvas opened while the host is away starts knowing it. */
+let hostOnline = true;
 const listeners = new Set<(message: string) => void>();
 const problem = (message: string) => listeners.forEach((f) => f(message));
 
@@ -28,8 +30,14 @@ function hostRoom(id: string, call: Call): CanvasRoom {
 }
 
 function guestRoom(call: Call): CanvasRoom {
-  guest ??= new CanvasRoom({ send: (parts) => call("guest_canvas_send", { parts }) }, "guest", undefined, undefined, problem);
+  guest ??= new CanvasRoom({ send: (parts) => call("guest_canvas_send", { parts }) }, "guest", undefined, undefined, problem, hostOnline);
   return guest;
+}
+
+/** The host closed project `id`'s room: its canvases are no longer shared, and a
+ *  room opened later starts again from the files. */
+export function hostClosed(id: string) {
+  hosts.delete(id);
 }
 
 /** Take in the parts guests sent for project `id`'s canvases. */
@@ -45,6 +53,7 @@ export async function guestTake(call: Call) {
 }
 
 export function guestHostOnline(on: boolean) {
+  hostOnline = on;
   guest?.setHostOnline(on);
 }
 

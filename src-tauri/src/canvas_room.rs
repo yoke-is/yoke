@@ -54,7 +54,9 @@ impl Part {
         if self.parts == 0 || self.parts > PARTS_MAX || self.part >= self.parts {
             return Err("a canvas change over 1 MB isn't shared".into());
         }
+        // Every part but the last is a whole number of base64 quads, and so is the last.
         if self.data.len() > PART_CHARS
+            || !self.data.len().is_multiple_of(4)
             || !self
                 .data
                 .bytes()
@@ -128,6 +130,7 @@ pub(crate) mod tests {
         assert!(part(".hidden", "AAEC").check().is_err());
         assert!(part("yoke-1", &"A".repeat(PART_CHARS + 1)).check().is_err());
         assert!(part("yoke-1", "not base64!").check().is_err());
+        assert!(part("yoke-1", "AAE").check().is_err(), "not whole quads");
         let mut big = part("yoke-1", "AAEC");
         big.parts = PARTS_MAX + 1;
         assert!(big.check().unwrap_err().contains("over 1 MB"));

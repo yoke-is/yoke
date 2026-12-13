@@ -486,6 +486,8 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        // Not sent in bulk later: the sync after the reconnect brings what they carried.
+        self.canvas_out.clear();
     }
 
     pub fn removed(&mut self) {
@@ -602,8 +604,8 @@ impl GuestRoom {
         std::mem::take(&mut self.canvas_in)
     }
 
-    /// Seal canvas parts for the socket to send. They aren't kept: one lost to a
-    /// dropped connection comes back with the next sync.
+    /// Seal canvas parts for the socket to send. They aren't kept past the
+    /// connection: what a dropped one loses comes back with the next sync.
     pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
         if self.j.removed {
             return Err("The host removed you from this room.".into());
@@ -1228,6 +1230,10 @@ mod tests {
         );
         assert!(h.canvas_frame(&big).is_err());
         assert!(h.canvas_frame(&part("../etc", "AAEC")).is_err());
+        // Queued, then the connection dropped: not sent in bulk on the next one.
+        g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
+        g.disconnected();
+        assert!(g.take_canvas_out().is_empty());
     }
 
     #[test]

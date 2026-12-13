@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CanvasRoom, type El, type Part } from "./canvasSync";
-import { guestPanel, guestTake } from "./live";
+import { guestPanel, guestTake, hostClosed, hostPanel } from "./live";
 
 describe("a guest's live canvas tab", () => {
   it("draws what the host sent after the tab read the canvas but before the editor was listening", async () => {
@@ -21,5 +21,33 @@ describe("a guest's live canvas tab", () => {
     const drawn: unknown[] = [];
     tab.link.onRemote((elements) => drawn.push(...elements));
     expect(drawn).toEqual([box]);
+  });
+
+  it("on the host, a room closed and opened again starts from the file, not the old room's canvas", async () => {
+    let file = JSON.stringify({ type: "excalidraw", elements: [{ id: "old", version: 1, versionNonce: 1 }], files: {} });
+    const call = (async (cmd: string) => (cmd === "canvas_load" ? file : null)) as never;
+    const first = hostPanel("p9", call, "yoke-1");
+    expect(JSON.parse((await first.initial())!).elements.map((e: El) => e.id)).toEqual(["old"]);
+    first.close();
+    hostClosed("p9");
+    // Edited without a room meanwhile.
+    file = JSON.stringify({ type: "excalidraw", elements: [{ id: "new", version: 1, versionNonce: 1 }], files: {} });
+    const again = hostPanel("p9", call, "yoke-1");
+    expect(JSON.parse((await again.initial())!).elements.map((e: El) => e.id)).toEqual(["new"]);
+  });
+
+  it("a guest's canvas opened while the host is away asks again once the host is back", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const asked: Part[] = [];
+    const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
+      if (cmd === "guest_canvas_send") asked.push(...a.parts!.filter((p) => p.op === "sync1"));
+      return null;
+    }) as never;
+    live.guestHostOnline(false);
+    await live.guestPanel(call, "yoke-2").initial();
+    expect(asked).toHaveLength(1);
+    live.guestHostOnline(true);
+    expect(asked).toHaveLength(2);
   });
 });

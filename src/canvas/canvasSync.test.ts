@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Assembler, BATCH_MS, CanvasRoom, MAX_BYTES, merge, PART_CHARS, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import * as Y from "yjs";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, ...extra });
 
@@ -17,7 +18,7 @@ function room(file: string | null = null) {
     async (bead, text) => void saves.push({ bead, text }),
     (m) => problems.push(m),
   );
-  const join = (name: string) => {
+  const join = (name: string, hostOnline = true) => {
     const g: CanvasRoom = new CanvasRoom(
       {
         send: async (parts: Part[]) => {
@@ -33,6 +34,7 @@ function room(file: string | null = null) {
         throw new Error("a guest never writes a canvas file");
       },
       (m) => problems.push(m),
+      hostOnline,
     );
     guests.push(g);
     online.add(g);
@@ -153,6 +155,75 @@ describe("live canvas", () => {
     expect((await r.host.open("yoke-1")).elements.get("offline")).toMatchObject({ version: 1 });
   });
 
+  it("a canvas opened while the host is away fills in once the host is back", async () => {
+    const r = room(JSON.stringify({ type: "excalidraw", elements: [el("h", 1)], files: {} }));
+    const g = r.join("m1", false);
+    r.online.delete(g);
+    const c = await g.open("yoke-1");
+    await settle();
+    expect(c.elements.size).toBe(0);
+    r.online.add(g);
+    g.setHostOnline(true);
+    await settle();
+    expect(c.elements.get("h")).toMatchObject({ version: 1 });
+  });
+
+  it("drops a part it can't read on its own, keeping the rest of the batch", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    const other = new Shared();
+    other.edit([el("good", 1)], {});
+    const good = split("yoke-1", "update", Y.encodeStateAsUpdate(other.doc))!;
+    const bad: Part = { doc: "yoke-1", op: "update", id: "bad", part: 0, parts: 1, data: "A" };
+    const junk: Part = { doc: "yoke-1", op: "sync1", id: "junk", part: 0, parts: 1, data: "AAAA" };
+    await r.host.receive([bad, junk, ...good].map((p) => ({ ...p, from: "m1" })));
+    await settle();
+    expect((await r.host.open("yoke-1")).elements.has("good")).toBe(true);
+    expect(c.elements.has("good")).toBe(true);
+  });
+
+  it("ignores elements another peer stored malformed or under another id", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    const drawn: El[] = [];
+    c.onRemote((els) => drawn.push(...els));
+    const evil = new Y.Doc();
+    evil.transact(() => {
+      const m = evil.getMap("elements");
+      m.set("n", null);
+      m.set("s", "text");
+      m.set("x", { id: "x" });
+      m.set("forged", { id: "real", version: 99, versionNonce: 1 });
+      m.set("ok", el("ok", 1));
+    });
+    Y.applyUpdate((await r.host.open("yoke-1")).doc, Y.encodeStateAsUpdate(evil), "remote");
+    await settle();
+    expect(drawn.map((e) => e.id)).toEqual(["ok"]);
+    expect(c.scene().elements.map((e) => e.id)).toEqual(["ok"]);
+    expect(c.empty()).toBe(false);
+    expect(() => c.text()).not.toThrow();
+  });
+
+  it("says a whole canvas is too big, not a change, when a late joiner can't be sent it", async () => {
+    const r = room();
+    const a = r.join("m1");
+    const ca = await a.open("yoke-1");
+    await settle();
+    // Several pasted images under the cap each, over it together.
+    for (let i = 0; i < 3; i++) {
+      ca.edit([], { [`f${i}`]: { id: `f${i}`, dataURL: "x".repeat(MAX_BYTES / 2) } });
+      await settle();
+    }
+    expect(r.problems).toEqual([]);
+    r.join("m2").open("yoke-1");
+    await settle();
+    expect(r.problems).toContain(CANVAS_TOO_BIG);
+  });
+
   it("refuses a change over 1 MB, saying so", async () => {
     const r = room();
     const g = r.join("m1");
@@ -176,6 +247,18 @@ describe("parts", () => {
     expect(got.slice(0, -1).every((m) => m === null)).toBe(true);
     expect(got.at(-1)!.data).toEqual(data);
     expect(split("yoke-1", "update", new Uint8Array(MAX_BYTES + 1))).toBeNull();
+  });
+
+  it("start a message over when its first part comes again", () => {
+    const data = new Uint8Array(300_000).map((_, i) => i % 5);
+    const parts = split("yoke-1", "update", data)!;
+    const a = new Assembler();
+    a.add(parts[0], "m1");
+    a.add(parts[1], "m1");
+    // A reconnect replays the message from the start.
+    expect(a.add(parts[0], "m1")).toBeNull();
+    expect(a.add(parts[1], "m1")).toBeNull();
+    expect(a.add(parts[2], "m1")!.data).toEqual(data);
   });
 
   it("drop a message whose part went missing, and take it whole when it comes again", () => {
