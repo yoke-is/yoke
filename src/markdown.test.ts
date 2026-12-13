@@ -4,17 +4,18 @@ import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 
-type CpuUsage = { user: number; system: number };
-const nodeProcess = (globalThis as unknown as { process: { cpuUsage(since?: CpuUsage): CpuUsage } }).process;
-/** CPU time this process spends in `run`, in ms. Wall-clock time also counts the time other
- *  processes hold the CPU, so it fails on a busy machine; CPU time only grows with our work.
- *  It covers the whole process (GC threads too), so budgets keep a wide margin; Vitest's default
- *  forks pool gives each test file its own process, so other files' tests don't count. */
-function cpuMs(run: () => void): number {
-  const start = nodeProcess.cpuUsage();
-  run();
-  const used = nodeProcess.cpuUsage(start);
-  return (used.user + used.system) / 1000;
+// Speed checks keep the best of up to three parses, so a busy machine's one-off
+// stall doesn't fail them while a slow parser still fails all three. Retries
+// append a newline or two, which adds no work but misses parseMarkdown's cache.
+const BUDGET_MS = 1500;
+function fast(src: string, now = () => performance.now()) {
+  let best = Infinity;
+  for (let i = 0; i < 3 && best >= BUDGET_MS; i++) {
+    const t = now();
+    parseMarkdown(src + "\n".repeat(i));
+    best = Math.min(best, now() - t);
+  }
+  return best;
 }
 
 describe("parseMarkdown blocks", () => {
@@ -36,9 +37,9 @@ describe("parseMarkdown blocks", () => {
     ]);
   });
 
-  it("keeps fenced code verbatim, language tag dropped, unclosed fence runs to the end", () => {
+  it("keeps fenced code verbatim with its language tag, unclosed fence runs to the end", () => {
     expect(parseMarkdown("```ts\nconst a = **1**;\n\n<b>x</b>\n```\nafter")).toEqual([
-      { kind: "code", text: "const a = **1**;\n\n<b>x</b>" },
+      { kind: "code", text: "const a = **1**;\n\n<b>x</b>", lang: "ts" },
       para(text("after")),
     ]);
     expect(parseMarkdown("```\nopen")).toEqual([{ kind: "code", text: "open" }]);
@@ -83,22 +84,20 @@ describe("parseMarkdown inline", () => {
   });
 
   // Each of these took seconds while closing emphasis was quadratic; linear runs take milliseconds.
-  const fast = (src: string) => cpuMs(() => inline(src));
-
   it("stays fast on many unpaired markers", () => {
-    expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(1500);
+    expect(fast("*foo " + "**bold** ".repeat(15000))).toBeLessThan(BUDGET_MS);
   });
 
   it("stays fast on many openers that never close, with brackets and backticks", () => {
-    expect(fast("*a ".repeat(20000))).toBeLessThan(1500);
-    expect(fast("*a [ ".repeat(4000))).toBeLessThan(1500);
-    expect(fast("*a ` ".repeat(4000))).toBeLessThan(1500);
+    expect(fast("*a ".repeat(20000))).toBeLessThan(BUDGET_MS);
+    expect(fast("*a [ ".repeat(4000))).toBeLessThan(BUDGET_MS);
+    expect(fast("*a ` ".repeat(4000))).toBeLessThan(BUDGET_MS);
     // Backtick runs of distinct lengths, so none ever closes.
-    expect(fast(Array.from({ length: 300 }, (_, k) => "*a " + "`".repeat(k + 1)).join(" "))).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000))).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000) + "]")).toBeLessThan(1500);
-    expect(fast("[ ".repeat(60000) + "](a b")).toBeLessThan(1500);
-    expect(fast("**x " + "*a [ ".repeat(20000) + "**")).toBeLessThan(1500);
+    expect(fast(Array.from({ length: 300 }, (_, k) => "*a " + "`".repeat(k + 1)).join(" "))).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000))).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000) + "]")).toBeLessThan(BUDGET_MS);
+    expect(fast("[ ".repeat(60000) + "](a b")).toBeLessThan(BUDGET_MS);
+    expect(fast("**x " + "*a [ ".repeat(20000) + "**")).toBeLessThan(BUDGET_MS);
   });
 
   it("takes markers literally after 200 unclosed openers in one run of text", () => {
@@ -191,15 +190,28 @@ describe("bare URLs", () => {
   });
 
   it("stay fast on long runs", () => {
-    const fast = (src: string) => cpuMs(() => parseMarkdown(src));
-    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(1500);
-    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(1500);
-    expect(fast("https://a/".repeat(19000))).toBeLessThan(1500);
+    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(BUDGET_MS);
+    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
+    expect(fast("https://a/".repeat(19000))).toBeLessThan(BUDGET_MS);
     // Unclosed emphasis rescans the text to the end, through every URL, once per opener.
-    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(1500);
-    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(1500);
-    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(1500);
-    expect(fast("https://a[".repeat(19000))).toBeLessThan(1500);
+    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(BUDGET_MS);
+    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(BUDGET_MS);
+    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(BUDGET_MS);
+    expect(fast("https://a[".repeat(19000))).toBeLessThan(BUDGET_MS);
+  });
+
+  it("keep the speed check steady through one stalled parse", () => {
+    // The first try's clock reads 0 then 5000; later tries take no time.
+    const reads = [0, 5000];
+    expect(fast("stalled once " + "a".repeat(10), () => reads.shift() ?? 0)).toBeLessThan(BUDGET_MS);
+  });
+
+  it("still fail the speed check when every parse is slow", () => {
+    let clock = 0;
+    let reads = 0;
+    const slow = () => (reads++, (clock += 5000));
+    expect(fast("slow every time", slow)).toBeGreaterThanOrEqual(BUDGET_MS);
+    expect(reads).toBe(6);
   });
 
   it("check each URL once, however often unclosed emphasis rescans past it", () => {

@@ -168,20 +168,35 @@ describe("priority and size on a card", () => {
   const host: Project = { ...room, id: "h1", folder: "/work/p" };
   const task = (id: string, over: Partial<Bead> = {}) => ({ ...beads[0], id, title: id, ...over });
 
-  it("shows a pill per priority: P0 red, P1 purple, P2 blue, P3 gray, P4 outlined", async () => {
-    const all = [0, 1, 2, 3, 4].map((p) => task(`p-${p}`, { priority: p }));
+  it("shows a chiclet per priority reading just P0…P4, in its colour, right after the id chip", async () => {
+    const all = [0, 1, 2, 3, 4, null].map((p) => task(`p-${p}`, { priority: p }));
     const el = boardView(room, vi.fn(async () => all) as never, true);
-    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(5));
-    const pills = [0, 1, 2, 3, 4].map((p) => el.querySelector<HTMLElement>(`[data-bead-id="p-${p}"] .prio`)!);
-    expect(pills.map((x) => [x.textContent, x.style.getPropertyValue("--pc"), x.classList.contains("outline")])).toEqual([
-      ["P0 Urgent", "var(--bad, #a61b1b)", false],
-      ["P1 High", "#7c3aed", false],
-      ["P2 Medium", "#2563eb", false],
-      ["P3 Low", "#8c8a82", false],
-      ["P4 Someday", "", true],
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(6));
+    const pills = [0, 1, 2, 3, 4, null].map((p) => el.querySelector<HTMLElement>(`[data-bead-id="p-${p}"] .prio`)!);
+    expect(pills.map((x) => [x.textContent, x.style.getPropertyValue("--pc"), x.classList.contains("outline"), x.title])).toEqual([
+      ["P0", "var(--bad, #a61b1b)", false, "P0 Urgent"],
+      ["P1", "#7c3aed", false, "P1 High"],
+      ["P2", "#2563eb", false, "P2 Medium"],
+      ["P3", "#6f6d66", false, "P3 Low"],
+      ["P4", "", true, "P4 Someday"],
+      ["P–", "", false, "No priority"],
     ]);
-    // A guest sees the pill but can't change it.
-    expect(pills[0].getAttribute("role")).toBeNull();
+    expect(pills[1].getAttribute("aria-label")).toBe("Priority P1 High");
+    expect(pills[5].getAttribute("aria-label")).toBe("Priority: none");
+    // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
+    expect(pills[1].getAttribute("role")).toBe("img");
+    // Status dot and bead id first, then the chiclet.
+    expect(pills[1].previousElementSibling?.className).toBe("chip");
+    // A guest sees the chiclet but can't change it.
+    expect(pills[0].getAttribute("tabindex")).toBeNull();
+  });
+
+  it("draws P4's outline: a chiclet with no --pc sets a whole border of its own", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/board.css`, "utf8");
+    // The base border is `1px solid var(--pc)`; with --pc unset that declaration drops to no border.
+    expect(css).toMatch(/\.board-view \.prio \{[^}]*border: 1px solid var\(--pc\)/);
+    expect(css).toMatch(/\.board-view \.prio\.outline \{[^}]*border: 1px solid #cfccc4/);
   });
 
   it("shows the size code from a size: label, and nothing without one", async () => {
@@ -193,22 +208,27 @@ describe("priority and size on a card", () => {
   });
 
   it("changes the priority from the pill's menu with bd, without opening the card", async () => {
-    const list = [task("a", { priority: 2 })];
+    const list = [task("a", { priority: 2 }), task("z", { priority: null })];
     const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : undefined));
     const el = boardView(host, call as never);
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
-    el.querySelector<HTMLElement>(".card .prio")!.click();
+    const none = el.querySelector<HTMLElement>('[data-bead-id="z"] .prio')!;
+    expect([none.textContent, none.getAttribute("aria-label"), none.title]).toEqual(["P–", "Priority: none, change", "No priority · Change priority"]);
+    const chip = el.querySelector<HTMLElement>(".card .prio")!;
+    expect([chip.getAttribute("role"), chip.getAttribute("aria-label"), chip.title]).toEqual(["button", "Priority P2 Medium, change", "P2 Medium · Change priority"]);
+    chip.click();
     const items = [...el.querySelectorAll<HTMLElement>(".prio-menu [role=menuitemradio]")];
-    expect(items.map((i) => [i.textContent, i.getAttribute("aria-checked")])).toEqual([
-      ["P0 Urgent", "false"],
-      ["P1 High", "false"],
-      ["P2 Medium", "true"],
-      ["P3 Low", "false"],
-      ["P4 Someday", "false"],
+    // Each choice shows the same chiclet the card does, with the name beside it.
+    expect(items.map((i) => [i.querySelector(".prio")?.textContent, i.textContent, i.getAttribute("aria-checked")])).toEqual([
+      ["P0", "P0 Urgent", "false"],
+      ["P1", "P1 High", "false"],
+      ["P2", "P2 Medium", "true"],
+      ["P3", "P3 Low", "false"],
+      ["P4", "P4 Someday", "false"],
     ]);
     items[0].click();
     expect(el.querySelector(".prio-menu")).toBeNull();
-    expect(el.querySelector(".card .prio")!.textContent).toBe("P0 Urgent");
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P0");
     expect(el.querySelector(".drawer")).toBeNull();
     expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "h1", bead: "a", priority: 0 });
   });
@@ -220,7 +240,7 @@ describe("priority and size on a card", () => {
     el.querySelector<HTMLElement>(".card .prio")!.click();
     el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
     await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: bd update: locked"));
-    expect(el.querySelector(".card .prio")!.textContent).toBe("P2 Medium");
+    expect(el.querySelector(".card .prio")!.textContent).toBe("P2");
   });
 });
 
@@ -249,32 +269,32 @@ describe("a priority change racing bd and the poll", () => {
   it("keeps the new priority when a poll that started before it lands afterwards", async () => {
     const { gate, lists, writes, pill, pick } = setup();
     lists.shift()!(2);
-    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2"));
     window.dispatchEvent(new Event("focus"));
     expect(lists).toHaveLength(1);
     pick(0);
     gate.held = false;
     lists.shift()!(2);
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P0 Urgent");
+    expect(pill().textContent).toBe("P0");
     writes[0].ok();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P0 Urgent");
+    expect(pill().textContent).toBe("P0");
   });
 
   it("a failed first change doesn't undo a second one made meanwhile", async () => {
     const { gate, lists, writes, pill, pick } = setup();
     lists.shift()!(2);
-    await vi.waitFor(() => expect(pill().textContent).toBe("P2 Medium"));
+    await vi.waitFor(() => expect(pill().textContent).toBe("P2"));
     gate.held = false;
     pick(0);
     pick(4);
     writes[0].no();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P4 Someday");
+    expect(pill().textContent).toBe("P4");
     writes[1].ok();
     await new Promise((r) => setTimeout(r, 0));
-    expect(pill().textContent).toBe("P4 Someday");
+    expect(pill().textContent).toBe("P4");
   });
 });
 
