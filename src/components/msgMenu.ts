@@ -5,6 +5,9 @@ import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { toast } from "./toast";
+import { messagePill } from "./messageReference";
+import { copyButton } from "./copyButton";
+import "../reply.css";
 
 const MENU_NAME: Record<DesktopApp, string> = { grok: "Grok", codex: "Codex" };
 const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };
@@ -24,15 +27,25 @@ async function draft(app: DesktopApp, text: string | Promise<string>) {
   await openIn(app, ready);
 }
 
-export function msgMenu(text: () => string | Promise<string>): HTMLElement {
+export interface MessageMenuReference {
+  key: string;
+  show: (key: string) => void;
+}
+
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void draft(app, text())), "item");
     b.setAttribute("role", "menuitem");
     b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
     return b;
   };
+  const idPill = reference ? messagePill(reference.key, (key) => { close(); reference.show(key); }) : null;
+  const copyId = reference ? copyButton(() => `msg-${reference.key.split("#")[0]}`, "Copy message id") : null;
+  idPill?.setAttribute("role", "menuitem");
+  copyId?.setAttribute("role", "menuitem");
+  const idRow = reference ? h("div", { class: "message-menu-id", role: "none" }, idPill, copyId) : null;
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."))) as HTMLDetailsElement;
+  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, idRow, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."))) as HTMLDetailsElement;
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
