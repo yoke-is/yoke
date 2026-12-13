@@ -32,8 +32,8 @@ vi.mock("./canvas/adapter", () => ({
 
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 vi.mock("./components/dialogs", () => dialogs);
-const savePanel = vi.hoisted(() => ({ save: vi.fn(async (): Promise<string | null> => null) }));
-vi.mock("@tauri-apps/plugin-dialog", () => savePanel);
+/** Where the backend's save panel says to export; null is Cancel. */
+const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
 import { boardView, landOn, openBead, stopBoard } from "./board";
 import type { Project } from "./logic";
@@ -77,7 +77,8 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
     (comments[a.bead as string] ??= []).push({ author: "Pat", text: `Canvas: .yoke/canvas/${key}.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: null });
     return "linked";
   }
-  if (cmd === "canvas_picture" || cmd === "canvas_export") return null;
+  if (cmd === "canvas_picture") return null;
+  if (cmd === "canvas_export") return picked.next.shift() ?? null;
   if (cmd === "canvas_send") {
     if (failSave) throw { kind: "failed", message: failSave };
     return `.yoke/canvas/${a.bead}/sends/20261213T090000Z-${a.canvas}`;
@@ -732,24 +733,36 @@ describe("Share and Export on a canvas", () => {
     await vi.waitFor(() => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "p1", "t-1"));
   });
 
-  it("Export writes a picture or an .excalidraw file where the save panel says, and nothing when it's cancelled", async () => {
+  it("Export hands what's drawn to the backend's save panel as a picture or an .excalidraw file, and says where it went", async () => {
     added("t-1", "c1");
     const el = await openCard("t-1");
     await openAdded(el, "c1");
-    savePanel.save.mockResolvedValueOnce("/Users/a/t-1-c1.png");
+    const status = () => el.querySelector(".canvas-status")!.textContent;
+    picked.next = ["/Users/a/t-1-c1.png", "/Users/a/t-1-c1.excalidraw", null];
     exportItem(el, "Picture (.png)");
-    await vi.waitFor(() => expect(exports()).toHaveLength(1));
-    expect(savePanel.save).toHaveBeenLastCalledWith({ defaultPath: "t-1-c1.png", filters: [{ name: "PNG picture", extensions: ["png"] }] });
-    expect(exports()[0]).toEqual({ path: "/Users/a/t-1-c1.png", png: btoa("png") });
-    await vi.waitFor(() => expect(el.querySelector(".canvas-status")!.textContent).toBe("Exported to /Users/a/t-1-c1.png"));
-    savePanel.save.mockResolvedValueOnce("/Users/a/t-1-c1.excalidraw");
+    await vi.waitFor(() => expect(status()).toBe("Exported to /Users/a/t-1-c1.png"));
+    expect(exports()[0]).toEqual({ name: "t-1-c1.png", png: btoa("png") });
     exportItem(el, "Excalidraw file (.excalidraw)");
-    await vi.waitFor(() => expect(exports()).toHaveLength(2));
-    expect(exports()[1]).toEqual({ path: "/Users/a/t-1-c1.excalidraw", scene: '{"type":"excalidraw","elements":[]}' });
-    savePanel.save.mockResolvedValueOnce(null);
+    await vi.waitFor(() => expect(status()).toBe("Exported to /Users/a/t-1-c1.excalidraw"));
+    expect(exports()[1]).toEqual({ name: "t-1-c1.excalidraw", scene: '{"type":"excalidraw","elements":[]}' });
+    // Cancelled in the panel: nothing more is said.
     exportItem(el, "Picture (.png)");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(exports()).toHaveLength(2);
+    await vi.waitFor(() => expect(exports()).toHaveLength(3));
+    expect(status()).toBe("Exported to /Users/a/t-1-c1.excalidraw");
+  });
+
+  it("the Export menu closes on a click elsewhere or Escape", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    const menu = () => el.querySelector<HTMLElement>(".export-menu")!;
+    el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
+    expect(menu().hidden).toBe(false);
+    el.querySelector<HTMLElement>(".canvas-status")!.click();
+    expect(menu().hidden).toBe(true);
+    el.querySelector<HTMLButtonElement>(".export-canvas")!.click();
+    el.querySelector(".canvas-panel")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(menu().hidden).toBe(true);
   });
 
   it("a guest invited to a card lands on it with its canvas open; an unknown card leaves them on the board", async () => {
@@ -769,11 +782,21 @@ describe("Share and Export on a canvas", () => {
     // The room is the host's to invite to.
     expect(el.querySelector<HTMLElement>(".share-canvas")!.hidden).toBe(true);
     stopBoard();
+    // The guest's first list can be empty, before the host's snapshot: the landing waits for it.
+    const all = beads;
+    beads = [];
+    landOn("t-1");
+    el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
+    beads = all;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(2));
+    stopBoard();
     landOn("nope-9");
     el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
     await vi.waitFor(() => expect(el.querySelector(".lanes")).not.toBeNull());
     await new Promise((r) => setTimeout(r, 10));
     expect(el.querySelector(".drawer")).toBeNull();
-    expect(editor.mounts).toHaveLength(1);
+    expect(editor.mounts).toHaveLength(2);
   });
 });

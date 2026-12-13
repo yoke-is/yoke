@@ -295,11 +295,7 @@ impl Rooms {
         self.with(project, |h, _, api| {
             let link = api.invite().map(|(id, secret)| {
                 h.add_invite(&id);
-                let link = room::invite_link(&h.room, &secret);
-                match bead {
-                    Some(b) => format!("{link}&b={b}"),
-                    None => link,
-                }
+                room::invite_link_on(&h.room, &secret, bead)
             });
             (link, Vec::new())
         })
