@@ -238,11 +238,12 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const b = (id: string, status: string, labels: string[] = [], issue_type = "task") => ({ id, title: id, description: "", status, labels, issue_type, priority: 1, assignee: null, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [b("human", "blocked", ["needs-you"]), b("other", "open", ["needs-you"]), b("ci", "blocked"), b("epic", "open", ["needs-you"], "epic")]);
+    try {
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.getAttribute("aria-label")).toBe("Board, 2 tasks need you, 1 waiting");
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.querySelector(".badge.waiting")).toBeNull();
-    noteBeads("p", []);
+    } finally { noteBeads("p", []); }
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {

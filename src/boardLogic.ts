@@ -317,10 +317,11 @@ export const NEEDS_YOU = "needs-you";
 
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and nonclosed tasks labelled `needs-you`. */
-export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
+export function lightCounts(all: Bead[]): { blocked: number; waiting: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
-  const needsYou = all.filter((b) => b.status !== "closed" && !isEpic(b) && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
+  const human = all.filter(needsYou).length;
+  const waiting = columns.blocked.filter((b) => !needsYou(b)).length;
+  return { blocked: columns.blocked.length, waiting, inProgress: columns.in_progress.length, needsYou: human };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

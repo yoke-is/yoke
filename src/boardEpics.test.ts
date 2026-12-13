@@ -38,6 +38,14 @@ describe("an epic header before its board list arrives", () => {
   });
 });
 
+it("explains an epic-only Needs you label instead of silently dropping the request", async () => {
+  const epic = { ...beads[0], id: "yoke-e", issue_type: "epic", status: "open", labels: ["needs-you"] };
+  const el = boardView(room, vi.fn(async () => [epic]) as never, true);
+  await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+  openBead(epic.id);
+  expect(el.querySelector('[aria-label="Epic decision"]')?.textContent).toContain("Label the specific task");
+});
+
 describe("the board's layout", () => {
   const epic = { ...beads[0], id: "e-1", title: "Voice", issue_type: "epic" };
   const kids = [
