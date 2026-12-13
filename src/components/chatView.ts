@@ -27,7 +27,6 @@ import { Brain, Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
-import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -149,7 +148,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       continue;
     }
     const who = r.from || name;
-    const where = `${t.bot && !help ? `${botVia(chat.bots, t.bot)}, ` : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // An alias that no longer reaches a Plow chat may have answered some other way.
+    const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },

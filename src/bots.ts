@@ -1,8 +1,6 @@
 // `@grok` and other Plow-chat bots: the composer route, autocomplete and the
 // send → poll exchange. No DOM: the chat thread renders the events.
 
-import { GROK_TARGET } from "./grok";
-
 export interface BotSettings {
   aliases: Record<string, string>;
   plow_home: string | null;
@@ -44,8 +42,7 @@ export function routeBot(text: string, settings: BotSettings): BotRoute | null {
 }
 
 export type Suggestion =
-  /** `detail`: what the alias reaches, "Plow chat" or "Grok". */
-  | { kind: "alias"; alias: string; label: string; insert: string; detail: string }
+  | { kind: "alias"; alias: string; label: string; insert: string }
   | { kind: "setup"; label: string };
 
 /** Autocomplete for an `@…` prefix the user is typing (without the `@`). */
@@ -54,13 +51,10 @@ export function botSuggestions(prefix: string, settings: BotSettings): Suggestio
   const out: Suggestion[] = Object.keys(settings.aliases)
     .filter((a) => a.startsWith(p))
     .sort()
-    .map((a) => {
-      const detail = settings.aliases[a] === GROK_TARGET ? "Grok" : "Plow chat";
-      return { kind: "alias", alias: a, label: `@${a} · ${detail}`, insert: `@${a} `, detail };
-    });
+    .map((a) => ({ kind: "alias", alias: a, label: `@${a} · Plow chat`, insert: `@${a} ` }));
   const grokConfigured = Object.keys(settings.aliases).some((a) => a.startsWith("grok"));
   if (!grokConfigured && ("grok".startsWith(p) || p.startsWith("grok"))) {
-    out.push({ kind: "setup", label: "Add Grok with Add agent" });
+    out.push({ kind: "setup", label: "Add its Plow chat with Add agent" });
   }
   return out;
 }

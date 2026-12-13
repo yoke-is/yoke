@@ -165,10 +165,6 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
-.dialog .key-link { display: flex; align-items: center; gap: 6px; }
-.dialog .key-link .code-chip code { font-size: 12px; }
-.dialog .key-link .btn { flex: none; white-space: nowrap; }
-.dialog .key-link .help { margin: 0; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
