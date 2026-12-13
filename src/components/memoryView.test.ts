@@ -74,11 +74,22 @@ describe("the Memory view", () => {
     expect(memoryView(p).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
   });
 
-  it("explains the import's redaction and its limits", async () => {
+  it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
-    expect(el.textContent).toContain("When chat is imported to Sparkle");
+    expect(el.textContent).toContain("When chat is sent to Sparkle");
     expect(el.textContent).toContain("may miss secrets");
+  });
+
+  it("says Sparkle is still reading lines just sent, and says nothing once it isn't", async () => {
+    memory = { state: "ready", moments: [], reading: true };
+    let el = await drawn();
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sparkle is still reading the newest lines");
+    document.body.replaceChildren();
+    resetMemory();
+    memory = { state: "ready", moments: [], reading: false };
+    el = await drawn();
+    expect(el.querySelector(".mem-notice")).toBeNull();
   });
 
   it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
