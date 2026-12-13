@@ -4,6 +4,7 @@ export interface WorkerCheck {
   tools: { id: string; ready: boolean }[];
   free_gb: number;
   detail: string;
+  cleanup_pending?: boolean;
   project?: string;
   provider?: "claude" | "codex";
   code?: string;

@@ -68,3 +68,15 @@ it('polls after submitting a Claude code while the remote token exchange is stil
   expect(view.textContent).toContain('Sign in to Codex');
  } finally {timer.mock.calls.forEach(([,ms],i)=>{if(ms===2000)clearTimeout(timer.mock.results[i].value);});timer.mockRestore();}
 });
+it('shows recovery actions when supervisor cleanup needs attention',async()=>{
+ const view=await form();
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:'The supervisor may still be running. Retry setup or disconnect to confirm it stopped.'});
+ click(view,'Check this Mac');await flush();
+ expect([...view.querySelectorAll('button')].some(b=>b.textContent==='Retry setup')).toBe(true);
+ expect(view.textContent).toContain('Disconnect worker');
+ expect(view.textContent).not.toContain('0.0 GB');
+ app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Worker running'});
+ click(view,'Retry setup');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].action).toBe('start');
+ expect(view.textContent).toContain('Worker running');
+});

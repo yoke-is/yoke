@@ -42,6 +42,7 @@ export function workerSetup(): HTMLElement {
       h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), t.id))),
       h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
+      c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
       c.phase === "signin" && !c.code && !c.url ? button(supervisor ? "Sign in to Claude" : "Sign in to Codex", () => void run("worker_login"), "btn primary") : null,
       c.phase === "signin" && c.url ? h("div", { class: "worker-signin" },
@@ -56,7 +57,7 @@ export function workerSetup(): HTMLElement {
         button("Check sign-in", () => void run("worker_status"), "btn")) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" ? button("Check again", () => void run("worker_check"), "link") : null,
-      c.phase === "running" || c.project || attemptedStart ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
+      c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
       !busy && !signing ? button("Choose another Mac", () => { generation++; signing = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
