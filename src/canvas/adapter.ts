@@ -9,6 +9,8 @@ export interface CanvasScene {
 
 export interface CanvasEditor {
   destroy(): void;
+  /** What's drawn, as a PNG. */
+  toPng(): Promise<Blob>;
 }
 
 /** A canvas shared live with a room: this window's edits go out, others' come in. */

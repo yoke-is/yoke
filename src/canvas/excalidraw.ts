@@ -88,6 +88,7 @@ export const adapter: CanvasAdapter = {
     // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
+      toPng: () => (api ? png(api.getSceneElements(), api.getAppState(), api.getFiles()) : Promise.reject(new Error("The canvas isn't ready yet."))),
       destroy: () => {
         stopRemote?.();
         resized.disconnect();

@@ -66,6 +66,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "screenshot_open_settings",
+    "drawing_save",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -133,6 +134,10 @@ const HOST_ONLY: &[&str] = &[
     "memory_save",
     "set_sparkle",
     "set_sparkle_key",
+    // 1Password is the host's own account and vaults.
+    "op_status",
+    "op_vaults",
+    "op_choose",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -993,6 +998,58 @@ async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String
     .await
 }
 
+/// How far 1Password's setup has got, and where `.env` backups go once it's settled.
+#[tauri::command]
+async fn op_status(b: State<'_, Bridge>) -> R<onepassword::Status> {
+    blocking(&b, |b| {
+        let listed = onepassword::Op::installed(None)
+            .and_then(|op| op.run(onepassword::account_list_argv()));
+        Ok(onepassword::status(listed, b.config().onepassword.as_ref()))
+    })
+    .await
+}
+
+/// The vaults `account` can see, to pick one for backups.
+#[tauri::command]
+async fn op_vaults(account: String) -> R<Vec<onepassword::Vault>> {
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        if !onepassword::is_id(&account) {
+            return Err("that isn't a 1Password account id".to_string());
+        }
+        onepassword::Op::installed(Some(&account))
+            .and_then(|op| op.run(onepassword::vault_list_argv()))
+            .and_then(|out| onepassword::vaults(&out))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    from_room(r)
+}
+
+/// Choose (or clear) the account and vault backups go to; answers the earlier choice, so
+/// Undo can put it back. Logged, without anything from a vault.
+#[tauri::command]
+async fn op_choose(
+    b: State<'_, Bridge>,
+    choice: Option<onepassword::Choice>,
+) -> R<Option<onepassword::Choice>> {
+    blocking(&b, move |b| {
+        let choice = choice
+            .map(onepassword::check_choice)
+            .transpose()
+            .map_err(|e| BridgeError::Invalid(e.into()))?;
+        let line = match &choice {
+            Some(c) => format!("1password: .env backups go to vault {:?}", c.vault.name),
+            None => "1password: no vault chosen for .env backups".to_string(),
+        };
+        let before = b.set_onepassword(choice)?;
+        applog::write(&line);
+        Ok(before)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn set_sparkle_key(key: String) -> R<()> {
     let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
@@ -1056,9 +1113,10 @@ async fn memory_read(
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
+        let http = sparkle::Http::new(key);
         Ok(
             match sparkle::read(
-                &sparkle::Http::new(key),
+                &http,
                 b.store().dir(),
                 &id,
                 &p.name,
@@ -1067,7 +1125,19 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Ok(moments) => {
+                    // A read that found no memories may be one that can't: Sparkle has no built-in
+                    // memory kind. Asked only while none are found; a check that fails, or a list
+                    // it can't read whole, says nothing rather than guess.
+                    let missing = if moments.iter().any(|m| m.kind == "memory") {
+                        Vec::new()
+                    } else {
+                        http.custom_moments()
+                            .map(|d| sparkle::missing_kinds(&d))
+                            .unwrap_or_default()
+                    };
+                    sparkle::MemoryState::Ready { moments, missing }
+                }
                 Err(message) => sparkle::MemoryState::Error { message },
             },
         )
@@ -1532,6 +1602,34 @@ async fn screenshot_take() -> R<Option<String>> {
     }
 }
 
+/// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
+#[tauri::command]
+async fn drawing_save(png: String) -> R<String> {
+    use base64::Engine;
+    if capture::drawing_too_big(png.len()) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: format!(
+                "That drawing is too big to attach: at most {} MB.",
+                capture::MAX_DRAWING >> 20
+            ),
+        });
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png.as_bytes())
+        .map_err(|_| UiError {
+            kind: "invalid".into(),
+            message: "That drawing couldn't be read.".into(),
+        })?;
+    let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })??;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     tauri::async_runtime::spawn_blocking(capture::open_screen_settings)
@@ -1771,6 +1869,9 @@ pub fn run() {
             set_bot_alias,
             set_sparkle,
             set_sparkle_key,
+            op_status,
+            op_vaults,
+            op_choose,
             memory_read,
             memories_list,
             memory_save,
@@ -1844,6 +1945,7 @@ pub fn run() {
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
+            drawing_save,
             screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
