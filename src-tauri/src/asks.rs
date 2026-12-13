@@ -3,10 +3,8 @@
 //! labelled `needs-you` on a project's board. The phone shows each as an ask
 //! and answers it in one tap; the host checks the ask is still there first.
 
-use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
@@ -55,23 +53,14 @@ pub struct Prompt {
     pub subject: String,
 }
 
-/// A spinner's status line ("✻ Waiting… (12s · esc to interrupt)"), whatever
-/// the agent: a spinner glyph, then words that say it is working.
+/// A status line that changes while a prompt waits, whatever the agent: one
+/// offering its interrupt key ("esc to interrupt", "esc to cancel"), or a
+/// spinner frame (`·` and `*` among them) followed by an ellipsis.
 fn ticking(line: &str) -> bool {
-    line.starts_with([
-        '✻', '✶', '✳', '✢', '✽', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
-    ]) && (line.contains('…') || line.contains("esc to"))
-}
-
-/// `line` with elapsed times ("12s", "1.5 m", "300ms") written as `#`, so a
-/// counter in any agent's status line doesn't change what a prompt is about.
-fn untimed(line: &str) -> String {
-    static TIME: OnceLock<Regex> = OnceLock::new();
-    TIME.get_or_init(|| {
-        Regex::new(r"\b\d+(\.\d+)? ?(ms|s|m|h)\b( \d+(\.\d+)? ?(ms|s|m|h)\b)*").expect("valid")
-    })
-    .replace_all(line, "#")
-    .into_owned()
+    line.contains("esc to")
+        || (line.starts_with([
+            '·', '*', '✻', '✶', '✳', '✢', '✽', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+        ]) && line.contains('…'))
 }
 
 fn border(line: &str) -> bool {
@@ -121,7 +110,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let from = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
     let subject = screen[from..first]
         .iter()
-        .map(|l| untimed(&inner(l).split_whitespace().collect::<Vec<_>>().join(" ")))
+        .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
@@ -279,18 +268,23 @@ mod tests {
     }
 
     #[test]
-    fn another_agents_timer_keeps_the_ask_too() {
-        let id = |t: &str| {
-            let s = format!("Waiting for your approval ({t}, esc to cancel)\n{EDIT}");
+    fn any_agents_status_line_and_every_spinner_frame_keep_the_ask() {
+        let id = |line: &str| {
+            let s = format!("{line}\n{EDIT}");
             prompt_ask("P", "eng1", &prompt(&lines(&s)).unwrap()).id
         };
-        assert_eq!(id("5s"), id("6s"));
-        assert_eq!(id("59s"), id("1m 2s"));
-        assert_eq!(
-            untimed("took 1.5 s, then 300ms; 2h left"),
-            "took #, then #; # left"
-        );
-        assert_eq!(untimed("room2s.rs v3 4sale"), "room2s.rs v3 4sale");
+        let plain = prompt_ask("P", "eng1", &prompt(&lines(EDIT)).unwrap()).id;
+        for line in [
+            "✻ Thinking… (12s · esc to interrupt)",
+            "· Thinking… (13s · ↓ 1.2k tokens · esc to interrupt)",
+            "* Thinking…",
+            "· Thinking…",
+            "Working (3s • esc to interrupt)",
+            "… (esc to cancel, 5s)",
+        ] {
+            assert_eq!(id(line), plain, "{line}");
+        }
+        assert_ne!(id("$ sleep 30s"), id("$ sleep 60s"));
     }
 
     #[test]
