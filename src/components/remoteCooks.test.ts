@@ -89,3 +89,11 @@ it("loads remote ticket and task facts through existing commands, while guests i
   await view(false);
   expect(app.call).not.toHaveBeenCalled();
 });
+
+it("deduplicates ticket and task reads across repeated renders", async () => {
+  await view(false); await view(false);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("agent_brief", { id: remote.id }));
+  await view(false);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_brief")).toHaveLength(1);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "beads_list")).toHaveLength(1);
+});
