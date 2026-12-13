@@ -22,7 +22,8 @@ vi.mock("./canvas/adapter", () => ({
     preview: async (scene: string, size?: number) => {
       await editor.drawn;
       if (editor.breaks && scene.startsWith(editor.breaks)) throw new Error("can't draw");
-      if (size) editor.previews.push(scene);
+      // Thumbnails are small; a picture for agents is drawn at up to 2400 px.
+      if (size && size < 1000) editor.previews.push(scene);
       return new Blob([scene], { type: "image/png" });
     },
   }),
@@ -252,6 +253,42 @@ describe("a card's added canvases", () => {
     expect(pictures()).toEqual([]);
     draw();
     await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
+  });
+
+  it("adds a canvas without a picture when drawing one takes too long", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const el = await openCard("t-1");
+      tab(el, "Canvas").click();
+      await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+      editor.drawn = new Promise<void>(() => {});
+      editor.mounts[0].onChange({ text: "drawn", empty: false });
+      addButton(el).click();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(saves()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await vi.waitFor(() => expect(saves()).toHaveLength(1));
+      expect(saves()[0].png).toBeUndefined();
+      await vi.waitFor(() => expect(addButton(el).hidden).toBe(true));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes only once its last picture is written, so a reopened canvas's picture can't be overwritten", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    let draw = () => {};
+    editor.drawn = new Promise<void>((r) => (draw = r));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    tab(el, "Details").click();
+    await vi.waitFor(() => expect(saves()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(editor.mounts[0].destroyed).toBe(false);
+    draw();
+    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+    expect(pictures()).toEqual([btoa("drawn")]);
   });
 
   it("removes the picture of a canvas that is erased, or can't be drawn, so it never shows what was there", async () => {
