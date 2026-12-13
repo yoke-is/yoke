@@ -1226,8 +1226,9 @@ impl Controls {
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
-            Err(e) => {
-                eprintln!("yoke: the control room couldn't be read: {e}");
+            // Not the error itself: a parse error can quote the file, which holds the key.
+            Err(_) => {
+                eprintln!("yoke: the saved control room couldn't be read");
                 return Ok(Phones {
                     paired: true,
                     devices: Vec::new(),
@@ -1426,9 +1427,9 @@ fn pump(
                 ) => {}
             Err(e) => return Err(e.to_string()),
         }
-        // Checked again here: an unpair may have stopped the room during the read above.
-        if greeted.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-            while let Some(f) = queue.front() {
+        if greeted.load(Ordering::Relaxed) {
+            // Checked per frame: an unpair may stop the room during the read or the sends.
+            while let Some(f) = queue.front().filter(|_| !stop.load(Ordering::Relaxed)) {
                 ws.send(Message::text(
                     serde_json::to_string(f).expect("serializable"),
                 ))

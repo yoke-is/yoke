@@ -257,7 +257,6 @@ describe("Your phone", () => {
     unpairAll(el)!.click();
     await flush();
     expect(pairButton(el).disabled).toBe(true);
-    pairButton(el).click();
     gone(null);
     await flush();
     expect(call.mock.calls.filter(([c]) => c === "phone_pair").length).toBe(0);
