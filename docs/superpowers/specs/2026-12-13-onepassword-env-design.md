@@ -99,12 +99,12 @@ no Sparkle code needs porting approval or attribution.
      `<target>.yoke-replaced` and set to 0600; the rule from step 2 already covers it. If a
      `.yoke-replaced` copy already exists, the restore is refused ("Undo the earlier restore, or
      delete its replaced copy, first"), so an earlier Undo is never lost.
-  5. Rename into place and `chmod 0600`. The directory from step 3 is 0700, so the file is never
-     readable by others on the way. The download is set to 0600 inside that directory before it
-     is renamed, so it is 0600 from its first moment in the project. If the rename still fails,
-     the old file is moved back from `.yoke-replaced` and the download is deleted. If moving it
-     back fails too, the error says where the old file is (`.env.yoke-replaced`) and that
-     renaming it back restores it.
+  5. Set the download to 0600, then rename it into place. The directory from step 3 is 0700, so
+     the file is never readable by others on the way. The download is set to 0600 inside that
+     directory before it is renamed, so it is 0600 from its first moment in the project. If the
+     rename still fails, the old file is moved back from `.yoke-replaced` and the download is
+     deleted. If moving it back fails too, the error names the old file's real path
+     (`<target>.yoke-replaced`) and says that renaming it back restores it.
 - **Errors** name the step and the file's path in the project. They carry no home path and never
   contain `op`'s stdout for `document get` or `item get`.
 - **Settings:** `account_id` and `vault_id` are machine-wide in Yoke's store and never per
@@ -125,10 +125,12 @@ no Sparkle code needs porting approval or attribution.
 project, the action and the outcome. Contents and absolute paths are never logged. Each action
 also has an Undo in the section's history:
 - Choosing an account or vault: undo restores the previous choice.
-- A first backup: Yoke keeps the item id and the hash it stored. Undo is offered only while the
-  item's own version number (`op item get`) is still the one Yoke recorded after its last write
-  (the hash),  so an item changed since, by anyone, is never removed. Undo archives it (`op item
-  delete --archive`) after a confirm naming it.
+- A first backup: Yoke keeps the item id and the hash it stored. If the hash write fails, the
+  row says "Backed up, but Yoke couldn't finish: remove it in 1Password if you don't want it",
+  and no Undo is offered. Undo is offered only while the item's own version number (`op item
+  get`) is still the one Yoke recorded after its last write (the hash), so an item changed
+  since, by anyone, is never removed. Undo archives it (`op item delete --archive`) after a
+  confirm naming it.
 - A backup over an existing item: undo restores the previous version from the item's history
   (`op document get --version` if the installed `op` supports it). Otherwise the undo is shown
   as "Open in 1Password to restore the earlier version", and the spec's first PR checks which
@@ -136,7 +138,8 @@ also has an Undo in the section's history:
 - A restore: undo puts back `<target>.yoke-replaced`, or deletes a file that didn't exist
   before, only while the restored file still has the hash it was restored with. If the person
   edited it since, Undo says so and leaves both files alone, and the row offers "Delete the
-  replaced copy" so later restores aren't blocked.
+  replaced copy" so later restores aren't blocked. That delete can't be undone, so it asks
+  first, naming the file, and is logged.
 - An `info/exclude` rule Yoke added: undo removes exactly the lines it added.
 
 **What leaves the Mac.** A backup sends a `.env` file's contents to the person's 1Password
@@ -180,9 +183,10 @@ restore on a new Mac, v1 shrinks to backing up into it, or to pointing the perso
 5. Docs: "What leaves the Mac", yoke.is privacy and docs pages, and a mock-page screenshot of
    each state.
 
-The three checks (a hash field on a Document item, earlier document versions through `op`, and
-what 1Password Environments covers) are their own beads that block PRs 2 and 3. Their answers
-are written as an addendum at the end of this spec.
+The four checks (a hash field on a Document item, a version from `op item get` that changes on
+an edit made in the 1Password app, earlier document versions through `op`, and what 1Password
+Environments covers) are their own beads that block PRs 2 and 3. Their answers are written as an
+addendum at the end of this spec.
 
 The estimate is about 800 Rust production lines and 550 test lines (with a fake `op` on `PATH`),
 and about 300 lines of TypeScript and 150 of tests.
