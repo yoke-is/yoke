@@ -32,11 +32,14 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown }>().catch(() => null);
+  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
   if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);
+  const guestScope = body?.guest_scope;
+  if (guestScope !== undefined && (guestScope !== "project" || kind !== "project")) return json({ error: "bad_guest_scope" }, 400);
+  // Self-service identities share a per-user budget across project and control creation.
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
     return json({ error: "rate_limited" }, 429);
   // Any member of the org may create a room in it, and becomes its host.
@@ -49,9 +52,9 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room, guestScope === "project");
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, org, kind }, 201);
+  return json({ room, org, kind, ...(guestScope === "project" ? { guest_scope: "project" } : {}) }, 201);
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */

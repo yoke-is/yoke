@@ -232,7 +232,7 @@ impl Rooms {
         let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
         let org = signed_in_org()?;
-        let id = relay::create(&base, &relay::clerk_token(), &org)?;
+        let id = relay::create_project(&base, &relay::clerk_token(), &org)?;
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
