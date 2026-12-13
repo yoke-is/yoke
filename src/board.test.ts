@@ -126,12 +126,12 @@ describe("the board's layout", () => {
     expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
     expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
-    const cols = [...card.querySelectorAll(".epic-board .col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.empty").length]);
+    const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);
     expect(cols).toEqual([
-      ["col col-backlog", 0, 1],
-      ["col col-blocked", 0, 1],
-      ["col col-in_progress", 1, 0],
-      ["col col-done", 2, 0],
+      ["status-col col-backlog", 0, 1],
+      ["status-col col-blocked", 0, 1],
+      ["status-col col-in_progress", 1, 0],
+      ["status-col col-done", 2, 0],
     ]);
     expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("e-1.1: Make the button blue");
     // The card is a button; its drawing is hidden from assistive tech, whose way in is the panel.
