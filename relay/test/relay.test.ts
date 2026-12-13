@@ -9,7 +9,7 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string }
+interface Seat { role: string; first: string; last: string; email: string; banned?: boolean; locked?: boolean }
 const clerk = {
   down: false,
   garbled: false,
@@ -49,7 +49,7 @@ beforeEach(() => {
     const profile = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (profile) {
       const user = clerk.users.get(profile[1]);
-      return user ? Response.json({ id: profile[1], first_name: user.first, last_name: user.last, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: user.email }], banned: false }) : Response.json({}, { status: 404 });
+      return user ? Response.json({ id: profile[1], first_name: user.first, last_name: user.last, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: user.email }], banned: user.banned ?? false, locked: user.locked ?? false }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -282,10 +282,12 @@ describe("rooms", () => {
   });
 
   it("rate-limits room creation", async () => {
-    let calls = 0;
+    const counts = new Map<string, number>();
     const org = newOrg();
     const tok = await token(seat(org));
-    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit: async () => ({ success: ++calls <= 1 }) } };
+    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit: async ({ key }) => {
+      const count = (counts.get(key) ?? 0) + 1; counts.set(key, count); return { success: count <= 1 };
+    } } };
     const req = () => new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${tok}` }, body: JSON.stringify({ org }) });
     expect((await worker.fetch(req(), limited)).status).toBe(201);
     expect((await worker.fetch(req(), limited)).status).toBe(429);
@@ -1316,6 +1318,16 @@ describe("project-owned sharing without a Clerk organization", () => {
     expect(response.status).toBe(429);
     expect(limit).toHaveBeenCalledWith({ key: "198.18.4.1" });
   });
+  it("rate-limits the verified user even when their IP changes", async () => {
+    const id = user("DROdio"), jwt = await token(id);
+    const limit = vi.fn(async ({ key }: { key: string }) => ({ success: key !== `rooms:${id}` }));
+    for (const ip of ["198.18.4.2", "198.18.4.3"]) {
+      const request = new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${jwt}`, "cf-connecting-ip": ip }, body: JSON.stringify({ scope: "project" }) });
+      expect((await worker.fetch(request, { ...(env as unknown as Env), ROOMS_RL: { limit } })).status).toBe(429);
+    }
+    expect(limit.mock.calls.map(([input]) => input.key)).toEqual(["198.18.4.2", `rooms:${id}`, "198.18.4.3", `rooms:${id}`]);
+  });
+
   it("makes the first signed-in person owner and creates an invite without team setup", async () => {
     const r = await createProject();
     expect(await invite(r)).toBeTypeOf("string");
@@ -1363,6 +1375,17 @@ describe("project-owned sharing without a Clerk organization", () => {
       expect((await call("/api/rooms", { token: jwt, body, from: `198.18.1.${++ip % 250}` })).status).toBe(400);
     expect((await call("/api/rooms", { token: jwt, body: { org: "org_other" }, from: `198.18.2.${++ip % 250}` })).status).toBe(403);
   });
+  it("rejects a locked or banned owner after the profile cache expires", async () => {
+    for (const flag of ["banned", "locked"] as const) {
+      const r = await createProject();
+      clerk.users.get(r.host)![flag] = true;
+      await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(r.room)), (_: Room, state) => {
+        state.storage.sql.exec("UPDATE people SET checked = 0");
+      });
+      expect((await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).status).toBe(403);
+    }
+  });
+
   it("fails closed on missing users and an unavailable identity service", async () => {
     const removed = user("Removed"); clerk.users.delete(removed);
     expect((await call("/api/rooms", { token: await token(removed), body: { scope: "project" }, from: `198.18.3.${++ip % 250}` })).status).toBe(403);
