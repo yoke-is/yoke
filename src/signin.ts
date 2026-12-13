@@ -27,6 +27,7 @@ let pending: { what: string; then: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
+let welcomeName: string | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
 let asking: Promise<void> | null = null;
@@ -75,6 +76,7 @@ async function signIn() {
   render();
   try {
     person = await call<Person>("auth_sign_in");
+    welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;
     next?.then();
@@ -109,7 +111,6 @@ export function signInOverlay(): HTMLElement | null {
   const go = button(waiting ? "Waiting for your browser…" : "Sign in", () => void signIn(), "btn primary");
   go.disabled = waiting;
   return frame(
-    h("p", { class: "help" }, "Your browser opens Yoke's sign-in page. Sign in there and pick your team, then come back here."),
     error ? h("p", { class: "error" }, error) : null,
     h("div", { class: "actions" }, button("Cancel", cancel, "btn"), go),
   );
@@ -119,6 +120,7 @@ async function signOut() {
   menuOpen = false;
   await call("auth_sign_out").catch(() => {});
   person = null;
+  welcomeName = null;
   render();
 }
 
@@ -126,17 +128,18 @@ async function signOut() {
 export function personChip(): HTMLElement | null {
   if (!person) return null;
   const p = person;
-  const chip = button([h("b", {}, p.name), p.org_name ? h("span", { class: "sub" }, p.org_name) : null], () => ((menuOpen = !menuOpen), render()), "person-chip");
+  const chip = button([h("b", {}, shownName(p)), h("span", { class: "sub" }, "Signed in")], () => { welcomeName = null; menuOpen = !menuOpen; render(); }, "person-chip");
   chip.setAttribute("title", p.email);
   chip.setAttribute("aria-expanded", String(menuOpen));
   return h(
     "div",
     { class: "person" },
+    welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null,
     menuOpen
       ? h(
           "div",
           { class: "person-menu", role: "menu" },
-          p.org ? button("Manage team", () => void call("auth_manage_team").catch(() => {}), "link") : null,
+          p.org ? button("Manage project access", () => void call("auth_manage_team").catch(() => {}), "link") : null,
           button("Sign out", () => void signOut(), "link"),
         )
       : null,
@@ -147,6 +150,7 @@ export function personChip(): HTMLElement | null {
 /** For tests: forget the session and any step on screen. */
 export function resetSignIn() {
   person = undefined;
+  welcomeName = null;
   loading = null;
   pending = null;
   waiting = menuOpen = false;

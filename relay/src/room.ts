@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import { pushAll, type Device, type PushEnv } from "./push";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
@@ -120,8 +120,8 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
-  async init(org: string, owner: string, person: Person, kind: RoomKind, room: string): Promise<boolean> {
-    if (this.meta("owner")) return false;
+  async init(org: string, owner: string, person: Person, kind: RoomKind, room: string, scope: "organization" | "project" = "organization"): Promise<boolean> {
+    if (this.meta("owner") || (scope === "project" && kind !== "project")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -132,6 +132,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
     this.setMeta("kind", kind);
+    this.setMeta("scope", scope);
     this.setMeta("room", room);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
@@ -149,11 +150,13 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
   private async person(user: string): Promise<Person | null> {
+    const project = this.meta("scope") === "project";
+    if (project && user !== this.meta("owner") && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
       .toArray()[0];
     if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
-    const p = await membership(this.env, this.meta("org")!, user);
+    const p = project ? await profile(this.env, user) : await membership(this.env, this.meta("org")!, user);
     this.remember(user, p);
     return p;
   }
@@ -245,8 +248,20 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite || invite.used) return error("invite_used_or_unknown", 403);
     if (invite.expires <= Date.now()) return error("invite_expired", 410);
-    // The link alone is not enough: the redeemer must be signed in and in the room's org.
-    const caller = await this.caller(request);
+    // A valid link plus verified identity enrolls a project guest. Legacy rooms also require org membership.
+    let caller: { user: string; person: Person } | Response;
+    if (this.meta("scope") === "project") {
+      const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+      if (!token) return error("unauthorized", 401);
+      try {
+        const person = await profile(this.env, token.user);
+        if (!person) return error("not_member", 403);
+        caller = { user: token.user, person };
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+        throw e;
+      }
+    } else caller = await this.caller(request);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
@@ -257,6 +272,7 @@ export class Room extends DurableObject<RoomEnv> {
       "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
     ).rowsWritten;
     const { name, email } = caller.person;
+    this.remember(member, caller.person);
     // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
     // so a host back after longer than that reads /members once after its hello.
     if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });

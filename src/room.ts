@@ -106,6 +106,13 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
   void check();
 }
 
+/** The Invite people action resumes the same project after sign-in. */
+export function prepareInvite(p: Project) {
+  signedIn(`share the ${p.name} project`, () => {
+    void run(p, () => call<RoomView>("room_create", { id: p.id }));
+  });
+}
+
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
  *  the invite link opens on that card. */
 export function roomFacts(p: Project, bead?: string): HTMLElement {
@@ -114,7 +121,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
-    const start = button("Invite someone to this project", () => signedIn("create a room", () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
+    const start = button("Invite someone to this project", () => signedIn(`share the ${p.name} project`, () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
     // A saved room that can't be read or reopened blocks a new one until it is forgotten.
     const forget = !unreadable.has(p.id)
       ? null
@@ -142,7 +149,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       "div",
       {},
       r.online ? "Open · " : "Connecting… · ",
-      tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
+      tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
       " · ",
       button("Check for guests", () => act(p, "refresh"), "link"),
       " · ",
